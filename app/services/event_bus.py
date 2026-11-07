@@ -74,6 +74,7 @@ EVENTS: dict[str, str] = {
     "ai_call_live": "AI call in progress",
     "voice_twin_incident": "AI call paused: disclosure incident",
     "ai_call_message": "Message taken by your AI assistant",
+    "bulk_import_completed": "Bulk CSV import finished",
 }
 
 
