@@ -57,9 +57,11 @@ export interface BillableMeetingRow {
   resolution_note: string | null;
 }
 
-export interface UsagePage extends BillingOverview {
+/** GET /billing/usage: billing.usage_summary's fields at the top level
+ *  (app/api/billing.py get_usage), plus the recent billable meetings. */
+export type UsagePage = BillingOverview["usage"] & {
   meetings: BillableMeetingRow[];
-}
+};
 
 export interface CreditTransactionRow {
   id: string;
