@@ -9,6 +9,11 @@ export function pauseCampaign(strategyId: string) {
   return api(`/strategies/${strategyId}/campaign/pause`, { method: "POST" });
 }
 
+/** Permanently stop a strategy's outreach. Irreversible: resume is refused. */
+export function stopCampaign(strategyId: string) {
+  return api(`/strategies/${strategyId}/campaign/stop`, { method: "POST" });
+}
+
 export function resumeCampaign(strategyId: string) {
   return api(`/strategies/${strategyId}/campaign/resume`, { method: "POST" });
 }

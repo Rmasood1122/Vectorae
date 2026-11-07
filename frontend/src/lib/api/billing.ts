@@ -57,9 +57,14 @@ export interface BillableMeetingRow {
   resolution_note: string | null;
 }
 
+ claude/gallant-newton-tz26w3
+/** GET /billing/usage: billing.usage_summary's fields at the top level
+ *  (app/api/billing.py get_usage), plus the recent billable meetings. */
+
 /** GET /billing/usage: the usage summary at the TOP level (app/api/billing.py
  *  get_usage spreads billing.usage_summary()), not nested under `usage` as in
  *  GET /billing. Typing it as BillingOverview broke `npm run type-check`. */
+ master
 export type UsagePage = BillingOverview["usage"] & {
   meetings: BillableMeetingRow[];
 };

@@ -25,6 +25,7 @@ vi.mock("@/lib/api/hooks", () => ({
 vi.mock("@/components/strategy/DeleteStrategyDialog", () => ({ DeleteStrategyDialog: () => null }));
 vi.mock("@/components/strategy/ResumeStrategyButton", () => ({ ResumeStrategyButton: () => null }));
 vi.mock("@/components/strategy/ReverifyStrategyButton", () => ({ ReverifyStrategyButton: () => null }));
+vi.mock("@/components/strategy/StopStrategyButton", () => ({ StopStrategyButton: () => null }));
 vi.mock("@/components/strategy/OverridePassesPanel", () => ({ OverridePassesPanel: () => null }));
 vi.mock("@/components/strategy/OutreachPanel", () => ({ OutreachPanel: () => null }));
 vi.mock("@/components/strategy/PipelineHealthCard", () => ({ PipelineHealthCard: () => null }));
