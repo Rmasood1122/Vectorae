@@ -21,6 +21,8 @@ from app.db.models import Strategy, User
 from app.services import sequence_engine as engine
 
 PAUSED_MANUAL = "paused_manual"
+# Terminal: a permanently stopped campaign never sends again; resume refuses it.
+STOPPED = "stopped"
 
 
 def pause(db: Session, strategy: Strategy, owner: User) -> dict:
@@ -41,7 +43,21 @@ def pause(db: Session, strategy: Strategy, owner: User) -> dict:
             "campaign_pause_reason": strategy.campaign_pause_reason}
 
 
+def stop(db: Session, strategy: Strategy) -> dict:
+    """Permanently stop the strategy's outreach. Irreversible: resume refuses
+    a stopped campaign. The dispatcher and send_message_impl skip any campaign
+    that is not active, so nothing further is sent. Data is kept (unlike delete)."""
+    strategy.campaign_state = STOPPED
+    strategy.campaign_pause_reason = "permanently stopped by user"
+    db.commit()
+    return {"campaign_state": strategy.campaign_state,
+            "campaign_pause_reason": strategy.campaign_pause_reason}
+
+
 def resume(db: Session, strategy: Strategy) -> dict:
+    if strategy.campaign_state == STOPPED:
+        raise HTTPException(status_code=409,
+                            detail="This strategy was permanently stopped and cannot be resumed.")
     # F03 Deliverability Autopilot: resuming restarts sending, so it passes
     # the same preflight as a launch. Flag off: no-op.
     from app.services import deliverability_autopilot  # noqa: PLC0415

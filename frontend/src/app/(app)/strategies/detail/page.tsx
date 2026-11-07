@@ -8,6 +8,7 @@ import { Trash2 } from "lucide-react";
 import { useStrategy } from "@/lib/api/hooks";
 import { DeleteStrategyDialog } from "@/components/strategy/DeleteStrategyDialog";
 import { ResumeStrategyButton } from "@/components/strategy/ResumeStrategyButton";
+import { StopStrategyButton } from "@/components/strategy/StopStrategyButton";
 import { ReverifyStrategyButton } from "@/components/strategy/ReverifyStrategyButton";
 import { OverridePassesPanel } from "@/components/strategy/OverridePassesPanel";
 import { OutreachPanel } from "@/components/strategy/OutreachPanel";
@@ -92,6 +93,7 @@ export default function StrategyDetailPage() {
                 <Badge tone={statusTone(data.status)}>{data.status}</Badge>
                 <ResumeStrategyButton strategy={data} />
                 <ReverifyStrategyButton strategy={data} />
+                <StopStrategyButton strategyId={id} />
                 {(data.strategy_document_ready || data.gtm_document_ready) && (
                   <Button variant="outline" size="sm">
                     <Link href={`/strategies/document?id=${id}`}>View documents</Link>

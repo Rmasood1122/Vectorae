@@ -151,6 +151,17 @@ def pause_campaign(
     return campaign_control.pause(db, strategy, current_user)
 
 
+@router.post("/strategies/{strategy_id}/campaign/stop")
+def stop_campaign(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Permanently stop a strategy's outreach (irreversible; data is kept)."""
+    strategy = _owned_strategy(strategy_id, db, current_user)
+    return campaign_control.stop(db, strategy)
+
+
 @router.post("/strategies/{strategy_id}/campaign/resume")
 def resume_campaign(
     strategy_id: uuid.UUID,
