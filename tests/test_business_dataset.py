@@ -1,0 +1,452 @@
+"""Shared business dataset: import once, every strategy filters it.
+
+Spec: docs/features/business-dataset.md. Offline: the Socrata fetch is a fake,
+the lead chain runs against SQLite.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import uuid
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db import models as m
+from app.db.base import get_db
+from app.integrations.base import get_lead_source, registered_lead_sources
+from app.services import business_dataset as bd
+from app.workers import dataset_tasks, lead_tasks
+from tests.conftest import auth_headers
+
+# Shaped like Texas TDLR "All Licenses" (data.texas.gov 7358-krk7) rows.
+TDLR_ROWS = [
+    {"license_type": "A/C Contractor", "license_number": "TACLA1001",
+     "name": "SMITH, JOHN", "business_name": "Cool Air Services LLC",
+     "business_address_city_state_zip": "AUSTIN TX 78701-1234",
+     "business_county": "TRAVIS", "business_phone_number": "(512) 555-0101"},
+    {"license_type": "Electrical Contractor", "license_number": "ECL2002",
+     "name": "DOE, JANE", "business_name": "Bright Spark Electric",
+     "business_address_city_state_zip": "DALLAS TX 75201",
+     "business_county": "DALLAS", "business_phone_number": "(214) 555-0102"},
+    {"license_type": "A/C Contractor", "license_number": "TACLA1003",
+     "name": "LEE, SAM", "business_name": "Arctic Comfort HVAC",
+     "business_address_city_state_zip": "DALLAS TX 75202",
+     "business_county": "DALLAS", "business_phone_number": "(214) 555-0103"},
+    # An individual licence: no business name -> not a B2B target by default.
+    {"license_type": "Barber", "license_number": "BAR3004", "name": "ROE, RICK",
+     "business_name": "", "business_address_city_state_zip": "AUSTIN TX 78702"},
+    # No name at all: skipped at import.
+    {"license_type": "Barber", "license_number": "BAR3005"},
+]
+
+
+def _ready_dataset(db, rows=TDLR_ROWS, name="TDLR", **kw) -> m.BusinessDataset:
+    dataset = m.BusinessDataset(name=name, source_url="https://data.texas.gov/resource/x.json")
+    db.add(dataset)
+    db.commit()
+    return bd.import_rows(db, dataset, iter(rows), **kw)
+
+
+# --------------------------------------------------------------------------
+# Mapping and normalisation
+# --------------------------------------------------------------------------
+
+
+class TestMapping:
+    def test_tdlr_columns_are_auto_detected(self):
+        mapping = bd.map_columns(TDLR_ROWS[0].keys())
+        assert mapping["business_name"] == "business_name"
+        assert mapping["contact_name"] == "name"
+        assert mapping["industry"] == "license_type"
+        assert mapping["external_key"] == "license_number"
+        assert mapping["city_state_zip"] == "business_address_city_state_zip"
+        assert mapping["phone"] == "business_phone_number"
+
+    def test_override_wins_and_unknown_field_is_refused(self):
+        mapping = bd.map_columns(["Org", "Kind"], {"business_name": "Org", "industry": "Kind"})
+        assert mapping == {"business_name": "Org", "industry": "Kind"}
+        with pytest.raises(bd.DatasetError):
+            bd.map_columns(["Org"], {"nonsense": "Org"})
+
+    def test_no_name_column_is_refused(self):
+        with pytest.raises(bd.DatasetError, match="no business or contact name"):
+            bd.map_columns(["license_type", "zip"])
+
+    @pytest.mark.parametrize("value,expected", [
+        ("AUSTIN TX 78701-1234", ("AUSTIN", "tx", "78701")),
+        ("San Antonio, TX 78205", ("San Antonio", "tx", "78205")),
+        ("nowhere", (None, None, None)),
+        (None, (None, None, None)),
+    ])
+    def test_city_state_zip(self, value, expected):
+        assert bd.split_city_state_zip(value) == expected
+
+    @pytest.mark.parametrize("phone,country,expected", [
+        ("(512) 555-0101", "US", "+15125550101"),
+        ("1-512-555-0101", "US", "+15125550101"),
+        ("+44 20 7946 0000", "US", "+44 20 7946 0000"),
+        ("555-0101", "US", "555-0101"),
+        ("(512) 555-0101", None, "(512) 555-0101"),
+    ])
+    def test_us_phones_become_e164(self, phone, country, expected):
+        assert bd.normalise_phone(phone, country) == expected
+
+    def test_normalise(self):
+        mapping = bd.map_columns(["company", "state", "website", "email", "city"])
+        row = {"company": " Acme  Corp ", "state": "Texas", "website": "https://www.acme.com/x",
+               "email": "Info@Acme.com", "city": "Houston"}
+        values = bd.normalise(row, mapping)
+        assert values["business_name"] == "Acme Corp"
+        assert values["state"] == "tx" and values["country"] == "US"
+        assert values["domain"] == "acme.com"
+        assert values["email"] == "info@acme.com"
+        assert values["city"] == "houston"
+        assert len(values["external_key"]) == 64  # hashed: no key column
+
+
+# --------------------------------------------------------------------------
+# Import
+# --------------------------------------------------------------------------
+
+
+class TestImport:
+    def test_import_counts_and_skips_nameless_rows(self, db_session):
+        dataset = _ready_dataset(db_session)
+        assert dataset.status == "ready"
+        assert (dataset.rows_seen, dataset.rows_imported, dataset.rows_skipped) == (5, 4, 1)
+        rec = db_session.query(m.BusinessRecord).filter_by(external_key="TACLA1001").one()
+        assert (rec.city, rec.state, rec.postal_code, rec.county) == ("austin", "tx", "78701",
+                                                                      "travis")
+        assert rec.industry == "a/c contractor"
+
+    def test_reimport_updates_never_duplicates(self, db_session):
+        dataset = _ready_dataset(db_session, chunk_size=2)
+        changed = [dict(TDLR_ROWS[0], business_phone_number="(512) 555-9999")]
+        bd.import_rows(db_session, dataset, iter(TDLR_ROWS + changed), chunk_size=2)
+        rows = db_session.query(m.BusinessRecord).filter_by(dataset_id=dataset.id).all()
+        assert len(rows) == 4
+        assert {r.phone for r in rows if r.external_key == "TACLA1001"} == {"+15125559999"}
+
+    def test_failure_is_recorded_on_the_dataset(self, db_session):
+        dataset = m.BusinessDataset(name="bad", source_url="upload:x.csv")
+        db_session.add(dataset)
+        db_session.commit()
+        with pytest.raises(bd.DatasetError):
+            bd.import_rows(db_session, dataset, iter([{"zip": "1"}]))
+        assert dataset.status == "failed" and "no business or contact name" in dataset.error
+
+    def test_empty_source_fails(self, db_session):
+        dataset = m.BusinessDataset(name="empty", source_url="upload:x.csv")
+        db_session.add(dataset)
+        db_session.commit()
+        with pytest.raises(bd.DatasetError, match="no rows"):
+            bd.import_rows(db_session, dataset, iter([]))
+
+    def test_socrata_pages_past_the_default_limit(self):
+        pages = {0: [{"business_name": f"B{i}"} for i in range(3)],
+                 3: [{"business_name": f"B{i}"} for i in range(3, 6)],
+                 6: [{"business_name": "B6"}]}
+        seen = []
+
+        def fetch(url):
+            q = parse_qs(urlparse(url).query)
+            seen.append(q)
+            return pages[int(q["$offset"][0])]
+
+        rows = list(bd.iter_socrata("https://data.texas.gov/resource/7358-krk7.json",
+                                    page_size=3, fetch=fetch))
+        assert [r["business_name"] for r in rows] == [f"B{i}" for i in range(7)]
+        assert [q["$offset"][0] for q in seen] == ["0", "3", "6"]
+        assert all(q["$limit"] == ["3"] and q["$order"] == [":id"] for q in seen)
+
+    def test_worker_imports_from_url(self, db_session):
+        dataset = m.BusinessDataset(name="t", source_url="https://data.texas.gov/resource/x.json")
+        db_session.add(dataset)
+        db_session.commit()
+        dataset_tasks.import_from_url_impl(db_session, dataset.id,
+                                           fetch=lambda url: TDLR_ROWS)
+        assert dataset.status == "ready" and dataset.rows_imported == 4
+
+    def test_json_array_and_json_lines(self):
+        rows = [{"business_name": "A"}, {"business_name": "B"}]
+        assert list(bd.iter_json(json.dumps(rows).encode())) == rows
+        lines = "\n".join(json.dumps(r) for r in rows).encode()
+        assert list(bd.iter_json(lines)) == rows
+        with pytest.raises(bd.DatasetError):
+            list(bd.iter_json(b"{nope"))
+
+    @pytest.mark.parametrize("url", ["http://localhost/x.json", "https://127.0.0.1/x",
+                                     "https://user:pw@data.texas.gov/x", "file:///etc/passwd"])
+    def test_unsafe_source_urls_are_refused(self, url):
+        with pytest.raises(bd.DatasetError):
+            bd.validate_source_url(url)
+
+
+# --------------------------------------------------------------------------
+# Filtering
+# --------------------------------------------------------------------------
+
+
+class TestSearch:
+    def test_industry_and_location(self, db_session):
+        _ready_dataset(db_session)
+        names = lambda c: sorted(r.business_name for r in bd.search(db_session, c, 50))  # noqa: E731
+        assert names({"industries": ["A/C Contractor"]}) == ["Arctic Comfort HVAC",
+                                                             "Cool Air Services LLC"]
+        assert names({"industries": ["a/c"], "locations": ["Dallas, Texas, United States"]}) \
+            == ["Arctic Comfort HVAC"]
+        assert names({"keywords": ["electric"], "locations": ["TX"]}) == ["Bright Spark Electric"]
+        assert names({"locations": ["Travis County"]}) == ["Cool Air Services LLC"]
+        assert names({"locations": ["75201"]}) == ["Bright Spark Electric"]
+
+    def test_individuals_are_excluded_by_default(self, db_session):
+        _ready_dataset(db_session)
+        assert bd.count(db_session, {"industries": ["barber"]}) == 0
+        assert bd.count(db_session, {"industries": ["barber"]}, require_business=False) == 1
+
+    def test_inactive_or_unfinished_datasets_are_not_searched(self, db_session):
+        dataset = _ready_dataset(db_session)
+        dataset.active = False
+        db_session.commit()
+        assert bd.count(db_session, {}) == 0
+        dataset.active, dataset.status = True, "importing"
+        db_session.commit()
+        assert bd.count(db_session, {}) == 0
+
+    def test_facets(self, db_session):
+        _ready_dataset(db_session)
+        facets = bd.facets(db_session)
+        assert facets["industry"][0] == {"value": "a/c contractor", "count": 2}
+        assert {"value": "tx", "count": 4} in facets["state"]
+
+
+# --------------------------------------------------------------------------
+# The lead chain, with source "dataset"
+# --------------------------------------------------------------------------
+
+
+def _dataset_batch(db, strategy, criteria, n=50):
+    batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=n,
+                        icp_criteria_json=criteria, source_provider="dataset",
+                        verifier_provider="fakeverifier")
+    db.add(batch)
+    db.commit()
+    return batch
+
+
+class TestLeadSource:
+    def test_registered(self):
+        assert "dataset" in registered_lead_sources()
+        assert get_lead_source("dataset").provider == "dataset"
+
+    def test_each_strategy_gets_its_own_matches_and_never_a_repeat(
+            self, db_session, verified_strategy, product_with_strategy):
+        _ready_dataset(db_session)
+        first = _dataset_batch(db_session, verified_strategy, {"industries": ["a/c"]}, n=1)
+        assert lead_tasks.source_leads_impl(db_session, first.id)["added"] == 1
+        second = _dataset_batch(db_session, verified_strategy, {"industries": ["a/c"]}, n=5)
+        assert lead_tasks.source_leads_impl(db_session, second.id)["added"] == 1
+        third = _dataset_batch(db_session, verified_strategy, {"industries": ["a/c"]})
+        assert lead_tasks.source_leads_impl(db_session, third.id)["added"] == 0
+
+        leads = db_session.query(m.Lead).filter_by(strategy_id=verified_strategy.id).all()
+        assert sorted(lead.company for lead in leads) == ["Arctic Comfort HVAC",
+                                                          "Cool Air Services LLC"]
+        assert {lead.source for lead in leads} == {"dataset"}
+        assert all(lead.title is None for lead in leads), "a title must never be invented"
+
+        # A different strategy (another pipeline) filters the same data afresh.
+        _, other = product_with_strategy(m.FlowType.WITH_CLIENTS)
+        other.status = m.StrategyStatus.VERIFIED
+        db_session.commit()
+        batch = _dataset_batch(db_session, other, {"keywords": ["electric"]})
+        assert lead_tasks.source_leads_impl(db_session, batch.id)["added"] == 1
+
+    def test_suppressed_phone_is_never_sourced(self, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        db_session.add(m.SuppressionEntry(phone="+12145550102", reason="unsubscribed"))
+        db_session.commit()
+        batch = _dataset_batch(db_session, verified_strategy, {"keywords": ["electric"]})
+        counts = lead_tasks.source_leads_impl(db_session, batch.id)
+        assert counts["added"] == 0 and counts["suppressed"] == 1
+
+    def test_enrich_keeps_location_and_tags_provenance(self, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        batch = _dataset_batch(db_session, verified_strategy, {"keywords": ["electric"]})
+        lead_tasks.source_leads_impl(db_session, batch.id)
+        lead_tasks.enrich_leads_impl(db_session, batch.id)
+        lead = db_session.query(m.Lead).filter_by(batch_id=batch.id).one()
+        assert lead.status is m.LeadStatus.ENRICHED
+        assert lead.enrichment_json["raw"]["state"] == "tx"
+        assert (lead.provenance_json or {}).get("company", {}).get("source") == "dataset"
+
+
+# --------------------------------------------------------------------------
+# API
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def admin(db_session):
+    user = m.User(email="admin@vectorae.test", is_admin=True, email_verified=True)
+    db_session.add(user)
+    db_session.commit()
+    return user
+
+
+@pytest.fixture()
+def queued(monkeypatch):
+    calls = []
+    monkeypatch.setattr(dataset_tasks, "enqueue_url_import",
+                        lambda dataset_id, override=None: calls.append(str(dataset_id)) or True)
+    return calls
+
+
+@pytest.fixture()
+def admin_client(db_session, admin, queued):
+    from app.main import app
+
+    app.dependency_overrides[get_db] = lambda: db_session
+    try:
+        with TestClient(app) as c:
+            c.headers.update(auth_headers(admin))
+            yield c
+    finally:
+        app.dependency_overrides.clear()
+
+
+class TestAdminApi:
+    def test_url_import_is_queued(self, admin_client, queued):
+        r = admin_client.post("/admin/datasets", json={
+            "name": "TDLR", "url": "https://data.texas.gov/resource/7358-krk7.json"})
+        assert r.status_code == 202, r.text
+        assert r.json()["status"] == "importing" and queued == [r.json()["id"]]
+
+    def test_unsafe_url_is_refused(self, admin_client, queued):
+        r = admin_client.post("/admin/datasets", json={"name": "x",
+                                                       "url": "http://169.254.169.254/x"})
+        assert r.status_code == 422 and queued == []
+
+    def test_csv_upload_list_patch_delete(self, admin_client, db_session):
+        csv_text = "business_name,license_type,city,state\nAcme HVAC,A/C Contractor,Austin,TX\n"
+        r = admin_client.post("/admin/datasets/upload", data={"name": "mine"},
+                              files={"file": ("b.csv", io.BytesIO(csv_text.encode()), "text/csv")})
+        assert r.status_code == 201, r.text
+        dataset_id = r.json()["id"]
+        assert r.json()["rows_imported"] == 1
+        assert [d["id"] for d in admin_client.get("/admin/datasets").json()["items"]] \
+            == [dataset_id]
+        detail = admin_client.get(f"/admin/datasets/{dataset_id}").json()
+        assert detail["facets"]["industry"] == [{"value": "a/c contractor", "count": 1}]
+        assert admin_client.patch(f"/admin/datasets/{dataset_id}",
+                                  json={"active": False}).json()["active"] is False
+        assert admin_client.delete(f"/admin/datasets/{dataset_id}").status_code == 204
+        assert db_session.query(m.BusinessRecord).count() == 0
+
+    def test_bad_upload_is_422(self, admin_client):
+        r = admin_client.post("/admin/datasets/upload", data={"name": "bad"},
+                              files={"file": ("b.csv", io.BytesIO(b"zip\n1\n"), "text/csv")})
+        assert r.status_code == 422
+        assert r.json()["detail"]["dataset"]["status"] == "failed"
+
+    def test_non_admin_cannot_import(self, client):
+        assert client.post("/admin/datasets", json={
+            "name": "x", "url": "https://data.texas.gov/x.json"}).status_code == 403
+        assert client.get("/admin/datasets").status_code == 403
+
+
+class TestUserApi:
+    def test_facets_and_preview(self, client, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        assert client.get("/datasets/facets").json()["state"] == [{"value": "tx", "count": 4}]
+        r = client.post(f"/strategies/{verified_strategy.id}/leads/dataset-preview",
+                        json={"icp_criteria": {"industries": ["a/c"]}})
+        assert r.json()["matching"] == 2 and r.json()["available"] == 2
+
+    def test_preview_of_another_accounts_strategy_is_404(self, client, db_session):
+        other = m.User(email="other@x.test", email_verified=True)
+        product = m.Product(user=other, name="p", description="d", type=m.ProductType.SKILL)
+        db_session.add(product)
+        db_session.flush()
+        strategy = m.Strategy(product_id=product.id, flow_type=m.FlowType.WITH_CLIENTS)
+        db_session.add(strategy)
+        db_session.commit()
+        r = client.post(f"/strategies/{strategy.id}/leads/dataset-preview",
+                        json={"icp_criteria": {}})
+        assert r.status_code == 404
+
+    def test_source_from_dataset(self, leads_client, db_session, verified_strategy, chain_calls):
+        _ready_dataset(db_session)
+        criteria = {"titles": [], "industries": ["a/c"], "locations": ["Dallas, TX"],
+                    "company_size_ranges": [], "keywords": []}
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": criteria, "source": "dataset"})
+        assert r.status_code == 202, r.text
+        batch = db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"]))
+        assert batch.source_provider == "dataset" and chain_calls == [r.json()["id"]]
+
+    def test_source_from_dataset_with_no_match_is_409(self, leads_client, db_session,
+                                                      verified_strategy, chain_calls):
+        _ready_dataset(db_session)
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": {"industries": ["dentist"]},
+                                    "source": "dataset"})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "DATASET_NO_MATCH"
+        assert chain_calls == [] and db_session.query(m.LeadBatch).count() == 0
+
+    def _source(self, leads_client, db_session, strategy, **body):
+        r = leads_client.post(f"/strategies/{strategy.id}/leads/source", json=body)
+        assert r.status_code == 202, r.text
+        return db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"])).source_provider
+
+    def test_dataset_is_the_default(self, leads_client, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"industries": ["a/c"]}) == "dataset"
+
+    def test_default_falls_back_to_the_provider_when_nothing_matches(
+            self, leads_client, db_session, verified_strategy):
+        # No dataset imported yet: sourcing still works, through Apollo.
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"titles": ["CTO"]}) == "apollo"
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"industries": ["dentist"]}) == "apollo"
+
+    def test_provider_can_still_be_asked_for(self, leads_client, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy, source="provider",
+                            icp_criteria={"industries": ["a/c"]}) == "apollo"
+
+    def test_setting_provider_restores_the_old_default(self, leads_client, db_session,
+                                                       verified_strategy, monkeypatch):
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "default_lead_source", "provider")
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"industries": ["a/c"]}) == "apollo"
+
+
+class TestChooseSource:
+    def test_every_pipeline_entry_point_uses_the_resolver(self):
+        # Leads API, Quickstart and Autopilot are the three ICP sourcing paths.
+        import inspect
+
+        from app.api import leads
+        from app.services import autopilot, quickstart
+
+        for module in (leads, autopilot, quickstart):
+            assert "business_dataset.choose_source(" in inspect.getsource(module), module
+
+    def test_resolver(self, db_session):
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "apollo"
+        _ready_dataset(db_session)
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "dataset"
+        assert bd.choose_source(db_session, {}) == "dataset"
+        assert bd.choose_source(db_session, {"industries": ["zzz"]}) == "apollo"
+        assert bd.choose_source(db_session, {"industries": ["zzz"]}, "dataset") == "dataset"
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "apollo"

@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -190,6 +191,12 @@ class SourceLeadsRequest(BaseModel):
         description="Explicit criteria (titles, industries, locations, "
                     "company_size_ranges, keywords). Omit to extract them "
                     "from the strategy's ICP research automatically.")
+    source: Literal["provider", "dataset"] | None = Field(default=None,
+        description="'provider' = the configured data provider (Apollo); "
+                    "'dataset' = filter the shared business dataset an admin "
+                    "imported (docs/features/business-dataset.md). Omitted = "
+                    "DEFAULT_LEAD_SOURCE (the dataset, falling back to the "
+                    "provider when nothing in it matches).")
 
 
 class LeadBatchOut(BaseModel):

@@ -176,6 +176,9 @@ OWNERSHIP: dict[str, list[str]] = {
 # are exported through security_audit_events instead).
 EXCLUDED: dict[str, str] = {
     "benchmark_buckets": "global aggregate, no owner",
+    "business_datasets": ("shared business dataset imports (admin-run, global); "
+                          "imported_by is the only link to a person"),
+    "business_records": "shared business dataset rows, global, no owner",
     "linkedin_suppressions": "global do-not-contact list, no owner",
     "processed_webhooks": "provider event ids, no owner",
     "subject_line_patterns": "global aggregate, no owner",

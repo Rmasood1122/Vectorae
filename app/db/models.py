@@ -6567,6 +6567,72 @@ class BulkImportRow(TimestampMixin, Base):
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
+class BusinessDataset(TimestampMixin, Base):
+    """One shared business dataset an admin imported ONCE (migration 0109).
+
+    Global, like suppression_list: no owner column. Every strategy that
+    sources with source="dataset" filters these records by its own ICP
+    (app/services/business_dataset.py). Spec: docs/features/business-dataset.md.
+    """
+    __tablename__ = "business_datasets"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Where the rows came from: a Socrata/JSON API URL, or "upload:<filename>".
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    # importing | ready | failed
+    status: Mapped[str] = mapped_column(String(20), default="importing", nullable=False)
+    # The column -> field mapping the import used (auto-detected or given).
+    column_mapping_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    rows_seen: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"),
+                                           nullable=False)
+    rows_imported: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"),
+                                               nullable=False)
+    rows_skipped: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"),
+                                              nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A dataset can be switched off without deleting its rows.
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(),
+                                         nullable=False)
+    imported_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),
+                                                         nullable=True)
+
+
+class BusinessRecord(Base):
+    """One business from a shared dataset, normalised for filtering."""
+    __tablename__ = "business_records"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "external_key", name="uq_business_record_key"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("business_datasets.id", ondelete="CASCADE"), index=True
+    )
+    # Stable key within the dataset (license number, or a hash of the row).
+    external_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    business_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Lower-cased category (e.g. a license type) -- what ICP industries match.
+    industry: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    # Two-letter code when the source gives a US state, lower-cased.
+    state: Mapped[str | None] = mapped_column(String(60), nullable=True, index=True)
+    county: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    postal_code: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    country: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.
