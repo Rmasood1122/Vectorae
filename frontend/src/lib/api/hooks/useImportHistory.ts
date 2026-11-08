@@ -25,10 +25,10 @@ export function useImportHistory(skip: number = 0, limit: number = 10) {
   return useQuery({
     queryKey: ["bulk-import-history", skip, limit],
     queryFn: async () => {
-      const response = await apiClient.get("/bulk-import/jobs", {
-        params: { skip, limit },
-      });
-      return response.data as ImportHistoryResponse;
+      const response = await apiClient.get<ImportHistoryResponse>(
+        `/bulk-import/jobs?skip=${skip}&limit=${limit}`
+      );
+      return response;
     },
     staleTime: 30 * 1000, // 30 seconds
   });
