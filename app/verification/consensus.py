@@ -18,7 +18,8 @@ If any criterion fails and rounds remain:
 5. Deterministic guards on the rewrite (no model calls): it must keep every
    compliance element the original document stated, and must not introduce
    figures or customer names absent from the research (``_unsupported_facts``).
-   Either regression fails the strategy closed.
+   Either regression fails the strategy closed and the rewrite is discarded,
+   so the stored document is always the text the panel last judged.
 
 A criterion still failing after the last round leaves the strategy in
 NEEDS_HUMAN_REVIEW, exactly like the legacy loop. Every verdict is logged to
@@ -222,23 +223,31 @@ def run_consensus_verification(session: Session, strategy: Strategy,
         if not revised:
             break
 
-        # Deterministic guards — no model calls.
+        # Deterministic guards — no model calls. A rejected rewrite is
+        # DISCARDED, not saved: the panel verdicts just logged judged the
+        # current text, and the manual sign-off reads that run, so saving a
+        # rejected rewrite would let a sign-off ship text no reviewer passed
+        # (seen live 2026-11-08: four unsourced figures).
         dropped = sorted(approved_compliance - loop._compliance_elements(revised))
         invented = loop._unsupported_facts(revised, [support, original_doc, instruction])
-        strategy.strategy_document = revised
         if dropped:
             loop._log_attempt(
                 strategy, by_key[loop.SHIP_BLOCKING_PASS_KEY], rnd, "FAIL",
-                f"The combined rewrite removed compliance elements: {', '.join(dropped)}. "
-                f"Restore them; the strategy cannot ship without them.",
+                f"The automatic rewrite removed compliance elements "
+                f"({', '.join(dropped)}), so it was discarded and the document "
+                f"is unchanged. The failed checks below still apply to it.",
                 False, outcome="compliance_regressed")
             failed_closed = True
         if invented:
             loop._log_attempt(
                 strategy, by_key[loop.FACTUAL_PASS_KEY], rnd, "FAIL",
-                f"The combined rewrite added {'; '.join(invented)}. Remove them or source them.",
+                f"The automatic rewrite added {'; '.join(invented)}, so it was "
+                f"discarded and the document is unchanged. The failed checks "
+                f"below still apply to it.",
                 False, outcome="facts_regressed")
             failed_closed = True
+        if not failed_closed:
+            strategy.strategy_document = revised
         session.commit()
         if failed_closed:
             break
