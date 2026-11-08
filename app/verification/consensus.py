@@ -53,7 +53,8 @@ PANEL_SYSTEM = (
     '"PASS" | "FAIL", "fix_description": "<required when FAIL: a concrete '
     'instruction describing exactly what to change>"}]}. Give exactly one '
     "verdict per criterion. Judge each criterion independently. No prose. No "
-    "markdown fences. FAIL whenever a criterion is not clearly satisfied."
+    "markdown fences. FAIL whenever a criterion is not clearly satisfied. "
+    "Keep each fix_description to at most three sentences; use null on PASS."
 )
 
 PANEL_QUESTION = """CRITERIA (judge every one; key in brackets):
@@ -105,6 +106,10 @@ def _one_review(specs, strategy: Strategy, support: str) -> dict[str, tuple[bool
             prompt=PANEL_QUESTION.format(criteria=_criteria_text(specs),
                                          precedence_rule=PRECEDENCE_RULE),
             schema=PANEL_SCHEMA,
+            # Ten verdicts with fix notes overflow the 4,096-token default
+            # (seen live 2026-11-08: all three reviewers cut off -> every
+            # criterion FAIL). A cut-off answer still fails closed.
+            max_tokens=settings.verification_consensus_max_tokens,
         )
     except Exception as exc:  # noqa: BLE001 — a failed reviewer is a FAIL vote
         logger.warning("consensus reviewer failed: %s", exc)

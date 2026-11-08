@@ -441,6 +441,7 @@ class Settings(BaseSettings):
     resume_interrupted_on_boot: bool = True
     verification_consensus_reviewers: int = 3
     verification_consensus_max_rounds: int = 2
+    verification_consensus_max_tokens: int = 16_000
     # Output ceiling for the verification FIXER, which is asked to emit the
     # complete revised strategy document.
     #

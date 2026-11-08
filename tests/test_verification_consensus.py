@@ -131,3 +131,20 @@ def test_legacy_mode_still_available(db_session, setup, monkeypatch):
     except Exception:  # legacy path with the stub's schema is not under test here
         pass
     assert called == []
+
+
+def test_reviewer_gets_room_for_ten_verdicts(db_session, setup):
+    """Regression (live 2026-11-08): at the 4,096-token default every
+    reviewer was cut off and all ten criteria failed."""
+    strategy, install = setup
+    client = install()
+    seen = []
+    original = client.complete_json
+
+    def spy(system, prompt, **kw):
+        seen.append(kw.get("max_tokens"))
+        return original(system, prompt, **kw)
+    client.complete_json = spy
+    run_verification_loop(db_session, strategy)
+    assert seen and all(t == settings.verification_consensus_max_tokens for t in seen)
+    assert settings.verification_consensus_max_tokens > 4096
