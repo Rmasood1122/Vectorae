@@ -3,11 +3,11 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.db.models import User, BulkImport
+from app.db.models import User, BulkImport, Strategy
 from app.db.session import get_db
 from app.services.bulk_import import BulkImportService
 
@@ -18,13 +18,30 @@ router = APIRouter(prefix="/bulk-import", tags=["bulk-import"])
 @router.post("/upload")
 async def upload_bulk_import(
     file: UploadFile = File(...),
+    strategy_id: str | None = Form(None),
     current_user: Annotated[User, Depends(get_current_user)] = None,
     db: Annotated[Session, Depends(get_db)] = None,
 ):
-    """Upload and validate a CSV file for bulk import."""
+    """Upload and validate a CSV file for bulk import.
+
+    `strategy_id` names the strategy the leads go to. Every lead belongs to a
+    strategy, so without it the import creates nothing; it must be one of the
+    caller's own strategies (404 otherwise -- never reveal another account's)."""
 
     if not file.filename.endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be CSV format")
+
+    strategy_uuid = None
+    if strategy_id:
+        from app.services import notifications  # noqa: PLC0415
+
+        try:
+            strategy_uuid = uuid.UUID(strategy_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid strategy ID")
+        strategy = db.get(Strategy, strategy_uuid)
+        if strategy is None or notifications.owner_of_strategy(db, strategy) != current_user.id:
+            raise HTTPException(status_code=404, detail="Strategy not found")
 
     content = await file.read()
 
@@ -33,6 +50,7 @@ async def upload_bulk_import(
         user_id=current_user.id,
         filename=file.filename,
         csv_content=content,
+        strategy_id=strategy_uuid,
     )
 
     return {

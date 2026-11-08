@@ -4,6 +4,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,40 @@ from app.services import event_bus
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+NO_STRATEGY = ("This import is not linked to a strategy, so no lead was created. "
+               "Import from the strategy's page.")
+
+
+def _start_verification(db: Session, job: BulkImport, lead_ids: list[uuid.UUID]) -> dict:
+    """Send the import's new leads through the email check (Hunter), the
+    same verify -> finalize stages sourced leads use, so the verified ones can
+    be launched in a sequence. Imported leads are never Autopilot's: Autopilot
+    enrolls only its own batches. Never raises -- the leads are imported
+    whatever happens here; a failure is logged and reported in the result."""
+    from app.workers import lead_tasks  # noqa: PLC0415
+
+    if not lead_ids:
+        return {"queued": 0}
+    try:
+        batch = lead_tasks.prepare_import_verification(db, job.strategy_id, lead_ids)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.exception("bulk import %s: could not prepare the email check", job.id)
+        return {"queued": 0, "error": type(exc).__name__}
+    if batch is None:
+        return {"queued": 0}
+    queued = int(db.execute(select(func.count(Lead.id)).where(
+        Lead.batch_id == batch.id, Lead.status == LeadStatus.EMAIL_FOUND)).scalar_one())
+    try:
+        lead_tasks.start_import_verification_chain(str(batch.id))
+    except Exception as exc:  # noqa: BLE001 -- broker down
+        logger.exception("bulk import %s: could not start the email check", job.id)
+        batch.error = f"{type(exc).__name__}: {exc}"
+        db.commit()
+        return {"batch_id": str(batch.id), "queued": queued, "error": type(exc).__name__}
+    return {"batch_id": str(batch.id), "queued": queued}
 
 
 @celery_app.task(bind=True)
@@ -50,6 +85,17 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
             logger.error(f"BulkImport job {job_id} not found")
             return {"error": f"BulkImport job {job_id} not found"}
 
+        # Every lead belongs to a strategy (leads.strategy_id is NOT NULL). A
+        # job without one would fail each row on the constraint; say why once.
+        if job.strategy_id is None:
+            job.status = BulkImportStatus.FAILED
+            job.created_leads = 0
+            job.import_completed_at = datetime.now(timezone.utc)
+            job.error_summary = {"import_errors": [{"row": None, "error": NO_STRATEGY}]}
+            db.commit()
+            logger.warning("BulkImport job %s has no strategy; nothing imported", job_id)
+            return {"error": NO_STRATEGY, "status": job.status.value}
+
         # Mark import as started
         job.status = BulkImportStatus.IMPORTING
         job.import_started_at = datetime.now(timezone.utc)
@@ -69,6 +115,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
         )
 
         created_count = 0
+        created_ids: list[uuid.UUID] = []
         skipped_count = 0
         failed_count = 0
         import_errors = []
@@ -121,6 +168,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                 row.lead_id = lead.id
                 db.add(row)
                 created_count += 1
+                created_ids.append(lead.id)
                 logger.info(f"Row {row.row_number}: Created lead {email}")
 
             except IntegrityError as e:
@@ -169,6 +217,8 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
         db.add(job)
         db.commit()
 
+        verification = _start_verification(db, job, created_ids)
+
         logger.info(
             f"Bulk import job {job_id} completed: "
             f"created={created_count}, skipped={skipped_count}, "
@@ -185,6 +235,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
             "failed": failed_count,
             "total": len(rows),
             "error_summary": job.error_summary,
+            "verification": verification,
         }
         event_bus.emit(
             db,
@@ -215,6 +266,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
             "failed": failed_count,
             "total": len(rows),
             "status": job.status.value,
+            "verification": verification,
         }
 
     except Exception as e:

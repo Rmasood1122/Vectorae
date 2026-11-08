@@ -756,6 +756,12 @@ def queued_jobs(monkeypatch):
 
     monkeypatch.setattr("app.workers.intelligence_tasks.enqueue", _intel)
 
+    # CSV import -> email check (verify -> finalize): recorded, never published.
+    jobs["import_checks"] = []
+    monkeypatch.setattr("app.workers.lead_tasks.start_import_verification_chain",
+                        lambda batch_id: jobs["import_checks"].append(str(batch_id)),
+                        raising=False)
+
     jobs["calls"] = []
 
     def _analysis(call_id):

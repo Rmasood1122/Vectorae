@@ -10,10 +10,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useImportHistory } from "@/lib/api/hooks/useImportHistory";
 
 interface BulkImportPanelProps {
+  /** The strategy the imported leads go to. */
+  strategyId?: string;
   onImportSuccess?: () => void;
 }
 
-export function BulkImportPanel({ onImportSuccess }: BulkImportPanelProps) {
+export function BulkImportPanel({ strategyId, onImportSuccess }: BulkImportPanelProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const queryClient = useQueryClient();
   const { data: history, isLoading } = useImportHistory();
@@ -49,6 +51,7 @@ export function BulkImportPanel({ onImportSuccess }: BulkImportPanelProps) {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         onSuccess={handleImportSuccess}
+        strategyId={strategyId}
       />
     </>
   );

@@ -23,12 +23,15 @@ interface BulkImportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: (jobId: string) => void;
+  /** The strategy the imported leads go to. */
+  strategyId?: string;
 }
 
 export function BulkImportDialog({
   open,
   onOpenChange,
   onSuccess,
+  strategyId,
 }: BulkImportDialogProps) {
   const [step, setStep] = useState<Step>("upload");
   const [loading, setLoading] = useState(false);
@@ -75,7 +78,7 @@ export function BulkImportDialog({
     setError(null);
 
     try {
-      const uploadedJob = await uploadBulkImport(file);
+      const uploadedJob = await uploadBulkImport(file, strategyId);
       setJob(uploadedJob);
 
       if (uploadedJob.validation_complete) {
@@ -134,7 +137,10 @@ export function BulkImportDialog({
         <DialogHeader>
           <DialogTitle>Bulk Import Leads</DialogTitle>
           <DialogDescription>
-            Upload a CSV file to import leads into your strategy
+            Upload a CSV file to import leads into your strategy. Each email
+            is then checked with Hunter, which uses Hunter credits within your
+            spend limit. Only leads that pass can be added to a sequence, and
+            Autopilot never contacts imported leads.
           </DialogDescription>
         </DialogHeader>
 
