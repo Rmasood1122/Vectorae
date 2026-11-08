@@ -105,6 +105,12 @@ def run_pipeline(self, strategy_id: str) -> str:
             return f"strategy {strategy_id} not found"
         if strategy.status in (StrategyStatus.VERIFIED, StrategyStatus.NEEDS_HUMAN_REVIEW):
             return f"strategy {strategy_id} already finished ({strategy.status.value})"
+        if strategy.status is StrategyStatus.VERIFYING:
+            # Research is done and verification owns the documents now. A
+            # redelivered pipeline task must not re-assemble them (that would
+            # discard verification fixes) -- hand on to verification instead.
+            run_verification.delay(strategy_id)
+            return f"strategy {strategy_id} already researched; verification re-queued"
 
         strategy.status = StrategyStatus.RESEARCHING
         strategy.error = None
@@ -254,3 +260,58 @@ def run_verification(self, strategy_id: str, max_attempts: int | None = None) ->
         raise self.retry(exc=exc, countdown=30)
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------
+# Resume interrupted runs after a deploy / worker restart
+# --------------------------------------------------------------------------
+
+
+def resume_interrupted_runs() -> dict[str, int]:
+    """Re-enqueue every strategy a restart left mid-run.
+
+    A deploy kills the worker mid-pipeline. With acks_late the broker only
+    redelivers the task after visibility_timeout (pipeline timeout + 10 min,
+    i.e. hours), so the run looked dead and was started over from step 1.
+    The engine already resumes from the first missing step, so re-enqueueing
+    is all that is needed: researching -> run_pipeline (continues at the next
+    unsaved step), verifying -> run_verification. Duplicate deliveries are
+    harmless: the UNIQUE (strategy_id, pipeline, step_no) row makes a step
+    persist once, and finished strategies return early.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    counts = {"pipeline": 0, "verification": 0}
+    session = SessionLocal()
+    try:
+        rows = session.execute(
+            select(Strategy.id, Strategy.status).where(Strategy.status.in_(
+                [StrategyStatus.RESEARCHING, StrategyStatus.VERIFYING]))
+        ).all()
+    finally:
+        session.close()
+    for sid, status in rows:
+        if status is StrategyStatus.VERIFYING:
+            run_verification.delay(str(sid))
+            counts["verification"] += 1
+        else:
+            run_pipeline.delay(str(sid))
+            counts["pipeline"] += 1
+    if rows:
+        logger.warning("resumed interrupted runs after worker boot: %s", counts)
+    return counts
+
+
+try:  # registered at import, i.e. in every worker process
+    from celery.signals import worker_ready
+
+    @worker_ready.connect
+    def _resume_on_worker_ready(**_kwargs):
+        if not settings.resume_interrupted_on_boot:
+            return
+        try:
+            resume_interrupted_runs()
+        except Exception:  # never block worker boot
+            logger.exception("resume_interrupted_runs failed")
+except ImportError:  # pragma: no cover
+    pass

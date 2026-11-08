@@ -73,6 +73,30 @@ def plan_steps_per_phase(budget_micros: int, flow_type: FlowType, prices: dict) 
     return None if k >= 9 else k
 
 
+MAX20_STEP_CAP = 20
+
+
+def apply_research_mode(steps_per_phase: int | None, flow_type: FlowType) -> int | None:
+    """Fold settings.research_mode into the strategy's steps_per_phase.
+
+    full     -> unchanged (72 / 144 steps, or the budget-fitted count)
+    max20    -> at most 20 steps in total: 2 per phase for one pipeline (16),
+                1 per phase -- the synthesis -- for two (16)
+    advanced -> 0: no steps; one model call per pipeline writes all eight
+                phase syntheses (app/pipeline/engine.py::_run_advanced_pipeline)
+    """
+    from app.config import settings  # noqa: PLC0415
+
+    mode = (settings.research_mode or "full").lower()
+    if mode == "advanced":
+        return 0
+    if mode == "max20":
+        cap = max(1, MAX20_STEP_CAP // (PHASES * _pipelines(flow_type)))
+        current = 9 if steps_per_phase is None else steps_per_phase
+        return min(current, cap)
+    return steps_per_phase
+
+
 def planned_step_nos(steps_per_phase: int | None) -> set[int]:
     """Step numbers (1..72 within a pipeline) the plan runs."""
     if steps_per_phase is None or steps_per_phase >= 9:
