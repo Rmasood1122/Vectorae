@@ -40,6 +40,7 @@ from app.integrations.base import (
 
 # Importing the adapter modules registers them.
 import app.integrations.apollo  # noqa: F401
+import app.integrations.business_dataset  # noqa: F401
 import app.integrations.hunter  # noqa: F401
 from app.integrations.hunter import DataSubjectOptedOut
 
@@ -54,7 +55,15 @@ logger = logging.getLogger(__name__)
 
 
 def _get_source(batch: LeadBatch) -> LeadSource:
-    return get_lead_source(batch.source_provider or settings.lead_source_provider)
+    provider = batch.source_provider or settings.lead_source_provider
+    if provider == "dataset":
+        # The shared business dataset reads the database, and skips the
+        # records this strategy already has (docs/features/business-dataset.md).
+        from sqlalchemy.orm import object_session  # noqa: PLC0415
+
+        return get_lead_source(provider, session=object_session(batch),
+                               strategy_id=batch.strategy_id)
+    return get_lead_source(provider)
 
 
 def _get_verifier(batch: LeadBatch) -> EmailVerifier:

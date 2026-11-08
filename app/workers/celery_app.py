@@ -22,6 +22,7 @@ celery_app = Celery(
         "app.workers.lead_tasks",
         "app.workers.outreach_tasks",
         "app.workers.bulk_import_worker",
+        "app.workers.dataset_tasks",     # shared business dataset import
         # M8 additions
         "app.workers.learning_tasks",   # nightly aggregation + A/B promotion
         "app.workers.webhook_tasks",    # C5 reliable outbound webhooks

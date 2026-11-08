@@ -27,7 +27,7 @@ from app.db.models import (
     DisplacementAlert, Lead, LeadBatch, LeadStatus, Product, Strategy,
     StrategyStatus, SuppressionEntry, User,
 )
-from app.services import fpta_scoring
+from app.services import business_dataset, fpta_scoring
 from app.services import local_business
 from app.services.icp_extraction import ensure_pattern_key, extract_icp_criteria
 from app.workers import lead_tasks
@@ -122,6 +122,13 @@ def source_leads_for_strategy(
     requested = min(body.max_leads or settings.leads_max_per_run,
                     settings.leads_max_per_run,
                     room if room is not None else settings.leads_max_per_run)
+    if body.source == "dataset" and business_dataset.count(db, criteria) == 0:
+        # Nothing in the shared dataset matches: say so now, instead of
+        # queuing a batch that can only come back empty.
+        raise HTTPException(status_code=409, detail={
+            "code": "DATASET_NO_MATCH",
+            "message": "No business in the shared dataset matches these criteria.",
+            "criteria": criteria})
     # F07: forecast the enrichment run; refused (429) before the batch exists.
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
 
@@ -130,7 +137,8 @@ def source_leads_for_strategy(
         strategy_id=strategy.id,
         requested_leads=requested,
         icp_criteria_json=criteria,
-        source_provider=settings.lead_source_provider,
+        source_provider=("dataset" if body.source == "dataset"
+                         else settings.lead_source_provider),
         verifier_provider=settings.email_verifier_provider,
     )
     db.add(batch)

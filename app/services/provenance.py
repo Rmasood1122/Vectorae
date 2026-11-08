@@ -46,6 +46,7 @@ CRM_SYNC = "crm_sync"
 REPLY = "reply"
 INFERRED = "inferred"
 IMPORT = "import"
+DATASET = "dataset"
 
 #: The default confidence for each source, and the one-line justification the
 #: UI shows on hover. Every number here is a claim about the SOURCE, not about
@@ -59,6 +60,7 @@ SOURCES: dict[str, tuple[float, str]] = {
     APOLLO: (0.75, "From the Apollo data provider — good coverage, not verified."),
     COMPANY_NEWS: (0.7, "From a published article about the company."),
     IMPORT: (0.6, "From a file you uploaded; only as good as its source."),
+    DATASET: (0.6, "From a shared business dataset (e.g. a public registry); only as current as its last import."),
     HUNTER_RISKY: (0.5, "A verification provider flagged this address as risky."),
     HUNTER_PATTERN: (0.45, "Constructed from a name and a domain, never verified."),
     INFERRED: (0.35, "Inferred from other fields — nobody observed it."),
@@ -73,6 +75,7 @@ SOURCE_LABELS = {
     APOLLO: "Apollo",
     COMPANY_NEWS: "Press",
     IMPORT: "Imported",
+    DATASET: "Public dataset",
     HUNTER_RISKY: "Verified — risky",
     HUNTER_PATTERN: "Guessed pattern",
     INFERRED: "Inferred",
