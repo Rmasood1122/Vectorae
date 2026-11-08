@@ -120,7 +120,7 @@ def _review_and_correct(strategy: Strategy, support: str, specs,
                                       precedence_rule=PRECEDENCE_RULE,
                                       open_findings=findings, marker=DOC_MARKER),
     )
-    ceiling = settings.verification_fixer_max_tokens
+    ceiling = settings.verification_single_max_tokens
     try:
         return get_client().complete(max_tokens=ceiling, **kwargs)
     except TruncatedResponseError as first:

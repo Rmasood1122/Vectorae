@@ -119,3 +119,20 @@ def test_parse_answer_handles_missing_marker():
     specs = build_passes(m.FlowType.WITH_CLIENTS)
     verdicts, doc = single_step.parse_answer('{"verdicts": []}', specs)
     assert doc is None and all(not ok for ok, _ in verdicts.values())
+
+
+def test_first_call_has_room_for_a_full_document(db_session, setup):
+    """Regression (live 2026-11-08): at 18,432 every round was cut off and
+    paid for a second call. The first call must use the larger ceiling."""
+    strategy, keys, install = setup
+    stub = install(answer(keys))
+    seen = []
+    original = stub.complete
+
+    def spy(system, prompt, **kw):
+        seen.append(kw.get("max_tokens"))
+        return original(system, prompt, **kw)
+    stub.complete = spy
+    run_verification_loop(db_session, strategy)
+    assert seen == [settings.verification_single_max_tokens]
+    assert settings.verification_single_max_tokens >= 40_000
