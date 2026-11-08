@@ -270,8 +270,8 @@ def iter_json(content: bytes) -> Iterator[dict]:
     if text.startswith("["):
         try:
             data = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise DatasetError(f"not valid JSON: {exc.msg} (line {exc.lineno})") from None
+        except json.JSONDecodeError:
+            raise DatasetError("the file is not valid JSON") from None
         for item in data:
             if isinstance(item, dict):
                 yield item
@@ -337,8 +337,9 @@ def validate_source_url(url: str) -> str:
 
     try:
         return safe_fetch.validate_url(url)
-    except safe_fetch.UnsafeURL as exc:
-        raise DatasetError(f"that URL cannot be imported: {exc}") from None
+    except safe_fetch.UnsafeURL:
+        raise DatasetError("that URL cannot be imported: it must be https, on a public "
+                           "host, with no credentials") from None
 
 
 # --------------------------------------------------------------------------
