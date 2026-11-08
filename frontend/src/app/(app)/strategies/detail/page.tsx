@@ -182,8 +182,11 @@ export default function StrategyDetailPage() {
                     <ul className="space-y-2">
                       {verificationSummary(data.verification).map((pass) => (
                         <li key={pass.pass_no}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                          <span>
+                            className="flex items-start justify-between gap-3 text-sm">
+                          {/* No flex-wrap: a long reason used to push the badge
+                              onto its own line. The text column shrinks and
+                              wraps; the badge keeps its size, top-right. */}
+                          <span className="min-w-0 flex-1 break-words">
                             #{pass.pass_no} {pass.name}
                             {pass.note?.kind === "manual" && (
                               <span className="block text-xs text-muted-foreground">
@@ -201,7 +204,8 @@ export default function StrategyDetailPage() {
                               </span>
                             )}
                           </span>
-                          <Badge tone={pass.result === "PASS" ? "success" : "destructive"}>
+                          <Badge tone={pass.result === "PASS" ? "success" : "destructive"}
+                                 className="shrink-0 whitespace-nowrap">
                             {pass.manual ? "PASS (manual)" : pass.result}
                             {pass.attempts > 1 ? ` x${pass.attempts}` : ""}
                           </Badge>

@@ -95,6 +95,18 @@ describe("StrategyDetailPage against the real API shape", () => {
       .toBeInTheDocument();
   });
 
+  it("keeps each result badge on the row, not wrapped under a long reason", () => {
+    // jsdom does no layout, so this pins the classes that do it: a wrapping
+    // row put the FAIL badge on its own line under long "why it failed" text.
+    render(<StrategyDetailPage />);
+    const loop = screen.getByRole("region", { name: /verification loop/i });
+    for (const item of within(loop).getAllByRole("listitem")) {
+      expect(item.className).not.toMatch(/\bflex-wrap\b/);
+      expect(item.firstElementChild!.className).toMatch(/\bmin-w-0\b/);
+      expect(item.lastElementChild!.className).toMatch(/\bshrink-0\b/);
+    }
+  });
+
   it("type-checks the fixture as the page's data type", () => {
     const typed: StrategyOut = fixture as unknown as StrategyOut;
     expect(typed.progress[0].phases[0].title).toBeTruthy();
