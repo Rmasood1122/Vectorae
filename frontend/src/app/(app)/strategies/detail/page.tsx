@@ -170,7 +170,7 @@ export default function StrategyDetailPage() {
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">
-                    10x verification loop
+                    Consensus verification (3 reviewers)
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
