@@ -25,7 +25,20 @@ Jane Smith,jane@example.com,TechCorp,CTO,555-5678,apollo,2000,quarterly"""
     assert 'client_name' in result.headers
     assert len(result.rows) == 2
     assert result.rows[0]['email'] == 'john@example.com'
-    assert result.rows[1]['title'] == 'cto'  # normalized lowercase
+    # Shown values keep their case: messages say "Hi Jane", not "Hi jane".
+    assert result.rows[1]['title'] == 'CTO'
+    assert result.rows[1]['client_name'] == 'Jane Smith'
+    assert result.rows[1]['company'] == 'TechCorp'
+
+
+def test_parse_csv_lowercases_only_matched_fields():
+    """Email (deduplicated) and payment_frequency (an option) are lower-cased."""
+    csv_data = """Client_Name,Email,Payment_Frequency
+ Mary O'Neil ,Mary@Example.COM,Monthly"""
+    row = parse_csv_file(io.StringIO(csv_data)).rows[0]
+    assert row == {'client_name': "Mary O'Neil", 'email': 'mary@example.com',
+                   'payment_frequency': 'monthly'}
+    assert validate_row(row, 2) == []
 
 
 def test_parse_csv_empty_file():

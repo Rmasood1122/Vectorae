@@ -186,3 +186,29 @@ class TestUploadNamesItsStrategy:
 
     def test_a_malformed_strategy_id_is_refused(self, client, test_user):
         assert self._upload(client, test_user, "not-a-uuid").status_code == 400
+
+
+class TestNamesKeepTheirCase:
+    """Messages are personalised from these fields: "Hi John", not "Hi john"."""
+
+    def test_upload_to_lead_keeps_name_company_and_title(
+            self, client, db_session, test_user, verified_strategy, published, monkeypatch):
+        csv_bytes = (b"client_name,email,company,title\n"
+                     b"John McKay,John.McKay@CoolAir.com,Cool Air LLC,Owner\n")
+        response = client.post("/bulk-import/upload",
+                               files={"file": ("leads.csv", io.BytesIO(csv_bytes))},
+                               data={"strategy_id": str(verified_strategy.id)},
+                               headers=auth_headers(test_user))
+        import_id = response.json()["import_id"]
+        # Run the import in this session instead of on a worker.
+        monkeypatch.setattr(bulk_import_worker.process_bulk_import, "delay",
+                            lambda job_id: None)
+        assert client.post(f"/bulk-import/{import_id}/confirm",
+                           headers=auth_headers(test_user)).status_code == 200
+        bulk_import_worker.process_bulk_import(import_id, db_session)
+
+        lead = leads_of(db_session, verified_strategy)[0]
+        assert lead.full_name == "John McKay"
+        assert lead.company == "Cool Air LLC"
+        assert lead.title == "Owner"
+        assert lead.email == "john.mckay@coolair.com"

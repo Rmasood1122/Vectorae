@@ -133,3 +133,9 @@ files:
   - tests/test_linkedin_tasks.py
   - tests/test_linkedin_l3_attestation.py
   - tests/test_linkedin_unipile_offboard.py
+  # CSV bulk import (2026-11-08 gate PR, justification in
+  # docs/program/plans/gate-seal-bulk-import.md): imported leads skip the
+  # sourcing stage, so the import's email check drops suppressed (email, phone,
+  # LinkedIn) and F05-excluded people before any paid check; they never become
+  # VERIFIED and are never enrolled
+  - tests/test_bulk_import_suppression_guards.py
