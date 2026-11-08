@@ -84,7 +84,7 @@ const nextConfig = {
  * Scoped to PHASE_PRODUCTION_BUILD so `next dev` still runs with the localhost
  * default, where it is the correct value and not a shipping hazard.
  */
-import { PHASE_PRODUCTION_BUILD } from 'next/constants';
+const { PHASE_PRODUCTION_BUILD } = require('next/constants');
 
 module.exports = (phase) => {
   if (phase === PHASE_PRODUCTION_BUILD) {
