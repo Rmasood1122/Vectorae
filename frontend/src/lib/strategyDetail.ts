@@ -1,6 +1,6 @@
 import type { VerificationPass } from "@/lib/api/types";
 
-/** One line of the "Consensus verification" card.
+/** One line of the "Verification (one step)" card.
  *
  *  The server sends the raw log (app/verification/loop.py::_log_attempt): one
  *  row per attempt, append-only across verification runs, plus manual
