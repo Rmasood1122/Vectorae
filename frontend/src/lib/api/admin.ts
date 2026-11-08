@@ -133,7 +133,129 @@ export interface GrowthDashboard {
   purchases: GrowthPurchase[];
 }
 
+/** Admin > Clients (app/services/admin_clients.py). */
+export type ClientMeetingStatus = "booked" | "completed" | "cancelled" | "no_show";
+export type ClientPaymentStatus =
+  | "overdue" | "awaiting_payment" | "needs_invoice" | "paid" | "nothing_to_bill";
+
+export interface ClientMeetingCounts {
+  total_booked: number;
+  booked: number;
+  completed: number;
+  cancelled: number;
+  no_show: number;
+}
+
+export interface ClientInvoice {
+  id: string;
+  client_id: string;
+  period: string;
+  amount_cents: number;
+  currency: string;
+  meetings_count: number | null;
+  status: "issued" | "paid" | "void";
+  reference: string | null;
+  issued_at: string | null;
+  due_at: string | null;
+  paid_at: string | null;
+  voided_at: string | null;
+  note: string | null;
+  overdue: boolean;
+}
+
+export interface MonthToInvoice {
+  period: string;
+  billable_meetings: number;
+  retainer_cents: number;
+  per_meeting_fee_cents: number;
+  suggested_amount_cents: number;
+  currency: string;
+}
+
+export interface ClientPayment {
+  status: ClientPaymentStatus;
+  label: string;
+  currency: string;
+  invoiced_cents: number;
+  paid_cents: number;
+  outstanding_cents: number;
+  unpaid_invoices: number;
+  overdue_invoices: number;
+  months_to_invoice: MonthToInvoice[];
+  last_invoice: ClientInvoice | null;
+}
+
+export interface AdminClientSummary {
+  id: string;
+  name: string;
+  status: string;
+  agency_email: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  billing_email: string | null;
+  billing_reference: string | null;
+  currency: string;
+  monthly_fee_cents: number;
+  per_meeting_fee_cents: number;
+  meetings: ClientMeetingCounts;
+  payment: ClientPayment;
+}
+
+export interface ClientMeetingRow {
+  id: string;
+  source: "calendar" | "manual" | "calendly";
+  lead_id: string | null;
+  prospect_name: string | null;
+  prospect_email: string | null;
+  company: string | null;
+  start_at: string | null;
+  end_at: string | null;
+  booked_at: string | null;
+  status: ClientMeetingStatus;
+  title: string | null;
+  meeting_url: string | null;
+}
+
+export interface AdminClientDetail extends AdminClientSummary {
+  meeting_rows: ClientMeetingRow[];
+  invoices: ClientInvoice[];
+  generated_at: string;
+}
+
+export interface IssueInvoiceBody {
+  period: string;
+  amount_cents: number;
+  currency?: string;
+  meetings_count?: number;
+  reference?: string;
+  issued_at?: string;
+  due_at?: string;
+  note?: string;
+}
+
 export const adminApi = {
+  // -------------------------------------------------------------------
+  // Clients: booked meetings + invoices (app/api/admin_clients.py)
+  // -------------------------------------------------------------------
+  listClients: async (includeArchived = false) =>
+    apiClient.get<AdminClientSummary[]>(
+      `/admin/clients${includeArchived ? "?include_archived=true" : ""}`),
+
+  getClient: async (clientId: string, status?: ClientMeetingStatus) =>
+    apiClient.get<AdminClientDetail>(
+      `/admin/clients/${clientId}${status ? `?status=${status}` : ""}`),
+
+  issueClientInvoice: async (clientId: string, body: IssueInvoiceBody) =>
+    apiClient.post<ClientInvoice>(`/admin/clients/${clientId}/invoices`, body),
+
+  markClientInvoicePaid: async (clientId: string, invoiceId: string,
+                                body: { paid_at?: string; note?: string } = {}) =>
+    apiClient.post<ClientInvoice>(
+      `/admin/clients/${clientId}/invoices/${invoiceId}/paid`, body),
+
+  voidClientInvoice: async (clientId: string, invoiceId: string, note: string) =>
+    apiClient.post<ClientInvoice>(
+      `/admin/clients/${clientId}/invoices/${invoiceId}/void`, { note }),
   getGrowth: async (days = 30) =>
     apiClient.get<GrowthDashboard>(`/admin/growth?days=${days}`),
 

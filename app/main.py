@@ -57,6 +57,7 @@ from app.api.reengagement import router as reengagement_router  # Feature 5
 from app.api.recording import router as recording_router  # Feature 3 (transcripts)
 from app.api.benchmarks import router as benchmarks_router  # Feature 6
 from app.api.compliance_rules import router as compliance_rules_router  # Feature 8
+from app.api.admin_clients import router as admin_clients_router  # Admin > Clients
 from app.api.tracking import router as tracking_router                 # FG3
 from app.api.api_keys import router as api_keys_router                 # FG4
 from app.api.crm_integrations import router as crm_integrations_router # FG4
@@ -346,6 +347,9 @@ app.include_router(reengagement_router)          # Feature 5: /strategies/{id}/r
 app.include_router(recording_router)             # Feature 3: recording bots, /webhooks/recall
 app.include_router(benchmarks_router)            # Feature 6: /benchmarks
 app.include_router(compliance_rules_router)      # Feature 8: /admin/compliance-rules
+# /admin/clients is a new prefix: admin.py and admin_integrations.py declare
+# nothing under it.
+app.include_router(admin_clients_router)         # Admin > Clients: meetings + invoices
 app.include_router(account_data_router)          # GDPR: POST /me/data-export
 # F05. /guardrails is a new prefix; nothing else is mounted under it.
 app.include_router(guardrails_router)            # F05: exclusion lists + claims library

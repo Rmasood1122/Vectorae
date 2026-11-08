@@ -163,6 +163,8 @@ OWNERSHIP: dict[str, list[str]] = {
     "webhook_deliveries": ["target_id", "user_id"],
     "client_workspaces": ["workspace_id", "owner_user_id"],
     "client_sending_domains": ["client_workspace_id", "workspace_id", "owner_user_id"],
+    # Admin > Clients: invoices issued to one of the agency's clients.
+    "client_invoices": ["client_workspace_id", "workspace_id", "owner_user_id"],
     "workspace_invitations": ["workspace_id", "owner_user_id"],
     "compliance_rules": ["workspace_id", "owner_user_id"],
     "site_pages": ["workspace_id", "owner_user_id"],
