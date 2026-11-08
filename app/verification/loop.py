@@ -180,11 +180,11 @@ def _strip_echoed_markers(text: str) -> str:
 #   after every later rewrite. A model re-judge could itself be talked out of
 #   the requirement and adds spend; a rule cannot and costs nothing, so the
 #   attempt log and usage metering only ever reflect real model calls.
-# * It fails closed and is sticky: one rewrite that drops an approved element
-#   marks pass #4 FAIL (outcome "compliance_regressed") and the strategy ends
-#   NEEDS_HUMAN_REVIEW. A later rewrite restoring the element does not clear
-#   it -- a human looks. It is a single check per applied rewrite, so it adds
-#   no loop and cannot run unbounded.
+# * It runs BEFORE a rewrite is applied and fails closed: a rewrite that drops
+#   an approved element is discarded (the document stays the text the passes
+#   judged), pass #4 is marked FAIL (outcome "compliance_regressed") and the
+#   strategy ends NEEDS_HUMAN_REVIEW. That is sticky -- a human looks. It is a
+#   single check per rewrite, so it adds no loop and cannot run unbounded.
 # * Presence is a floor, not a full legal review: a rewrite that keeps the
 #   words but negates them is not caught here (ASSUMPTION: the pass-#4 judge
 #   plus the send-path guards cover that).
@@ -533,52 +533,62 @@ def run_verification_loop(session: Session, strategy: Strategy,
                 )
                 break
 
-            if revised:
+            # Deterministic guards on the rewrite, BEFORE it is applied (see
+            # SHIP_BLOCKING_PASS_KEY and FACTUAL_PASS_KEY). No model call. A
+            # rewrite either guard rejects is DISCARDED: the document stays the
+            # text the earlier passes judged, so a later manual sign-off can
+            # never ship content no judge passed. The regression is still
+            # logged FAIL and is sticky, so the strategy ends needs_human_review.
+            dropped: list[str] = []
+            invented: list[str] = []
+            if revised and legal_spec is not None:
+                dropped = sorted(legal_approved - _compliance_elements(revised))
+            if revised and factual_spec is not None:
+                # The current finding counts as a source, as it always has: a fix
+                # may use a figure the judge itself named.
+                invented = _unsupported_facts(
+                    revised, [support, factual_approved, *findings, fix_description])
+            rejected = bool(dropped or invented)
+
+            if revised and not rejected:
                 strategy.strategy_document = revised
                 document_history.append(_normalize_document(revised))
             prior_fix_descriptions.append(fix_description)
             findings.append(fix_description)
-            _log_attempt(strategy, spec, attempt, "FAIL", fix_description, bool(revised))
+            _log_attempt(strategy, spec, attempt, "FAIL", fix_description,
+                         bool(revised) and not rejected)
             session.commit()
 
-            # Re-check the ship-blocking pass on the rewritten document (see
-            # SHIP_BLOCKING_PASS_KEY). Deterministic, no model call.
-            if revised and legal_spec is not None and not legal_regressed:
-                dropped = sorted(legal_approved - _compliance_elements(revised))
-                if dropped:
-                    legal_regressed = True
-                    legal_attempts += 1
-                    _log_attempt(
-                        strategy, legal_spec, legal_attempts, "FAIL",
-                        f"The rewrite for '{spec.name}' removed compliance elements "
-                        f"that '{legal_spec.name}' had approved: {', '.join(dropped)}. "
-                        f"Restore them; the strategy cannot ship without them.",
-                        False, outcome="compliance_regressed",
-                    )
-                    session.commit()
-                    logger.warning(
-                        "pass %s rewrite dropped approved compliance elements %s — "
-                        "pass %s marked FAIL", spec.key, dropped, legal_spec.key,
-                    )
-
-            # Re-check the factual pass on the rewritten document (see
-            # FACTUAL_PASS_KEY). Deterministic, no model call.
-            if revised and factual_spec is not None and not factual_regressed:
-                invented = _unsupported_facts(revised, [support, factual_approved, *findings])
-                if invented:
-                    factual_regressed = True
-                    factual_attempts += 1
-                    _log_attempt(
-                        strategy, factual_spec, factual_attempts, "FAIL",
-                        f"The rewrite for '{spec.name}' added {'; '.join(invented)}, "
-                        f"which '{factual_spec.name}' never checked. Remove them or "
-                        f"source them.",
-                        False, outcome="facts_regressed",
-                    )
-                    session.commit()
-                    logger.warning("pass %s rewrite added unsupported facts (%s) — pass %s "
-                                   "marked FAIL", spec.key, "; ".join(invented),
-                                   factual_spec.key)
+            if dropped:
+                legal_regressed = True
+                legal_attempts += 1
+                _log_attempt(
+                    strategy, legal_spec, legal_attempts, "FAIL",
+                    f"The rewrite for '{spec.name}' removed compliance elements "
+                    f"that '{legal_spec.name}' had approved: {', '.join(dropped)}. "
+                    f"It was discarded and the document is unchanged.",
+                    False, outcome="compliance_regressed",
+                )
+                session.commit()
+                logger.warning(
+                    "pass %s rewrite dropped approved compliance elements %s — "
+                    "rewrite discarded, pass %s marked FAIL",
+                    spec.key, dropped, legal_spec.key,
+                )
+            if invented:
+                factual_regressed = True
+                factual_attempts += 1
+                _log_attempt(
+                    strategy, factual_spec, factual_attempts, "FAIL",
+                    f"The rewrite for '{spec.name}' added {'; '.join(invented)}, "
+                    f"which '{factual_spec.name}' never checked. It was discarded "
+                    f"and the document is unchanged.",
+                    False, outcome="facts_regressed",
+                )
+                session.commit()
+                logger.warning("pass %s rewrite added unsupported facts (%s) — rewrite "
+                               "discarded, pass %s marked FAIL", spec.key,
+                               "; ".join(invented), factual_spec.key)
 
         if not passed:
             any_exhausted = True
