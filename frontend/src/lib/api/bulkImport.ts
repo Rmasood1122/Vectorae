@@ -20,9 +20,14 @@ export interface BulkImportPreview {
   }>;
 }
 
-export async function uploadBulkImport(file: File): Promise<BulkImportJob> {
+export async function uploadBulkImport(
+  file: File,
+  strategyId?: string,
+): Promise<BulkImportJob> {
   const formData = new FormData();
   formData.append("file", file);
+  // Every lead belongs to a strategy: without it the server creates none.
+  if (strategyId) formData.append("strategy_id", strategyId);
 
   const response = await apiClient.post("/bulk-import/upload", formData, {
     headers: {

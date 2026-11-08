@@ -750,6 +750,91 @@ def finalize_lead_batch(self, _prev=None, *, batch_id: str):
     return _run_stage(finalize_lead_batch_impl, batch_id, self)
 
 
+#: LeadBatch.source_provider of a batch made for a CSV import. Never a real
+#: lead source: the import's leads arrive with their emails, so the batch runs
+#: only the verify and finalize stages (no Apollo search, no enrichment).
+IMPORT_SOURCE = "bulk_import"
+
+
+def prepare_import_verification(session: Session, strategy_id: uuid.UUID,
+                                lead_ids: list[uuid.UUID]) -> LeadBatch | None:
+    """Put a CSV import's new leads through the same email check as sourced
+    leads: one LeadBatch, VERIFYING, holding them.
+
+    Before anything is paid for, each lead is checked like a sourced one: a
+    suppressed identity (email, phone or LinkedIn) or one on the account's F05
+    exclusion lists is DROPPED with its reason. The rest move to EMAIL_FOUND,
+    which is what verify_emails_impl reads. Flushed, not committed; returns
+    None when no lead is left to check. Publish with
+    start_import_verification_chain once committed."""
+    if not lead_ids:
+        return None
+    from app.services import guardrails  # noqa: PLC0415
+
+    leads = session.execute(
+        select(Lead).where(Lead.id.in_(lead_ids), Lead.strategy_id == strategy_id,
+                           Lead.status == LeadStatus.SOURCED)
+    ).scalars().all()
+    if not leads:
+        return None
+    guard_owner = guardrails.active_owner(session, strategy_id)
+    batch = LeadBatch(strategy_id=strategy_id, requested_leads=len(leads),
+                      stage=BatchStage.VERIFYING, source_provider=IMPORT_SOURCE,
+                      verifier_provider=settings.email_verifier_provider)
+    session.add(batch)
+    session.flush()
+    to_check = 0
+    for lead in leads:
+        linkedin = lead.linkedin_url
+        reason = None
+        excluded = None
+        if not lead.email:
+            reason = "no_email_found"
+        elif is_suppressed(session, lead.email, lead.phone, linkedin=linkedin):
+            reason = "suppressed"
+        elif guard_owner is not None:
+            excluded = guardrails.find_match(
+                session, guard_owner, email=lead.email, phone=lead.phone,
+                linkedin=linkedin, company=lead.company,
+                domains=[lead.email.rsplit("@", 1)[-1]])
+            if excluded is not None:
+                reason = "excluded"
+        lead.batch_id = batch.id
+        if reason:
+            lead.status = LeadStatus.DROPPED
+            extra = {"excluded_by": str(excluded.id)} if excluded is not None else {}
+            lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                    "dropped_reason": reason, **extra}
+        else:
+            lead.status = LeadStatus.EMAIL_FOUND
+            to_check += 1
+    session.flush()
+    return batch if to_check else _finalize_without_checks(session, batch)
+
+
+def _finalize_without_checks(session: Session, batch: LeadBatch) -> None:
+    """Every lead of the import was dropped before any check: the batch is
+    finished as it is (counts recorded), and nothing is published."""
+    rows = session.execute(select(Lead.status).where(Lead.batch_id == batch.id)).scalars().all()
+    summary = {status.value: 0 for status in LeadStatus}
+    for s in rows:
+        summary[s.value] += 1
+    batch.summary_json = {"counts": summary, "total": len(rows)}
+    batch.stage = BatchStage.FINALIZED
+    session.flush()
+    return None
+
+
+def start_import_verification_chain(batch_id: str):
+    """Enqueue verify -> finalize for an import batch (the paid stages, on the
+    same queue and with the same Spend Guard as the Find-leads chain). Tests
+    monkeypatch this."""
+    return chain(
+        verify_emails.s(batch_id=batch_id),
+        finalize_lead_batch.s(batch_id=batch_id),
+    ).apply_async()
+
+
 def start_lead_chain(batch_id: str):
     """Enqueue the full sourcing chain for a batch."""
     return chain(

@@ -139,6 +139,7 @@ export default function StrategyDetailPage() {
             {data.status !== "failed" && <AutopilotCard strategyId={id} />}
             <OutreachPanel strategy={data} />
             <BulkImportPanel
+              strategyId={id}
               onImportSuccess={() => {
                 queryClient.invalidateQueries({ queryKey: ["strategy", id] });
               }}
