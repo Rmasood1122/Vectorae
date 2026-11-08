@@ -433,7 +433,11 @@ class Settings(BaseSettings):
     # "consensus" (default): app/verification/consensus.py — combined review by
     # a reviewer panel, majority per criterion, unanimous legal gate, one
     # combined fix. "legacy": the original 10 sequential passes.
-    verification_mode: str = "consensus"
+    # "single" (default): app/verification/single_step.py -- one call per round
+    # checks every criterion and returns the corrected document; rounds repeat
+    # until all pass (verification_single_max_rounds).
+    verification_mode: str = "single"
+    verification_single_max_rounds: int = 3
     # Research pipeline size for NEW strategies (app/pipeline/budget_plan.py::
     # apply_research_mode): "full" (72/144 steps), "max20" (at most 20 steps),
     # "advanced" (no steps: one call per pipeline writes the 8 phase syntheses).
