@@ -28,44 +28,87 @@ LOWERCASED_FIELDS = frozenset({'email', 'payment_frequency'})
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
 
 
+#: Common column names -> the field the import reads. Compared after
+#: lower-casing and collapsing spaces/dashes to "_". Covers LinkedIn's
+#: Connections.csv ("Email Address", "Position", "URL", "First Name").
+HEADER_ALIASES: Dict[str, str] = {
+    'email': 'email', 'email_address': 'email', 'e_mail': 'email',
+    'e_mail_address': 'email', 'work_email': 'email', 'business_email': 'email',
+    'client_name': 'client_name', 'name': 'client_name', 'full_name': 'client_name',
+    'contact_name': 'client_name',
+    'first_name': 'first_name', 'firstname': 'first_name',
+    'last_name': 'last_name', 'lastname': 'last_name', 'surname': 'last_name',
+    'title': 'title', 'position': 'title', 'job_title': 'title',
+    'company': 'company', 'company_name': 'company', 'organization': 'company',
+    'organisation': 'company',
+    'phone': 'phone', 'phone_number': 'phone', 'mobile': 'phone',
+    'linkedin_url': 'linkedin_url', 'linkedin': 'linkedin_url',
+    'profile_url': 'linkedin_url', 'url': 'linkedin_url',
+}
+
+#: How far down the file the header row may be. Exports such as LinkedIn's
+#: start with a few lines of notes before the real header.
+MAX_PREAMBLE_LINES = 20
+
+
+def _canonical(header: str) -> str:
+    key = re.sub(r'[\s\-]+', '_', (header or '').strip().lower())
+    return HEADER_ALIASES.get(key, key)
+
+
+def _find_header(lines: List[List[str]]) -> int:
+    """Index of the first line, within MAX_PREAMBLE_LINES, that has an email
+    column. -1 when there is none."""
+    for index, cells in enumerate(lines[:MAX_PREAMBLE_LINES]):
+        if any(_canonical(cell) == 'email' for cell in cells):
+            return index
+    return -1
+
+
 def parse_csv_file(file_obj) -> ParseResult:
     """Parse CSV file and return headers and rows.
 
-    Args:
-        file_obj: File-like object containing CSV data
-
-    Returns:
-        ParseResult with headers list and normalized rows
+    The header row is the first line with an email column (any of
+    HEADER_ALIASES), so notes above it are skipped. Column names are mapped to
+    the fields the import reads; a row with First/Last Name and no full name
+    gets client_name built from them.
 
     Raises:
         ParseError: If CSV is empty or missing required fields
     """
-    reader = csv.DictReader(file_obj)
-
-    if reader.fieldnames is None or len(reader.fieldnames) == 0:
+    lines = list(csv.reader(file_obj))
+    if not any(any(cell.strip() for cell in line) for line in lines):
         raise ParseError("CSV file is empty")
 
-    # Check for required email column
-    fieldnames_lower = [f.lower() for f in reader.fieldnames]
-    if 'email' not in fieldnames_lower:
-        raise ParseError("CSV must contain 'email' column")
+    header_index = _find_header(lines)
+    if header_index < 0:
+        raise ParseError("CSV must contain an email column "
+                         "(for example 'email' or 'Email Address')")
 
-    headers = fieldnames_lower
+    headers = [_canonical(cell) for cell in lines[header_index]]
     rows = []
 
-    for row in reader:
-        # Normalize: lowercase keys; keep values as written (names, companies
-        # and titles are what personalised messages say: "Hi John", not
-        # "Hi john"), except the fields that are matched, not shown.
-        normalized_row = {}
-        for key, value in row.items():
-            if key is None:  # a row with more cells than headers
+    for cells in lines[header_index + 1:]:
+        if not any(cell.strip() for cell in cells):
+            continue  # blank line
+        # Keep values as written (names, companies and titles are what
+        # personalised messages say: "Hi John", not "Hi john"), except the
+        # fields that are matched, not shown.
+        normalized_row: Dict[str, str] = {}
+        for key, value in zip(headers, cells):  # extra cells are dropped
+            if not key or (key in normalized_row and normalized_row[key]):
                 continue
-            normalized_key = key.strip().lower()
-            normalized_value = value.strip() if isinstance(value, str) else value
-            if normalized_key in LOWERCASED_FIELDS and normalized_value:
+            normalized_value = value.strip()
+            if key in LOWERCASED_FIELDS and normalized_value:
                 normalized_value = normalized_value.lower()
-            normalized_row[normalized_key] = normalized_value
+            normalized_row[key] = normalized_value
+        for key in headers:
+            normalized_row.setdefault(key, '')
+        if not normalized_row.get('client_name'):
+            full = ' '.join(part for part in (normalized_row.get('first_name', ''),
+                                              normalized_row.get('last_name', '')) if part)
+            if full:
+                normalized_row['client_name'] = full
         rows.append(normalized_row)
 
     if len(rows) == 0:
