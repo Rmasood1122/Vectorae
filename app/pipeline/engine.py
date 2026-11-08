@@ -225,12 +225,115 @@ def run_step(session: Session, strategy: Strategy, spec: StepSpec) -> None:
         logger.warning("step %s already persisted by another worker — skipping", spec.id)
 
 
+# --------------------------------------------------------------------------
+# Advanced mode (steps_per_phase == 0): no step-by-step research
+# --------------------------------------------------------------------------
+
+ADVANCED_STEPS_PER_PHASE = 0
+
+ADVANCED_INSTRUCTION = """ADVANCED RESEARCH MODE — produce the WHOLE pipeline in one pass.
+
+Work through these eight phases in order. For each phase, internally:
+1. decompose it into the sub-questions its listed topics raise;
+2. reason from at least three perspectives (buyer, competitor, operator);
+3. draft the answer, then self-critique it: flag every claim that is an
+   assumption, remove anything unsupported, resolve contradictions with
+   earlier phases (later phases refine earlier ones);
+4. write the final, decision-ready synthesis for that phase.
+
+PHASES:
+{phases}
+
+Respond with ONLY a JSON object: {{"phases": [{{"phase": <1-8>, "synthesis":
+"<the final synthesis for that phase, markdown>"}}]}} — exactly one entry per
+phase, no prose outside the JSON."""
+
+ADVANCED_SCHEMA = {
+    "type": "object",
+    "properties": {"phases": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"phase": {"type": "integer"}, "synthesis": {"type": "string"}},
+        "required": ["phase", "synthesis"], "additionalProperties": False}}},
+    "required": ["phases"], "additionalProperties": False,
+}
+
+
+def is_advanced(strategy: Strategy) -> bool:
+    return getattr(strategy, "steps_per_phase", None) == ADVANCED_STEPS_PER_PHASE
+
+
+def _run_advanced_pipeline(session: Session, strategy: Strategy, pipeline: PipelineKind) -> int:
+    """One model call writes the eight phase syntheses (step_no 9, 18, ..., 72)
+    the rest of the system reads. Only phases not yet persisted are written,
+    so a resumed run never redoes saved work. Returns rows written."""
+    specs = get_steps(pipeline)
+    synths = [s for s in specs if s.step_no % 9 == 0]
+    done = completed_step_nos(session, strategy.id, pipeline)
+    missing = [s for s in synths if s.step_no not in done]
+    if not missing:
+        return 0
+
+    product = session.get(Product, strategy.product_id)
+    from app.services import local_business  # noqa: PLC0415
+
+    first_ctx, _ = _context_block(session, strategy, synths[0])
+    last_ctx, _ = _context_block(session, strategy, synths[-1])
+    stable = first_ctx if first_ctx == last_ctx else f"{first_ctx}\n\n{last_ctx}"
+    phase_lines = []
+    for s in synths:
+        topics = ", ".join(x.name for x in specs if x.phase == s.phase and x.step_no != s.step_no)
+        phase_lines.append(f"{s.phase}. {s.phase_title} — covers: {topics}")
+    prefix, _ = synths[0].build_prompt(
+        product_block=_product_block(product,
+                                     local_business.block_for_strategy(session, strategy)),
+        patterns_block=_patterns_block(session, strategy),
+        stable_context=stable, phase_context="")
+    data = get_client().complete_json(
+        system=SYSTEM_PROMPT, cache_prefix=prefix,
+        prompt=ADVANCED_INSTRUCTION.format(phases="\n".join(phase_lines)),
+        schema=ADVANCED_SCHEMA, max_tokens=settings.research_advanced_max_tokens)
+
+    by_phase = {}
+    for item in (data or {}).get("phases") or []:
+        if isinstance(item, dict) and str(item.get("synthesis") or "").strip():
+            by_phase.setdefault(int(item.get("phase") or 0), item["synthesis"])
+    absent = [s.phase for s in missing if s.phase not in by_phase]
+    if absent:
+        # Fail closed: an empty phase is not research. The worker retries and
+        # the phases already saved are kept.
+        raise RuntimeError(f"advanced research returned no synthesis for phases {absent}")
+
+    written = 0
+    for s in missing:
+        session.add(ResearchStep(
+            strategy_id=strategy.id, pipeline=pipeline, phase=s.phase,
+            step_no=s.step_no, step_id=s.id, name=s.name,
+            inputs_json={"mode": "advanced", "prompt_chars": len(prefix)},
+            output=by_phase[s.phase], model=settings.anthropic_model))
+        try:
+            session.commit()
+            written += 1
+        except IntegrityError:
+            session.rollback()
+            logger.warning("step %s already persisted by another worker — skipping", s.id)
+    return written
+
+
 def run_all_steps(session: Session, strategy: Strategy) -> int:
     """Run from wherever the strategy currently is to completion.
 
     Safe to call on a fresh strategy, a crashed run, or a finished one.
     Returns the number of steps executed in THIS call.
     """
+    if is_advanced(strategy):
+        from app.services import usage_meter  # noqa: PLC0415
+
+        total = 0
+        for pipeline in pipelines_for_flow(strategy.flow_type):
+            total += _run_advanced_pipeline(session, strategy, pipeline)
+            usage_meter.flush_active(session)
+        return total
+
     executed = 0
     while True:
         spec = next_step(session, strategy)

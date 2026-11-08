@@ -12,6 +12,7 @@ import { StopStrategyButton } from "@/components/strategy/StopStrategyButton";
 import { ReverifyStrategyButton } from "@/components/strategy/ReverifyStrategyButton";
 import { OverridePassesPanel } from "@/components/strategy/OverridePassesPanel";
 import { OutreachPanel } from "@/components/strategy/OutreachPanel";
+import { BulkImportPanel } from "@/components/strategy/BulkImportPanel";
 import { PipelineHealthCard } from "@/components/strategy/PipelineHealthCard";
 import { AutopilotCard } from "@/components/strategy/AutopilotCard";
 import { BestTimeCard } from "@/components/strategy/BestTimeCard";
@@ -137,6 +138,11 @@ export default function StrategyDetailPage() {
                 every strategy; it waits for research and verification itself. */}
             {data.status !== "failed" && <AutopilotCard strategyId={id} />}
             <OutreachPanel strategy={data} />
+            <BulkImportPanel
+              onImportSuccess={() => {
+                queryClient.invalidateQueries({ queryKey: ["strategy", id] });
+              }}
+            />
             {(data.status === "verified" || data.status === "executing") && (
               <>
                 <BestTimeCard strategyId={id} />

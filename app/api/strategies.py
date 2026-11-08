@@ -226,7 +226,7 @@ def plan_budget(db: Session, flow_type: FlowType,
                    f"complete pipeline; this flow needs at least "
                    f"${exc.minimum_micros / 1_000_000:.2f}.",
         )
-    return budget_micros, steps_per_phase
+    return budget_micros, budget_plan.apply_research_mode(steps_per_phase, flow_type)
 
 
 @router.get("/strategies/{strategy_id}", response_model=StrategyStatusOut)

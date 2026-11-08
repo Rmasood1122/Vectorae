@@ -70,6 +70,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     "deal_won": "A deal was marked closed-won.",
     "call_completed": "An AI call ended and was analysed.",
     "objection_spike": "A campaign's objection rate spiked week over week.",
+    "bulk_import_completed": "A bulk CSV import finished with results and any errors.",
     # Alerts that always built a payload but could not be subscribed to.
     "domain_blacklisted": "A sending domain was newly listed on a blocklist "
                           "(its campaigns were paused).",
@@ -141,6 +142,12 @@ SAMPLES: dict[str, dict] = {
                              "lead_id": _SAMPLE_LEAD["lead_id"], "category": "question",
                              "next_action": "Answer the pricing question",
                              "draft_response": "Hi Sam, happy to share pricing..."},
+    "bulk_import_completed": {"import_id": "00000000-0000-4000-8000-00000000000a",
+                              "filename": "leads.csv", "status": "completed",
+                              "created": 10, "skipped": 2, "failed": 1, "total": 13,
+                              "error_summary": {"import_errors": [
+                                  {"row": 3, "error": "Duplicate email in strategy"}
+                              ]}},
 }
 
 
