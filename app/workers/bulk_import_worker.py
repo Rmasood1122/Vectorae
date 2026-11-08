@@ -158,6 +158,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                     email=email,
                     phone=row.raw_data_json.get("phone"),
                     company=row.raw_data_json.get("company"),
+                    linkedin_url=(row.raw_data_json.get("linkedin_url") or None),
                     status=LeadStatus.SOURCED,
                 )
                 db.add(lead)

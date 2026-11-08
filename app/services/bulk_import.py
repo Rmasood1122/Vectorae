@@ -20,6 +20,11 @@ from app.services.bulk_import_parser import (
 )
 
 
+#: Preview rows kept per kind (valid / invalid). A 26,000-row file would
+#: otherwise store and send every row twice.
+PREVIEW_ROWS_PER_KIND = 50
+
+
 class BulkImportService:
     """Service for bulk import operations."""
 
@@ -50,7 +55,13 @@ class BulkImportService:
 
         try:
             # Parse CSV
-            csv_file = io.StringIO(csv_content.decode("utf-8"))
+            # utf-8-sig drops the byte-order mark Excel and LinkedIn add; a
+            # file Excel saved as "CSV" (Windows-1252) is read as that.
+            try:
+                text = csv_content.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = csv_content.decode("cp1252", errors="replace")
+            csv_file = io.StringIO(text, newline="")
             result = parse_csv_file(csv_file)
             headers, rows = result.headers, result.rows
 
@@ -61,46 +72,44 @@ class BulkImportService:
             job.valid_rows = len(valid_rows)
             job.failed_rows = len(errors_by_row)
 
+            # validate_all_rows numbers data rows from 2 (the header is row
+            # 1); rows[i - 1] here is data row i, so its errors are keyed i + 1.
+            # Looked up in one dict -- the previous per-row scans were
+            # quadratic and mis-aligned by one row, which marked the row
+            # AFTER each invalid row as failed and let the invalid one through.
+            errors_for = {number: messages for number, messages in errors_by_row}
+
             # Create BulkImportRow records
+            preview_valid: list[dict] = []
+            preview_invalid: list[dict] = []
             for i, row in enumerate(rows, start=1):
-                error_row_numbers = {err[0] for err in errors_by_row}
+                errors = errors_for.get(i + 1)
                 import_row = BulkImportRow(
                     id=uuid.uuid4(),
                     bulk_import_id=job.id,
                     row_number=i,
                     raw_data_json=row,
-                    status=(
-                        BulkImportRowStatus.VALIDATED
-                        if i not in error_row_numbers
-                        else BulkImportRowStatus.FAILED
-                    ),
+                    status=(BulkImportRowStatus.FAILED if errors
+                            else BulkImportRowStatus.VALIDATED),
                 )
-
-                # Add error message if validation failed
-                errors = next((e[1] for e in errors_by_row if e[0] == i), None)
                 if errors:
-                    import_row.error_message = "; ".join(errors)
-
+                    import_row.error_message = "; ".join(errors)[:500]
                 self.db.add(import_row)
 
-            # Build preview
-            preview = [
-                {
-                    "row_number": row_num,
-                    "email": row.get("email", ""),
-                    "client_name": row.get("client_name", ""),
-                    "company": row.get("company", ""),
-                    "status": (
-                        "valid"
-                        if row_num not in {e[0] for e in errors_by_row}
-                        else "error"
-                    ),
-                    "error": "; ".join(
-                        next((e[1] for e in errors_by_row if e[0] == row_num), [])
-                    ),
-                }
-                for row_num, row in enumerate(rows, start=1)
-            ]
+                bucket = preview_invalid if errors else preview_valid
+                if len(bucket) < PREVIEW_ROWS_PER_KIND:
+                    bucket.append({
+                        "row_number": i,
+                        "email": row.get("email", ""),
+                        "client_name": row.get("client_name", ""),
+                        "company": row.get("company", ""),
+                        "status": "error" if errors else "valid",
+                        "error": "; ".join(errors or []),
+                    })
+
+            # Valid rows first, so the person sees what WILL be imported; the
+            # counts on the job cover every row.
+            preview = preview_valid + preview_invalid
 
             job.preview_json = preview
             job.status = BulkImportStatus.READY_FOR_PREVIEW
@@ -108,7 +117,8 @@ class BulkImportService:
 
             if job.failed_rows > 0:
                 job.error_summary = {
-                    "validation_errors": [e[1] for e in errors_by_row],
+                    "validation_errors": [e[1] for e in errors_by_row[:PREVIEW_ROWS_PER_KIND]],
+                    "validation_error_count": len(errors_by_row),
                 }
 
         except ParseError as e:

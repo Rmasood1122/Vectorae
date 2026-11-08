@@ -58,6 +58,12 @@ async def upload_bulk_import(
         "status": job.status.value,
         "filename": job.filename,
         "validation_complete": job.status.value in ["ready_for_preview", "failed"],
+        # Why the file was refused, for the dialog to show. Only the parser's
+        # own messages (ParseError) -- never an unexpected exception's text.
+        "error": (job.error_summary or {}).get("parse_error"),
+        "total_rows": job.total_rows,
+        "valid_rows": job.valid_rows,
+        "failed_rows": job.failed_rows,
     }
 
 

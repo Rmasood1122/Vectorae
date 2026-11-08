@@ -59,7 +59,7 @@ export function BulkImportDialog({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
     if (selectedFile) {
-      if (!selectedFile.name.endsWith(".csv")) {
+      if (!selectedFile.name.toLowerCase().endsWith(".csv")) {
         setError("Please select a CSV file");
         return;
       }
@@ -83,7 +83,9 @@ export function BulkImportDialog({
 
       if (uploadedJob.validation_complete) {
         if (uploadedJob.status === "failed") {
-          setError("Validation failed. Please check your CSV file.");
+          setError(
+            uploadedJob.error ?? "Validation failed. Please check your CSV file.",
+          );
           setStep("upload");
         } else {
           const previewData = await getPreview(uploadedJob.import_id);
