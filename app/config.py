@@ -437,11 +437,11 @@ class Settings(BaseSettings):
     # checks every criterion and returns the corrected document; rounds repeat
     # until all pass (verification_single_max_rounds).
     verification_mode: str = "single"
-    verification_single_max_rounds: int = 3
+    verification_single_max_rounds: int = 4
     # Output ceiling for one single-step round: ten verdicts plus the whole
     # corrected document. Live 2026-11-08 a strategy+GTM document overflowed
     # 18,432 on every round, paying for a cut-off call before the retry.
-    verification_single_max_tokens: int = 40_000
+    verification_single_max_tokens: int = 64_000
     # Research pipeline size for NEW strategies (app/pipeline/budget_plan.py::
     # apply_research_mode): "full" (72/144 steps), "max20" (at most 20 steps),
     # "advanced" (no steps: one call per pipeline writes the 8 phase syntheses).
