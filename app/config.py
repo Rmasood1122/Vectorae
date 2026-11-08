@@ -427,6 +427,12 @@ class Settings(BaseSettings):
     # Verification loop: max fix→re-run attempts per pass before the
     # strategy is marked needs_human_review (project knowledge, section D).
     verification_max_retries_per_pass: int = 3
+    # "consensus" (default): app/verification/consensus.py — combined review by
+    # a reviewer panel, majority per criterion, unanimous legal gate, one
+    # combined fix. "legacy": the original 10 sequential passes.
+    verification_mode: str = "consensus"
+    verification_consensus_reviewers: int = 3
+    verification_consensus_max_rounds: int = 2
     # Output ceiling for the verification FIXER, which is asked to emit the
     # complete revised strategy document.
     #
