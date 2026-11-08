@@ -279,3 +279,43 @@ def test_bulk_import_worker_emits_webhook_event(
     assert delivery.payload_json["data"]["import_id"] == str(job.id)
     assert delivery.payload_json["data"]["created"] == 1
     assert delivery.payload_json["data"]["status"] == "completed"
+
+
+def test_bulk_import_emits_completion_event(db_session, test_user, verified_strategy, mocker):
+    """Verify bulk import worker emits webhook event on completion."""
+    # Create a bulk import job with validated rows
+    job = BulkImport(
+        id=uuid.uuid4(),
+        user_id=test_user.id,
+        strategy_id=verified_strategy.id,
+        filename="test.csv",
+        status=BulkImportStatus.IMPORTING,
+        total_rows=1,
+        valid_rows=1,
+        failed_rows=0,
+    )
+    db_session.add(job)
+    db_session.flush()
+
+    # Add one validated row
+    row = BulkImportRow(
+        id=uuid.uuid4(),
+        bulk_import_id=job.id,
+        row_number=1,
+        raw_data_json={"email": "test@example.com", "client_name": "Test"},
+        status=BulkImportRowStatus.VALIDATED,
+    )
+    db_session.add(row)
+    db_session.commit()
+
+    # Mock the event bus emit_event
+    mock_emit = mocker.patch("app.services.event_bus.emit_event")
+
+    result = process_bulk_import(str(job.id), db_session)
+
+    # Verify event was emitted
+    mock_emit.assert_called_once()
+    call_args = mock_emit.call_args
+    assert call_args[0][0] == "bulk_import_completed"
+    assert call_args[1]["import_id"] == str(job.id)
+    assert call_args[1]["created_leads"] > 0

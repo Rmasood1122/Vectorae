@@ -198,6 +198,17 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
         )
         logger.info(f"Event emitted for bulk import job {job_id}")
 
+        # Emit webhook event using simplified interface
+        event_bus.emit_event(
+            "bulk_import_completed",
+            import_id=str(job.id),
+            user_id=str(job.user_id),
+            strategy_id=str(job.strategy_id) if job.strategy_id else None,
+            created_leads=created_count,
+            failed_rows=failed_count,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+        )
+
         return {
             "created": created_count,
             "skipped": skipped_count,

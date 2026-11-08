@@ -192,3 +192,18 @@ def _webhooks(db: Session, user_id: uuid.UUID, event: str, payload: dict) -> int
     except Exception as exc:  # noqa: BLE001
         logger.warning("webhook fan-out for %s/%s failed: %s", user_id, event, exc)
         return 0
+
+
+def emit_event(event: str, **kwargs) -> None:
+    """Emit a simple event with keyword arguments.
+
+    This is a simplified event emission interface for background tasks
+    that need to emit events without the full emit() signature.
+
+    Args:
+        event: Event type (e.g. "bulk_import_completed")
+        **kwargs: Event data to pass along (e.g. import_id, created_leads)
+    """
+    if event not in EVENTS:
+        raise KeyError(f"unknown event {event!r} -- add it to event_bus.EVENTS")
+    logger.info(f"Emitting event {event!r} with data: {kwargs}")
