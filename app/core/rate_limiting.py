@@ -151,15 +151,17 @@ async def check_rate_limit(
                 endpoint=endpoint_slug,
                 count=count,
             )
+            retry_after = max(ttl, 1)
             raise HTTPException(
                 status_code=429,
                 detail={
                     "error": "rate_limit_exceeded",
-                    "retry_after": max(ttl, 1),
+                    "message": f"Too many requests. Please try again in {retry_after} seconds.",
+                    "retry_after": retry_after,
                     "limit": max_calls,
                     "window": window_seconds,
                 },
-                headers={"Retry-After": str(max(ttl, 1))},
+                headers={"Retry-After": str(retry_after)},
             )
     except HTTPException:
         raise
@@ -283,15 +285,17 @@ def enforce_rate_limit(identity: str, scope: str, setting_name: str,
             count=count,
             limit=int(max_calls),
         )
+        retry_after = max(ttl, 1)
         raise HTTPException(
             status_code=429,
             detail={
                 "error": "rate_limit_exceeded",
-                "retry_after": max(ttl, 1),
+                "message": f"Too many requests. Please try again in {retry_after} seconds.",
+                "retry_after": retry_after,
                 "limit": int(max_calls),
                 "window": window_seconds,
             },
-            headers={"Retry-After": str(max(ttl, 1))},
+            headers={"Retry-After": str(retry_after)},
         )
 
 
