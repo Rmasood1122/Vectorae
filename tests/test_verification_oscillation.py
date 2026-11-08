@@ -429,3 +429,92 @@ class TestUntrustedTextStaysData:
         spec = build_passes(m.FlowType.WITH_CLIENTS)[0]
         out = loop._generate_fix(spec, SimpleNamespace(strategy_document="d"), "f")
         assert out == stored
+
+
+class _GuardedLaterFix:
+    """Judge passes everything except pass `fail_pass` on its first
+    `fail_times` judgements; the fixer returns `rewrite`. Legacy loop only."""
+
+    def __init__(self, fail_pass: int, rewrite: str, fail_times: int = 1):
+        self.fail_pass, self.rewrite, self.fail_times = fail_pass, rewrite, fail_times
+        self.judged: list[int] = []
+        self.fix_calls = 0
+
+    def complete_json(self, system, prompt, cache_prefix=None, **_kw) -> dict:
+        import re
+
+        pass_no = int(re.search(r"criterion #(\d+)", prompt, re.I).group(1))
+        self.judged.append(pass_no)
+        if pass_no == self.fail_pass and self.judged.count(pass_no) <= self.fail_times:
+            return {"result": "FAIL",
+                    "fix_description": "Add a warm-up ramp of 10 to 40 a day."}
+        return {"result": "PASS"}
+
+    def complete(self, system, prompt, cache_prefix=None, **_kw) -> str:
+        self.fix_calls += 1
+        return self.rewrite
+
+
+_GUARD_DOC = (
+    "# Plan\nEmail with the sender's postal address and a working unsubscribe "
+    "link. WhatsApp: approved template only, to opted-in numbers."
+)
+
+
+class TestRejectedRewriteIsDiscarded:
+    """A rewrite the deterministic guards reject must not become the document
+    (the same defect fixed in consensus mode, seen live 2026-11-08): the stored
+    text must stay the text the passes judged, so a later sign-off cannot ship
+    content no judge passed."""
+
+    def _run(self, db_session, monkeypatch, product_with_strategy, fake, attempts=2):
+        monkeypatch.setattr("app.verification.loop.get_client", lambda: fake)
+        strategy = _prepare(db_session, product_with_strategy, _GUARD_DOC)
+        final = run_verification_loop(db_session, strategy, max_attempts=attempts)
+        return strategy, final
+
+    def test_rewrite_inventing_figures_is_discarded(
+        self, db_session, monkeypatch, product_with_strategy
+    ):
+        fake = _GuardedLaterFix(5, _GUARD_DOC + "\nTarget a 4.7% reply rate.")
+        strategy, final = self._run(db_session, monkeypatch, product_with_strategy, fake)
+        assert final is m.StrategyStatus.NEEDS_HUMAN_REVIEW
+        assert strategy.strategy_document == _GUARD_DOC
+        p5 = [e for e in strategy.verified_passes_json if e["pass_no"] == 5]
+        assert p5[0]["result"] == "FAIL" and p5[0]["fix_applied"] is False
+        regressed = [e for e in strategy.verified_passes_json
+                     if e.get("outcome") == "facts_regressed"]
+        assert len(regressed) == 1 and "discarded" in regressed[0]["fix_description"]
+
+    def test_rewrite_dropping_compliance_is_discarded(
+        self, db_session, monkeypatch, product_with_strategy
+    ):
+        fake = _GuardedLaterFix(5, "# Plan\nEmail signed by the founder. Warm-up 10 to 40 a day.")
+        strategy, final = self._run(db_session, monkeypatch, product_with_strategy, fake)
+        assert final is m.StrategyStatus.NEEDS_HUMAN_REVIEW
+        assert strategy.strategy_document == _GUARD_DOC
+        assert any(e.get("outcome") == "compliance_regressed"
+                   for e in strategy.verified_passes_json)
+
+    def test_every_rejected_rewrite_is_discarded_not_only_the_first(
+        self, db_session, monkeypatch, product_with_strategy
+    ):
+        # Before: the guard stopped checking after its first regression, so a
+        # second bad rewrite in the same run was applied unchecked.
+        fake = _GuardedLaterFix(5, _GUARD_DOC + "\nTarget a 4.7% reply rate.", fail_times=2)
+        strategy, final = self._run(db_session, monkeypatch, product_with_strategy,
+                                    fake, attempts=3)
+        assert final is m.StrategyStatus.NEEDS_HUMAN_REVIEW
+        assert fake.fix_calls == 2
+        assert strategy.strategy_document == _GUARD_DOC
+        assert len([e for e in strategy.verified_passes_json
+                    if e.get("outcome") == "facts_regressed"]) == 2
+
+    def test_accepted_rewrite_is_still_applied(
+        self, db_session, monkeypatch, product_with_strategy
+    ):
+        revised = _GUARD_DOC + "\nWarm-up 10 to 40 a day."
+        fake = _GuardedLaterFix(5, revised)
+        strategy, final = self._run(db_session, monkeypatch, product_with_strategy, fake)
+        assert final is m.StrategyStatus.VERIFIED
+        assert strategy.strategy_document == revised
