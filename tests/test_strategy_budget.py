@@ -262,7 +262,9 @@ class TestTasks:
     def test_run_pipeline_ends_in_budget_exhausted_without_retrying(
         self, task_session, product_with_strategy, monkeypatch
     ):
-        strategy = _strategy(task_session, product_with_strategy, 100_000)  # $0.10
+        # Budget set to allow 1-2 steps (each step worst case ~$0.12 with
+        # anthropic_max_tokens=8000). Verifies budget stop is clean (no retries).
+        strategy = _strategy(task_session, product_with_strategy, 300_000)  # $0.30
         metered_client(monkeypatch)
         verify_started = []
         monkeypatch.setattr(run_verification, "delay", lambda *a, **k: verify_started.append(a))
