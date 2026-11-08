@@ -397,8 +397,56 @@ class TestUserApi:
         assert r.status_code == 409 and r.json()["detail"]["code"] == "DATASET_NO_MATCH"
         assert chain_calls == [] and db_session.query(m.LeadBatch).count() == 0
 
-    def test_default_source_is_unchanged(self, leads_client, db_session, verified_strategy):
-        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
-                              json={"icp_criteria": {"titles": ["CTO"]}})
-        batch = db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"]))
-        assert batch.source_provider == "apollo"
+    def _source(self, leads_client, db_session, strategy, **body):
+        r = leads_client.post(f"/strategies/{strategy.id}/leads/source", json=body)
+        assert r.status_code == 202, r.text
+        return db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"])).source_provider
+
+    def test_dataset_is_the_default(self, leads_client, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"industries": ["a/c"]}) == "dataset"
+
+    def test_default_falls_back_to_the_provider_when_nothing_matches(
+            self, leads_client, db_session, verified_strategy):
+        # No dataset imported yet: sourcing still works, through Apollo.
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"titles": ["CTO"]}) == "apollo"
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"industries": ["dentist"]}) == "apollo"
+
+    def test_provider_can_still_be_asked_for(self, leads_client, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy, source="provider",
+                            icp_criteria={"industries": ["a/c"]}) == "apollo"
+
+    def test_setting_provider_restores_the_old_default(self, leads_client, db_session,
+                                                       verified_strategy, monkeypatch):
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "default_lead_source", "provider")
+        _ready_dataset(db_session)
+        assert self._source(leads_client, db_session, verified_strategy,
+                            icp_criteria={"industries": ["a/c"]}) == "apollo"
+
+
+class TestChooseSource:
+    def test_every_pipeline_entry_point_uses_the_resolver(self):
+        # Leads API, Quickstart and Autopilot are the three ICP sourcing paths.
+        import inspect
+
+        from app.api import leads
+        from app.services import autopilot, quickstart
+
+        for module in (leads, autopilot, quickstart):
+            assert "business_dataset.choose_source(" in inspect.getsource(module), module
+
+    def test_resolver(self, db_session):
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "apollo"
+        _ready_dataset(db_session)
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "dataset"
+        assert bd.choose_source(db_session, {}) == "dataset"
+        assert bd.choose_source(db_session, {"industries": ["zzz"]}) == "apollo"
+        assert bd.choose_source(db_session, {"industries": ["zzz"]}, "dataset") == "dataset"
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "apollo"

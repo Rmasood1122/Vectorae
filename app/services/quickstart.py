@@ -34,7 +34,7 @@ from app.db.models import (
     ApiUsage, ClaimVerificationLog, Lead, LeadBatch, LeadStatus,
     QuickstartDraft, QuickstartRun, SequenceStep, Strategy, StrategyStatus,
 )
-from app.services import prompt_safety, system_settings, usage_meter
+from app.services import business_dataset, prompt_safety, system_settings, usage_meter
 
 logger = logging.getLogger(__name__)
 
@@ -307,7 +307,7 @@ def start_impl(db: Session, run_id, *, fetch=None, now=None) -> uuid.UUID | None
     batch = LeadBatch(
         strategy_id=strategy.id, requested_leads=requested,
         icp_criteria_json=criteria,
-        source_provider=settings.lead_source_provider,
+        source_provider=business_dataset.choose_source(db, criteria),
         verifier_provider=settings.email_verifier_provider,
     )
     db.add(batch)

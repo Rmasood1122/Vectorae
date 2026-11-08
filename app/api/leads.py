@@ -122,6 +122,7 @@ def source_leads_for_strategy(
     requested = min(body.max_leads or settings.leads_max_per_run,
                     settings.leads_max_per_run,
                     room if room is not None else settings.leads_max_per_run)
+    source_provider = business_dataset.choose_source(db, criteria, body.source)
     if body.source == "dataset" and business_dataset.count(db, criteria) == 0:
         # Nothing in the shared dataset matches: say so now, instead of
         # queuing a batch that can only come back empty.
@@ -137,8 +138,7 @@ def source_leads_for_strategy(
         strategy_id=strategy.id,
         requested_leads=requested,
         icp_criteria_json=criteria,
-        source_provider=("dataset" if body.source == "dataset"
-                         else settings.lead_source_provider),
+        source_provider=source_provider,
         verifier_provider=settings.email_verifier_provider,
     )
     db.add(batch)

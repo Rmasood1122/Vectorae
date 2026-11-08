@@ -73,7 +73,7 @@ from app.db.models import (
     User,
     WhatsAppStepKind,
 )
-from app.services import prompt_safety
+from app.services import business_dataset, prompt_safety
 
 logger = logging.getLogger(__name__)
 
@@ -473,7 +473,7 @@ def start_sourcing(db: Session, row: AutopilotLaunch, strategy: Strategy, owner:
         row.icp_json = criteria
     batch = LeadBatch(strategy_id=strategy.id, requested_leads=requested,
                       icp_criteria_json=criteria,
-                      source_provider=settings.lead_source_provider,
+                      source_provider=business_dataset.choose_source(db, criteria),
                       verifier_provider=settings.email_verifier_provider)
     db.add(batch)
     db.flush()

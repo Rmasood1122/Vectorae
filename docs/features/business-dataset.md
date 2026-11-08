@@ -63,8 +63,19 @@ host, and redirects are not followed.
 POST /strategies/{id}/leads/source   {"source": "dataset", "icp_criteria": {...}}
 ```
 
-`source` defaults to `"provider"` (the configured provider, Apollo), so nothing
-changes for existing callers. With `"dataset"`:
+**The dataset is the default source for every pipeline.** The leads API,
+Quickstart and Autopilot all choose the source with
+`business_dataset.choose_source()`:
+
+| `source` in the request | Source used |
+|---|---|
+| omitted (and every Quickstart / Autopilot run) | the dataset, **if any record matches the ICP**; otherwise the provider (Apollo), so sourcing never stalls before an import or for an ICP the dataset does not cover |
+| `"dataset"` | the dataset; 409 `DATASET_NO_MATCH` when nothing matches |
+| `"provider"` | the provider (Apollo) |
+
+Set `DEFAULT_LEAD_SOURCE=provider` to go back to Apollo as the default.
+
+When the dataset is used:
 
 - `industries` and `keywords` match, as substrings, the record's industry (for
   example the licence type) or its business name. Any term can match.

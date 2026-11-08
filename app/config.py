@@ -89,6 +89,11 @@ class Settings(BaseSettings):
     apollo_api_key: str = ""
     hunter_api_key: str = ""
     lead_source_provider: str = "apollo"
+    # Where a pipeline sources leads when the request does not say:
+    # "dataset" = the shared business dataset (docs/features/business-dataset.md),
+    # falling back to lead_source_provider when nothing in it matches the ICP;
+    # "provider" = lead_source_provider always (the behaviour before the dataset).
+    default_lead_source: str = "dataset"
     email_verifier_provider: str = "hunter"
     leads_max_per_run: int = 200
     apollo_page_size: int = 25  # per_page for paginated search

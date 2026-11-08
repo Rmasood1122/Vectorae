@@ -505,6 +505,29 @@ def search(db: Session, criteria: dict, limit: int, *, strategy_id=None,
     return list(db.execute(query).scalars())
 
 
+def choose_source(db: Session, criteria: dict | None, requested: str | None = None) -> str:
+    """The lead source a batch uses: "dataset" or the configured provider key.
+
+    requested "dataset" / "provider" is honoured as given. With nothing
+    requested, settings.default_lead_source decides; when that is "dataset"
+    but no record matches the criteria (no dataset imported yet, or an ICP
+    it does not cover), the provider is used instead, so a pipeline is never
+    left with an empty batch just because of the default."""
+    from app.config import settings  # noqa: PLC0415
+
+    provider = settings.lead_source_provider
+    if requested == "dataset":
+        return SOURCE
+    if requested == "provider":
+        return provider
+    if settings.default_lead_source != SOURCE:
+        return provider
+    if count(db, criteria or {}) > 0:
+        return SOURCE
+    logger.info("default source is the dataset but nothing matches; using %s", provider)
+    return provider
+
+
 def count(db: Session, criteria: dict, *, require_business: bool = True) -> int:
     return int(db.execute(
         select(func.count(BusinessRecord.id))
