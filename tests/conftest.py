@@ -849,6 +849,15 @@ def queued_jobs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def legacy_verification_mode(monkeypatch):
+    """Pre-existing tests exercise the 10-pass loop and FakeClaude's per-pass
+    judge script, so they run in "legacy" mode. tests/test_verification_consensus.py
+    sets "consensus" (the production default) explicitly."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "verification_mode", "legacy")
+
+
+@pytest.fixture(autouse=True)
 def no_real_anthropic(monkeypatch):
     """Refuse real Anthropic calls from code paths reached WITHOUT fake_claude.
 

@@ -408,7 +408,15 @@ def run_verification_loop(session: Session, strategy: Strategy,
 
     `max_attempts` is an explicit, owner-chosen override of the per-pass attempt
     count (used by POST /strategies/{id}/reverify). It replaces the reduced-plan
-    cap of two, never the judge: a pass still has to come back PASS to count."""
+    cap of two, never the judge: a pass still has to come back PASS to count.
+
+    With settings.verification_mode == "consensus" (default) this delegates to
+    app/verification/consensus.py: one combined review by a 3-reviewer panel,
+    unanimous legal gate, one combined fix. "legacy" runs the 10 passes below."""
+    if settings.verification_mode == "consensus":
+        from app.verification.consensus import run_consensus_verification  # noqa: PLC0415
+        return run_consensus_verification(session, strategy, max_rounds=max_attempts)
+
     strategy.status = StrategyStatus.VERIFYING
     session.commit()
 
