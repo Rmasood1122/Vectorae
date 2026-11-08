@@ -3716,6 +3716,63 @@ class ClientWorkspace(TimestampMixin, Base):
     )
 
 
+class ClientInvoice(TimestampMixin, Base):
+    """An invoice an admin issued to one client workspace (migration 0108).
+
+    Client invoices are made by hand, outside Vectorae (the Stripe
+    pay-per-meeting path bills USER accounts, not an agency's clients). This
+    row is the record that one was issued and whether it was paid, so the
+    admin's client dashboard can say "March has meetings but no invoice" and
+    "the February invoice is 20 days overdue".
+
+    LIFECYCLE: issued -> paid, or issued -> void. A void invoice is kept, not
+    deleted, so a corrected re-issue for the same month has a visible history.
+    At most one NON-void invoice per client per period: enforced in
+    app/services/admin_clients.py (a partial unique index is PostgreSQL-only,
+    see CalendarBooking's docstring).
+
+    MONEY IS INTEGER CENTS (see ClientWorkspace.monthly_fee_cents).
+    """
+
+    __tablename__ = "client_invoices"
+    __table_args__ = (
+        Index("ix_client_invoices_client_period", "client_workspace_id", "period_start"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    client_workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("client_workspaces.id", ondelete="CASCADE"), index=True
+    )
+    # The billing month: always the 1st, so "one invoice per month" is a
+    # comparison of dates rather than of ranges.
+    period_start: Mapped[date] = mapped_column(Date)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    # How many meetings the invoice charges for, as the admin entered it.
+    meetings_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # issued | paid | void
+    status: Mapped[str] = mapped_column(
+        String(20), default="issued", server_default=text("'issued'"), nullable=False
+    )
+    reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Who did what. SET NULL: removing an admin account must not erase the
+    # invoice history.
+    issued_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    paid_recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    voided_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class ClientSendingDomain(TimestampMixin, Base):
     """Part 1 Feature 11 -- a domain reserved for one client's outreach.
 

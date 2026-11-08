@@ -10,11 +10,13 @@ import { adminApi } from "@/lib/api/admin";
 import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import {
   Users, AlertCircle, Shield, BookOpen, Heart, Zap, List,
-  GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp
+  GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp, Briefcase
 } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/admin/users",            label: "Users",             icon: Users      },
+  // Booked meetings and invoice / payment status per client workspace.
+  { href: "/admin/clients",          label: "Clients",           icon: Briefcase  },
   // Who signed up and from where, plus refused attempts (signup_watch.py).
   { href: "/admin/signups",          label: "Sign-ups",          icon: UserPlus   },
   // Section B: onboarding location mismatches awaiting a human decision.
