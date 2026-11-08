@@ -6,7 +6,7 @@ import * as bulkImportAPI from "@/lib/api/bulkImport";
 
 vi.mock("@/lib/api/bulkImport");
 vi.mock("sonner");
-vi.mock("@/lib/api/hooks", () => ({
+vi.mock("@/lib/api/hooks/useImportHistory", () => ({
   useImportHistory: () => ({ data: { total: 0, items: [] }, isLoading: false }),
 }));
 

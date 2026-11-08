@@ -7,7 +7,7 @@ import { BulkImportDialog } from "@/components/bulk-import/BulkImportDialog";
 import { ImportHistoryTable } from "@/components/bulk-import/ImportHistoryTable";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useImportHistory } from "@/lib/api/hooks";
+import { useImportHistory } from "@/lib/api/hooks/useImportHistory";
 
 interface BulkImportPanelProps {
   onImportSuccess?: () => void;
