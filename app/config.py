@@ -46,7 +46,10 @@ class Settings(BaseSettings):
     # --- Anthropic (the ONLY external API used in Milestone 1) ----------
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-4-6"
-    anthropic_max_tokens: int = 4096
+    # Phase synthesis steps condense research phases and can produce lengthy
+    # outputs. 4096 was too tight; raised to 8000 following the pattern from
+    # test_fix_truncation.py: ceiling high enough that realistic outputs fit.
+    anthropic_max_tokens: int = 8000
     # Retry behaviour for transient API errors inside pipeline steps
     anthropic_max_retries: int = 3
 
