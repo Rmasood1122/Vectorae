@@ -855,6 +855,9 @@ def legacy_verification_mode(monkeypatch):
     sets "consensus" (the production default) explicitly."""
     from app.config import settings
     monkeypatch.setattr(settings, "verification_mode", "legacy")
+    # Same for the research pipeline: pre-existing tests assert 72/144 steps.
+    # tests/test_research_modes.py covers "max20" and "advanced".
+    monkeypatch.setattr(settings, "research_mode", "full")
 
 
 @pytest.fixture(autouse=True)
