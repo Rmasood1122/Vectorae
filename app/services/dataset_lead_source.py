@@ -1,5 +1,8 @@
 """Lead source "dataset": the shared business dataset, filtered per strategy.
 
+Lives in app/services, not app/integrations: it reaches no outside service
+(app/integrations holds external data processors, see the privacy policy).
+
 Spec: docs/features/business-dataset.md. The rows were imported once by an
 admin (app/services/business_dataset.py); this adapter only READS them. It
 makes no network call and spends no credit: search() is a database query and

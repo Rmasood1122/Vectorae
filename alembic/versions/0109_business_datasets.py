@@ -3,7 +3,7 @@
 Two global tables (no owner column, like suppression_list):
   - business_datasets: one row per import (source URL, status, counts)
   - business_records:  the normalised businesses, filtered per strategy by
-    app/integrations/business_dataset.py (lead source "dataset")
+    app/services/dataset_lead_source.py (lead source "dataset")
 
 Spec: docs/features/business-dataset.md.
 

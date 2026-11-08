@@ -6,7 +6,7 @@ THE IDEA
 An admin gives Vectorae one large business dataset (a public registry such as
 Texas TDLR "All Licenses", a CSV export, any JSON API). The rows are
 normalised into business_records. From then on, any strategy can source leads
-with source="dataset": app/integrations/business_dataset.py filters the
+with source="dataset": app/services/dataset_lead_source.py filters the
 records by that strategy's ICP criteria (industries / keywords / locations) and
 hands them to the normal lead chain -- suppression, guardrails, plan limits,
 dedupe, enrichment and email verification all still apply, unchanged.

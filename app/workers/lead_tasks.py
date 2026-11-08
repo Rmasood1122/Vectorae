@@ -40,7 +40,7 @@ from app.integrations.base import (
 
 # Importing the adapter modules registers them.
 import app.integrations.apollo  # noqa: F401
-import app.integrations.business_dataset  # noqa: F401
+import app.services.dataset_lead_source  # noqa: F401  (lead source "dataset", local DB only)
 import app.integrations.hunter  # noqa: F401
 from app.integrations.hunter import DataSubjectOptedOut
 
