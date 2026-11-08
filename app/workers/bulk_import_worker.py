@@ -16,6 +16,7 @@ from app.db.models import (
     Lead,
     LeadStatus,
 )
+from app.services import event_bus
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,40 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
             f"Bulk import job {job_id} completed: "
             f"created={created_count}, skipped={skipped_count}, "
             f"failed={failed_count}, status={job.status.value}"
+        )
+
+        # Emit event for subscribers
+        webhook_payload = {
+            "import_id": str(job.id),
+            "filename": job.filename,
+            "status": job.status.value,
+            "created": created_count,
+            "skipped": skipped_count,
+            "failed": failed_count,
+            "total": len(rows),
+            "error_summary": job.error_summary,
+        }
+        event_bus.emit(
+            db,
+            job.user_id,
+            "bulk_import_completed",
+            title="Bulk import completed",
+            body=f"Bulk CSV import '{job.filename}' completed: {created_count} created, {skipped_count} skipped, {failed_count} failed",
+            webhook_payload=webhook_payload,
+            push=True,
+            slack=True,
+        )
+        logger.info(f"Event emitted for bulk import job {job_id}")
+
+        # Emit webhook event using simplified interface
+        event_bus.emit_event(
+            "bulk_import_completed",
+            import_id=str(job.id),
+            user_id=str(job.user_id),
+            strategy_id=str(job.strategy_id) if job.strategy_id else None,
+            created_leads=created_count,
+            failed_rows=failed_count,
+            timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
         return {

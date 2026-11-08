@@ -33,6 +33,7 @@ vi.mock("@/components/strategy/PipelineHealthCard", () => ({ PipelineHealthCard:
 vi.mock("@/components/strategy/AutopilotCard", () => ({ AutopilotCard: () => null }));
 vi.mock("@/components/strategy/BestTimeCard", () => ({ BestTimeCard: () => null }));
 vi.mock("@/components/strategy/SendDiagnosticsPanel", () => ({ SendDiagnosticsPanel: () => null }));
+vi.mock("@/components/strategy/BulkImportPanel", () => ({ BulkImportPanel: () => null }));
 
 import StrategyDetailPage from "@/app/(app)/strategies/detail/page";
 

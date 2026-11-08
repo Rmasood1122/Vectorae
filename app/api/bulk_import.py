@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.db.models import User
+from app.db.models import User, BulkImport
 from app.db.session import get_db
 from app.services.bulk_import import BulkImportService
 
@@ -93,4 +93,40 @@ async def confirm_import(
     return {
         "import_id": str(job.id),
         "status": job.status.value,
+    }
+
+
+@router.get("/jobs")
+async def list_bulk_imports(
+    skip: int = 0,
+    limit: int = 10,
+    current_user: Annotated[User, Depends(get_current_user)] = None,
+    db: Annotated[Session, Depends(get_db)] = None,
+):
+    """List bulk import jobs for the current user."""
+
+    query = db.query(BulkImport).filter(
+        BulkImport.user_id == current_user.id
+    ).order_by(BulkImport.created_at.desc(), BulkImport.id.desc())
+
+    total = query.count()
+    jobs = query.offset(skip).limit(limit).all()
+
+    return {
+        "total": total,
+        "items": [
+            {
+                "import_id": str(job.id),
+                "filename": job.filename,
+                "status": job.status.value,
+                "total_rows": job.total_rows,
+                "valid_rows": job.valid_rows,
+                "failed_rows": job.failed_rows,
+                "created_leads": job.created_leads,
+                "created_at": job.created_at.isoformat() if job.created_at else None,
+                "import_started_at": job.import_started_at.isoformat() if job.import_started_at else None,
+                "import_completed_at": job.import_completed_at.isoformat() if job.import_completed_at else None,
+            }
+            for job in jobs
+        ]
     }

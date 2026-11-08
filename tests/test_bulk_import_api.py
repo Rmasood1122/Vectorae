@@ -130,3 +130,86 @@ def test_bulk_import_preview_not_found(client, test_user):
     )
 
     assert response.status_code == 404
+
+
+def test_bulk_import_list_endpoint(client, test_user, db_session):
+    """Verify GET /bulk-import/jobs returns paginated import history."""
+    # Create 3 bulk import jobs for the user
+    jobs = []
+    for i in range(3):
+        job = BulkImport(
+            id=uuid.uuid4(),
+            user_id=test_user.id,
+            filename=f"test_{i}.csv",
+            status=BulkImportStatus.COMPLETED,
+            total_rows=10,
+            valid_rows=10,
+            failed_rows=0,
+            created_leads=10,
+        )
+        db_session.add(job)
+        jobs.append(job)
+    db_session.commit()
+
+    response = client.get(
+        "/bulk-import/jobs",
+        headers=auth_headers(test_user),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert 'items' in data
+    assert 'total' in data
+    assert len(data['items']) >= 3  # At least 3 jobs
+
+    # Verify all created files are present
+    filenames = [item['filename'] for item in data['items']]
+    assert 'test_0.csv' in filenames
+    assert 'test_1.csv' in filenames
+    assert 'test_2.csv' in filenames
+
+    # Verify structure of first item
+    first_item = data['items'][0]
+    assert 'import_id' in first_item
+    assert 'status' in first_item
+    assert first_item['status'] == 'completed'
+    assert first_item['total_rows'] == 10
+    assert first_item['created_leads'] == 10
+
+
+def test_bulk_import_list_pagination(client, test_user, db_session):
+    """Verify pagination works correctly on list endpoint."""
+    # Create 5 bulk import jobs for the user
+    for i in range(5):
+        job = BulkImport(
+            id=uuid.uuid4(),
+            user_id=test_user.id,
+            filename=f"test_{i}.csv",
+            status=BulkImportStatus.COMPLETED,
+            total_rows=10,
+            valid_rows=10,
+            failed_rows=0,
+            created_leads=10,
+        )
+        db_session.add(job)
+    db_session.commit()
+
+    # Test limit parameter
+    response = client.get(
+        "/bulk-import/jobs?limit=2",
+        headers=auth_headers(test_user),
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data['items']) <= 2
+    assert data['total'] >= 5
+
+    # Test skip parameter
+    response = client.get(
+        "/bulk-import/jobs?skip=1&limit=2",
+        headers=auth_headers(test_user),
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data['items']) <= 2
+    assert data['total'] >= 5

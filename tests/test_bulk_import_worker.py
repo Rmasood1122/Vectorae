@@ -9,6 +9,8 @@ from app.db.models import (
     BulkImportStatus,
     BulkImportRowStatus,
     Lead,
+    WebhookTarget,
+    WebhookDelivery,
 )
 from app.workers.bulk_import_worker import process_bulk_import
 
@@ -210,3 +212,110 @@ def test_bulk_import_worker_job_not_found(db_session):
     fake_id = str(uuid.uuid4())
     result = process_bulk_import(fake_id)
     assert "error" in result
+
+
+def test_bulk_import_worker_emits_webhook_event(
+    db_session, test_user, verified_strategy
+):
+    """Verify worker emits webhook event on completion."""
+    # Create a webhook target for the user subscribed to bulk_import_completed
+    webhook_target = WebhookTarget(
+        id=uuid.uuid4(),
+        user_id=test_user.id,
+        url="https://example.com/webhooks",
+        secret_encrypted="test-secret",
+        event_types=["bulk_import_completed"],
+        active=True,
+    )
+    db_session.add(webhook_target)
+    db_session.flush()
+
+    # Create bulk import job
+    job = BulkImport(
+        id=uuid.uuid4(),
+        user_id=test_user.id,
+        strategy_id=verified_strategy.id,
+        filename="test.csv",
+        status=BulkImportStatus.IMPORTING,
+        total_rows=1,
+        valid_rows=1,
+        failed_rows=0,
+    )
+    db_session.add(job)
+    db_session.flush()
+
+    # Add a validated row
+    row = BulkImportRow(
+        id=uuid.uuid4(),
+        bulk_import_id=job.id,
+        row_number=1,
+        raw_data_json={
+            "client_name": "John Doe",
+            "email": "john@example.com",
+            "company": "Acme Inc",
+        },
+        status=BulkImportRowStatus.VALIDATED,
+    )
+    db_session.add(row)
+    db_session.commit()
+
+    # Process the import
+    result = process_bulk_import(str(job.id), db_session)
+
+    # Verify webhook delivery was created
+    db_session.refresh(webhook_target)
+    deliveries = (
+        db_session.query(WebhookDelivery)
+        .filter(
+            WebhookDelivery.target_id == webhook_target.id,
+            WebhookDelivery.event_type == "bulk_import_completed",
+        )
+        .all()
+    )
+    assert len(deliveries) == 1
+    delivery = deliveries[0]
+    assert delivery.status == "pending"
+    assert delivery.payload_json["event"] == "bulk_import_completed"
+    assert delivery.payload_json["data"]["import_id"] == str(job.id)
+    assert delivery.payload_json["data"]["created"] == 1
+    assert delivery.payload_json["data"]["status"] == "completed"
+
+
+def test_bulk_import_emits_completion_event(db_session, test_user, verified_strategy, mocker):
+    """Verify bulk import worker emits webhook event on completion."""
+    # Create a bulk import job with validated rows
+    job = BulkImport(
+        id=uuid.uuid4(),
+        user_id=test_user.id,
+        strategy_id=verified_strategy.id,
+        filename="test.csv",
+        status=BulkImportStatus.IMPORTING,
+        total_rows=1,
+        valid_rows=1,
+        failed_rows=0,
+    )
+    db_session.add(job)
+    db_session.flush()
+
+    # Add one validated row
+    row = BulkImportRow(
+        id=uuid.uuid4(),
+        bulk_import_id=job.id,
+        row_number=1,
+        raw_data_json={"email": "test@example.com", "client_name": "Test"},
+        status=BulkImportRowStatus.VALIDATED,
+    )
+    db_session.add(row)
+    db_session.commit()
+
+    # Mock the event bus emit_event
+    mock_emit = mocker.patch("app.services.event_bus.emit_event")
+
+    result = process_bulk_import(str(job.id), db_session)
+
+    # Verify event was emitted
+    mock_emit.assert_called_once()
+    call_args = mock_emit.call_args
+    assert call_args[0][0] == "bulk_import_completed"
+    assert call_args[1]["import_id"] == str(job.id)
+    assert call_args[1]["created_leads"] > 0
