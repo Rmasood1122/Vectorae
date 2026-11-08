@@ -21,6 +21,9 @@ class ParseResult:
 # Valid payment frequencies
 VALID_FREQUENCIES = {'monthly', 'quarterly', 'annual', 'one-time'}
 
+#: Values compared or deduplicated, never shown to a prospect: lower-cased.
+LOWERCASED_FIELDS = frozenset({'email', 'payment_frequency'})
+
 # Email regex pattern
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
 
@@ -51,11 +54,17 @@ def parse_csv_file(file_obj) -> ParseResult:
     rows = []
 
     for row in reader:
-        # Normalize: lowercase keys and values
+        # Normalize: lowercase keys; keep values as written (names, companies
+        # and titles are what personalised messages say: "Hi John", not
+        # "Hi john"), except the fields that are matched, not shown.
         normalized_row = {}
         for key, value in row.items():
-            normalized_key = key.lower()
-            normalized_value = value.lower() if value else value
+            if key is None:  # a row with more cells than headers
+                continue
+            normalized_key = key.strip().lower()
+            normalized_value = value.strip() if isinstance(value, str) else value
+            if normalized_key in LOWERCASED_FIELDS and normalized_value:
+                normalized_value = normalized_value.lower()
             normalized_row[normalized_key] = normalized_value
         rows.append(normalized_row)
 
