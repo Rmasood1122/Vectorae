@@ -4,6 +4,7 @@ import {
   CalendarDays,
   DollarSign,
   GraduationCap,
+  HandCoins,
   Inbox,
   KanbanSquare,
   LayoutGrid,
@@ -61,6 +62,10 @@ export const NAV: NavItem[] = [
   // sending-domain pools, separate invoices. Next to Team because both are
   // "who is this account for", not "what is it doing today".
   { href: "/clients", label: "Clients", icon: Building2 },
+  // Commissions: who chatted with and closed each won client, what the
+  // client paid, and what each employee is owed (docs/features/commissions.md).
+  // Next to Clients: both are about the money the agency's clients bring in.
+  { href: "/commissions", label: "Commissions", icon: HandCoins },
   { href: "/usage", label: "Usage", icon: DollarSign },
   // The Doctor: what is stopping leads, sending or research, with the fix
   // (app/services/doctor.py). Next to Usage: both answer "is my account OK".
