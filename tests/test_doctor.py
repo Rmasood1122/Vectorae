@@ -495,7 +495,7 @@ def _load_migration():
     return module
 
 
-def test_the_migration_is_the_only_head_and_the_activation_script_targets_it():
+def test_the_chain_has_one_head_built_on_0110_and_activation_targets_it():
     import re
 
     from scripts.activate_with_keys import TARGET_REVISION
@@ -512,8 +512,18 @@ def test_the_migration_is_the_only_head_and_the_activation_script_targets_it():
                 revisions.add(rev.group(1))
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+ claude/funny-volta-2bpthl
     assert revisions - parents == {"0111_add_qualifying_batch_stage"}
     assert TARGET_REVISION == "0111_add_qualifying_batch_stage"
+
+    # Was "0110 is the only head" while it was. 0111 (tests/test_commissions_migration.py)
+    # now pins the head; this keeps the single-head check, that 0110 is a
+    # parent in the chain, and that the activation script targets the head.
+    heads = revisions - parents
+    assert len(heads) == 1
+    assert "0110_doctor_actions" in parents
+    assert {TARGET_REVISION} == heads
+ master
 
 
 def test_the_migration_creates_exactly_the_model_table(tmp_path):

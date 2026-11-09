@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -72,7 +72,7 @@ def get_inbox_thread(lead_id: uuid.UUID, db: Session = Depends(get_db),
 
 
 @router.post("/inbox/{lead_id}/handled")
-def mark_thread_handled(lead_id: uuid.UUID, body: HandledIn,
+def mark_thread_handled(lead_id: uuid.UUID, body: HandledIn, request: Request,
                         db: Session = Depends(get_db),
                         current_user: User = Depends(get_current_user)) -> dict:
     """Clear the whole thread — every human reply on this prospect.
@@ -86,13 +86,13 @@ def mark_thread_handled(lead_id: uuid.UUID, body: HandledIn,
         targets = [r for r in db.execute(
             select(InboundReply).where(InboundReply.lead_id == lead.id)).scalars()
             if r.handled_at is not None]
-    changed = inbox.mark_handled(db, targets, actor=current_user, handled=body.handled)
+    changed = inbox.mark_handled(db, targets, actor=getattr(request.state, "actor", None) or current_user, handled=body.handled)
     return {"lead_id": str(lead.id), "changed": changed,
             **inbox.thread_detail(db, lead)["inbox"]}
 
 
 @router.post("/inbox/replies/{reply_id}/handled")
-def mark_reply_handled(reply_id: uuid.UUID, body: HandledIn,
+def mark_reply_handled(reply_id: uuid.UUID, body: HandledIn, request: Request,
                        db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> dict:
     """Clear ONE reply. A prospect who replies twice has two things to answer,
@@ -101,6 +101,6 @@ def mark_reply_handled(reply_id: uuid.UUID, body: HandledIn,
     if reply is None or reply.lead_id is None:
         raise HTTPException(status_code=404, detail="reply not found")
     crm_service.owned_lead(db, reply.lead_id, current_user)
-    changed = inbox.mark_handled(db, [reply], actor=current_user, handled=body.handled)
+    changed = inbox.mark_handled(db, [reply], actor=getattr(request.state, "actor", None) or current_user, handled=body.handled)
     return {"reply_id": str(reply.id), "changed": changed,
             "handled_at": reply.handled_at.isoformat() if reply.handled_at else None}

@@ -75,6 +75,11 @@ OWNERSHIP: dict[str, list[str]] = {
     "crm_saved_views": ["user_id"],
     "crm_tags": ["user_id"],
     "deals": ["user_id"],
+    # Commissions ledger (docs/features/commissions.md).
+    "commission_members": ["user_id"],
+    "commission_deals": ["user_id"],
+    "commission_client_payments": ["user_id"],
+    "commission_payouts": ["user_id"],
     "deliverability_checks": ["user_id"],
     "device_tokens": ["user_id"],
     "enrichment_attempts": ["user_id"],            # F01 cost ledger (no PII)
