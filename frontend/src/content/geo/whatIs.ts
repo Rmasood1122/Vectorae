@@ -5,7 +5,7 @@
  */
 
 import type { Section } from "@/lib/content/types";
-import { CANONICAL, DISAMBIGUATION, MEETING_PRICE, checkoutSentence, founderNames, notLiveList, tierList } from "./shared";
+import { CANONICAL, DISAMBIGUATION, checkoutSentence, founderNames, notLiveList, tierList } from "./shared";
 
 export const NICHE =
   "Vectorae is the approve-first AI outbound system for founder-led agencies and B2B service firms (5–50 people) who want booked sales meetings from a plain description of what they sell, without building lead lists, writing sequences or hiring an SDR.";
@@ -60,7 +60,7 @@ export const WHAT_IS_SECTIONS: Section[] = [
   {
     heading: "What does it cost?",
     blocks: [
-      { kind: "p", text: `Monthly plans: ${tierList()} per month, each a flat price per account rather than per seat. Pay per meeting: no monthly fee and ${MEETING_PRICE} for each prospect who books a meeting. ${checkoutSentence()}` },
+      { kind: "p", text: `Monthly plans: ${tierList()} per month, each a flat price per account rather than per seat. ${checkoutSentence()}` },
     ],
   },
   {

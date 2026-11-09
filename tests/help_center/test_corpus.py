@@ -229,7 +229,7 @@ def _plan_table() -> list[dict[str, str]]:
 
 def _shown(value) -> str:
     if isinstance(value, list):
-        return ", ".join(value)
+        return ", ".join(value) or "none"   # Leads Only sends on no channel
     if value == -1:
         return "Unlimited"
     return str(value)

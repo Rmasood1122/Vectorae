@@ -124,6 +124,25 @@ PLANS: dict[str, dict[str, Any]] = {
         "display_name": "Scale",
         "upgrade_to": "enterprise",
     },
+    # Leads Only (founder pricing 2026-11-09): research and scoring, no
+    # outreach. No channels, so check_channel refuses every send; no
+    # sequences, no testing, no playbook. The spend cap matches Starter's:
+    # research is the model spend this plan runs.
+    "leads_only": {
+        "max_strategies": 10,
+        "max_ai_spend_usd_per_day": 25.0,
+        "max_leads_per_strategy": 1000,
+        "max_sequence_steps": 0,
+        "channels": [],
+        "ab_testing": False,
+        "playbook_access": False,
+        "multi_variate": False,
+        "website_builder": False,
+        "max_site_pages": 0,
+        "analytics_history_days": 90,
+        "display_name": "Leads Only",
+        "upgrade_to": "starter",
+    },
     # Section E option 2: no monthly fee, billed per booked meeting. Growth's
     # channels and testing, with tighter volume caps -- the account pays per
     # outcome, so the caps bound the platform's own sending cost.
@@ -204,6 +223,7 @@ _PLAN_UPGRADE_PATH = {
     "growth": "scale",
     "scale": "enterprise",
     "pay_per_meeting": "growth",
+    "leads_only": "starter",
     "pro": None,
     "enterprise": None,
 }
@@ -290,7 +310,8 @@ def check_channel(user, channel: str) -> None:
             upgrade_to=upgrade_to,
             message=(
                 f"{plan['display_name']} plan does not include {channel} channel. "
-                f"Allowed: {', '.join(allowed)}."
+                + (f"Allowed: {', '.join(allowed)}." if allowed
+                   else "It includes no sending channels.")
             ),
         )
 

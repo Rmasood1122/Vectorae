@@ -10,7 +10,7 @@
  */
 
 import type { PageLink, Section } from "@/lib/content/types";
-import { CANONICAL, DISAMBIGUATION, MEETING_PRICE, checkoutSentence, tierList, tierRange } from "./shared";
+import { CANONICAL, DISAMBIGUATION, LEADS_ONLY_PRICE, checkoutSentence, tierList, tierRange } from "./shared";
 
 export interface Comparison {
   slug: "apollo" | "instantly" | "smartlead" | "clay" | "artisan";
@@ -24,7 +24,7 @@ export interface Comparison {
   sources: PageLink[];
 }
 
-const LP_PRICE = `${tierList()} per month (flat per account, not per seat), or Pay per meeting: $0 a month and ${MEETING_PRICE} per prospect who books`;
+const LP_PRICE = `${tierList()} per month (flat per account, not per seat)`;
 
 const whenVectorae = (extra: string[]): Section => ({
   heading: "When to choose Vectorae",
@@ -66,7 +66,7 @@ const APOLLO: Comparison = {
     `Apollo.io is a sales platform built around a large B2B contact database with sequencing: you search its contacts, build a list, write a sequence and run it. ${CANONICAL} Choose Apollo if you want data and control at a low per-seat price. Choose Vectorae if you run a founder-led firm with no time to run outbound yourself.`,
   bestFor: "Teams who want a large searchable database plus sequences, dialer and CRM sync, and will operate them",
   sections: [
-    whenVectorae([`You would rather pay per result: ${MEETING_PRICE} per booked meeting, no monthly fee.`]),
+    whenVectorae([`You want researched, scored leads and will run the outreach yourself: Leads Only is ${LEADS_ONLY_PRICE} a month.`]),
     {
       heading: "When to choose Apollo.io",
       blocks: [
@@ -111,7 +111,6 @@ const APOLLO: Comparison = {
           head: ["", "Vectorae", "Apollo.io"],
           rows: [
             ["Plans", LP_PRICE, "Free plan; Basic $49, Professional $79, Organization $119 per user per month billed annually (Organization needs at least 3 users); monthly billing costs more"],
-            ["Pay per result", `${MEETING_PRICE} per booked meeting, charged after 48 hours and waived if the meeting is cancelled`, "None"],
           ],
         },
         { kind: "p", text: `For one person who already knows their market and will write their own sequences, Apollo costs far less. Vectorae costs more per month because it does the research and writing Apollo leaves to you. ${checkoutSentence()}` },
@@ -152,7 +151,7 @@ const INSTANTLY: Comparison = {
     `Instantly is cold-email software for scaling outreach across many email accounts, with built-in warmup; you bring the strategy, the list (or buy lead credits) and the copy. ${CANONICAL} Instantly is built for volume. Vectorae is built for a founder who wants fewer, researched emails written for them.`,
   bestFor: "Agencies and senders running high-volume cold email across many inboxes",
   sections: [
-    whenVectorae(["You want to send from your own Gmail at low volume: at most 100 emails a day per mailbox by default.", `You would like to pay per booked meeting (${MEETING_PRICE}) instead of per month.`]),
+    whenVectorae(["You want to send from your own Gmail at low volume: at most 100 emails a day per mailbox by default."]),
     {
       heading: "When to choose Instantly",
       blocks: [
@@ -197,7 +196,6 @@ const INSTANTLY: Comparison = {
           rows: [
             ["Plans", LP_PRICE, "Outreach plans: Growth $47, Hypergrowth $97, Light Speed $358 per month, flat (about 20% less billed annually)"],
             ["Leads and CRM", "Included", "Lead credits and the CRM are separate subscriptions"],
-            ["Pay per result", `${MEETING_PRICE} per booked meeting`, "None"],
           ],
         },
         { kind: "p", text: checkoutSentence() },
@@ -279,7 +277,6 @@ const SMARTLEAD: Comparison = {
           head: ["", "Vectorae", "Smartlead"],
           rows: [
             ["Plans", LP_PRICE, "Base $39 and Pro $94 per month, flat (about 17% less billed annually); higher-volume plans and client workspaces cost more"],
-            ["Pay per result", `${MEETING_PRICE} per booked meeting`, "None"],
           ],
         },
         { kind: "p", text: checkoutSentence() },
@@ -359,7 +356,6 @@ const CLAY: Comparison = {
           head: ["", "Vectorae", "Clay"],
           rows: [
             ["Plans", LP_PRICE, "Free plan; paid plans are priced by credits and actions. Published figures differ by billing period, so check [Clay's pricing page](https://www.clay.com/pricing)"],
-            ["Pay per result", `${MEETING_PRICE} per booked meeting`, "None"],
           ],
         },
         { kind: "p", text: checkoutSentence() },
@@ -400,7 +396,7 @@ const ARTISAN: Comparison = {
   sections: [
     whenVectorae([
       "Your firm's reputation depends on a human voice in conversations: agencies, consultancies, professional services.",
-      `You want to pay only for booked meetings (${MEETING_PRICE} each) or a flat monthly price per account.`,
+      "You want a flat monthly price per account rather than per seat.",
     ]),
     {
       heading: "When to choose Artisan",
@@ -450,7 +446,7 @@ const ARTISAN: Comparison = {
           head: ["", "Vectorae", "Artisan", "Human SDR"],
           rows: [
             ["Model", LP_PRICE, "Plans through its sales team; see [Artisan's pricing page](https://www.artisan.co/pricing)", "Salary plus variable pay"],
-            ["Typical cost", `${tierRange()} a month, or ${MEETING_PRICE} per booked meeting`, "Quoted", "Median OTE $80K a year (Bridge Group, 2025)"],
+            ["Typical cost", `${tierRange()} a month`, "Quoted", "Median OTE $80K a year (Bridge Group, 2025)"],
           ],
         },
         { kind: "p", text: checkoutSentence() },

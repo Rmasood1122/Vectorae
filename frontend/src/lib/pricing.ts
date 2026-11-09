@@ -34,6 +34,9 @@ export interface PayPerMeetingPlan {
   grace_hours: number;
   tagline: string;
   recommended: boolean;
+  /** False once the plan is closed to new accounts (2026-11-09): the page
+   *  hides it and the backend refuses a new checkout. Absent = offered. */
+  offered?: boolean;
   limits: PlanLimits;
 }
 
@@ -104,15 +107,26 @@ export function featureList(limits: PlanLimits): string[] {
   const out = [
     `${formatLimit(limits.max_strategies)} campaigns`,
     `${formatLimit(limits.max_leads_per_strategy)} leads per campaign`,
-    `${formatLimit(limits.max_sequence_steps)} sequence steps`,
-    channelList(limits.channels),
   ];
+  // A plan with no channels (Leads Only) sends nothing: say so, rather than
+  // "0 sequence steps" and an empty channel line.
+  if (limits.channels.length === 0) {
+    out.push("Leads only: research and scoring, no outreach sending");
+  } else {
+    out.push(`${formatLimit(limits.max_sequence_steps)} sequence steps`, channelList(limits.channels));
+  }
   if (limits.ab_testing) out.push(limits.multi_variate ? "A/B + multi-variate testing" : "A/B testing");
   if (limits.playbook_access) out.push("Self-learning playbook");
   out.push(limits.analytics_history_days === -1
     ? "Unlimited analytics history"
     : `${limits.analytics_history_days}-day analytics history`);
   return out;
+}
+
+/** Whether the page should show pay per meeting (closed to new accounts
+ *  since 2026-11-09; an older catalog without the flag still shows it). */
+export function payPerMeetingOffered(plan: Pick<PayPerMeetingPlan, "offered"> | undefined): boolean {
+  return !!plan && plan.offered !== false;
 }
 
 /** Booked meetings per month at which a monthly tier costs the same as paying

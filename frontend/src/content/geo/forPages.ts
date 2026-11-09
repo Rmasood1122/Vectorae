@@ -8,7 +8,7 @@
  */
 
 import type { PageLink, Section } from "@/lib/content/types";
-import { MEETING_PRICE, checkoutSentence, tierList } from "./shared";
+import { checkoutSentence, tierList } from "./shared";
 
 export interface ForPage {
   slug: "agencies" | "b2b-service-firms" | "local-businesses";
@@ -24,7 +24,7 @@ export interface ForPage {
 const pricing: Section = {
   heading: "What it costs",
   blocks: [
-    { kind: "p", text: `Monthly plans: ${tierList()} per month, a flat price per account rather than per seat. Or Pay per meeting: no monthly fee and ${MEETING_PRICE} for each prospect who books a meeting; the charge waits 48 hours and is waived if the meeting is cancelled. ${checkoutSentence()} Full details on the [pricing page](/pricing).` },
+    { kind: "p", text: `Monthly plans: ${tierList()} per month, a flat price per account rather than per seat. ${checkoutSentence()} Full details on the [pricing page](/pricing).` },
   ],
 };
 

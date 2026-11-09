@@ -1,5 +1,4 @@
 {
-  "source": "Plan names in app/core/billing_catalog.py (MONTHLY_TIERS, then PAY_PER_MEETING_PLAN). src/tests/planNames.test.ts fails if they drift.",
-  "monthly_tiers": ["Starter", "Growth", "Scale", "Enterprise"],
-  "pay_per_meeting": "Pay per meeting"
+  "source": "Plan names in app/core/billing_catalog.py MONTHLY_TIERS (the tiers a new checkout may buy). src/tests/planNames.test.ts fails if they drift. Pay per meeting is closed to new accounts (2026-11-09), so it is not listed.",
+  "monthly_tiers": ["Starter", "Growth", "Scale", "Leads Only"]
 }

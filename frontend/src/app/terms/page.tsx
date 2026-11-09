@@ -116,7 +116,8 @@ export default function TermsPage() {
             <ul className="list-disc space-y-2 pl-6">
               <li>Plans and prices are shown on the pricing page or in your signed agreement.</li>
               <li>
-                <strong className="text-white">Pay per meeting:</strong> $0 a month and $179 for each meeting
+                <strong className="text-white">Pay per meeting</strong> (no longer offered to new accounts; these
+                terms continue to apply to accounts that already have it): $0 a month and $179 for each meeting
                 a prospect books through Vectorae. We charge no earlier than 48 hours after the booking. If
                 the meeting is cancelled within those 48 hours, there is no charge. Each prospect is charged
                 at most once.

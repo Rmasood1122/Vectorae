@@ -6,7 +6,7 @@
  */
 
 import type { Section } from "@/lib/content/types";
-import { MEETING_PRICE, tierList } from "./shared";
+import { tierList } from "./shared";
 
 export const STATS_LEAD = [
   "Sourced figures on how B2B buyers respond to outreach, where agencies get clients, what an SDR costs, the rules email senders must meet, and the penalties for non-compliant outreach.",
@@ -102,7 +102,6 @@ export const STATS_SECTIONS: Section[] = [
         ["72 or 144 steps", "Research pipeline per strategy; 144 when you have no past clients", "[Research pipeline](/help/research-pipeline)"],
         ["10 checks", "Strategy verification, including legal and compliance, before any outreach", "[Strategy verification](/help/strategy-verification)"],
         ["10 → 100 a day", "Sending ramp per Gmail mailbox by default: 10 on day one, +10 a day, cap 100", "[Sending email through Gmail](/help/email-sending-gmail)"],
-        [MEETING_PRICE, "Pay per meeting: per prospect who books, charged after 48 hours, waived if cancelled", "[Plans, limits and billing](/help/plans-limits-billing)"],
         ["Monthly plans", `${tierList()} per month, flat per account`, "[Pricing](/pricing)"],
       ]),
       { kind: "p", text: "Vectorae has no published performance results yet. Results will be added here only with their date range and how they were measured." },

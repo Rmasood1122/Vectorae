@@ -16,6 +16,7 @@ import {
   formatLimit,
   formatPrice,
   payPerMeetingCost,
+  payPerMeetingOffered,
   renewalDisclosure,
   subscriptionSummary,
   type PlanLimits,
@@ -58,6 +59,41 @@ describe("featureList", () => {
                                analytics_history_days: -1 });
     expect(list.some((f) => f.includes("testing"))).toBe(false);
     expect(list).toContain("Unlimited analytics history");
+  });
+});
+
+describe("Leads Only (no sending channels)", () => {
+  const LEADS_ONLY: PlanLimits = {
+    ...LIMITS, max_strategies: 10, max_leads_per_strategy: 1000, max_sequence_steps: 0,
+    channels: [], ab_testing: false, multi_variate: false, playbook_access: false,
+    website_builder: false, max_site_pages: 0, analytics_history_days: 90,
+  };
+  it("says it sends nothing instead of listing 0 steps and no channels", () => {
+    const list = featureList(LEADS_ONLY);
+    expect(list).toContain("1,000 leads per campaign");
+    expect(list).toContain("Leads only: research and scoring, no outreach sending");
+    expect(list.some((f) => f.includes("sequence steps"))).toBe(false);
+    expect(list).not.toContain("");
+  });
+  it("keeps the step and channel lines for plans that send", () => {
+    const list = featureList(LIMITS);
+    expect(list).toContain("15 sequence steps");
+    expect(list).toContain("Email · WhatsApp · LinkedIn");
+  });
+  it("renders the new prices with their cents", () => {
+    expect(formatPrice(63_750)).toBe("$637.50");
+    expect(formatPrice(136_250)).toBe("$1,362.50");
+    expect(formatPrice(362_500)).toBe("$3,625");
+    expect(formatPrice(36_250)).toBe("$362.50");
+  });
+});
+
+describe("pay per meeting visibility", () => {
+  it("hides pay per meeting once it is closed to new accounts", () => {
+    expect(payPerMeetingOffered({ offered: false })).toBe(false);
+    expect(payPerMeetingOffered({ offered: true })).toBe(true);
+    expect(payPerMeetingOffered({})).toBe(true);   // an older catalog without the flag
+    expect(payPerMeetingOffered(undefined)).toBe(false);
   });
 });
 

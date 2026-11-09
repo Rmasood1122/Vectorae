@@ -567,37 +567,45 @@ facts:
   phrase: more than 20 steps on any plan
   expr: app.core.plans.SEQUENCE_STEP_CAP
 - article: '22'
-  phrase: 'Starter: $149 per month'
-  expr: '[t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''starter''][0][''price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Starter: $637.50 per month'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''starter''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Growth: $349 per month'
-  expr: '[t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''growth''][0][''price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Growth: $1,362.50 per month'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''growth''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Scale: $699 per month'
-  expr: '[t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''scale''][0][''price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Scale: $3,625 per month'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''scale''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Enterprise: $1,499 per month'
-  expr: '[t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''enterprise''][0][''price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Leads Only: $362.50 per month'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''leads_only''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Starter: $1,490 per year'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''annual_price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Starter: $6,375 per year'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Growth: $3,490 per year'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''annual_price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Growth: $13,625 per year'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Scale: $6,990 per year'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''annual_price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Scale: $36,250 per year'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Enterprise: $14,990 per year'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''enterprise''][0][''annual_price_cents''] // 100'
-  shows: ${v:,}
+  phrase: 'Leads Only: $3,625 per year'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''leads_only''][0][''annual_price_cents''])'
+- article: '40'
+  phrase: '| Starter | $1,275 |'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''savings_cents''])'
+- article: '40'
+  phrase: '| Growth | $2,725 |'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''savings_cents''])'
+- article: '40'
+  phrase: '| Scale | $7,250 |'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''savings_cents''])'
+- article: '40'
+  phrase: '| Leads Only | $725 |'
+  expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''leads_only''][0][''savings_cents''])'
+- article: '22'
+  phrase: what it costs to run (database, hosting and every API it uses) plus 25%
+  expr: app.core.billing_catalog.MARKUP_PERCENT
+  shows: plus {v}%
 - article: '22'
   phrase: at the price of 10 months
   expr: app.core.billing_catalog.ANNUAL_MONTHS_CHARGED
@@ -650,15 +658,15 @@ facts:
   expr: app.core.billing_catalog.TRIAL_NOTICE_DAYS
   shows: the {v}-day
 - article: '22'
-  phrase: 30 days on Free, 90 days on Starter, 365 days on Growth
+  phrase: 30 days on Free, 90 days on Starter and Leads Only, 365 days on Growth
   expr: app.core.plans.PLANS['free']['analytics_history_days']
   shows: '{v} days on Free'
 - article: '22'
-  phrase: 30 days on Free, 90 days on Starter, 365 days on Growth
+  phrase: 30 days on Free, 90 days on Starter and Leads Only, 365 days on Growth
   expr: app.core.plans.PLANS['starter']['analytics_history_days']
   shows: '{v} days on Starter'
 - article: '22'
-  phrase: 30 days on Free, 90 days on Starter, 365 days on Growth
+  phrase: 30 days on Free, 90 days on Starter and Leads Only, 365 days on Growth
   expr: app.core.plans.PLANS['growth']['analytics_history_days']
   shows: '{v} days on Growth'
 - article: '22'
@@ -952,22 +960,6 @@ facts:
 - article: '40'
   phrase: '**Annual · 2 months free**'
   expr: 12 - app.core.billing_catalog.ANNUAL_MONTHS_CHARGED
-- article: '40'
-  phrase: '| Starter | $298 |'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''savings_cents''] // 100'
-  shows: ${v:,}
-- article: '40'
-  phrase: '| Growth | $698 |'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''savings_cents''] // 100'
-  shows: ${v:,}
-- article: '40'
-  phrase: '| Scale | $1,398 |'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''savings_cents''] // 100'
-  shows: ${v:,}
-- article: '40'
-  phrase: '| Enterprise | $2,998 |'
-  expr: '[t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''enterprise''][0][''savings_cents''] // 100'
-  shows: ${v:,}
 - article: '40'
   phrase: an email 30 days ahead
   expr: app.core.billing_catalog.RENEWAL_NOTICE_DAYS

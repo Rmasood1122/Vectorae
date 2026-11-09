@@ -143,7 +143,7 @@ def _validate(billing_model: str, tier: str | None) -> tuple[str, str]:
     if model == catalog.PAY_PER_MEETING:
         return model, catalog.PAY_PER_MEETING
     if model == catalog.MONTHLY:
-        chosen = catalog.monthly_tier(tier)
+        chosen = catalog.sellable_tier(tier)
         if chosen is None:
             raise BillingError("Choose one of the monthly tiers: "
                                + ", ".join(t["id"] for t in catalog.MONTHLY_TIERS))
@@ -298,6 +298,12 @@ def start_checkout(db: Session, user: User, *, billing_model: str, tier: str | N
     locked = _annual_lock(sub, model, tier_id)
     if locked:
         raise BillingError(locked, status_code=409)
+    if (model == catalog.PAY_PER_MEETING and not catalog.PAY_PER_MEETING_FOR_NEW_ACCOUNTS
+            and (sub is None or sub.billing_model != catalog.PAY_PER_MEETING)):
+        # Closed to new accounts (2026-11-09). An account that already has a
+        # pay-per-meeting row may still re-activate it.
+        raise BillingError("Pay per meeting is no longer offered to new accounts. "
+                           "Choose a monthly plan.", status_code=409)
     if (sub is not None and sub.status in GRANTING and sub.billing_model == model
             and sub.tier == tier_id and not sub.cancel_at_period_end):
         raise BillingError("You are already on this plan.", status_code=409)

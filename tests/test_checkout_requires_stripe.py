@@ -23,7 +23,9 @@ from app.integrations import stripe_billing
 
 from app.core import billing_catalog
 
-MONTHLY_ENTERPRISE = {"billing_model": "monthly", "tier": "enterprise",
+# The most expensive tier a new checkout may buy (Enterprise is no longer
+# sold since the 2026-11-09 re-pricing; Scale is the top tier).
+MONTHLY_TOP_TIER = {"billing_model": "monthly", "tier": "scale",
                       # consent to the auto-renewal disclosure (annual billing, 2026-10-11)
                       "accept_renewal_terms": True,
                       "disclosure_version": billing_catalog.DISCLOSURE_VERSION}
@@ -52,7 +54,7 @@ class TestProductionWithoutStripe:
     def test_checkout_is_refused_and_the_plan_is_untouched(
             self, client, db_session, test_user, production, monkeypatch, key):
         monkeypatch.setattr(settings, "stripe_secret_key", key)
-        resp = client.post("/billing/checkout", json=MONTHLY_ENTERPRISE)
+        resp = client.post("/billing/checkout", json=MONTHLY_TOP_TIER)
         assert resp.status_code == 503, resp.text
         assert "payments are not configured" in resp.json()["detail"].lower()
         _assert_nothing_granted(db_session, test_user)
@@ -74,7 +76,7 @@ class TestProductionWithStripe:
         monkeypatch.setattr(stripe_billing, "create_subscription_checkout",
                             lambda **kw: {"id": "cs_sub",
                                           "url": "https://checkout.stripe.com/c/pay/cs_sub"})
-        resp = client.post("/billing/checkout", json=MONTHLY_ENTERPRISE)
+        resp = client.post("/billing/checkout", json=MONTHLY_TOP_TIER)
         assert resp.status_code == 200, resp.text
         assert resp.json()["mode"] == "stripe"
         assert resp.json()["checkout_url"].startswith("https://checkout.stripe.com/")
@@ -89,6 +91,6 @@ class TestStubModeOutsideProduction:
             self, client, db_session, test_user, monkeypatch):
         monkeypatch.setattr(settings, "app_env", "development")
         monkeypatch.setattr(settings, "stripe_secret_key", "")
-        resp = client.post("/billing/checkout", json=MONTHLY_ENTERPRISE)
+        resp = client.post("/billing/checkout", json=MONTHLY_TOP_TIER)
         assert resp.status_code == 200, resp.text
         assert resp.json()["mode"] == "stub"
