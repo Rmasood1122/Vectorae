@@ -103,7 +103,9 @@ export const billingApi = {
   checkout: (billing_model: CheckoutModel, tier?: string, acceptRenewalTerms = false) =>
     api<CheckoutResult>("/billing/checkout",
       { body: checkoutPayload(billing_model, tier, acceptRenewalTerms) }),
-  cancel: () => api<Subscription>("/billing/cancel", { method: "POST" }),
+  /** The reason is optional: cancelling must stay as easy as signing up. */
+  cancel: (feedback: { reason?: string; comment?: string } = {}) =>
+    api<Subscription>("/billing/cancel", { method: "POST", body: feedback }),
   meetings: () => api<BillableMeetingRow[]>("/billing/meetings"),
   usage: () => api<UsagePage>("/billing/usage"),
   creditTransactions: (limit?: number, type?: string) => {

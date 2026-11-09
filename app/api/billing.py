@@ -118,11 +118,20 @@ def checkout(body: CheckoutIn, db: Session = Depends(get_db),
         raise _raise(exc)
 
 
+class CancelIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=40)
+    comment: str | None = Field(default=None, max_length=2000)
+
+
 @router.post("/billing/cancel")
-def cancel(db: Session = Depends(get_db),
+def cancel(body: CancelIn | None = None, db: Session = Depends(get_db),
            current_user: User = Depends(get_current_user)) -> dict:
+    """Optional body {reason, comment}: why the customer is leaving (Admin >
+    Sales, docs/features/sales-ledger.md). The app asks for it; older
+    clients that send no body still cancel."""
+    body = body or CancelIn()
     try:
-        return billing.cancel(db, current_user)
+        return billing.cancel(db, current_user, reason=body.reason, comment=body.comment)
     except billing.BillingError as exc:
         raise _raise(exc)
 

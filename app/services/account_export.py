@@ -75,6 +75,12 @@ OWNERSHIP: dict[str, list[str]] = {
     "crm_saved_views": ["user_id"],
     "crm_tags": ["user_id"],
     "deals": ["user_id"],
+    # Admin > Sales (docs/features/sales-ledger.md): the account's payments to
+    # Vectorae, why it cancelled, and who sold it.
+    "customer_payments": ["user_id"],
+    "cancellation_feedback": ["user_id"],
+    "customer_sales": ["customer_user_id"],
+    "sales_payouts": ["customer_sale_id", "customer_user_id"],
     # Commissions ledger (docs/features/commissions.md).
     "commission_members": ["user_id"],
     "commission_deals": ["user_id"],
@@ -181,6 +187,8 @@ OWNERSHIP: dict[str, list[str]] = {
 # owner column at all; the token tables hold one-way hashes (reset requests
 # are exported through security_audit_events instead).
 EXCLUDED: dict[str, str] = {
+    "sales_reps": ("Vectorae's own sales team roster (platform-level, admin-only); "
+                   "user_id is the rep's optional login link (SET NULL), not an owner"),
     "benchmark_buckets": "global aggregate, no owner",
     "business_datasets": ("shared business dataset imports (admin-run, global); "
                           "imported_by is the only link to a person"),

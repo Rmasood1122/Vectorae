@@ -324,6 +324,13 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # F04 -- Reply Copilot (docs/features/f04-reply-copilot.md). Off by
     # default: it adds one model call per eligible reply. Drafts are queued for
     # a person; an approved email goes through the ordinary send chokepoint.
+    # Admin > Sales (docs/features/sales-ledger.md): the Vectorae account the
+    # sales team prospects from. A customer whose sign-up email matches a lead
+    # there is attributed to the rep who chatted and the rep who closed.
+    "sales_account_email": ("", "Email of the Vectorae account the sales team "
+                            "uses to prospect. Its workspace members become "
+                            "sales reps, and its leads are matched to new "
+                            "customers to credit the commission."),
     "reply_copilot_enabled": (False, "Draft a grounded, claim-verified answer to "
                               "every interested / question / objection reply "
                               "(email and LinkedIn) and queue it in the inbox "

@@ -93,6 +93,7 @@ from app.api.devices import router as devices_router
 from app.api.health import router as health_router
 from app.api.status_public import router as status_public_router  # Phase 3
 from app.api.admin import router as admin_router
+from app.api.admin_sales import router as admin_sales_router  # Admin > Sales
 from app.api.playbook import router as playbook_router
 from app.api.onboarding import router as onboarding_router
 from app.api.webhook_targets import router as webhook_targets_router
@@ -261,6 +262,7 @@ app.include_router(whatsapp_templates_router)
 app.include_router(whatsapp_optin_router)
 app.include_router(devices_router, prefix="/devices", tags=["devices"])  # M7
 app.include_router(admin_router)                 # /admin/* (M8-C3)
+app.include_router(admin_sales_router)           # /admin/sales/* (docs/features/sales-ledger.md)
 app.include_router(playbook_router)              # /playbook/* (M8)
 app.include_router(onboarding_router)            # /onboarding/* (M8-C5)
 app.include_router(tutorials_router)             # /tutorials/* (Feature 2)
