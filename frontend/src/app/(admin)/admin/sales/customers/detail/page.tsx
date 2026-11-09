@@ -162,10 +162,11 @@ export default function SalesCustomerDetailPage() {
                             <option value={l.rep.id}>{l.rep.name}</option>}
                         </NativeSelect>
                       </div>
-                      <Button size="sm" disabled={l.outstanding_cents === 0 || payout.isPending}
-                              onClick={() => payout.mutate(l.role)}>
-                        Mark <Money cents={l.outstanding_cents} /> as paid
-                      </Button>
+                      {l.outstanding_cents > 0 && (
+                        <Button size="sm" disabled={payout.isPending} onClick={() => payout.mutate(l.role)}>
+                          Mark <Money cents={l.outstanding_cents} /> as paid
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -185,7 +186,7 @@ export default function SalesCustomerDetailPage() {
                 {c.sales_lead && (
                   <>
                     <p>Lead <strong>{c.sales_lead.name ?? "—"}</strong>
-                      {c.sales_lead.company ? ` at ${c.sales_lead.company}` : ""} · status {c.sales_lead.status ?? "—"}</p>
+                      {c.sales_lead.company ? ` at ${c.sales_lead.company}` : ""} · {(c.sales_lead.status ?? "no status").replace(/_/g, " ")}</p>
                     <p>{c.sales_lead.messages_sent} messages sent · {c.sales_lead.replies} replies</p>
                     <ul className="space-y-1">
                       {c.sales_lead.meetings.map((m) => (

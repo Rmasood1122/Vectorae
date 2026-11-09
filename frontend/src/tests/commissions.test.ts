@@ -19,6 +19,7 @@ describe("commission money helpers", () => {
   it("formats cents as dollars and basis points as percent", () => {
     expect(usd(600000)).toBe("$6,000");
     expect(usd(4995)).toBe("$49.95");
+    expect(usd(45680)).toBe("$456.80");
     expect(pct(1000)).toBe("10%");
     expect(pct(1250)).toBe("12.50%");
   });
