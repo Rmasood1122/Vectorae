@@ -372,3 +372,13 @@ class TestOverviewAndApi:
         assert res.status_code == 422
         res = client.put("/admin/sales/settings", json={"sales_account_email": VIEWER}, headers=h)
         assert res.status_code == 200 and res.json()["found"] is True
+
+
+def test_credit_analytics_loads_for_a_pay_per_meeting_account(client, db_session, test_user):
+    """Found while wiring payments: /billing/analytics called func.now()
+    without importing func, so it failed with NameError (500) every time."""
+    db_session.add(m.BillingSubscription(user_id=test_user.id, billing_model="pay_per_meeting",
+                                         tier="pay_per_meeting", status="active"))
+    db_session.commit()
+    res = client.get("/billing/analytics")
+    assert res.status_code == 200, res.text
