@@ -235,11 +235,11 @@ facts:
   phrase: connection notes to 280 characters
   expr: int(__import__('re').search(r'NOTE is at most (\d+) characters', (__import__('pathlib').Path(app.__file__).parents[1] / 'app/services/linkedin_outreach.py').read_text()).group(1))
 - article: '11'
-  phrase: up to 5 MB and up to 20,000 rows
+  phrase: up to 5 MB and up to 30,000 rows
   expr: app.services.linkedin_network.MAX_BYTES // 1_000_000
   shows: '{v} MB'
 - article: '11'
-  phrase: up to 5 MB and up to 20,000 rows
+  phrase: up to 5 MB and up to 30,000 rows
   expr: app.services.linkedin_network.MAX_ROWS
   shows: '{v:,} rows'
 - article: '11'

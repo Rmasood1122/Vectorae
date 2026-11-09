@@ -199,7 +199,7 @@ function LinkedInNetworkTab() {
         <Card>
           <CardContent className="space-y-2 pt-6 text-sm">
             <p>
-              The LinkedIn network is included with the Growth plan and higher. You are on{" "}
+              The LinkedIn network is included with the Growth plan and higher, and with Pay per meeting. You are on{" "}
               <strong>{s.plan}</strong>.
             </p>
             <a className="underline" href="/settings">Upgrade in Settings</a>

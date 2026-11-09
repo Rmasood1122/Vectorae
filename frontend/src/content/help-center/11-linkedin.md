@@ -47,7 +47,7 @@ There are two LinkedIn features. LinkedIn steps in a sequence turn into **Linked
 There are two different plan checks:
 
 - **LinkedIn steps in sequences** are part of the plan's channel list. The Growth, Scale, Pay per meeting, Pro and Enterprise plans include the LinkedIn channel. Free and Starter do not. If your plan does not include it, creating a sequence with a LinkedIn step is refused with an upgrade message. The check runs again when a sequence is launched, so a sequence built on a higher plan cannot be launched after a downgrade. For sequences enrolled from 12 October 2026 on, LinkedIn steps scheduled before a downgrade are held when they come due and show the reason on the lead and on the Campaigns page; they are released automatically within about 30 minutes once your plan includes LinkedIn again.
-- **The Network page** (your private LinkedIn network) is included with Growth, Scale, Pro and Enterprise. It is **not** included with Pay per meeting, even though that plan includes the LinkedIn channel. On other plans the Network page still opens and shows "Upgrade in Settings".
+- **The Network page** (your private LinkedIn network) is included with Growth, Scale, Pay per meeting, Pro and Enterprise. On other plans the Network page still opens and shows "Upgrade in Settings".
 
 ## Do I need to connect my LinkedIn account?
 
@@ -101,7 +101,7 @@ An unsubscribe on any channel suppresses that person's LinkedIn profile too. Vec
 
 Vectorae records your confirmation (the version of the notice you read, the lawful basis, and the time). If the notice changes, you are asked again on your next upload. Deleting your uploaded connections also withdraws it.
 
-The file can be up to 5 MB and up to 20,000 rows. Only name, job title, company, profile link and connection date are stored. Email addresses and phone numbers in the file are discarded when it is read, and your connections are never added to email campaigns. A connection already stored is skipped, and the import summary says how many duplicates there were.
+The file can be up to 5 MB and up to 30,000 rows (the most connections LinkedIn allows). Only name, job title, company, profile link and connection date are stored. Email addresses and phone numbers in the file are discarded when it is read, and your connections are never added to email campaigns. A connection already stored is skipped, and the import summary says how many duplicates there were.
 
 Vectorae then scores each connection against each of your products with fixed rules. This scoring does not use AI and does not send your connections to any outside service. Connections scoring 30 or more out of 100 appear as matches, grouped into segments, with the reasons for each match. People on the do-not-contact list are never shown. Stored connections are re-scored weekly. New connections only appear when you upload a fresh export; the page reminds you when your last upload is more than 7 days old.
 
@@ -121,7 +121,7 @@ On the Network page, click **Delete my uploaded connections** and confirm. This 
 
 ## Can I find warm leads in my own email contacts?
 
-Yes, on the same plans as the LinkedIn network (Growth, Scale, Pro and Enterprise), once the email network is switched on for your Vectorae server (it is off by default). The **Network** page has two tabs: **LinkedIn** and **Email contacts**. On **Email contacts**, first tick the box confirming that these are your own business contacts, then bring your contacts in one of these ways:
+Yes, on the Growth, Scale, Pro and Enterprise plans (not yet Pay per meeting), once the email network is switched on for your Vectorae server (it is off by default). The **Network** page has two tabs: **LinkedIn** and **Email contacts**. On **Email contacts**, first tick the box confirming that these are your own business contacts, then bring your contacts in one of these ways:
 
 - a Google Contacts CSV export, an Outlook contacts CSV export, or a vCard (`.vcf`) file from Apple Contacts or a phone (up to 20 MB; at most 10 addresses are read from one cell);
 - a mailbox export such as a Google Takeout `.mbox` file (up to 300 MB and 50,000 messages; for a message sent to more than 50 people only the first 50 count);

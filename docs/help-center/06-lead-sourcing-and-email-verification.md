@@ -139,7 +139,7 @@ When a strategy is full, a new sourcing request is refused with an upgrade messa
 
 ## Can I upload my own contact list?
 
-Not in the app: leads come from the sourcing process above. (Through the API, a local business with customer win-back switched on, which is off by default, can import its own opted-in customers into a strategy.) On the Growth, Scale, Pro and Enterprise plans you can upload your LinkedIn connections on the **Network** page and message them there, but they do not become leads (see the LinkedIn article).
+Not in the app: leads come from the sourcing process above. (Through the API, a local business with customer win-back switched on, which is off by default, can import its own opted-in customers into a strategy.) On the Growth, Scale, Pay per meeting, Pro and Enterprise plans you can upload your LinkedIn connections on the **Network** page and message them there, but they do not become leads (see the LinkedIn article).
 
 ## Are Apollo and Hunter verified against the live services?
 
