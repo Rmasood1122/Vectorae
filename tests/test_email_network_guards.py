@@ -688,8 +688,10 @@ class TestErasureAndExport:
 
 
 class TestGates:
-    @pytest.mark.parametrize("plan", [m.PlanTier.FREE, m.PlanTier.STARTER,
-                                      m.PlanTier.PAY_PER_MEETING])
+    # Pay per meeting was refused here until the gate change of 2026-11-09
+    # (docs/program/plans/gate-ppm-email-network.md); it now has the plan
+    # feature and every other guard below, asserted for PPM explicitly.
+    @pytest.mark.parametrize("plan", [m.PlanTier.FREE, m.PlanTier.STARTER])
     def test_lower_plans_get_402_and_store_nothing(self, client, db_session, on, plan):
         on.plan = plan
         db_session.commit()
@@ -697,6 +699,24 @@ class TestGates:
         assert r.status_code == 402
         assert r.json()["detail"]["limit"] == "email_network"
         assert db_session.execute(select(m.EmailContact)).first() is None
+
+    def test_pay_per_meeting_imports_and_keeps_every_other_guard(self, client, db_session,
+                                                                 test_user):
+        test_user.plan = m.PlanTier.PAY_PER_MEETING
+        db_session.commit()
+        # The server flag still decides first: off -> refused, nothing stored.
+        assert import_bytes(client, standard_mbox()).status_code == 409
+        assert db_session.execute(select(m.EmailContact)).first() is None
+        system_settings.set(db_session, en.FLAG, True)
+        # The own-business-contacts attestation is still required.
+        assert import_bytes(client, standard_mbox(), attested=False).status_code == 422
+        assert db_session.execute(select(m.EmailContact)).first() is None
+        r = import_bytes(client, standard_mbox())
+        assert r.status_code == 200, r.text
+        stored = db_session.execute(select(m.EmailContact)).scalars().all()
+        assert stored and all(c.user_id == test_user.id for c in stored)
+        # Headers only, B2B only: the same filtering as on Growth.
+        assert "ben.personal@gmail.com" not in {c.email for c in stored}
 
     def test_flag_off_refuses_imports_and_defaults_off(self, client, db_session, test_user):
         assert system_settings.DEFAULTS[en.FLAG][0] is False
