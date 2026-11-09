@@ -124,6 +124,7 @@ class BatchStage(str, enum.Enum):
     """Lifecycle of an M2 lead-sourcing batch (resumable per stage)."""
     SOURCING = "sourcing"
     ENRICHING = "enriching"
+    QUALIFYING = "qualifying"      # heuristic ICP gate before paid stages
     FINDING_EMAILS = "finding_emails"
     VERIFYING = "verifying"
     FINALIZED = "finalized"

@@ -90,8 +90,21 @@ def _now() -> datetime:
 
 def _org(lead: Lead) -> dict:
     enrichment = lead.enrichment_json if isinstance(lead.enrichment_json, dict) else {}
+    # Legacy / test-direct path: top-level person.organization or organization.
     person = enrichment.get("person") if isinstance(enrichment.get("person"), dict) else {}
-    org = person.get("organization") or enrichment.get("organization") or {}
+    org = person.get("organization") or enrichment.get("organization")
+    if not org:
+        # Production path: enrich_leads_impl nests all provider data under
+        # enrichment_json["enrichment"] (see lead_tasks.enrich_leads_impl).
+        # For the dataset source the structure is {"organization": {...}};
+        # for Apollo it is {"person": {"organization": {...}}}.
+        nested = enrichment.get("enrichment") or {}
+        if isinstance(nested, dict):
+            inner_person = nested.get("person") or {}
+            if isinstance(inner_person, dict):
+                org = inner_person.get("organization")
+            if not org:
+                org = nested.get("organization")
     return org if isinstance(org, dict) else {}
 
 
