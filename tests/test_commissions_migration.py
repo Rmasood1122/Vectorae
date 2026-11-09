@@ -71,6 +71,27 @@ def test_the_revision_follows_0110():
     assert module.down_revision == "0110_doctor_actions"
 
 
+def test_it_is_the_only_head_and_the_activation_script_targets_it():
+    import re  # noqa: PLC0415
+
+    from scripts.activate_with_keys import TARGET_REVISION  # noqa: PLC0415
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    versions = os.path.join(root, "alembic", "versions")
+    revisions, parents = set(), set()
+    for name in os.listdir(versions):
+        if name.endswith(".py"):
+            source = open(os.path.join(versions, name), encoding="utf-8").read()
+            rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
+            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
+            if rev:
+                revisions.add(rev.group(1))
+            if down:
+                parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+    assert revisions - parents == {"0111_commissions"}
+    assert TARGET_REVISION == "0111_commissions"
+
+
 @pytest.mark.parametrize("table", TABLES)
 def test_table_matches_the_model(from_models, from_migration, table):
     assert _describe(from_migration, table) == _describe(from_models, table)
