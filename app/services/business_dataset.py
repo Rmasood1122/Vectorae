@@ -40,6 +40,7 @@ import io
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
@@ -54,8 +55,11 @@ logger = logging.getLogger(__name__)
 
 SOURCE = "dataset"           # Lead.source / lead source registry key
 CHUNK_SIZE = 1000            # rows per commit during an import
-SOCRATA_PAGE_SIZE = 50_000   # Socrata's documented maximum page for SODA2
-MAX_PAGES = 1000             # 50M rows: a runaway guard, not a real limit
+# 2,000 rows a page. Socrata allows 50,000, but parsed in Python a 50,000-row
+# page is several hundred MB, and the worker has 512 MB: the first TDLR import
+# was OOM-killed on page one (2026-11-09). 2,000 rows is a few MB.
+SOCRATA_PAGE_SIZE = 2_000
+MAX_PAGES = 10_000           # 20M rows: a runaway guard, not a real limit
 
 # --------------------------------------------------------------------------
 # Column mapping
@@ -287,6 +291,19 @@ def iter_json(content: bytes) -> Iterator[dict]:
             yield item
 
 
+def iter_json_lines(stream: io.TextIOBase) -> Iterator[dict]:
+    """JSON Lines (one object per line), read line by line from a stream."""
+    for lineno, line in enumerate(stream, 1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            raise DatasetError(f"line {lineno} is not a JSON object") from None
+        if isinstance(item, dict):
+            yield item
+
+
 def socrata_page_url(url: str, limit: int, offset: int) -> str:
     """The same URL with $limit/$offset (and a stable $order) set."""
     parts = urlparse(url)
@@ -319,16 +336,34 @@ def _fetch_json(url: str) -> list[dict]:
 
 def iter_socrata(url: str, *, page_size: int = SOCRATA_PAGE_SIZE,
                  fetch: Callable[[str], list[dict]] | None = None,
-                 start_offset: int = 0) -> Iterator[dict]:
-    """Every row behind a Socrata (SODA2) endpoint, page by page, until a short
-    page. `fetch` is injectable so tests never touch the network."""
+                 start_offset: int = 0, max_pages: int | None = None,
+                 deadline: float | None = None,
+                 state: dict | None = None) -> Iterator[dict]:
+    """The rows behind a Socrata (SODA2) endpoint, page by page, until a short
+    page. `fetch` is injectable so tests never touch the network.
+
+    One background task reads a SLICE of the dataset: at most `max_pages`
+    pages, and no new page once time.monotonic() passes `deadline`. `state`
+    (when given) gets "exhausted": True once the source has no more rows, and
+    "next_offset": where the next slice starts."""
     fetch = fetch or _fetch_json
-    for page in range(MAX_PAGES):
-        rows = fetch(socrata_page_url(url, page_size, start_offset + page * page_size))
+    state = state if state is not None else {}
+    state["exhausted"] = False
+    offset = start_offset
+    pages = max_pages if max_pages is not None else MAX_PAGES
+    for page in range(pages):
+        if page and deadline is not None and time.monotonic() >= deadline:
+            break
+        rows = fetch(socrata_page_url(url, page_size, offset))
+        offset += page_size
+        state["next_offset"] = offset
         yield from rows
         if len(rows) < page_size:
+            state["exhausted"] = True
             return
-    raise DatasetError(f"stopped after {MAX_PAGES} pages -- is the endpoint paging?")
+    else:
+        if max_pages is None:
+            raise DatasetError(f"stopped after {MAX_PAGES} pages -- is the endpoint paging?")
 
 
 def validate_source_url(url: str) -> str:
@@ -372,7 +407,8 @@ def resume_offset(dataset: BusinessDataset, page_size: int = SOCRATA_PAGE_SIZE) 
 
 def import_rows(db: Session, dataset: BusinessDataset, rows: Iterable[dict],
                 override: dict[str, str] | None = None, *,
-                chunk_size: int = CHUNK_SIZE, start_seen: int = 0) -> BusinessDataset:
+                chunk_size: int = CHUNK_SIZE, start_seen: int = 0,
+                finalize: bool = True) -> BusinessDataset:
     """Stream rows into the dataset. The column mapping is worked out from the
     first row. Commits every chunk, so a 1M-row import never holds 1M objects,
     and a crash keeps what was already written (re-running is idempotent).
@@ -380,7 +416,10 @@ def import_rows(db: Session, dataset: BusinessDataset, rows: Iterable[dict],
 
     start_seen > 0 resumes an interrupted import: `rows` starts after that
     many source rows, the counters carry on from there, and rows_imported is
-    recounted from the table at the end so it stays exact."""
+    recounted from the table at the end so it stays exact.
+
+    finalize=False imports one slice of a longer import: progress is
+    committed and the dataset stays "importing" (see finish_import)."""
     mapping = dataset.column_mapping_json
     seen = start_seen
     imported = (dataset.rows_imported or 0) if start_seen else 0
@@ -403,11 +442,10 @@ def import_rows(db: Session, dataset: BusinessDataset, rows: Iterable[dict],
         imported += _flush(db, dataset, chunk, seen, imported, skipped)
         if mapping is None:
             raise DatasetError("the source returned no rows")
-        dataset.rows_imported = int(db.execute(
-            select(func.count(BusinessRecord.id))
-            .where(BusinessRecord.dataset_id == dataset.id)).scalar_one() or 0)
-        dataset.status = "ready"
-        dataset.error = None
+        if not finalize:
+            db.commit()
+            return dataset
+        _mark_ready(db, dataset)
     except Exception as exc:  # noqa: BLE001 -- recorded on the dataset, then re-raised
         db.rollback()
         dataset.status = "failed"
@@ -419,6 +457,23 @@ def import_rows(db: Session, dataset: BusinessDataset, rows: Iterable[dict],
     db.commit()
     logger.info("dataset %s imported: %s seen, %s imported, %s skipped",
                 dataset.id, seen, imported, skipped)
+    return dataset
+
+
+def _mark_ready(db: Session, dataset: BusinessDataset) -> None:
+    dataset.rows_imported = int(db.execute(
+        select(func.count(BusinessRecord.id))
+        .where(BusinessRecord.dataset_id == dataset.id)).scalar_one() or 0)
+    dataset.status = "ready"
+    dataset.error = None
+
+
+def finish_import(db: Session, dataset: BusinessDataset) -> BusinessDataset:
+    """The last slice found the end of the source: recount, mark ready."""
+    _mark_ready(db, dataset)
+    dataset.finished_at = datetime.now(timezone.utc)
+    db.commit()
+    logger.info("dataset %s ready: %s rows imported", dataset.id, dataset.rows_imported)
     return dataset
 
 

@@ -37,7 +37,13 @@ router = APIRouter(tags=["business-datasets"])
 
 #: An upload is imported inside the request. Larger files: use the URL import
 #: or scripts/import_business_dataset.py.
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+#: An upload is imported inside the request, streamed from the temporary file
+#: the server spooled it to (never read into memory whole: the API has 512 MB
+#: and an in-memory 100 MB upload OOM-killed it, 2026-11-09). Larger datasets:
+#: import them from their API URL (background, sliced) or with the script.
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+#: A JSON array is parsed whole, so it gets a smaller limit than CSV/JSON Lines.
+MAX_JSON_ARRAY_BYTES = 10 * 1024 * 1024
 
 
 class DatasetFromUrl(BaseModel):
@@ -110,10 +116,12 @@ def import_from_url(body: DatasetFromUrl, db: Session = Depends(get_db),
 
 
 @router.post("/admin/datasets/upload", status_code=201)
-async def import_upload(file: UploadFile = File(...), name: str = Form(...),
-                        column_mapping: str | None = Form(None),
-                        db: Session = Depends(get_db),
-                        admin: User = Depends(require_admin)) -> dict:
+def import_upload(file: UploadFile = File(...), name: str = Form(...),
+                  column_mapping: str | None = Form(None),
+                  db: Session = Depends(get_db),
+                  admin: User = Depends(require_admin)) -> dict:
+    """A plain `def`: FastAPI runs it in a thread pool, so a long import does
+    not block the event loop (and every other request) while it runs."""
     import json  # noqa: PLC0415
 
     filename = (file.filename or "").lower()
@@ -127,20 +135,26 @@ async def import_upload(file: UploadFile = File(...), name: str = Form(...),
         except (ValueError, AssertionError):
             raise HTTPException(status_code=422,
                                 detail="column_mapping must be a JSON object") from None
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(content) > MAX_UPLOAD_BYTES:
+    size = _upload_size(file)
+    is_array = filename.endswith(".json")
+    limit = MAX_JSON_ARRAY_BYTES if is_array else MAX_UPLOAD_BYTES
+    if size > limit:
         raise HTTPException(status_code=413, detail=(
-            "file is over 100 MB -- import it from its API URL or with "
-            "scripts/import_business_dataset.py"))
+            f"file is over {limit // (1024 * 1024)} MB -- import a large dataset from its API "
+            "URL (Import dataset), or with scripts/import_business_dataset.py"))
     dataset = BusinessDataset(name=name.strip()[:200] or "upload",
                               source_url=f"upload:{file.filename}"[:2048], imported_by=admin.id)
     db.add(dataset)
     db.commit()
+    file.file.seek(0)
+    stream = io.TextIOWrapper(file.file, encoding="utf-8-sig", newline="")
     try:
         if filename.endswith(".csv"):
-            rows = business_dataset.iter_csv(io.StringIO(content.decode("utf-8-sig")))
+            rows = business_dataset.iter_csv(stream)
+        elif is_array:
+            rows = business_dataset.iter_json(stream.read().encode("utf-8"))
         else:
-            rows = business_dataset.iter_json(content)
+            rows = business_dataset.iter_json_lines(stream)
         business_dataset.import_rows(db, dataset, rows, override)
     except (business_dataset.DatasetError, UnicodeDecodeError) as exc:
         db.refresh(dataset)
@@ -149,8 +163,20 @@ async def import_upload(file: UploadFile = File(...), name: str = Form(...),
             db.commit()
         raise HTTPException(status_code=422, detail={"message": str(exc),
                                                      "dataset": _out(dataset)}) from None
+    finally:
+        stream.detach()  # leave the spooled file to FastAPI to close
     db.refresh(dataset)
     return _out(dataset)
+
+
+def _upload_size(file: UploadFile) -> int:
+    """The upload's size without reading it into memory."""
+    if getattr(file, "size", None) is not None:
+        return int(file.size)
+    file.file.seek(0, io.SEEK_END)
+    size = file.file.tell()
+    file.file.seek(0)
+    return size
 
 
 @router.get("/admin/datasets")
