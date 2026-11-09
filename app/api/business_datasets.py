@@ -65,7 +65,17 @@ def _out(d: BusinessDataset) -> dict:
         "rows_skipped": d.rows_skipped, "error": d.error,
         "created_at": d.created_at.isoformat() if d.created_at else None,
         "finished_at": d.finished_at.isoformat() if d.finished_at else None,
+        # Last progress write; the admin page uses it to spot a stalled import.
+        "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+        "resumable": _resumable(d),
     }
+
+
+def _resumable(d: BusinessDataset) -> bool:
+    """A URL import that failed or is still marked importing can be resumed.
+    An upload cannot: its file is not kept."""
+    return not (d.source_url or "").startswith("upload:") and d.status in ("importing",
+                                                                              "failed")
 
 
 def _get(db: Session, dataset_id: uuid.UUID) -> BusinessDataset:
@@ -156,6 +166,22 @@ def get_dataset(dataset_id: uuid.UUID, db: Session = Depends(get_db),
     dataset = _get(db, dataset_id)
     return {**_out(dataset), "facets": business_dataset.facets(db, dataset_id=dataset.id,
                                                                limit=20)}
+
+
+@router.post("/admin/datasets/{dataset_id}/resume", status_code=202)
+def resume_dataset(dataset_id: uuid.UUID, db: Session = Depends(get_db),
+                   _: User = Depends(require_admin)) -> dict:
+    """Continue an interrupted URL import from the page it reached (the worker
+    can be restarted mid-import). Idempotent: rows already written are
+    upserted again, never duplicated."""
+    dataset = _get(db, dataset_id)
+    if not _resumable(dataset):
+        raise HTTPException(status_code=409, detail=(
+            "only an unfinished import from a URL can be resumed"))
+    dataset.status, dataset.error, dataset.finished_at = "importing", None, None
+    db.commit()
+    queued = dataset_tasks.enqueue_url_import(dataset.id, None, resume=True)
+    return {**_out(dataset), "queued": queued}
 
 
 @router.patch("/admin/datasets/{dataset_id}")

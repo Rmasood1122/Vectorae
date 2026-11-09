@@ -301,7 +301,8 @@ def admin(db_session):
 def queued(monkeypatch):
     calls = []
     monkeypatch.setattr(dataset_tasks, "enqueue_url_import",
-                        lambda dataset_id, override=None: calls.append(str(dataset_id)) or True)
+                        lambda dataset_id, override=None, resume=False:
+                        calls.append(str(dataset_id) + (":resume" if resume else "")) or True)
     return calls
 
 
@@ -450,3 +451,85 @@ class TestChooseSource:
         assert bd.choose_source(db_session, {"industries": ["zzz"]}) == "apollo"
         assert bd.choose_source(db_session, {"industries": ["zzz"]}, "dataset") == "dataset"
         assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "apollo"
+
+
+class TestResume:
+    def test_an_interrupted_url_import_resumes_from_its_page(self, db_session):
+        rows = [{"business_name": f"B{i}", "license_number": f"L{i}"} for i in range(8)]
+        dataset = m.BusinessDataset(name="t", source_url="https://data.texas.gov/x.json")
+        db_session.add(dataset)
+        db_session.commit()
+        pages = {0: rows[0:3], 3: rows[3:6], 6: rows[6:]}
+
+        def dies_on_the_third_page(url):
+            offset = int(parse_qs(urlparse(url).query)["$offset"][0])
+            if offset == 6:
+                raise ConnectionError("worker restarted")
+            return pages[offset]
+
+        with pytest.raises(ConnectionError):
+            bd.import_rows(db_session, dataset,
+                           bd.iter_socrata(dataset.source_url, page_size=3,
+                                           fetch=dies_on_the_third_page), chunk_size=3)
+        # rows_seen only counts rows that were committed.
+        assert dataset.status == "failed" and dataset.rows_seen == 6
+        assert db_session.query(m.BusinessRecord).count() == 6
+        fetched = []
+
+        def fetch(url):
+            offset = int(parse_qs(urlparse(url).query)["$offset"][0])
+            fetched.append(offset)
+            return pages[offset]
+
+        start = bd.resume_offset(dataset, page_size=3)
+        assert start == 6
+        bd.import_rows(db_session, dataset,
+                       bd.iter_socrata(dataset.source_url, page_size=3, fetch=fetch,
+                                       start_offset=start), start_seen=start, chunk_size=3)
+        assert fetched == [6], "pages already imported are not fetched again"
+        assert dataset.status == "ready"
+        assert (dataset.rows_seen, dataset.rows_imported) == (8, 8)
+        assert db_session.query(m.BusinessRecord).count() == 8
+
+    def test_a_partly_written_page_is_read_again_without_duplicates(self, db_session):
+        rows = [{"business_name": f"B{i}", "license_number": f"L{i}"} for i in range(5)]
+        dataset = m.BusinessDataset(name="t", source_url="https://data.texas.gov/x.json")
+        db_session.add(dataset)
+        db_session.commit()
+        bd.import_rows(db_session, dataset, iter(rows[:2]), chunk_size=2)  # 2 of page 0
+        dataset.status = "failed"
+        dataset.rows_seen = 2
+        db_session.commit()
+        start = bd.resume_offset(dataset, page_size=3)
+        assert start == 0  # inside page 0: page 0 is read again
+        bd.import_rows(db_session, dataset,
+                       bd.iter_socrata(dataset.source_url, page_size=3,
+                                       fetch=lambda url: rows[int(parse_qs(urlparse(url)
+                                                         .query)["$offset"][0]):][:3],
+                                       start_offset=start), start_seen=start)
+        assert db_session.query(m.BusinessRecord).count() == 5
+        assert dataset.rows_imported == 5
+
+    def test_resume_endpoint(self, admin_client, db_session, queued):
+        url_ds = m.BusinessDataset(name="u", source_url="https://data.texas.gov/x.json",
+                                   status="failed", error="boom")
+        upload = m.BusinessDataset(name="f", source_url="upload:a.csv", status="failed")
+        ready = m.BusinessDataset(name="r", source_url="https://data.texas.gov/y.json",
+                                  status="ready")
+        db_session.add_all([url_ds, upload, ready])
+        db_session.commit()
+        r = admin_client.post(f"/admin/datasets/{url_ds.id}/resume")
+        assert r.status_code == 202 and r.json()["status"] == "importing"
+        assert r.json()["error"] is None and queued == [f"{url_ds.id}:resume"]
+        assert admin_client.post(f"/admin/datasets/{upload.id}/resume").status_code == 409
+        assert admin_client.post(f"/admin/datasets/{ready.id}/resume").status_code == 409
+        listed = {d["name"]: d for d in admin_client.get("/admin/datasets").json()["items"]}
+        assert listed["u"]["resumable"] is True and listed["r"]["resumable"] is False
+        assert listed["u"]["updated_at"]
+
+    def test_resume_is_admin_only(self, client, db_session):
+        ds = m.BusinessDataset(name="u", source_url="https://data.texas.gov/x.json",
+                               status="failed")
+        db_session.add(ds)
+        db_session.commit()
+        assert client.post(f"/admin/datasets/{ds.id}/resume").status_code == 403

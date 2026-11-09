@@ -318,12 +318,13 @@ def _fetch_json(url: str) -> list[dict]:
 
 
 def iter_socrata(url: str, *, page_size: int = SOCRATA_PAGE_SIZE,
-                 fetch: Callable[[str], list[dict]] | None = None) -> Iterator[dict]:
+                 fetch: Callable[[str], list[dict]] | None = None,
+                 start_offset: int = 0) -> Iterator[dict]:
     """Every row behind a Socrata (SODA2) endpoint, page by page, until a short
     page. `fetch` is injectable so tests never touch the network."""
     fetch = fetch or _fetch_json
     for page in range(MAX_PAGES):
-        rows = fetch(socrata_page_url(url, page_size, page * page_size))
+        rows = fetch(socrata_page_url(url, page_size, start_offset + page * page_size))
         yield from rows
         if len(rows) < page_size:
             return
@@ -363,15 +364,27 @@ def _upsert_chunk(db: Session, dataset_id, chunk: list[dict]) -> None:
                 setattr(rec, name, value)
 
 
+def resume_offset(dataset: BusinessDataset, page_size: int = SOCRATA_PAGE_SIZE) -> int:
+    """Where an interrupted URL import picks up: the start of the page it was
+    on. Rows of that page already written are upserted again, harmlessly."""
+    return (max(dataset.rows_seen or 0, 0) // page_size) * page_size
+
+
 def import_rows(db: Session, dataset: BusinessDataset, rows: Iterable[dict],
                 override: dict[str, str] | None = None, *,
-                chunk_size: int = CHUNK_SIZE) -> BusinessDataset:
+                chunk_size: int = CHUNK_SIZE, start_seen: int = 0) -> BusinessDataset:
     """Stream rows into the dataset. The column mapping is worked out from the
     first row. Commits every chunk, so a 1M-row import never holds 1M objects,
     and a crash keeps what was already written (re-running is idempotent).
-    Marks the dataset ready, or failed with the reason."""
+    Marks the dataset ready, or failed with the reason.
+
+    start_seen > 0 resumes an interrupted import: `rows` starts after that
+    many source rows, the counters carry on from there, and rows_imported is
+    recounted from the table at the end so it stays exact."""
     mapping = dataset.column_mapping_json
-    seen = imported = skipped = 0
+    seen = start_seen
+    imported = (dataset.rows_imported or 0) if start_seen else 0
+    skipped = (dataset.rows_skipped or 0) if start_seen else 0
     chunk: list[dict] = []
     try:
         for row in rows:
@@ -390,6 +403,9 @@ def import_rows(db: Session, dataset: BusinessDataset, rows: Iterable[dict],
         imported += _flush(db, dataset, chunk, seen, imported, skipped)
         if mapping is None:
             raise DatasetError("the source returned no rows")
+        dataset.rows_imported = int(db.execute(
+            select(func.count(BusinessRecord.id))
+            .where(BusinessRecord.dataset_id == dataset.id)).scalar_one() or 0)
         dataset.status = "ready"
         dataset.error = None
     except Exception as exc:  # noqa: BLE001 -- recorded on the dataset, then re-raised
