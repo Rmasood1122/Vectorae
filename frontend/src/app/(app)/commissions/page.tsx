@@ -86,8 +86,9 @@ export default function CommissionsPage() {
             </div>
             {s.needs_assignment > 0 && ledger.data.can_manage && (
               <p role="status" className="rounded border border-warning/40 bg-card p-3 text-sm">
-                {s.needs_assignment} commission line{s.needs_assignment === 1 ? "" : "s"} have
-                no employee yet. Open the client and choose who chatted or who closed.
+                {s.needs_assignment === 1
+                  ? "1 commission line has"
+                  : `${s.needs_assignment} commission lines have`} no employee yet. Open the client and choose who chatted or who closed.
               </p>
             )}
             <Tabs defaultValue="clients">
