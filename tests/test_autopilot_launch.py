@@ -295,6 +295,64 @@ class TestEndToEnd:
         assert row.batch_ids_json == [chain.started[0]]
         assert sorted(row.eligible_json) == sorted(str(lead.id) for lead in own)
 
+    def test_dataset_flagged_leads_are_eligible(self, db_session, test_user, strategy,
+                                                gmail_account):
+        """FLAGGED leads from a dataset batch are included in _snapshot() and pool().
+        Government registry emails (TDLR etc.) are often marked risky by Hunter
+        because small businesses lack email infrastructure patterns; excluding them
+        would leave the dataset source unable to produce any eligible leads."""
+        row = _opt_in(db_session, strategy, test_user)
+        batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=2,
+                            icp_criteria_json={}, source_provider="dataset",
+                            verifier_provider="hunter", stage=m.BatchStage.FINALIZED)
+        db_session.add(batch)
+        db_session.flush()
+        verified = m.Lead(strategy_id=strategy.id, batch_id=batch.id, source="dataset",
+                          external_id="v1", email="owner@verified-biz.com",
+                          status=m.LeadStatus.VERIFIED)
+        flagged = m.Lead(strategy_id=strategy.id, batch_id=batch.id, source="dataset",
+                         external_id="f1", email="owner@risky-biz.com",
+                         status=m.LeadStatus.FLAGGED)
+        db_session.add_all([verified, flagged])
+        row.batch_id = batch.id
+        row.batch_ids_json = [str(batch.id)]
+        row.chain_published_at = NOW
+        db_session.commit()
+
+        ids = autopilot._snapshot(db_session, row)
+        assert str(verified.id) in ids
+        assert str(flagged.id) in ids, "FLAGGED lead from dataset batch must be eligible"
+
+        pool = autopilot.pool(db_session, row)
+        pool_ids = {str(lead.id) for lead in pool}
+        assert str(verified.id) in pool_ids
+        assert str(flagged.id) in pool_ids, "FLAGGED lead from dataset batch must appear in pool"
+
+    def test_non_dataset_flagged_leads_are_not_eligible(self, db_session, test_user, strategy,
+                                                        gmail_account):
+        """FLAGGED leads from a non-dataset (Apollo) batch are still excluded —
+        only the dataset relaxation applies."""
+        row = _opt_in(db_session, strategy, test_user)
+        batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=1,
+                            icp_criteria_json={}, source_provider="apollo",
+                            verifier_provider="hunter", stage=m.BatchStage.FINALIZED)
+        db_session.add(batch)
+        db_session.flush()
+        flagged = m.Lead(strategy_id=strategy.id, batch_id=batch.id, source="apollo",
+                         external_id="f2", email="risky@apollo-biz.com",
+                         status=m.LeadStatus.FLAGGED)
+        db_session.add(flagged)
+        row.batch_id = batch.id
+        row.batch_ids_json = [str(batch.id)]
+        row.chain_published_at = NOW
+        db_session.commit()
+
+        ids = autopilot._snapshot(db_session, row)
+        assert str(flagged.id) not in ids, "FLAGGED lead from Apollo batch must stay excluded"
+
+        pool = autopilot.pool(db_session, row)
+        assert all(str(lead.id) != str(flagged.id) for lead in pool)
+
 
 # --------------------------------------------------------------------------
 # Prerequisites: partial launch, notification, resume

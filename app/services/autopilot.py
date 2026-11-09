@@ -524,16 +524,38 @@ def _batch_done(batch: LeadBatch, now: datetime) -> bool:
     return bool(batch.error) and updated is not None and now - updated > timedelta(hours=2)
 
 
+def _dataset_batch_ids(db: Session, batch_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """The subset of batch_ids whose source_provider is 'dataset'."""
+    if not batch_ids:
+        return set()
+    rows = db.execute(
+        select(LeadBatch.id).where(
+            LeadBatch.id.in_(batch_ids),
+            LeadBatch.source_provider == business_dataset.SOURCE,
+        )
+    ).scalars().all()
+    return set(rows)
+
+
 def _snapshot(db: Session, row: AutopilotLaunch) -> list[str]:
-    """The VERIFIED leads of Autopilot's own batches, once, when they finish.
-    Never a champion-move lead (F10: never auto-enrolled)."""
+    """The VERIFIED (and, for dataset batches, FLAGGED) leads of Autopilot's
+    own batches, captured once when they finish.
+    Never a champion-move lead (F10: never auto-enrolled).
+
+    Dataset-sourced leads (TDLR and other government registries) are often
+    marked FLAGGED by Hunter because small businesses lack email infrastructure
+    patterns — not because the address is wrong.  Including FLAGGED leads here
+    preserves the daily-send-approval gate and all other compliance checks."""
     from app.services import champion_tracker  # noqa: PLC0415
 
     if isinstance(row.eligible_json, list):
         return row.eligible_json
     batch_ids = [uuid.UUID(b) for b in (row.batch_ids_json or [])]
+    eligible_statuses: list[LeadStatus] = [LeadStatus.VERIFIED]
+    if _dataset_batch_ids(db, batch_ids):
+        eligible_statuses.append(LeadStatus.FLAGGED)
     leads = db.execute(
-        select(Lead).where(Lead.batch_id.in_(batch_ids), Lead.status == LeadStatus.VERIFIED)
+        select(Lead).where(Lead.batch_id.in_(batch_ids), Lead.status.in_(eligible_statuses))
         .order_by(Lead.created_at, Lead.id)).scalars().all() if batch_ids else []
     ids = [str(lead.id) for lead in leads
            if champion_tracker.CHAMPION_KEY not in (lead.enrichment_json or {})]
@@ -742,18 +764,22 @@ def _address_ok(db: Session, lead: Lead, channel: str) -> bool:
 
 
 def pool(db: Session, row: AutopilotLaunch) -> list[Lead]:
-    """Autopilot's own eligible leads (snapshot) still VERIFIED, in no
-    sequence of the strategy yet, and not already found unreachable."""
+    """Autopilot's own eligible leads (snapshot) still VERIFIED (or FLAGGED for
+    dataset batches), not yet enrolled, and not already found unreachable."""
     ids = [uuid.UUID(i) for i in (row.eligible_json or [])
            if i not in (row.unreachable_json or {})]
     if not ids:
         return []
+    batch_ids = [uuid.UUID(b) for b in (row.batch_ids_json or [])]
+    eligible_statuses: list[LeadStatus] = [LeadStatus.VERIFIED]
+    if _dataset_batch_ids(db, batch_ids):
+        eligible_statuses.append(LeadStatus.FLAGGED)
     enrolled = (select(SequenceEnrollment.lead_id)
                 .join(Sequence, Sequence.id == SequenceEnrollment.sequence_id)
                 .where(Sequence.strategy_id == row.strategy_id))
     return list(db.execute(
         select(Lead).where(Lead.id.in_(ids), Lead.strategy_id == row.strategy_id,
-                           Lead.status == LeadStatus.VERIFIED, Lead.id.not_in(enrolled))
+                           Lead.status.in_(eligible_statuses), Lead.id.not_in(enrolled))
         .order_by(Lead.created_at, Lead.id)
     ).scalars().all())
 
