@@ -495,6 +495,27 @@ def _load_migration():
     return module
 
 
+def test_the_migration_is_the_only_head_and_the_activation_script_targets_it():
+    import re
+
+    from scripts.activate_with_keys import TARGET_REVISION
+
+    versions = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "alembic", "versions")
+    revisions, parents = set(), set()
+    for name in os.listdir(versions):
+        if name.endswith(".py"):
+            source = open(os.path.join(versions, name), encoding="utf-8").read()
+            rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
+            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
+            if rev:
+                revisions.add(rev.group(1))
+            if down:
+                parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+    assert revisions - parents == {"0110_doctor_actions"}
+    assert TARGET_REVISION == "0110_doctor_actions"
+
+
 def test_the_migration_creates_exactly_the_model_table(tmp_path):
     def describe(inspector):
         return ({c["name"]: (str(c["type"]), c["nullable"])
