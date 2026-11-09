@@ -188,9 +188,12 @@ _LINKEDIN_NETWORK_PLANS = frozenset({"growth", "scale", "pro", "enterprise",
                                      "pay_per_meeting"})
 # Email network (docs/features/email-network.md): the LinkedIn network's twin
 # for the people a user already emails, with its own key so the 402 names the
-# right feature. Not yet on pay_per_meeting: tests/test_email_network_guards.py
-# is sealed and asserts PPM is refused, so opening it is its own gate PR.
-_EMAIL_NETWORK_PLANS = frozenset({"growth", "scale", "pro", "enterprise"})
+# right feature. Same tiers, pay_per_meeting included (gate change 2026-11-09,
+# docs/program/plans/gate-ppm-email-network.md). Every other email-network
+# guard (server flag, own-contacts attestation, headers only, B2B filter,
+# suppression, send chokepoint) applies to PPM exactly as to Growth.
+_EMAIL_NETWORK_PLANS = frozenset({"growth", "scale", "pro", "enterprise",
+                                  "pay_per_meeting"})
 for _plan_key, _plan in PLANS.items():
     _plan["linkedin_network"] = _plan_key in _LINKEDIN_NETWORK_PLANS
     _plan["email_network"] = _plan_key in _EMAIL_NETWORK_PLANS

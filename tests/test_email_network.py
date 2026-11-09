@@ -363,7 +363,8 @@ class TestScoring:
 
     def test_the_plan_table(self):
         allowed = {k for k, v in PLANS.items() if v.get("email_network")}
-        assert allowed == {"growth", "scale", "pro", "enterprise"}
+        # Pay per meeting since docs/program/plans/gate-ppm-email-network.md.
+        assert allowed == {"growth", "scale", "pro", "enterprise", "pay_per_meeting"}
         assert all("email_network" in v for v in PLANS.values())
 
     def test_beat_and_routing(self):
