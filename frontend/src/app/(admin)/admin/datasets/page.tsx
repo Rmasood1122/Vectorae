@@ -137,7 +137,8 @@ export default function DatasetsPage() {
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             />
             <p className="text-xs text-muted-foreground">
-              CSV, JSON or JSON Lines, up to 100 MB. Larger files: import them from their URL.
+              CSV or JSON Lines up to 25 MB (a JSON array up to 10 MB). Larger datasets: import
+              them from their URL above, which runs in the background.
             </p>
             <Button disabled={!file || upload.isPending} onClick={() => upload.mutate()}>
               {upload.isPending ? "Importing…" : "Upload and import"}

@@ -533,3 +533,113 @@ class TestResume:
         db_session.add(ds)
         db_session.commit()
         assert client.post(f"/admin/datasets/{ds.id}/resume").status_code == 403
+
+
+# --------------------------------------------------------------------------
+# Sliced background import (2026-11-09: the first TDLR import was OOM-killed
+# reading one 50,000-row page inside one task; tasks also have a 360 s limit)
+# --------------------------------------------------------------------------
+
+
+def _pages(total: int):
+    """A fake Socrata endpoint with `total` rows, served by $offset/$limit."""
+    calls: list[int] = []
+
+    def fetch(url):
+        q = parse_qs(urlparse(url).query)
+        offset, limit = int(q["$offset"][0]), int(q["$limit"][0])
+        calls.append(offset)
+        return [{"business_name": f"B{i}", "license_number": f"L{i}"}
+                for i in range(offset, min(offset + limit, total))]
+    return fetch, calls
+
+
+class TestSlicedImport:
+    def _dataset(self, db):
+        ds = m.BusinessDataset(name="TDLR", source_url="https://data.texas.gov/x.json")
+        db.add(ds)
+        db.commit()
+        return ds
+
+    def test_pages_are_small(self):
+        assert bd.SOCRATA_PAGE_SIZE <= 5_000
+
+    def test_each_task_reads_one_slice_and_queues_the_next(self, db_session):
+        ds = self._dataset(db_session)
+        fetch, calls = _pages(bd.SOCRATA_PAGE_SIZE * 2 + 500)
+        queued = []
+        enqueue = lambda dataset_id, override=None, resume=False: queued.append(resume) or True  # noqa: E731
+
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, slice_pages=1,
+                                           enqueue=enqueue)
+        assert ds.status == "importing" and ds.rows_seen == bd.SOCRATA_PAGE_SIZE
+        assert queued == [True]
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, resume=True,
+                                           slice_pages=1, enqueue=enqueue)
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, resume=True,
+                                           slice_pages=1, enqueue=enqueue)
+        assert ds.status == "ready" and ds.finished_at is not None
+        assert ds.rows_imported == bd.SOCRATA_PAGE_SIZE * 2 + 500
+        assert queued == [True, True], "no slice is queued after the last one"
+        assert calls == [0, bd.SOCRATA_PAGE_SIZE, bd.SOCRATA_PAGE_SIZE * 2]
+
+    def test_a_redelivered_message_continues_instead_of_restarting(self, db_session):
+        ds = self._dataset(db_session)
+        fetch, calls = _pages(bd.SOCRATA_PAGE_SIZE * 2 + 1)
+        enqueue = lambda *a, **k: True  # noqa: E731
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, slice_pages=1,
+                                           enqueue=enqueue)
+        calls.clear()
+        # The original message comes back (acks_late after a crash): resume=False.
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, resume=False,
+                                           slice_pages=1, enqueue=enqueue)
+        assert calls == [bd.SOCRATA_PAGE_SIZE]
+
+    def test_a_message_for_a_ready_dataset_does_nothing(self, db_session):
+        ds = self._dataset(db_session)
+        ds.status = "ready"
+        db_session.commit()
+        fetch, calls = _pages(10)
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch,
+                                           enqueue=lambda *a, **k: True)
+        assert calls == []
+
+    def test_the_time_budget_stops_a_slice_after_its_first_page(self, db_session):
+        ds = self._dataset(db_session)
+        fetch, calls = _pages(bd.SOCRATA_PAGE_SIZE * 3)
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, slice_pages=50,
+                                           slice_seconds=0, enqueue=lambda *a, **k: True)
+        assert calls == [0]  # one page always; none after the deadline
+
+    def test_a_source_that_ends_exactly_on_a_page_boundary(self, db_session):
+        ds = self._dataset(db_session)
+        fetch, calls = _pages(bd.SOCRATA_PAGE_SIZE)
+        enqueue = lambda *a, **k: True  # noqa: E731
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, slice_pages=1,
+                                           enqueue=enqueue)
+        assert ds.status == "importing"  # a full page: there may be more
+        dataset_tasks.import_from_url_impl(db_session, ds.id, fetch=fetch, resume=True,
+                                           slice_pages=1, enqueue=enqueue)
+        assert ds.status == "ready" and ds.rows_imported == bd.SOCRATA_PAGE_SIZE
+
+
+class TestUploadLimits:
+    def test_too_large_is_refused_before_anything_is_imported(self, admin_client, db_session,
+                                                              monkeypatch):
+        from app.api import business_datasets as api
+
+        monkeypatch.setattr(api, "MAX_UPLOAD_BYTES", 40)
+        body = b"business_name\n" + b"Acme Heating LLC\n" * 10
+        r = admin_client.post("/admin/datasets/upload", data={"name": "big"},
+                              files={"file": ("b.csv", io.BytesIO(body), "text/csv")})
+        assert r.status_code == 413
+        assert db_session.query(m.BusinessDataset).count() == 0
+
+    def test_json_lines_upload_streams(self, admin_client, db_session):
+        lines = b"\n".join(json.dumps({"business_name": f"Shop {i}"}).encode()
+                           for i in range(5))
+        r = admin_client.post("/admin/datasets/upload", data={"name": "jl"},
+                              files={"file": ("b.jsonl", io.BytesIO(lines),
+                                              "application/x-ndjson")})
+        assert r.status_code == 201, r.text
+        assert r.json()["rows_imported"] == 5
