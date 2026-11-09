@@ -274,10 +274,12 @@ class TestF5StripePrice:
                                                                monkeypatch):
         sub = _sub(db_session, test_user,
                    current_period_end=datetime.now(UTC) + timedelta(days=20))
+        billed = catalog.annual_price_cents("growth")   # what Stripe bills, stored
         monkeypatch.setattr(catalog, "ANNUAL_MONTHS_CHARGED", 11)
+        assert catalog.annual_price_cents("growth") != billed
         (ren,) = [n for n in billing.due_notices(sub, datetime.now(UTC))
                   if n["kind"] == "renewal"]
-        assert ren["amount_cents"] == 349_000
+        assert ren["amount_cents"] == billed
 
     def test_the_webhook_stores_the_stripe_price(self, client, db_session, test_user,
                                                  webhook_secret):
@@ -309,7 +311,7 @@ class TestF5StripePrice:
 
     def test_stub_rows_use_the_catalog(self):
         row = m.BillingSubscription(billing_model="annual", tier="scale", is_stub=True)
-        assert billing.charge_amount(row) == 699_000
+        assert billing.charge_amount(row) == catalog.annual_price_cents("scale")
 
 
 # --------------------------------------------------------------------------
@@ -397,7 +399,8 @@ class TestF8Consent:
         db_session.refresh(sub)
         assert sub.renewal_consent_at is not None
         assert sub.consent_disclosure_version == catalog.DISCLOSURE_VERSION
-        assert (sub.consent_price_cents, sub.consent_interval) == (349_000, "year")
+        assert (sub.consent_price_cents, sub.consent_interval) == (
+            catalog.annual_price_cents("growth"), "year")
         assert sub.consent_checkout_session_id == "cs_sub"
 
     def test_a_stub_checkout_records_consent_without_a_session(self, client, db_session,
@@ -405,7 +408,8 @@ class TestF8Consent:
         client.post("/billing/checkout", json=MONTHLY)
         sub = billing.get_subscription(db_session, test_user.id)
         assert sub.consent_disclosure_version == catalog.DISCLOSURE_VERSION
-        assert (sub.consent_price_cents, sub.consent_interval) == (34_900, "month")
+        assert (sub.consent_price_cents, sub.consent_interval) == (
+            catalog.price_cents("monthly", "growth"), "month")
         assert sub.consent_checkout_session_id is None
 
 
@@ -505,7 +509,13 @@ class TestMonthlyConsent:
         assert resp.status_code == 409 and "Reload" in resp.json()["detail"]
         assert client.post("/billing/checkout", json=MONTHLY).status_code == 200
 
-    def test_pay_per_meeting_needs_no_renewal_consent(self, client):
+    def test_pay_per_meeting_needs_no_renewal_consent(self, client, db_session, test_user):
+        # An account that already pays per meeting (re-activating it): pay
+        # per meeting may be closed to new accounts.
+        db_session.add(m.BillingSubscription(
+            user_id=test_user.id, billing_model="pay_per_meeting", tier="pay_per_meeting",
+            status="canceled", is_stub=True))
+        db_session.commit()
         resp = client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"})
         assert resp.status_code == 200
 

@@ -26,6 +26,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pytest
@@ -149,15 +150,20 @@ class TestCatalog:
         assert body["annual_available"] is True
         annual = {t["id"]: t for t in body["annual"]["tiers"]}
         monthly = {t["id"]: t for t in body["monthly"]["tiers"]}
-        assert list(annual) == ["starter", "growth", "scale", "enterprise"]
+        # Every tier sold monthly is offered annually, in the catalog's order.
+        # (Prices and tier ids come from the catalog, not literals: a founder
+        # price change is a catalog change, not a change to this guard.)
+        assert list(annual) == list(monthly) == [t["id"] for t in catalog.MONTHLY_TIERS]
         for tier_id, tier in annual.items():
             m_price = monthly[tier_id]["price_cents"]
             assert tier["annual_price_cents"] == m_price * catalog.ANNUAL_MONTHS_CHARGED
             assert tier["savings_cents"] == m_price * 12 - tier["annual_price_cents"]
             assert tier["limits"] == monthly[tier_id]["limits"], "limits are identical"
             assert tier["plan"] == monthly[tier_id]["plan"]
-        assert annual["growth"]["annual_price_cents"] == 349_000
-        assert annual["starter"]["monthly_equivalent_cents"] == 12_417   # 1490/12
+            # Display only: annual / 12, rounded half up to the cent.
+            assert tier["monthly_equivalent_cents"] == int(
+                (Decimal(tier["annual_price_cents"]) / 12).quantize(Decimal(1), ROUND_HALF_UP))
+        assert annual["growth"]["annual_price_cents"] == catalog.annual_price_cents("growth")
         assert body["annual"]["months_charged"] == 10 == catalog.ANNUAL_MONTHS_CHARGED
 
     def test_annual_grants_the_same_plan_as_monthly(self):
@@ -210,7 +216,7 @@ class TestCheckout:
         assert body["mode"] == "stub"
         assert body["subscription"]["billing_model"] == "annual"
         assert body["subscription"]["status"] == "trialing"
-        assert body["subscription"]["price_cents"] == 349_000
+        assert body["subscription"]["price_cents"] == catalog.annual_price_cents("growth")
         assert body["subscription"]["interval"] == "year"
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.GROWTH
@@ -237,7 +243,7 @@ class TestCheckout:
         assert resp.status_code == 200, resp.text
         (call,) = live_stripe["create_subscription_checkout"]
         assert call["interval"] == "year" and call["billing_model"] == "annual"
-        assert call["unit_amount_cents"] == 349_000
+        assert call["unit_amount_cents"] == catalog.annual_price_cents("growth")
         assert call["trial_days"] == 14 and call["trial_end"] is None
         assert call["price_id"] is None
         db_session.refresh(test_user)
@@ -261,7 +267,7 @@ class TestCheckout:
         data = sent[0]
         price = data["line_items"][0]["price_data"]
         assert price["recurring"] == {"interval": "year"}
-        assert price["unit_amount"] == 699_000
+        assert price["unit_amount"] == catalog.annual_price_cents("scale")
         assert "(annual)" in price["product_data"]["name"]
         assert data["metadata"]["billing_model"] == "annual"
         assert data["subscription_data"]["trial_period_days"] == 14
@@ -400,6 +406,10 @@ class TestPilotTrial:
         assert billing.pilot_trial_end(db_session, test_user.id, datetime.now(UTC)) is None
 
     def test_pay_per_meeting_is_untouched_by_a_pilot(self, client, db_session, test_user):
+        # An account that already pays per meeting (re-activating it): pay
+        # per meeting may be closed to new accounts.
+        _sub(db_session, test_user, billing_model="pay_per_meeting", tier="pay_per_meeting",
+             status="canceled", stripe_subscription_id=None)
         _active_pilot(db_session, test_user)
         body = client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"}).json()
         assert body["subscription"]["status"] == "active"
@@ -536,12 +546,14 @@ class TestNotices:
                 "sent"] == 0
         renewal = [n for n in _notices(db_session) if n.kind == "renewal"]
         assert len(renewal) == 1 and renewal[0].status == "sent"
-        assert renewal[0].days_before == 29 and renewal[0].amount_cents == 349_000
+        assert renewal[0].days_before == 29
+        assert renewal[0].amount_cents == catalog.annual_price_cents("growth")
         mails = [msg for msg in mailbox if "renews on" in msg["subject"]]
         assert len(mails) == 1
         mail = mails[0]
         assert mail["to"] == test_user.email
-        assert "$3,490" in mail["subject"] and end.strftime("%B") in mail["subject"]
+        assert billing._money(catalog.annual_price_cents("growth")) in mail["subject"]
+        assert end.strftime("%B") in mail["subject"]
         assert "/profile" in mail["text"] and "Cancel plan" in mail["text"]
         assert "renews automatically" in mail["text"]
 
@@ -583,8 +595,10 @@ class TestNotices:
 
     def test_trial_end_notice_for_annual_and_long_trials_only(self, db_session, test_user):
         now = datetime.now(UTC)
-        priced = {"annual": {"price_unit_amount_cents": 349_000, "price_interval": "year"},
-                  "monthly": {"price_unit_amount_cents": 34_900, "price_interval": "month"}}
+        priced = {"annual": {"price_unit_amount_cents": catalog.annual_price_cents("growth"),
+                             "price_interval": "year"},
+                  "monthly": {"price_unit_amount_cents": catalog.price_cents("monthly", "growth"),
+                              "price_interval": "month"}}
         annual = m.BillingSubscription(
             user_id=test_user.id, billing_model="annual", tier="growth", status="trialing",
             **priced["annual"], trial_started_at=now - timedelta(days=8), trial_ends_at=now + timedelta(days=6))
@@ -598,7 +612,7 @@ class TestNotices:
             **priced["monthly"], trial_started_at=now - timedelta(days=30), trial_ends_at=now + timedelta(days=6))
         notices = billing.due_notices(long, now)
         assert [n["kind"] for n in notices] == ["trial_end"]
-        assert notices[0]["amount_cents"] == 34_900
+        assert notices[0]["amount_cents"] == catalog.price_cents("monthly", "growth")
         early = m.BillingSubscription(
             user_id=test_user.id, billing_model="annual", tier="growth", status="trialing",
             **priced["annual"], trial_started_at=now, trial_ends_at=now + timedelta(days=8))
@@ -622,7 +636,8 @@ class TestNotices:
         assert billing.send_renewal_notices(db_session, now=verdict - timedelta(days=6))[
             "sent"] == 1
         mail = mailbox[-1]
-        assert "trial ends" in mail["subject"] and "$349" in mail["subject"]
+        assert "trial ends" in mail["subject"]
+        assert billing._money(catalog.price_cents("monthly", "growth")) in mail["subject"]
         assert "every month" in mail["text"]
 
     def test_a_failed_notice_is_retried_and_capped(self, db_session, test_user, monkeypatch):
