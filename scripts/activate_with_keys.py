@@ -58,10 +58,7 @@ EXIT_ABORTED = 2
 # The alembic head. tests/test_activation_script.py asserts this IS the
 # head, so adding a migration without moving this line fails there rather
 # than in production against a database missing the new tables.
- claude/funny-volta-2bpthl
 TARGET_REVISION = "0111_add_qualifying_batch_stage"
-TARGET_REVISION = "0111_commissions"
- master
 SENDING_DOMAIN = "calendarharvest.com"
 ADVERSARIAL_MIN_PASS = 28
 ADVERSARIAL_TOTAL = 32

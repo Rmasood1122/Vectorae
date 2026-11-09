@@ -6,14 +6,18 @@ Python emits it. This migration exists to record the intent and keep
 alembic heads consistent.
 
 Revision ID: 0111_add_qualifying_batch_stage
-Revises: 0110_doctor_actions
+Revises: 0111_commissions
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "0111_add_qualifying_batch_stage"
-down_revision = "0110_doctor_actions"
+# Was "0110_doctor_actions". 0111_commissions (PR #221) was merged first on
+# the same parent, which left two heads and made `alembic upgrade head` fail
+# on deploy. This migration is a DB no-op that never ran anywhere, so it is
+# re-chained after 0111_commissions instead of adding a merge revision.
+down_revision = "0111_commissions"
 branch_labels = None
 depends_on = None
 
