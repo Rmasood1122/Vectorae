@@ -71,7 +71,7 @@ def test_the_revision_follows_0110():
     assert module.down_revision == "0110_doctor_actions"
 
 
-def test_it_is_the_only_head_and_the_activation_script_targets_it():
+def test_the_chain_has_one_head_built_on_it_and_activation_targets_it():
     import re  # noqa: PLC0415
 
     from scripts.activate_with_keys import TARGET_REVISION  # noqa: PLC0415
@@ -88,8 +88,13 @@ def test_it_is_the_only_head_and_the_activation_script_targets_it():
                 revisions.add(rev.group(1))
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
-    assert revisions - parents == {"0111_commissions"}
-    assert TARGET_REVISION == "0111_commissions"
+    # Was "0111_commissions is the only head". 0111_add_qualifying_batch_stage
+    # is now chained after it; keep the single-head check, that 0111_commissions
+    # is in the chain, and that the activation script targets the head.
+    heads = revisions - parents
+    assert len(heads) == 1
+    assert "0111_commissions" in parents
+    assert {TARGET_REVISION} == heads
 
 
 @pytest.mark.parametrize("table", TABLES)
