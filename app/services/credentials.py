@@ -81,10 +81,15 @@ CATALOGUE: tuple[ProviderSpec, ...] = (
     ProviderSpec("loom", "Loom", ("public_app_id",),
                  "Loom recordSDK app id used to build the personalised video "
                  "CTA for high-scoring leads.", "system"),
-    ProviderSpec("vapi", "Vapi.ai", ("api_key", "phone_number_id"),
+    # webhook_secret is REQUIRED: /webhooks/vapi and /webhooks/vapi/inbound
+    # fail closed without it (app/api/calls.py::verify_vapi), so a deployment
+    # with only api_key + phone_number_id places calls whose results are
+    # never recorded. It is not shown as "Configured" until all three are set.
+    ProviderSpec("vapi", "Vapi.ai", ("api_key", "phone_number_id", "webhook_secret"),
                  "AI outbound cold calling (PhoneChannel). `webhook_secret` "
-                 "is sent by Vapi as x-vapi-secret on end-of-call reports.",
-                 "both", optional=("webhook_secret",)),
+                 "is a secret you generate; Vectorae sends it as x-vapi-secret "
+                 "on every call and checks it on /webhooks/vapi. Without it "
+                 "call results and transcripts are rejected.", "both"),
     ProviderSpec("elevenlabs", "ElevenLabs", ("api_key", "voice_id"),
                  "Voicemail audio (TTS) and the calling fallback. The "
                  "fallback also needs `agent_id` and `agent_phone_number_id` "
