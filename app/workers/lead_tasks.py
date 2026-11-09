@@ -1,7 +1,7 @@
 """Lead pipeline — the sourcing chain as Celery tasks.
 
-Chain per batch:  source_leads -> enrich_leads -> find_missing_emails
-                  -> verify_emails -> finalize_lead_batch
+Chain per batch:  source_leads -> enrich_leads -> qualify_leads
+                  -> find_missing_emails -> verify_emails -> finalize_lead_batch
 
 Guarantees (mirroring the M1 engine's resumability rule):
 - Idempotent: every stage selects work by lead status, and dedupe is
@@ -384,6 +384,56 @@ def enrich_leads_impl(session: Session, batch_id: uuid.UUID, source: LeadSource 
     return processed
 
 
+def qualify_leads_impl(session: Session, batch_id: uuid.UUID) -> dict:
+    """Pre-verification ICP qualification gate for dataset batches.
+
+    Scores each ENRICHED lead with the heuristic scorer (no model call).
+    Leads scoring below settings.min_qualification_score are DROPPED before
+    any Hunter credit is spent.
+
+    When the gate is off (min_qualification_score == 0) or the batch is not
+    from the shared dataset, every lead passes through unchanged and the
+    function is a fast no-op.
+    """
+    from app.services import lead_scoring  # noqa: PLC0415
+
+    batch = session.get(LeadBatch, batch_id)
+    _set_stage(session, batch, BatchStage.QUALIFYING)
+
+    threshold = settings.min_qualification_score
+    leads = session.execute(
+        select(Lead).where(Lead.batch_id == batch_id,
+                           Lead.status == LeadStatus.ENRICHED)
+    ).scalars().all()
+
+    if threshold <= 0 or batch.source_provider != "dataset":
+        return {"qualified": len(leads), "dropped": 0, "skipped": 0}
+
+    icp = batch.icp_criteria_json or {}
+    now = lead_scoring._now()
+    qualified = dropped = 0
+    for lead in leads:
+        factors = lead_scoring.factors_for(lead, icp, None, now)
+        score = lead_scoring.heuristic_score(factors)
+        if score < threshold:
+            lead.status = LeadStatus.DROPPED
+            lead.enrichment_json = {
+                **(lead.enrichment_json or {}),
+                "dropped_reason": "below_qualification_score",
+                "qualification_score": score,
+            }
+            session.commit()
+            dropped += 1
+        else:
+            qualified += 1
+
+    logger.info(
+        "batch %s qualify: %d passed (score >= %d), %d dropped",
+        batch_id, qualified, threshold, dropped,
+    )
+    return {"qualified": qualified, "dropped": dropped, "skipped": 0}
+
+
 def find_missing_emails_impl(
     session: Session, batch_id: uuid.UUID, verifier: EmailVerifier | None = None
 ) -> dict:
@@ -751,6 +801,11 @@ def enrich_leads(self, _prev=None, *, batch_id: str):
     return _run_stage(enrich_leads_impl, batch_id, self)
 
 
+@celery_app.task(name="leadpilot.leads.qualify", bind=True, max_retries=3)
+def qualify_leads(self, _prev=None, *, batch_id: str):
+    return _run_stage(qualify_leads_impl, batch_id, self)
+
+
 @celery_app.task(name="leadpilot.leads.find_emails", bind=True, max_retries=3)
 def find_missing_emails(self, _prev=None, *, batch_id: str):
     return _run_stage(find_missing_emails_impl, batch_id, self)
@@ -856,6 +911,7 @@ def start_lead_chain(batch_id: str):
     return chain(
         source_leads.s(batch_id),
         enrich_leads.s(batch_id=batch_id),
+        qualify_leads.s(batch_id=batch_id),
         find_missing_emails.s(batch_id=batch_id),
         verify_emails.s(batch_id=batch_id),
         finalize_lead_batch.s(batch_id=batch_id),

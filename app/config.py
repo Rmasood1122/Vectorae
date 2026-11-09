@@ -100,6 +100,11 @@ class Settings(BaseSettings):
     dataset_domain_lookup: bool = True
     email_verifier_provider: str = "hunter"
     leads_max_per_run: int = 200
+    # Minimum heuristic score (0–100) a dataset lead must reach after enrichment
+    # before the pipeline spends Hunter credits on email finding and verification.
+    # 0 (default) = gate off; every enriched lead proceeds as before.
+    # Applies only when the batch source_provider is "dataset".
+    min_qualification_score: int = 0
     apollo_page_size: int = 25  # per_page for paginated search
 
     # --- Gmail OAuth (M3) --------------------------------------------------

@@ -512,8 +512,8 @@ def test_the_migration_is_the_only_head_and_the_activation_script_targets_it():
                 revisions.add(rev.group(1))
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
-    assert revisions - parents == {"0110_doctor_actions"}
-    assert TARGET_REVISION == "0110_doctor_actions"
+    assert revisions - parents == {"0111_add_qualifying_batch_stage"}
+    assert TARGET_REVISION == "0111_add_qualifying_batch_stage"
 
 
 def test_the_migration_creates_exactly_the_model_table(tmp_path):
