@@ -186,8 +186,7 @@ class TestMatching:
 
 
 class TestPlanGate:
-    @pytest.mark.parametrize("plan", [m.PlanTier.FREE, m.PlanTier.STARTER,
-                                      m.PlanTier.PAY_PER_MEETING])
+    @pytest.mark.parametrize("plan", [m.PlanTier.FREE, m.PlanTier.STARTER])
     def test_lower_plans_get_402_everywhere(self, client, db_session, test_user, plan):
         _set_plan(db_session, test_user, plan)
         for call in (
@@ -203,7 +202,8 @@ class TestPlanGate:
         assert db_session.execute(select(m.LinkedInConnection)).first() is None
 
     @pytest.mark.parametrize("plan", [m.PlanTier.GROWTH, m.PlanTier.SCALE,
-                                      m.PlanTier.PRO, m.PlanTier.ENTERPRISE])
+                                      m.PlanTier.PRO, m.PlanTier.ENTERPRISE,
+                                      m.PlanTier.PAY_PER_MEETING])
     def test_growth_and_higher_can_import(self, client, db_session, test_user, plan):
         _set_plan(db_session, test_user, plan)
         r = _import(client)
@@ -212,7 +212,14 @@ class TestPlanGate:
 
     def test_the_plan_table_says_the_same(self):
         allowed = {k for k, v in PLANS.items() if v.get("linkedin_network")}
-        assert allowed == {"growth", "scale", "pro", "enterprise"}
+        assert allowed == {"growth", "scale", "pro", "enterprise", "pay_per_meeting"}
+        # The email network keeps its own tiers (PPM is a separate, sealed gate).
+        assert {k for k, v in PLANS.items() if v.get("email_network")} == {
+            "growth", "scale", "pro", "enterprise"}
+
+    def test_a_full_linkedin_account_export_fits(self):
+        # LinkedIn caps a member at 30,000 connections.
+        assert ln.MAX_ROWS >= 30_000
 
     def test_status_is_readable_on_free_so_the_page_can_explain_the_upgrade(
             self, client):

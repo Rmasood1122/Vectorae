@@ -10,7 +10,8 @@ import { adminApi } from "@/lib/api/admin";
 import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import {
   Users, AlertCircle, Shield, BookOpen, Heart, Zap, List,
-  GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp, Briefcase
+  GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp, Briefcase,
+  Database
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -24,6 +25,8 @@ const NAV_ITEMS = [
   { href: "/admin/task-errors",      label: "Task Errors",       icon: AlertCircle},
   { href: "/admin/circuit-breakers", label: "Circuit Breakers",  icon: Zap        },
   { href: "/admin/suppression-list", label: "Suppression List",  icon: List       },
+  // The shared business dataset every pipeline filters (business-dataset.md).
+  { href: "/admin/datasets",         label: "Datasets",          icon: Database   },
   { href: "/admin/playbook",         label: "Playbook Scores",   icon: BookOpen   },
   { href: "/admin/support-tickets",  label: "Support Tickets",   icon: LifeBuoy   },
   { href: "/admin/tutorials",        label: "Tutorials",         icon: GraduationCap },

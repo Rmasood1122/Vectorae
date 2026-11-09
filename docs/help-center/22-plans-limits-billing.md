@@ -129,7 +129,7 @@ The action is refused and you see a message that names the limit, for example "F
 - **Sequence steps and channels:** when you create a sequence, again every time you launch it, and again when each scheduled message comes due. A sequence built while you were on a higher plan cannot be launched after a downgrade if it breaks the lower plan's limits. For sequences enrolled from 12 October 2026 on, messages are also checked when they come due: after a downgrade, a step on a channel your current plan does not include, or a step past your plan's step limit, is held instead of sent. The Campaigns page says how many messages are on hold and why, and the lead's message shows the reason (it starts with "plan_limit:"). Steps your plan still covers keep sending, and the sequence is not stopped. When your plan covers a held step again, for example after an upgrade, it is released automatically within about 30 minutes and goes out through the usual checks. Enrollments from before 12 October 2026, administrator accounts and Reply Copilot answers a person approved are not held this way.
 - **Channels for AI calls:** when you start a call.
 
-Some features are also tied to plans: the learning playbook and A/B test results are not included in Free, and the private LinkedIn network and the email network (your own email contacts) need Growth, Scale, Pro or Enterprise (not Pay per meeting).
+Some features are also tied to plans: the learning playbook and A/B test results are not included in Free, and the private LinkedIn network needs Growth, Scale, Pay per meeting, Pro or Enterprise, and the email network (your own email contacts) needs Growth, Scale, Pro or Enterprise (not Pay per meeting).
 
 ## What is the daily AI limit?
 

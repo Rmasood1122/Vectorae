@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # falling back to lead_source_provider when nothing in it matches the ICP;
     # "provider" = lead_source_provider always (the behaviour before the dataset).
     default_lead_source: str = "dataset"
+    # Shared-dataset leads with no email or website: look the company's domain
+    # up by name (one Hunter credit each) so an email can be found
+    # (app/services/domain_lookup.py). Off = they are dropped as no_email_found.
+    dataset_domain_lookup: bool = True
     email_verifier_provider: str = "hunter"
     leads_max_per_run: int = 200
     apollo_page_size: int = 25  # per_page for paginated search

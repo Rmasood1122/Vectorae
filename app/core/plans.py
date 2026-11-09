@@ -182,15 +182,18 @@ PLANS: dict[str, dict[str, Any]] = {
 
 # Private LinkedIn network: Growth and every tier above it. `pro` is the legacy
 # unlimited plan and `enterprise` mirrors it, so both sit above Growth.
-# `pay_per_meeting` borrows Growth's channels but is not a higher tier, so it
-# does not get this feature.
-_LINKEDIN_NETWORK_PLANS = frozenset({"growth", "scale", "pro", "enterprise"})
+# `pay_per_meeting` (founder decision 2026-11-09): a PPM account pays per booked
+# meeting, so importing its own connections to find those meetings is included.
+_LINKEDIN_NETWORK_PLANS = frozenset({"growth", "scale", "pro", "enterprise",
+                                     "pay_per_meeting"})
+# Email network (docs/features/email-network.md): the LinkedIn network's twin
+# for the people a user already emails, with its own key so the 402 names the
+# right feature. Not yet on pay_per_meeting: tests/test_email_network_guards.py
+# is sealed and asserts PPM is refused, so opening it is its own gate PR.
+_EMAIL_NETWORK_PLANS = frozenset({"growth", "scale", "pro", "enterprise"})
 for _plan_key, _plan in PLANS.items():
     _plan["linkedin_network"] = _plan_key in _LINKEDIN_NETWORK_PLANS
-    # Email network (docs/features/email-network.md): the LinkedIn network's
-    # twin for the people a user already emails -- the same tiers, its own key
-    # so the 402 names the right feature.
-    _plan["email_network"] = _plan_key in _LINKEDIN_NETWORK_PLANS
+    _plan["email_network"] = _plan_key in _EMAIL_NETWORK_PLANS
 
 _PLAN_UPGRADE_PATH = {
     "free": "starter",

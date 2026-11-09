@@ -41,7 +41,9 @@ __all__ = [
 ]
 
 MAX_BYTES = 5_000_000
-MAX_ROWS = 20_000
+# LinkedIn caps a member at 30,000 1st-degree connections, so a full export of
+# any account fits. (It was 20,000, which refused large accounts' exports.)
+MAX_ROWS = 30_000
 MATCH_THRESHOLD = 30
 MAX_MATCHES_PER_PRODUCT = 500
 STALE_AFTER_DAYS = 7
