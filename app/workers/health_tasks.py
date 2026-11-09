@@ -83,3 +83,20 @@ def refresh_all_pipeline_health() -> dict:
         return refresh_all_pipeline_health_impl(session)
     finally:
         session.close()
+
+
+@celery_app.task(name="app.workers.health_tasks.doctor_sweep")
+def doctor_sweep() -> dict:
+    """The Doctor's scheduled pass (app/services/doctor.py): restart research
+    pipelines whose worker died, and mark ones that cannot recover as failed.
+    Never sends or resends anything. Safe to retry: every repair is recorded
+    in doctor_actions BEFORE it runs, and the record is what limits it."""
+    from app.services import doctor  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        result = doctor.sweep(session)
+        logger.info("doctor sweep: %s", result)
+        return result
+    finally:
+        session.close()

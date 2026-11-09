@@ -11,6 +11,7 @@ import {
   Network,
   Route,
   Settings,
+  Stethoscope,
   UserCircle,
   Users,
   Video,
@@ -61,6 +62,9 @@ export const NAV: NavItem[] = [
   // "who is this account for", not "what is it doing today".
   { href: "/clients", label: "Clients", icon: Building2 },
   { href: "/usage", label: "Usage", icon: DollarSign },
+  // The Doctor: what is stopping leads, sending or research, with the fix
+  // (app/services/doctor.py). Next to Usage: both answer "is my account OK".
+  { href: "/doctor", label: "Doctor", icon: Stethoscope },
   { href: "/profile", label: "Profile", icon: UserCircle },
   { href: "/settings", label: "Settings", icon: Settings },
 ];

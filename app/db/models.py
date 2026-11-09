@@ -6633,6 +6633,34 @@ class BusinessRecord(Base):
     )
 
 
+class DoctorAction(Base):
+    """One automatic repair the Doctor made, or chose not to make
+    (app/services/doctor.py, migration 0110).
+
+    The Doctor's own memory and its audit log. It counts how many times a
+    strategy was auto-resumed (the limit is what keeps a crashing pipeline
+    from being restarted forever), and the owner's Doctor panel lists these
+    rows, so nothing is ever changed on an account without a visible record.
+    `detail` holds fixed text and ids only, never exception text or contact
+    data."""
+
+    __tablename__ = "doctor_actions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    strategy_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)  # applied | refused
+    detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.

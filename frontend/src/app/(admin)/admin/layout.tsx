@@ -11,7 +11,7 @@ import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import {
   Users, AlertCircle, Shield, BookOpen, Heart, Zap, List,
   GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp, Briefcase,
-  Database
+  Database, Stethoscope
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -31,6 +31,8 @@ const NAV_ITEMS = [
   { href: "/admin/support-tickets",  label: "Support Tickets",   icon: LifeBuoy   },
   { href: "/admin/tutorials",        label: "Tutorials",         icon: GraduationCap },
   { href: "/admin/health",           label: "System Health",     icon: Heart      },
+  // Doctor: everything stopping the deployment, in plain words with the fix.
+  { href: "/admin/doctor",           label: "Doctor",            icon: Stethoscope },
   // Feature expansion: deployment-wide API keys (TokenStore, never env vars)
   // and the feature switches/limits the new features read.
   { href: "/admin/integrations",     label: "Integrations",      icon: KeyRound   },
