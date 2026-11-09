@@ -6798,6 +6798,159 @@ class CommissionPayout(TimestampMixin, Base):
     )
 
 
+# --------------------------------------------------------------------------
+# Vectorae sales ledger (migration 0112, docs/features/sales-ledger.md)
+# --------------------------------------------------------------------------
+#
+# Admin > Sales: Vectorae's OWN customers (accounts that sign up and pay for
+# Vectorae) and the Vectorae sales team that sold them -- who messaged the
+# prospect, who closed the meeting, what each is owed on the customer's FIRST
+# payment, and whether it has been paid. Platform-level, read and written only
+# by growth-dashboard viewers (app/api/deps.py::require_growth_viewer).
+# Not to be confused with Commission* above, which is a feature FOR customers.
+#
+# MONEY IS INTEGER CENTS, RATES ARE BASIS POINTS (1000 = 10%).
+
+
+class CustomerPayment(TimestampMixin, Base):
+    """One successful payment from a Vectorae customer: a paid Stripe invoice
+    (subscription or pay-per-meeting), a credit purchase, or a payment an
+    admin recorded by hand (bank transfer). `external_ref` (the Stripe invoice
+    or checkout session id) is unique, so a re-delivered webhook is recorded
+    once."""
+
+    __tablename__ = "customer_payments"
+    __table_args__ = (
+        UniqueConstraint("external_ref", name="customer_payment_external_ref"),
+        Index("ix_customer_payments_user_paid", "user_id", "paid_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(
+        String(3), default="USD", server_default="USD", nullable=False
+    )
+    paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # subscription | meeting | credits | manual
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    external_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class CancellationFeedback(Base):
+    """Why a customer left: asked in the app when they cancel (source "app"),
+    or Stripe's cancellation_details when Stripe ends the subscription
+    (source "stripe")."""
+
+    __tablename__ = "cancellation_feedback"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # too_expensive | not_enough_meetings | missing_features | switched_tool |
+    # not_needed_now | technical_issues | other
+    reason: Mapped[str] = mapped_column(String(40), nullable=False)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(10), nullable=False)   # app | stripe
+    tier: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class SalesRep(TimestampMixin, Base):
+    """A person on the Vectorae sales team. Members of the sales account's
+    workspace are added automatically (user_id set); anyone else is added by
+    hand. SET NULL: removing a login keeps the rep's payout history."""
+
+    __tablename__ = "sales_reps"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, unique=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    role: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    setter_rate_bp: Mapped[int] = mapped_column(
+        Integer, default=1000, server_default=text("1000"), nullable=False
+    )
+    closer_rate_bp: Mapped[int] = mapped_column(
+        Integer, default=1500, server_default=text("1500"), nullable=False
+    )
+    payout_method: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    joined_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+
+
+class CustomerSale(TimestampMixin, Base):
+    """Who sold one Vectorae customer, and at what rates.
+
+    Made automatically for every customer (app/services/sales_ledger.py::sync):
+    the customer's sign-up email is matched to a lead in the sales account, and
+    the setter / closer are found from that lead's replies and meetings, the
+    same rules as the Commissions feature. `*_source` records which; "manual"
+    once an admin overrides. Rates are copied when a rep is assigned, so a
+    later rate change never rewrites a past sale."""
+
+    __tablename__ = "customer_sales"
+    __table_args__ = (
+        UniqueConstraint("customer_user_id", name="customer_sale_customer"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    customer_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("leads.id", ondelete="SET NULL"), nullable=True
+    )
+    setter_rep_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sales_reps.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    closer_rep_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sales_reps.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    setter_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    closer_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    setter_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    closer_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SalesPayout(TimestampMixin, Base):
+    """Commission sent to a rep for one role on one customer."""
+
+    __tablename__ = "sales_payouts"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    customer_sale_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customer_sales.id", ondelete="CASCADE"), index=True
+    )
+    rep_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("sales_reps.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(10), nullable=False)   # setter | closer
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    paid_on: Mapped[date] = mapped_column(Date, nullable=False)
+    method: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.

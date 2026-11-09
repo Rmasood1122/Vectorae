@@ -11,7 +11,7 @@ import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import {
   Users, AlertCircle, Shield, BookOpen, Heart, Zap, List,
   GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp, Briefcase,
-  Database, Stethoscope
+  Database, Stethoscope, HandCoins
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -55,7 +55,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     staleTime: 5 * 60_000,
   });
   const navItems = growthAccess?.allowed
-    ? [{ href: "/admin/growth", label: "Growth", icon: TrendingUp }, ...NAV_ITEMS]
+    ? [{ href: "/admin/growth", label: "Growth", icon: TrendingUp },
+       // Admin > Sales: Vectorae customers, churn and the sales team's
+       // commission (docs/features/sales-ledger.md). Same viewers as Growth.
+       { href: "/admin/sales", label: "Sales", icon: HandCoins }, ...NAV_ITEMS]
     : NAV_ITEMS;
 
   useEffect(() => {

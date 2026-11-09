@@ -6,7 +6,9 @@
  *  plan stops renewing and stays until the end of the paid period; a PAST-DUE
  *  one ends now and its unpaid invoice is voided; pay per meeting (and stub
  *  mode) ends now. The confirm step says which (cancelConsequence). One button, one confirm step — as easy
- *  as signing up. */
+ *  as signing up. The confirm step also offers an OPTIONAL "why are you
+ *  leaving?" (Admin > Sales, docs/features/sales-ledger.md). It is never
+ *  required: auto-renewal / click-to-cancel rules forbid extra steps. */
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
@@ -19,18 +21,34 @@ import { canUpgrade, planLabel } from "@/lib/profile";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
+export const CANCEL_REASONS: [string, string][] = [
+  ["too_expensive", "Too expensive"],
+  ["not_enough_meetings", "Not enough meetings booked"],
+  ["missing_features", "Missing a feature I need"],
+  ["switched_tool", "Switched to another tool"],
+  ["not_needed_now", "Don't need it right now"],
+  ["technical_issues", "Technical problems"],
+  ["too_complex", "Too hard to use"],
+  ["customer_service", "Support didn't help"],
+  ["other", "Other"],
+];
+
 export function PlanCard({ plan }: { plan: string }) {
   const router = useRouter();
   const qc = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [reason, setReason] = useState("");
+  const [comment, setComment] = useState("");
   const overview = useQuery({ queryKey: ["billing", "overview"], queryFn: billingApi.overview,
                               retry: false });
   const sub = overview.data?.subscription ?? null;
   const summary = subscriptionSummary(sub, overview.data?.usage?.currency ?? "usd");
 
   const cancel = useMutation({
-    mutationFn: billingApi.cancel,
+    mutationFn: () => billingApi.cancel({
+      reason: reason || undefined, comment: comment.trim() || undefined,
+    }),
     onSuccess: () => {
       setConfirming(false);
       setMessage({ ok: true, text: "Your plan is cancelled. It will not renew." });
@@ -69,6 +87,25 @@ export function PlanCard({ plan }: { plan: string }) {
           <div role="alertdialog" aria-label="Confirm cancellation"
                className="space-y-2 rounded-lg border border-border p-3">
             <p>{cancelConsequence(sub)}</p>
+            <div className="space-y-1">
+              <label htmlFor="cancel-reason" className="block text-muted-foreground">
+                Why are you leaving? (optional)
+              </label>
+              <select id="cancel-reason" value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      className="w-full rounded border border-border bg-card px-2 py-1">
+                <option value="">Prefer not to say</option>
+                {CANCEL_REASONS.map(([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+              {reason && (
+                <textarea id="cancel-comment" aria-label="Anything else? (optional)"
+                          placeholder="Anything else? (optional)" value={comment} maxLength={2000}
+                          onChange={(e) => setComment(e.target.value)}
+                          className="w-full rounded border border-border bg-card px-2 py-1" rows={2} />
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="destructive" disabled={cancel.isPending}
                       onClick={() => cancel.mutate()}>

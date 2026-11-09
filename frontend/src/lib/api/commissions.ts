@@ -127,7 +127,9 @@ export const removePayout = (id: string, payoutId: string): Promise<void> =>
 
 export function usd(cents: number, currency = "USD"): string {
   return new Intl.NumberFormat("en-US", {
-    style: "currency", currency, maximumFractionDigits: 2, minimumFractionDigits: 0,
+    // Whole amounts without cents ($6,000); otherwise always two places ($456.80).
+    style: "currency", currency, maximumFractionDigits: 2,
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
   }).format(cents / 100);
 }
 

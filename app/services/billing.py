@@ -118,6 +118,35 @@ def _ts(unix) -> datetime | None:
         return None
 
 
+def _ledger_payment(db: Session, user_id, *, amount_cents, currency, paid_at, source: str,
+                    external_ref: str | None) -> None:
+    """Admin > Sales: record a successful payment (docs/features/sales-ledger.md).
+    A savepoint, and every error swallowed and logged: the sales ledger must
+    never change what happens to the payment itself."""
+    from app.services import sales_ledger  # noqa: PLC0415
+
+    try:
+        with db.begin_nested():
+            sales_ledger.record_payment(db, user_id=user_id, amount_cents=amount_cents,
+                                        currency=currency, paid_at=paid_at, source=source,
+                                        external_ref=external_ref)
+    except Exception:  # noqa: BLE001
+        logger.exception("sales ledger: could not record payment %s", external_ref)
+
+
+def _ledger_cancellation(db: Session, user_id, *, reason: str, comment: str | None,
+                         source: str, tier: str | None) -> None:
+    """Admin > Sales: record why a customer cancelled. Same isolation as above."""
+    from app.services import sales_ledger  # noqa: PLC0415
+
+    try:
+        with db.begin_nested():
+            sales_ledger.record_cancellation(db, user_id=user_id, reason=reason,
+                                             comment=comment, source=source, tier=tier)
+    except Exception:  # noqa: BLE001
+        logger.exception("sales ledger: could not record cancellation for %s", user_id)
+
+
 def get_subscription(db: Session, user_id) -> BillingSubscription | None:
     return db.execute(
         select(BillingSubscription).where(BillingSubscription.user_id == user_id)
@@ -474,7 +503,8 @@ def purchase_ppm_credits(db: Session, user: User, amount_cents: int,
     }
 
 
-def cancel(db: Session, user: User, now: datetime | None = None) -> dict:
+def cancel(db: Session, user: User, now: datetime | None = None, *,
+           reason: str | None = None, comment: str | None = None) -> dict:
     """Monthly and annual: cancel at period end (access continues until then;
     no renewal). PAST DUE (the renewal payment failed): cancel NOW and void
     the open invoice, so a period the customer cancelled is never collected.
@@ -519,6 +549,9 @@ def cancel(db: Session, user: User, now: datetime | None = None) -> dict:
             logger.warning("billing stub mode (%s): cancelling %s locally", STUB_TODO, sub.id)
         sub.status, sub.canceled_at = "canceled", now
         _sync_plan(db, sub)
+    if reason:
+        _ledger_cancellation(db, user.id, reason=reason, comment=comment, source="app",
+                             tier=sub.tier)
     db.commit()
     return subscription_out(sub)
 
@@ -652,6 +685,9 @@ def _on_credit_purchase_completed(db: Session, user: User, obj: dict) -> str:
     if sub.stripe_checkout_session_id == obj.get("id"):
         sub.stripe_checkout_session_id = None
 
+    _ledger_payment(db, user.id, amount_cents=obj.get("amount_total") or amount_cents,
+                    currency=obj.get("currency"), paid_at=_now(), source="credits",
+                    external_ref=obj.get("id"))
     _log_credit_transaction(
         db, user.id, "purchase", amount_cents,
         old_limit_cents=old_limit, new_limit_cents=sub.ppm_credits_limit_cents,
@@ -800,8 +836,17 @@ def _on_subscription_deleted(db: Session, obj: dict) -> str:
         return "ignored_unknown"   # e.g. a subscription we replaced and already moved off
     sub.status, sub.canceled_at = "canceled", _now()
     _sync_plan(db, sub)
+    from app.services import sales_ledger  # noqa: PLC0415
+    feedback = sales_ledger.stripe_cancellation(obj)
+    if feedback is not None:
+        _ledger_cancellation(db, sub.user_id, reason=feedback[0], comment=feedback[1],
+                             source="stripe", tier=sub.tier)
     db.commit()
     return "canceled"
+
+
+def _invoice_paid_at(obj: dict) -> datetime:
+    return _ts((obj.get("status_transitions") or {}).get("paid_at")) or _now()
 
 
 def _on_invoice(db: Session, obj: dict, *, paid: bool) -> str:
@@ -817,6 +862,9 @@ def _on_invoice(db: Session, obj: dict, *, paid: bool) -> str:
             meeting.status = "charged"
             meeting.charged_at = meeting.charged_at or _now()
             meeting.failure_reason = None
+            _ledger_payment(db, meeting.user_id, amount_cents=obj.get("amount_paid"),
+                            currency=obj.get("currency"), paid_at=_invoice_paid_at(obj),
+                            source="meeting", external_ref=obj.get("id"))
         else:
             meeting.status = "failed"
             meeting.failure_reason = "card declined (invoice.payment_failed)"
@@ -831,6 +879,10 @@ def _on_invoice(db: Session, obj: dict, *, paid: bool) -> str:
         sub.status = "past_due"
     elif sub.status == "past_due":
         sub.status = "active"
+    if paid:
+        _ledger_payment(db, sub.user_id, amount_cents=obj.get("amount_paid"),
+                        currency=obj.get("currency"), paid_at=_invoice_paid_at(obj),
+                        source="subscription", external_ref=obj.get("id"))
     _sync_plan(db, sub)
     db.commit()
     return "subscription_paid" if paid else "subscription_past_due"
