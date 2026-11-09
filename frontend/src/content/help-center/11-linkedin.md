@@ -121,7 +121,7 @@ On the Network page, click **Delete my uploaded connections** and confirm. This 
 
 ## Can I find warm leads in my own email contacts?
 
-Yes, on the Growth, Scale, Pro and Enterprise plans (not yet Pay per meeting), once the email network is switched on for your Vectorae server (it is off by default). The **Network** page has two tabs: **LinkedIn** and **Email contacts**. On **Email contacts**, first tick the box confirming that these are your own business contacts, then bring your contacts in one of these ways:
+Yes, on the same plans as the LinkedIn network (Growth, Scale, Pay per meeting, Pro and Enterprise), once the email network is switched on for your Vectorae server (it is off by default). The **Network** page has two tabs: **LinkedIn** and **Email contacts**. On **Email contacts**, first tick the box confirming that these are your own business contacts, then bring your contacts in one of these ways:
 
 - a Google Contacts CSV export, an Outlook contacts CSV export, or a vCard (`.vcf`) file from Apple Contacts or a phone (up to 20 MB; at most 10 addresses are read from one cell);
 - a mailbox export such as a Google Takeout `.mbox` file (up to 300 MB and 50,000 messages; for a message sent to more than 50 people only the first 50 count);

@@ -1,6 +1,6 @@
 # Email network — warm B2B matches from the people you already email
 
-Status: built 2026-10-12, behind `email_network_enabled` (default **off**), Growth plan and up.
+Status: built 2026-10-12, behind `email_network_enabled` (default **off**), Growth plan and up, and Pay per meeting (gate change 2026-11-09).
 Migration `0090_email_network`. Spec and code ship in the same PR (founder decision 2026-10-10).
 
 ## 1. Problem
@@ -15,7 +15,7 @@ people they already email. The LinkedIn network covers LinkedIn connections only
 |---|---|
 | `linkedin_network._profile` / `_score` / `seniority` / `function_of` | Same ICP scoring of title + company, via public aliases `icp_profile` / `icp_score` (aliases only; LinkedIn behaviour and tests unchanged). |
 | `linkedin_network.analyze_user` / `refresh_all` / `erase_user_network` | Mirrored for contacts (`email_network.py`), same weekly beat slot style, same queue. |
-| `api/linkedin_network._require_plan` | Same tiers (Growth, Scale, Pro, Enterprise), own PLANS key `email_network` (added to every plan) so the 402 names the right feature. |
+| `api/linkedin_network._require_plan` | Same tiers (Growth, Scale, Pay per meeting, Pro, Enterprise), own PLANS key `email_network` (added to every plan) so the 402 names the right feature. |
 | `network_messages` (draft → save → send, drafts never sent) | Mirrored as draft → save → **attach**; see §5 for why there is no one-off send. |
 | `guardrails.CONSUMER_DOMAINS` | THE consumer-domain list; the email network adds ISP / regional providers on top (in its own module, so F05 behaviour does not change). |
 | `lead_tasks.verify_emails` + `finalize_lead_batch` | "Add to campaign" makes a lead batch and runs exactly these stages (F01 verification, spend guard, scoring). |
@@ -235,7 +235,7 @@ Every query filters on `user_id` (contacts, matches, messages, imports) or on th
   under PDPA are not specifically handled beyond the attestation and the unsubscribe path.
 
 ## 11. Plan and flag
-Plan: same tiers as the LinkedIn network (Growth, Scale, Pro, Enterprise; not Pay per meeting) —
+Plan: same tiers as the LinkedIn network (Growth, Scale, Pay per meeting, Pro, Enterprise; PPM added by docs/program/plans/gate-ppm-email-network.md) —
 it is the same feature for another source; the email channel itself is on all plans, so no
 reason to differ. Flag `email_network_enabled` (system_settings, default **False**) because
 the legal readings above are unconfirmed. Flag off: import / scan / draft / save / attach /

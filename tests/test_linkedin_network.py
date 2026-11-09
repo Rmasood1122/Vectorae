@@ -213,9 +213,8 @@ class TestPlanGate:
     def test_the_plan_table_says_the_same(self):
         allowed = {k for k, v in PLANS.items() if v.get("linkedin_network")}
         assert allowed == {"growth", "scale", "pro", "enterprise", "pay_per_meeting"}
-        # The email network keeps its own tiers (PPM is a separate, sealed gate).
-        assert {k for k, v in PLANS.items() if v.get("email_network")} == {
-            "growth", "scale", "pro", "enterprise"}
+        # The email network has the same tiers since the PPM gate change.
+        assert {k for k, v in PLANS.items() if v.get("email_network")} == allowed
 
     def test_a_full_linkedin_account_export_fits(self):
         # LinkedIn caps a member at 30,000 connections.
