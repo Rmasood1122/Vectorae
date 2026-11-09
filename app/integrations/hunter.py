@@ -97,6 +97,19 @@ class HunterAdapter(BaseHttpAdapter, EmailVerifier):
         data = self._get("/email-finder", {"domain": domain, "full_name": full_name})
         return (data.get("data") or {}).get("email")
 
+    def find_domain(self, company: str) -> tuple[str | None, str | None]:
+        """A company's web domain from its NAME (Hunter Domain Search with
+        `company` instead of `domain`): (domain, the organisation name Hunter
+        matched). Used for registry records that carry no website. Cached like
+        every other call; limit=1 keeps the payload small. The caller decides
+        whether the matched organisation is really this business."""
+        if not company or not company.strip():
+            return None, None
+        data = self._get("/domain-search", {"company": company.strip(), "limit": 1})
+        payload = data.get("data") or {}
+        domain = (payload.get("domain") or "").strip().lower() or None
+        return domain, payload.get("organization")
+
     def verify(self, email: str) -> VerificationResult:
         """Deliverability verification — the mandatory gate."""
         data = self._get("/email-verifier", {"email": email})

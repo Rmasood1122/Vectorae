@@ -29,7 +29,10 @@ from app.services import business_dataset
 def record_to_raw(record: BusinessRecord) -> RawLead:
     """One business record as a lead. external_id is the record id (32 hex
     characters) so a strategy never gets the same record twice."""
-    name = record.contact_name
+    from app.services.domain_lookup import person_name  # noqa: PLC0415
+
+    # Registries write people as "SMITH, JOHN A"; a message says "Hi John".
+    name = person_name(record.contact_name)
     first = last = None
     if name and " " in name:
         first, last = name.split(" ", 1)

@@ -391,6 +391,13 @@ def find_missing_emails_impl(
     _set_stage(session, batch, BatchStage.FINDING_EMAILS)
     verifier = verifier or _get_verifier(batch)
 
+    # Shared-dataset leads arrive with a business name but usually no domain:
+    # look the domain up by name first (app/services/domain_lookup.py), so
+    # BOTH paths below can search for an email. Never sets an email itself.
+    from app.services import domain_lookup  # noqa: PLC0415
+
+    domain_lookup.resolve_domains(session, batch, verifier)
+
     # F01: with the waterfall on, this stage walks the provider chain instead
     # (find AND verify, stop at the first verified address). Off = the code
     # below, unchanged.

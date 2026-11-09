@@ -95,6 +95,32 @@ only, no rows). `POST /strategies/{id}/leads/dataset-preview` with
 `{icp_criteria}` returns how many businesses match and how many are still
 available.
 
+## Email lookup (dataset leads with no email or website)
+
+Registry records almost never carry an email or a website, and the lead chain
+finds an email only from a company domain. So at the start of the email stage,
+each dataset lead with neither gets **one domain lookup by company name**
+(`app/services/domain_lookup.py`):
+
+1. Hunter Domain Search with `company=<business name>`. This costs one Hunter
+   credit and is cached.
+2. The domain is **used only if the organisation Hunter matched is this
+   business**. Either both names reduce to the same distinctive words ("Cool
+   Air Services LLC" and "Cool Air Inc." give {cool, air}), or the domain
+   spells the name (`coolair.com`, `coolairservices.com`). "Texas Electric" is
+   never matched to "Bright Electric".
+3. An accepted domain is stored as `company_domain`, tagged *Inferred* in
+   provenance, and recorded in `enrichment_json.domain_lookup` (accepted,
+   rejected, not found or error).
+4. The **existing** email stage then runs unchanged on that domain: the email
+   finder, the suppression list, Guardrails exclusions and the duplicate check,
+   then verification. The lookup never sets an email itself.
+
+Registry names such as `SMITH, JOHN A` are written as `John A Smith`, which is
+what a message greets. `DATASET_DOMAIN_LOOKUP=false` switches the step off.
+Each looked-up business costs up to two Hunter credits: the domain lookup, then
+the email finder.
+
 ## Compliance — nothing is bypassed
 
 The dataset is only a lead *source*. Every sourced record goes through
@@ -110,12 +136,11 @@ domain the source did not give.
 
 ## Limitations (known)
 
-- **Registry data usually has no email and no website.** The lead chain finds
-  an email only from a company domain, so a record with neither is dropped at
-  that stage as `no_email_found`, the same as any provider's lead. TDLR records
-  give a phone and an address. To turn them into emailable leads, a
-  company-domain lookup (a paid provider) would have to run between sourcing
-  and email finding. That is not built.
+- **The email lookup is a name match.** A business whose name does not match
+  its website's name exactly ("Arctic Comfort HVAC" at arcticcomfort.com) is
+  missed and dropped as `no_email_found`. This is deliberate: a wrong match
+  would email a stranger. A record with no contact name gets a domain but no
+  email (the email finder needs a person's name).
 - Matching is deterministic substring matching. An ICP industry like
   "Construction" will not match the licence type "Electrical Contractor" unless
   that word is in the criteria. Use the facets to pick the dataset's own terms.
