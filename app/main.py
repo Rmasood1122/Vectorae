@@ -47,6 +47,7 @@ from app.api.meetings import router as meetings_router   # Engagement Hub F3
 # Feature expansion
 from app.api.meeting_prep import router as meeting_prep_router   # FG7
 from app.api.deals import router as deals_router                 # FG3/FG7
+from app.api.commissions import router as commissions_router     # commissions ledger
 from app.api.admin_integrations import router as admin_integrations_router
 from app.api.ai_intelligence import router as ai_intelligence_router   # FG1
 from app.api.personalization import router as personalization_router   # FG2
@@ -281,6 +282,7 @@ app.include_router(meetings_router)              # /meetings/* (Feature 3)
 # declared by app/api/admin.py.
 app.include_router(meeting_prep_router)          # FG7 briefs + outcomes
 app.include_router(deals_router)                 # /deals
+app.include_router(commissions_router)           # /commissions (docs/features/commissions.md)
 app.include_router(admin_integrations_router)    # /admin/integrations, /admin/system-settings
 app.include_router(ai_intelligence_router)       # FG1: /strategies/{id}/intelligence, versions, rescore
 # FG2. /public/video is the one unauthenticated route it adds (token + IP limit).

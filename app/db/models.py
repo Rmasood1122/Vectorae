@@ -6661,6 +6661,142 @@ class DoctorAction(Base):
     )
 
 
+# --------------------------------------------------------------------------
+# Commissions (migration 0111, docs/features/commissions.md)
+# --------------------------------------------------------------------------
+#
+# Who sourced a won deal (the employee who chatted with the client), who
+# closed it (the employee who ran the meeting), what the client has paid by
+# bank transfer, and what commission has been sent to each person.
+#
+# MONEY IS INTEGER CENTS and RATES ARE BASIS POINTS (1000 = 10.00%), for the
+# same reason Deal.value_cents is: these rows are summed, and floats drift.
+#
+# Every table is owned by `user_id` -- the workspace OWNER's account, the same
+# principal every other workspace table is scoped by (see Workspace).
+
+
+class CommissionMember(TimestampMixin, Base):
+    """An employee who can earn commission, with their default rates.
+
+    `member_user_id` links the employee to their login when they have one (a
+    workspace member). It is NULLABLE so the owner can add a person who never
+    signs in -- a freelancer paid on commission -- and SET NULL so removing a
+    login does not erase the employee's payout history."""
+
+    __tablename__ = "commission_members"
+    __table_args__ = (
+        UniqueConstraint("user_id", "member_user_id", name="commission_member_login"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    member_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    setter_rate_bp: Mapped[int] = mapped_column(
+        Integer, default=1000, server_default=text("1000"), nullable=False
+    )
+    closer_rate_bp: Mapped[int] = mapped_column(
+        Integer, default=1500, server_default=text("1500"), nullable=False
+    )
+    payout_method: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+
+
+class CommissionDeal(TimestampMixin, Base):
+    """The commission record of ONE won deal.
+
+    Created automatically the first time the ledger sees a won deal
+    (app/services/commissions.py::sync). The setter and closer are found from
+    the app's own records; `*_source` says which record, or "manual" once a
+    manager overrides it. The RATES ARE COPIED here when the record is made,
+    so changing an employee's rate later never rewrites what past deals owe.
+    The deal VALUE is not copied: Deal.value_cents stays the one source of
+    truth for what the client agreed to pay."""
+
+    __tablename__ = "commission_deals"
+    __table_args__ = (
+        UniqueConstraint("deal_id", name="commission_deal_deal"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    deal_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("deals.id", ondelete="CASCADE"), index=True
+    )
+    setter_member_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("commission_members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    closer_member_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("commission_members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # reply_sent | reply_handled | lead_owner | manual  /  meeting_host | manual
+    setter_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    closer_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    setter_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    closer_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    invoice_ref: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    deal: Mapped["Deal"] = relationship()
+
+
+class CommissionClientPayment(TimestampMixin, Base):
+    """Money the client sent for a deal (bank transfer), as a manager
+    recorded it. Several rows make a deal partially or fully paid."""
+
+    __tablename__ = "commission_client_payments"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    commission_deal_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("commission_deals.id", ondelete="CASCADE"), index=True
+    )
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    received_on: Mapped[date] = mapped_column(Date, nullable=False)
+    reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class CommissionPayout(TimestampMixin, Base):
+    """Commission sent to one employee for one role on one deal."""
+
+    __tablename__ = "commission_payouts"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    commission_deal_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("commission_deals.id", ondelete="CASCADE"), index=True
+    )
+    member_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("commission_members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(10), nullable=False)  # setter | closer
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    paid_on: Mapped[date] = mapped_column(Date, nullable=False)
+    method: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.

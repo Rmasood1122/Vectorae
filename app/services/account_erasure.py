@@ -140,6 +140,11 @@ DELETED: frozenset[str] = frozenset({
     "bulk_imports", "bulk_import_rows",  # CSV import jobs and rows (audit trail, no PII)
     # client_invoices CASCADE with their client workspace, so they cannot outlive it.
     "client_invoices",
+    # Commissions ledger: the account's own employee rates, client payments
+    # and payouts (docs/features/commissions.md). Not KEEP_BILLING: these are
+    # the account's business records, not Vectorae's billing of the account.
+    "commission_client_payments", "commission_deals", "commission_members",
+    "commission_payouts",
     "client_workspaces", "compliance_rules", "crm_activities", "crm_custom_field_values",
     "crm_custom_fields", "crm_lead_meta", "crm_lead_tags", "crm_notes", "crm_saved_views",
     "crm_tags", "deals", "deliverability_checks", "device_tokens", "displacement_alerts",

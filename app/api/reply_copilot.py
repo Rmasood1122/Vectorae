@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -61,6 +61,13 @@ class SettingsIn(BaseModel):
     """Either field may be sent alone; at least one is required."""
     auto_send_meeting_time: bool | None = None
     answer_earlier_replies: bool | None = None
+
+
+def _signed_in(request: Request, current_user: User) -> User:
+    """The person who clicked. Inside a workspace current_user is the OWNER;
+    the decision is recorded against the member who made it (the commissions
+    ledger reads it to find who chatted with the client)."""
+    return getattr(request.state, "actor", None) or current_user
 
 
 def _owned(db: Session, draft_id: uuid.UUID, current_user: User):
@@ -100,7 +107,7 @@ def get_draft(draft_id: uuid.UUID, db: Session = Depends(get_db),
 
 @router.post("/reply-copilot/drafts/{draft_id}/approve",
              dependencies=[Depends(require_enabled)])
-def approve_draft(draft_id: uuid.UUID, body: ApproveIn | None = None,
+def approve_draft(draft_id: uuid.UUID, request: Request, body: ApproveIn | None = None,
                   db: Session = Depends(get_db),
                   current_user: User = Depends(get_current_user)):
     """Approve an email draft, optionally edited. 409: not pending, LinkedIn
@@ -112,7 +119,7 @@ def approve_draft(draft_id: uuid.UUID, body: ApproveIn | None = None,
     draft = _owned(db, draft_id, current_user)
     payload = body or ApproveIn()
     try:
-        reply_copilot.approve(db, draft, actor=current_user,
+        reply_copilot.approve(db, draft, actor=_signed_in(request, current_user),
                               subject=payload.subject, body=payload.body)
     except reply_copilot.CopilotError as exc:
         return _error(exc)
@@ -120,7 +127,7 @@ def approve_draft(draft_id: uuid.UUID, body: ApproveIn | None = None,
 
 
 @router.post("/reply-copilot/drafts/{draft_id}/copy", dependencies=[Depends(require_enabled)])
-def copy_draft(draft_id: uuid.UUID, body: CopyIn | None = None,
+def copy_draft(draft_id: uuid.UUID, request: Request, body: CopyIn | None = None,
                db: Session = Depends(get_db),
                current_user: User = Depends(get_current_user)):
     """LinkedIn: record that the (optionally edited) draft was copied to the
@@ -128,7 +135,7 @@ def copy_draft(draft_id: uuid.UUID, body: CopyIn | None = None,
     enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
     draft = _owned(db, draft_id, current_user)
     try:
-        reply_copilot.copy(db, draft, actor=current_user, body=(body or CopyIn()).body)
+        reply_copilot.copy(db, draft, actor=_signed_in(request, current_user), body=(body or CopyIn()).body)
     except reply_copilot.CopilotError as exc:
         return _error(exc)
     return reply_copilot.draft_out(db, draft)
@@ -136,12 +143,12 @@ def copy_draft(draft_id: uuid.UUID, body: CopyIn | None = None,
 
 @router.post("/reply-copilot/drafts/{draft_id}/discard",
              dependencies=[Depends(require_enabled)])
-def discard_draft(draft_id: uuid.UUID, db: Session = Depends(get_db),
+def discard_draft(draft_id: uuid.UUID, request: Request, db: Session = Depends(get_db),
                   current_user: User = Depends(get_current_user)):
     enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
     draft = _owned(db, draft_id, current_user)
     try:
-        reply_copilot.discard(db, draft, actor=current_user)
+        reply_copilot.discard(db, draft, actor=_signed_in(request, current_user))
     except reply_copilot.CopilotError as exc:
         return _error(exc)
     return reply_copilot.draft_out(db, draft)
