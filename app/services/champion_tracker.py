@@ -42,7 +42,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -1467,7 +1467,12 @@ def metrics(db: Session, owner, *, days: int = 90, now: datetime | None = None) 
     """The F10 success metric: sends after a confirmed departure (target 0)
     and champion re-engagements. Measured from rows, never estimated."""
     now = now or _now()
-    since = now - timedelta(days=days)
+    # Floor to UTC midnight so the window includes all of the boundary day,
+    # matching the natural "last N days" expectation rather than drifting with
+    # the exact current-time anchor.
+    since = datetime.combine(
+        (now - timedelta(days=days)).date(), time(0), tzinfo=timezone.utc
+    )
     moves = db.execute(select(ChampionMove).where(
         ChampionMove.user_id == owner)).scalars().all()
     in_window = [m for m in moves if _aware(m.detected_at) >= since]
