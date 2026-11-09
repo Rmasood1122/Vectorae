@@ -62,7 +62,10 @@ def test_the_revision_follows_0108():
     assert module.down_revision == "0108_client_invoices"
 
 
-def test_it_is_the_only_head():
+def test_the_chain_has_one_head_built_on_it():
+    """Was `test_it_is_the_only_head` while 0109 was the head. 0110
+    (tests/test_doctor.py) now pins the head; this keeps the single-head
+    check and that 0109 is a parent in the chain, not a dangling branch."""
     versions = os.path.join(ROOT, "alembic", "versions")
     revisions, parents = set(), set()
     for name in os.listdir(versions):
@@ -75,7 +78,8 @@ def test_it_is_the_only_head():
             revisions.add(rev.group(1))
         if down:
             parents.update(re.findall(r'"([^"]+)"', down.group(1)))
-    assert revisions - parents == {"0109_business_datasets"}
+    assert len(revisions - parents) == 1
+    assert "0109_business_datasets" in parents
 
 
 def test_upgrade_matches_the_model(tmp_path):

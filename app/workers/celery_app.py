@@ -446,6 +446,14 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.health_tasks.refresh_all_pipeline_health",
         "schedule": crontab(hour="*/6", minute=40),
     },
+    # The Doctor (app/services/doctor.py): once per sweep burst (every
+    # beat_sweep_minutes), 1 minute in, so the database still sleeps between
+    # bursts. Restarts research pipelines whose worker died; never sends. Off
+    # with the doctor_autofix_enabled system setting.
+    "doctor-sweep": {
+        "task": "app.workers.health_tasks.doctor_sweep",
+        "schedule": _sweep(1),
+    },
     # Feature 4: competitor displacement sweep. Every twelve hours at :20 --
     # offset from the health sweep (:40) and the learning-loop hour so the
     # three never contend for the same worker minute.

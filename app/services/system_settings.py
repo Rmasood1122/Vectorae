@@ -486,6 +486,23 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                               "or scan their connected Gmail -- headers only, "
                               "never bodies or subjects -- to find warm B2B "
                               "matches for their products."),
+    # Doctor (app/services/doctor.py). ON by default: its automatic repairs
+    # are limited to restarting a research pipeline whose worker died (once
+    # per strategy per week, through the same AI-limit and spend checks as the
+    # Resume button) and marking one that cannot recover as failed. It never
+    # sends, resends, cancels or reschedules a message and never raises a cap.
+    # Off = the Doctor still diagnoses; it just changes nothing.
+    "doctor_autofix_enabled": (True, "Let the Doctor repair small problems on "
+                               "its own every 30 minutes: restart a research "
+                               "pipeline whose worker died (at most once per "
+                               "strategy per week, within the account's AI "
+                               "limits) and mark one that cannot recover as "
+                               "failed so its owner can resume it. It never "
+                               "sends or resends a message. Off = diagnose "
+                               "only."),
+    "doctor_stuck_pipeline_minutes": (90, "Minutes a researching/verifying "
+                                      "strategy may go without progress "
+                                      "before the Doctor calls it stuck."),
 }
 
 
