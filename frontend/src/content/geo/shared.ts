@@ -7,6 +7,7 @@
  */
 
 import snapshot from "@/content/plans-snapshot.json";
+import { formatPrice } from "@/lib/pricing";
 import { CHECKOUT_LIVE, PRODUCT_FACTS, PRODUCT_FULL_NAME, capabilitiesWithStatus } from "@/lib/productFacts";
 
 /** Date the competitor facts on the comparison pages were last checked. */
@@ -14,22 +15,28 @@ export const COMPETITORS_CHECKED = "2026-10-16";
 /** Date the product facts on the GEO pages were last checked against the code. */
 export const FACTS_CHECKED = "2026-10-16";
 
-const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
+/** As the pricing page renders it (src/lib/pricing.ts formatPrice): "$3,625", "$637.50". */
+const usd = (cents: number) => formatPrice(cents, snapshot.catalog.currency);
 
 const catalog = snapshot.catalog;
-export const TIERS = catalog.monthly.tiers.map((t) => ({ name: t.name, price: usd(t.price_cents) }));
-export const MEETING_PRICE = usd(catalog.pay_per_meeting.price_per_meeting_cents);
-export const MEETING_GRACE_HOURS = catalog.pay_per_meeting.grace_hours;
+export const TIERS = catalog.monthly.tiers.map((t) => ({
+  id: t.id, name: t.name, cents: t.price_cents, price: usd(t.price_cents),
+}));
+/** "$362.50": the Leads Only plan (researched, scored leads; no sending). */
+export const LEADS_ONLY_PRICE = usd(TIERS.find((t) => t.id === "leads_only")?.cents ?? 0);
+// Pay per meeting is closed to new accounts (2026-11-09), so no page offers
+// it: there is deliberately no MEETING_PRICE export any more.
 
-/** "Starter $149, Growth $349, Scale $699 and Enterprise $1,499" */
+/** "Starter $637.50, Growth $1,362.50, Scale $3,625 and Leads Only $362.50" */
 export function tierList(): string {
   const parts = TIERS.map((t) => `${t.name} ${t.price}`);
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
-/** "$149 to $1,499" */
+/** "$362.50 to $3,625": cheapest to dearest, whatever the catalog order. */
 export function tierRange(): string {
-  return `${TIERS[0].price} to ${TIERS[TIERS.length - 1].price}`;
+  const cents = TIERS.map((t) => t.cents);
+  return `${usd(Math.min(...cents))} to ${usd(Math.max(...cents))}`;
 }
 
 /** Online checkout status, said the same way everywhere. */

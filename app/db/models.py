@@ -64,6 +64,8 @@ class PlanTier(str, enum.Enum):
     GROWTH = "growth"
     SCALE = "scale"
     PAY_PER_MEETING = "pay_per_meeting"
+    # Founder pricing 2026-11-09. VARCHAR-backed like the rest: no migration.
+    LEADS_ONLY = "leads_only"
 
 
 class ProductType(str, enum.Enum):

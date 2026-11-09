@@ -22,11 +22,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 import planNames from "@/content/plan-names.json";
-import { featureList, formatPrice, type Catalog } from "@/lib/pricing";
+import { featureList, formatPrice, payPerMeetingOffered, type Catalog } from "@/lib/pricing";
 
 export interface StaticPlan {
   name: string;
-  /** "$149/mo", "$179 per booked meeting"; absent without a snapshot. */
+  /** "$637.50/mo"; absent without a snapshot. */
   price?: string;
   tagline?: string;
   features: string[];
@@ -34,7 +34,8 @@ export interface StaticPlan {
 
 export interface StaticPlans {
   monthly: StaticPlan[];
-  payPerMeeting: StaticPlan;
+  /** Absent once pay per meeting is closed to new accounts (2026-11-09). */
+  payPerMeeting?: StaticPlan;
   trialDays?: number;
 }
 
@@ -50,7 +51,6 @@ export function staticPlans(): StaticPlans {
   if (!catalog) {
     return {
       monthly: planNames.monthly_tiers.map((name) => ({ name, features: [] })),
-      payPerMeeting: { name: planNames.pay_per_meeting, features: [] },
     };
   }
   return {
@@ -60,7 +60,7 @@ export function staticPlans(): StaticPlans {
       tagline: t.tagline,
       features: featureList(t.limits),
     })),
-    payPerMeeting: {
+    payPerMeeting: !payPerMeetingOffered(catalog.pay_per_meeting) ? undefined : {
       name: catalog.pay_per_meeting.name,
       price:
         `${formatPrice(catalog.pay_per_meeting.price_per_meeting_cents, catalog.currency)} per booked meeting, ` +

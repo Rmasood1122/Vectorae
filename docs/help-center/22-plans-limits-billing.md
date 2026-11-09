@@ -51,37 +51,42 @@ These are the limits the product checks today:
 | starter | 10 | 500 | 10 | gmail, whatsapp | 25.0 |
 | growth | 25 | 2500 | 15 | gmail, whatsapp, linkedin | 60.0 |
 | scale | Unlimited | 10000 | 20 | gmail, whatsapp, linkedin, phone | 150.0 |
+| leads_only | 10 | 1000 | 0 | none | 25.0 |
 | pay_per_meeting | 10 | 1000 | 10 | gmail, whatsapp, linkedin | 60.0 |
 | pro | Unlimited | Unlimited | 20 | gmail, whatsapp, linkedin, phone | 150.0 |
 | enterprise | Unlimited | Unlimited | 20 | gmail, whatsapp, linkedin, phone | 400.0 |
 
 No sequence can have more than 20 steps on any plan. The sequence form in the web app creates an opening message and an optional follow-up (up to 2 steps).
 
-In the app these plans are shown as Free, Starter, Growth, Scale, Pay per meeting, Pro and Enterprise. "gmail" means email sent through your connected Gmail account. The Pricing page calls strategies "campaigns".
+In the app these plans are shown as Free, Starter, Growth, Scale, Leads Only, Pay per meeting, Pro and Enterprise. "gmail" means email sent through your connected Gmail account. The Pricing page calls strategies "campaigns".
 
-Pro is no longer sold. Accounts already on Pro keep exactly what they have.
+Pro, Enterprise and Pay per meeting are no longer sold to new accounts. Accounts already on them keep exactly what they have.
 
 The AI phone channel ("phone") is also switched off for the whole deployment by default. An administrator has to turn it on before any plan can use it.
 
 ## How much do the plans cost?
 
-There are two ways to pay. Prices are in US dollars.
+Prices are in US dollars. Each plan's price is what it costs to run (database, hosting and every API it uses) plus 25%.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $149 per month
-- Growth: $349 per month
-- Scale: $699 per month
-- Enterprise: $1,499 per month
+- Starter: $637.50 per month
+- Growth: $1,362.50 per month
+- Scale: $3,625 per month
+- Leads Only: $362.50 per month
+
+Leads Only gives you researched, scored leads without outreach: it includes no sending channels and no sequences, so every send is refused and you run the outreach yourself.
+
+Enterprise is no longer sold to new accounts. Accounts already on Enterprise keep their plan and price.
 
 Each monthly tier starts with a 14-day free trial. An account gets the trial only once: if you have had a trial before, a later monthly checkout starts without one.
 
 **Annual subscription** (only where your deployment offers it; it is switched off by default): the same four tiers, paid once a year at the price of 10 months, so two months are free:
 
-- Starter: $1,490 per year
-- Growth: $3,490 per year
-- Scale: $6,990 per year
-- Enterprise: $14,990 per year
+- Starter: $6,375 per year
+- Growth: $13,625 per year
+- Scale: $36,250 per year
+- Leads Only: $3,625 per year
 
 An annual plan has exactly the same limits as the monthly plan of the same tier, and the same once-per-account 14-day free trial. It renews automatically every year at the same price until you cancel.
 
@@ -89,7 +94,7 @@ Monthly and annual plans both renew automatically, so before you go to payment t
 
 **Running a 30-day pilot?** If your account has a pilot running when you start a monthly or annual plan, the free trial lasts until the pilot's verdict, so nothing is charged during the pilot, even if you have had a trial before.
 
-**Pay per meeting:** no monthly fee ($0) and $179 for each prospect who books a meeting through Vectorae.
+**Pay per meeting** is no longer offered to new accounts. An account that already pays per meeting keeps it: no monthly fee ($0) and $179 for each prospect who books a meeting through Vectorae.
 
 The Free plan has no price. On a production deployment a Free account cannot use the app at all: it is sent to the Pricing page until it chooses a plan. The Free column describes the limits a deployment applies only if its operator has turned that rule off.
 
@@ -105,7 +110,7 @@ A meeting charge can be disputed only while it is still inside its 48-hour windo
 
 ## How do I choose or change a plan?
 
-Go to the **Pricing** page. You can also reach it from **Profile**, in the **Plan** card, with the **Upgrade plan** button. On Pricing you pick a tier (and, where offered, **Monthly** or **Annual**) and press the trial button, or press **Pay per meeting**.
+Go to the **Pricing** page. You can also reach it from **Profile**, in the **Plan** card, with the **Upgrade plan** button. On Pricing you pick a tier (and, where offered, **Monthly** or **Annual**) and press the trial button.
 
 - You must be signed in. If you are not, the button takes you to sign-up.
 - Your phone number must be verified first (unless your production deployment deliberately has no text-message service, in which case the check is skipped). If it is not, you see "Verify your phone to choose a plan." and you are sent to the verification screen.
@@ -160,7 +165,7 @@ If a monthly payment fails, the subscription is marked past due. You keep your p
 
 ## What do analytics history and multi-variate testing mean?
 
-The Pricing page shows an analytics history length for each plan: 30 days on Free, 90 days on Starter, 365 days on Growth and Pay per meeting, and unlimited on Scale, Pro and Enterprise. The day-by-day chart of a strategy's sends, replies and other events only goes back that far, and its title says so (for example "last 30 days"). Totals and the A/B variant table are not limited.
+The Pricing page shows an analytics history length for each plan: 30 days on Free, 90 days on Starter and Leads Only, 365 days on Growth and Pay per meeting, and unlimited on Scale, Pro and Enterprise. The day-by-day chart of a strategy's sends, replies and other events only goes back that far, and its title says so (for example "last 30 days"). Totals and the A/B variant table are not limited.
 
 Multi-variate testing (comparing three or more variants at once; the results are on the **Analytics** page and through the Vectorae API) is included in Growth, Scale, Pro and Enterprise. Starter and Pay per meeting include A/B testing but not multi-variate results; asking for them is refused with an upgrade message.
 

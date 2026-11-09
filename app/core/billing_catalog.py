@@ -6,7 +6,8 @@ reads the same module the checkout charges from cannot advertise a number the
 checkout does not charge.
 
 OPTION 1 — MONTHLY SUBSCRIPTION (the Recommended option)
-  Four tiers, each with a free trial. Each tier's ENTITLEMENTS are the matching
+  Four tiers (Starter, Growth, Scale, Leads Only), each with a free trial and
+  each priced at its running cost plus MARKUP_PERCENT. Each tier's ENTITLEMENTS are the matching
   key in app/core/plans.py::PLANS -- and every limit advertised here is one the
   code already enforces there (strategies, leads per strategy, sequence steps,
   channels, A/B and multi-variate testing, analytics history). Nothing is sold
@@ -18,7 +19,7 @@ OPTION 1b — ANNUAL SUBSCRIPTION (flag `annual_billing_enabled`, default off)
   yearly until cancelled; see docs/features/annual-billing.md for the
   disclosure, consent, notices and cancel path the auto-renewal laws need.
 
-OPTION 2 — PAY PER MEETING BOOKED
+OPTION 2 — PAY PER MEETING BOOKED (existing accounts only since 2026-11-09)
   No monthly fee. One charge per prospect who books a meeting through the
   platform, held for a cancellation grace period first and charged once per
   prospect. Metered by app/services/usage_meter.py::record_meeting_usage.
@@ -73,29 +74,65 @@ LONG_TRIAL_DAYS = 31
 # Bump BOTH when the disclosure wording changes.
 DISCLOSURE_VERSION = "2026-10-11.2"
 
-# Order matters: it is the good -> better -> best ladder the page renders.
+# FOUNDER PRICING DECISION (2026-11-09): every monthly price is what the tier
+# costs us to run -- database, Render, Vercel, the model and data APIs and
+# every other infrastructure line -- plus MARKUP_PERCENT on top:
+#     price = cost x (100 + MARKUP_PERCENT) / 100
+# The costs are internal: they never leave this module (catalog() publishes
+# price_cents only). Change a cost or the markup here and the pricing page,
+# checkout, Stripe price_data and the renewal notices all follow.
+MARKUP_PERCENT = 25
+
+TIER_COST_CENTS: dict[str, int] = {
+    "starter": 51_000,      # $510 a month to run
+    "growth": 109_000,      # $1,090
+    "scale": 290_000,       # $2,900
+    "leads_only": 29_000,   # $290
+}
+
+
+def marked_up_cents(cost_cents: int) -> int:
+    """cost + MARKUP_PERCENT, in whole cents (rounded half up)."""
+    return (int(cost_cents) * (100 + MARKUP_PERCENT) * 2 + 100) // 200
+
+
+# Order matters: it is the ladder the page renders. These are the tiers a NEW
+# checkout may buy.
 MONTHLY_TIERS: list[dict[str, Any]] = [
     {
         "id": "starter",
         "name": "Starter",
-        "price_cents": 14_900,
+        "price_cents": marked_up_cents(TIER_COST_CENTS["starter"]),       # $637.50
         "tagline": "For a founder running outbound themselves.",
         "plan": "starter",
     },
     {
         "id": "growth",
         "name": "Growth",
-        "price_cents": 34_900,
+        "price_cents": marked_up_cents(TIER_COST_CENTS["growth"]),        # $1,362.50
         "tagline": "For a small team adding LinkedIn to email.",
         "plan": "growth",
     },
     {
         "id": "scale",
         "name": "Scale",
-        "price_cents": 69_900,
+        "price_cents": marked_up_cents(TIER_COST_CENTS["scale"]),         # $3,625
         "tagline": "For an agency running every channel at volume.",
         "plan": "scale",
     },
+    {
+        "id": "leads_only",
+        "name": "Leads Only",
+        "price_cents": marked_up_cents(TIER_COST_CENTS["leads_only"]),    # $362.50
+        "tagline": "Researched, scored leads. You run the outreach yourself.",
+        "plan": "leads_only",
+    },
+]
+
+# No longer sold (2026-11-09) but still billed: an account subscribed before
+# the change keeps its tier, so webhooks, plan sync and renewal notices still
+# resolve it. Never offered on the page or accepted by a new checkout.
+LEGACY_TIERS: list[dict[str, Any]] = [
     {
         "id": "enterprise",
         "name": "Enterprise",
@@ -104,6 +141,12 @@ MONTHLY_TIERS: list[dict[str, Any]] = [
         "plan": "enterprise",
     },
 ]
+
+# Pay per meeting is closed to new accounts (2026-11-09). An account that
+# already has a pay-per-meeting subscription row keeps it -- metering,
+# credits and re-activation all still work -- but a new checkout is refused
+# and the pricing page no longer shows it.
+PAY_PER_MEETING_FOR_NEW_ACCOUNTS = False
 
 PAY_PER_MEETING_PLAN: dict[str, Any] = {
     "id": PAY_PER_MEETING,
@@ -118,16 +161,24 @@ PAY_PER_MEETING_PLAN: dict[str, Any] = {
     "plan": PAY_PER_MEETING,
 }
 
-_TIERS = {tier["id"]: tier for tier in MONTHLY_TIERS}
+_SOLD = {tier["id"]: tier for tier in MONTHLY_TIERS}
+_TIERS = {**{tier["id"]: tier for tier in LEGACY_TIERS}, **_SOLD}
 
 
 def monthly_tier(tier_id: str | None) -> dict[str, Any] | None:
+    """Any tier an account can be on, sold or legacy (webhooks, plan sync,
+    notices). A new checkout uses sellable_tier instead."""
     return _TIERS.get((tier_id or "").strip().lower())
 
 
+def sellable_tier(tier_id: str | None) -> dict[str, Any] | None:
+    """A tier a NEW checkout may buy: MONTHLY_TIERS only, never a legacy one."""
+    return _SOLD.get((tier_id or "").strip().lower())
+
+
 def annual_tier(tier_id: str | None) -> dict[str, Any] | None:
-    """A monthly tier that can be bought yearly (it has a monthly price)."""
-    tier = monthly_tier(tier_id)
+    """A tier that can be bought yearly (sold, with a monthly price)."""
+    tier = sellable_tier(tier_id)
     return tier if tier is not None and int(tier["price_cents"]) > 0 else None
 
 
@@ -179,7 +230,10 @@ def plan_for(billing_model: str, tier_id: str | None) -> str | None:
         tier = monthly_tier(tier_id)
         return tier["plan"] if tier else None
     if billing_model == ANNUAL:
-        tier = annual_tier(tier_id)
+        # Any tier, sold or legacy: an account already on a legacy annual
+        # tier keeps its plan. Whether a NEW annual checkout may buy the tier
+        # is annual_tier's question (app/services/billing.py _validate).
+        tier = monthly_tier(tier_id)
         return tier["plan"] if tier else None
     return None
 
@@ -214,6 +268,7 @@ def catalog(*, annual_enabled: bool = False) -> dict[str, Any]:
                       for tier in MONTHLY_TIERS],
         },
         "pay_per_meeting": {**PAY_PER_MEETING_PLAN, "recommended": False,
+                            "offered": PAY_PER_MEETING_FOR_NEW_ACCOUNTS,
                             "limits": _limits(PAY_PER_MEETING_PLAN["plan"])},
     }
     if annual_enabled:

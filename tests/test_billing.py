@@ -28,6 +28,16 @@ WHSEC = "whsec_test_secret"
 CONSENT = {"accept_renewal_terms": True, "disclosure_version": catalog.DISCLOSURE_VERSION}
 
 
+def _ppm_account(db, user) -> m.BillingSubscription:
+    """An account that already pays per meeting (cancelled, re-activating):
+    pay per meeting is closed to new accounts since 2026-11-09."""
+    row = m.BillingSubscription(user_id=user.id, billing_model="pay_per_meeting",
+                                tier="pay_per_meeting", status="canceled", is_stub=True)
+    db.add(row)
+    db.commit()
+    return row
+
+
 # --------------------------------------------------------------------------
 # fixtures
 # --------------------------------------------------------------------------
@@ -143,11 +153,15 @@ class TestCatalog:
         assert body["monthly"]["recommended"] is True
         assert body["pay_per_meeting"]["recommended"] is False
 
-    def test_four_monthly_tiers_in_ascending_price(self, anon_client):
+    def test_four_monthly_tiers_priced_at_cost_plus_markup(self, anon_client):
+        """Founder pricing 2026-11-09: running cost + 25%, Enterprise no longer sold."""
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
-        assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "enterprise"]
-        prices = [t["price_cents"] for t in tiers]
-        assert prices == sorted(prices) and len(set(prices)) == 4
+        assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "leads_only"]
+        assert [t["name"] for t in tiers] == ["Starter", "Growth", "Scale", "Leads Only"]
+        assert {t["id"]: t["price_cents"] for t in tiers} == {
+            "starter": 63_750, "growth": 136_250, "scale": 362_500, "leads_only": 36_250}
+        prices = [t["price_cents"] for t in tiers[:3]]
+        assert prices == sorted(prices) and len(set(prices)) == 3
         assert all(t["trial_days"] == catalog.TRIAL_DAYS for t in tiers)
 
     def test_every_advertised_limit_is_an_enforced_plan(self):
@@ -196,8 +210,19 @@ class TestStubCheckout:
         assert client.post("/billing/checkout", json=body).status_code == 200
         assert client.post("/billing/checkout", json=body).status_code == 409
 
-    def test_switching_to_pay_per_meeting(self, client, db_session, test_user):
+    def test_a_monthly_account_cannot_switch_to_pay_per_meeting(self, client, db_session,
+                                                                test_user):
+        """Pay per meeting is closed to accounts that do not already have it."""
         client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "scale", **CONSENT})
+        resp = client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"})
+        assert resp.status_code == 409
+        assert "no longer offered" in resp.json()["detail"]
+        db_session.refresh(test_user)
+        assert test_user.plan is m.PlanTier.SCALE, "the monthly plan is untouched"
+
+    def test_an_existing_pay_per_meeting_account_can_reactivate(self, client, db_session,
+                                                                test_user):
+        _ppm_account(db_session, test_user)
         resp = client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"})
         assert resp.status_code == 200
         db_session.refresh(test_user)
@@ -230,7 +255,8 @@ class TestStubCheckout:
         assert test_user.plan is m.PlanTier.FREE
         assert client.post("/billing/cancel").status_code == 409
 
-    def test_overview(self, client):
+    def test_overview(self, client, db_session, test_user):
+        _ppm_account(db_session, test_user)
         client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"})
         body = client.get("/billing").json()
         assert body["plan"] == "pay_per_meeting"
@@ -257,7 +283,8 @@ class TestLiveCheckoutAndWebhooks:
         assert test_user.plan is m.PlanTier.FREE, "nothing is granted before payment"
         assert billing.get_subscription(db_session, test_user.id).status == "incomplete"
 
-    def test_ppm_checkout_saves_a_card(self, client, live_stripe):
+    def test_ppm_checkout_saves_a_card(self, client, db_session, test_user, live_stripe):
+        _ppm_account(db_session, test_user)
         resp = client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"})
         assert resp.json()["checkout_url"].endswith("cs_setup")
         assert live_stripe["create_setup_checkout"]

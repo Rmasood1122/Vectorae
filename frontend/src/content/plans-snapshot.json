@@ -1,6 +1,6 @@
 {
-  "source_url": "app/core/billing_catalog.py catalog(annual_enabled=False), the code GET /billing/catalog returns; generated 2026-10-15 in a session that could not reach the live API. Verify: node scripts/seo/check_plans_snapshot.mjs",
-  "fetched_at": "2026-10-15T12:05:48+00:00",
+  "source_url": "app/core/billing_catalog.py catalog(annual_enabled=False), the code GET /billing/catalog returns; generated 2026-11-09 in a session that could not reach the live API. Verify: node scripts/seo/check_plans_snapshot.mjs",
+  "fetched_at": "2026-11-09T14:41:30+00:00",
   "catalog": {
     "currency": "usd",
     "trial_days": 14,
@@ -15,7 +15,7 @@
         {
           "id": "starter",
           "name": "Starter",
-          "price_cents": 14900,
+          "price_cents": 63750,
           "tagline": "For a founder running outbound themselves.",
           "plan": "starter",
           "trial_days": 14,
@@ -38,7 +38,7 @@
         {
           "id": "growth",
           "name": "Growth",
-          "price_cents": 34900,
+          "price_cents": 136250,
           "tagline": "For a small team adding LinkedIn to email.",
           "plan": "growth",
           "trial_days": 14,
@@ -62,7 +62,7 @@
         {
           "id": "scale",
           "name": "Scale",
-          "price_cents": 69900,
+          "price_cents": 362500,
           "tagline": "For an agency running every channel at volume.",
           "plan": "scale",
           "trial_days": 14,
@@ -85,28 +85,23 @@
           }
         },
         {
-          "id": "enterprise",
-          "name": "Enterprise",
-          "price_cents": 149900,
-          "tagline": "No caps on campaigns, leads or API throughput.",
-          "plan": "enterprise",
+          "id": "leads_only",
+          "name": "Leads Only",
+          "price_cents": 36250,
+          "tagline": "Researched, scored leads. You run the outreach yourself.",
+          "plan": "leads_only",
           "trial_days": 14,
           "limits": {
-            "max_strategies": -1,
-            "max_leads_per_strategy": -1,
-            "max_sequence_steps": 20,
-            "channels": [
-              "gmail",
-              "whatsapp",
-              "linkedin",
-              "phone"
-            ],
-            "ab_testing": true,
-            "multi_variate": true,
-            "playbook_access": true,
-            "website_builder": true,
-            "max_site_pages": -1,
-            "analytics_history_days": -1
+            "max_strategies": 10,
+            "max_leads_per_strategy": 1000,
+            "max_sequence_steps": 0,
+            "channels": [],
+            "ab_testing": false,
+            "multi_variate": false,
+            "playbook_access": false,
+            "website_builder": false,
+            "max_site_pages": 0,
+            "analytics_history_days": 90
           }
         }
       ]
@@ -120,6 +115,7 @@
       "tagline": "Pay only when a prospect books a meeting through Vectorae.",
       "plan": "pay_per_meeting",
       "recommended": false,
+      "offered": false,
       "limits": {
         "max_strategies": 10,
         "max_leads_per_strategy": 1000,

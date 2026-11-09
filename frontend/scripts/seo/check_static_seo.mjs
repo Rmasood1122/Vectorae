@@ -318,8 +318,10 @@ function snapshotPrices() {
   const cents = [
     ...(c.monthly?.tiers ?? []).map((t) => t.price_cents),
     ...(c.annual?.tiers ?? []).map((t) => t.annual_price_cents),
-    c.pay_per_meeting?.monthly_fee_cents,
-    c.pay_per_meeting?.price_per_meeting_cents,
+    ...(c.pay_per_meeting?.offered === false ? [] : [
+      c.pay_per_meeting?.monthly_fee_cents,
+      c.pay_per_meeting?.price_per_meeting_cents,
+    ]),
   ].filter((n) => typeof n === 'number');
   return new Set(cents.flatMap((n) => [String(n / 100), (n / 100).toFixed(2)]));
 }
@@ -403,7 +405,9 @@ function checkPlans(rows) {
   const snapshotFile = path.join(FRONTEND, 'src', 'content', 'plans-snapshot.json');
   if (fs.existsSync(snapshotFile)) {
     const catalog = readJson(snapshotFile).catalog;
-    const snapNames = [...(catalog?.monthly?.tiers ?? []).map((t) => t.name), catalog?.pay_per_meeting?.name].filter(Boolean);
+    // Pay per meeting only while offered to new accounts (closed 2026-11-09).
+    const ppmName = catalog?.pay_per_meeting?.offered === false ? null : catalog?.pay_per_meeting?.name;
+    const snapNames = [...(catalog?.monthly?.tiers ?? []).map((t) => t.name), ppmName].filter(Boolean);
     const removed = new Set(expected.removed_by_founders ?? []);
     for (const name of names) {
       if (!removed.has(name) && !snapNames.includes(name)) {
@@ -424,8 +428,15 @@ function checkPlans(rows) {
       fail(PRICING_PATH, 'prices_in_html is set but plans-snapshot.json is missing');
     } else {
       const c = readJson(snapshotFile).catalog;
-      const usd = (cents) => '$' + (cents / 100).toLocaleString('en-US');
-      const cents = [...c.monthly.tiers.map((t) => t.price_cents), c.pay_per_meeting.price_per_meeting_cents];
+      // As src/lib/pricing.ts formatPrice renders it: "$3,625", "$637.50".
+      const usd = (cents) => {
+        const whole = cents % 100 === 0;
+        return '$' + (cents / 100).toLocaleString('en-US', {
+          minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 });
+      };
+      const ppmShown = c.pay_per_meeting && c.pay_per_meeting.offered !== false;
+      const cents = [...c.monthly.tiers.map((t) => t.price_cents),
+        ...(ppmShown ? [c.pay_per_meeting.price_per_meeting_cents] : [])];
       for (const n of cents) {
         if (!text.includes(usd(n))) fail(PRICING_PATH, `snapshot price "${usd(n)}" not in the static HTML`);
       }

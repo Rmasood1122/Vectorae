@@ -2,9 +2,10 @@
 
 /** Section E — the public pricing page.
  *
- *  Two ways to pay, side by side: the SUBSCRIPTION (visually marked
- *  Recommended, four tiers, billed monthly — or annually when the backend
- *  offers it: a Monthly/Annual toggle) and PAY PER MEETING BOOKED. Every
+ *  The SUBSCRIPTION (visually marked Recommended, four tiers — Starter,
+ *  Growth, Scale, Leads Only — billed monthly, or annually when the backend
+ *  offers it: a Monthly/Annual toggle). PAY PER MEETING BOOKED shows only
+ *  while the catalog offers it to new accounts (closed 2026-11-09). Every
  *  price and limit comes from GET /billing/catalog, which reads the same
  *  module checkout charges from, so this page cannot advertise a number the
  *  product does not bill or a limit it does not enforce.
@@ -35,6 +36,7 @@ import {
   formatPrice,
   checkoutButtonLabel,
   newAccountTerms,
+  payPerMeetingOffered,
   planSwitchNotice,
   renewalDisclosure,
   type BillingInterval,
@@ -143,6 +145,7 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
   const terms: CheckoutTerms | undefined = signedIn
     ? accountTerms
     : (catalog ? newAccountTerms(catalog.trial_days, new Date()) : undefined);
+  const ppmOffered = payPerMeetingOffered(catalog?.pay_per_meeting);
   const chosenInterval: BillingInterval = showAnnual && annualTier ? "annual" : "monthly";
   const disclosure = catalog && tier && terms
     ? renewalDisclosure({
@@ -170,7 +173,9 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
         <div className="mx-auto max-w-2xl py-8 text-center">
           <h1 className="text-3xl font-bold tracking-tight md:text-4xl">Pricing that fits how you sell</h1>
           <p className="mt-3 text-muted-foreground">
-            A predictable monthly plan, or pay only when a prospect books a meeting.
+            {ppmOffered
+              ? "A predictable monthly plan, or pay only when a prospect books a meeting."
+              : "One predictable monthly price per plan, from leads only to every channel at volume."}
           </p>
           {intro}
           {needsPlan && (
@@ -193,7 +198,7 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
 
         {catalog && tier && (
           <>
-            <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
+            <div className={cn("grid gap-6", ppmOffered && "lg:grid-cols-[1.6fr_1fr]")}>
               {/* ── Option 1: Monthly (Recommended) ───────────────────────── */}
               <article
                 aria-labelledby="monthly-title"
@@ -225,7 +230,8 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                   </div>
                 )}
 
-                <div role="radiogroup" aria-label="Monthly tier" className="mt-5 grid gap-3 sm:grid-cols-2">
+                <div role="radiogroup" aria-label="Monthly tier"
+                   className={cn("mt-5 grid gap-3 sm:grid-cols-2", !ppmOffered && "lg:grid-cols-4")}>
                   {catalog.monthly.tiers.map((t) => {
                     const yearly = showAnnual ? catalog.annual?.tiers.find((a) => a.id === t.id) : undefined;
                     return (
@@ -302,7 +308,8 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                 )}
               </article>
 
-              {/* ── Option 2: Pay per meeting ─────────────────────────────── */}
+              {/* ── Option 2: Pay per meeting (hidden once closed to new accounts) ── */}
+              {ppmOffered && (
               <article aria-labelledby="ppm-title" className="rounded-xl border border-border bg-card p-6">
                 <h2 id="ppm-title" className="flex items-center gap-2 text-xl font-semibold">
                   <CalendarCheck2 size={20} aria-hidden="true" /> {catalog.pay_per_meeting.name}
@@ -342,8 +349,10 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                   <CheckoutSoon />
                 )}
               </article>
+              )}
             </div>
 
+            {ppmOffered && (
             <ComparisonStrip
               meetings={meetings}
               setMeetings={setMeetings}
@@ -352,6 +361,7 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
               monthlyFeeCents={catalog.pay_per_meeting.monthly_fee_cents}
               currency={catalog.currency}
             />
+            )}
           </>
         )}
       </section>

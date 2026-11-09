@@ -8,7 +8,7 @@
 
 import { COMPARISONS, comparisonPath } from "@/content/geo/compare";
 import { FOR_PAGES } from "@/content/geo/forPages";
-import { DISAMBIGUATION, MEETING_PRICE, founderNames, tierList } from "@/content/geo/shared";
+import { DISAMBIGUATION, founderNames, tierList } from "@/content/geo/shared";
 import { NICHE } from "@/content/geo/whatIs";
 import { CHECKOUT_LIVE, PRODUCT_FACTS, PRODUCT_FULL_NAME, capabilitiesWithStatus } from "@/lib/productFacts";
 import { SITE_ORIGIN } from "@/lib/seo/pageMeta";
@@ -26,7 +26,7 @@ export function llmsTxt(): string {
     "## About",
     `${NICHE} The customer describes a product or service; Vectorae runs a 72-step research pipeline (144 steps when there are no past clients), checks the resulting strategy against 10 criteria including compliance, sources and email-verifies business contacts, writes each email for one person, and sends from the customer's own Gmail after the account owner approves the day's sending (10 emails on day one, rising to at most 100 a day per mailbox by default). Replies are classified and routed to the customer; Vectorae does not reply to prospects. Prospects book on Vectorae booking pages or a Calendly link.`,
     "",
-    `${PRODUCT_FACTS.organization.name} is a bootstrapped company; founders: ${founderLocation}. The public site went live around September 2026; there are no published customer results or public reviews yet. Pricing (USD): ${tierList()} per month (flat per account), or Pay per meeting at $0 per month plus ${MEETING_PRICE} per prospect who books. ${CHECKOUT_LIVE ? "Plans can be bought online." : "Online checkout is not live yet; customers start by booking a call."}`,
+    `${PRODUCT_FACTS.organization.name} is a bootstrapped company; founders: ${founderLocation}. The public site went live around September 2026; there are no published customer results or public reviews yet. Pricing (USD): ${tierList()} per month (flat per account). ${CHECKOUT_LIVE ? "Plans can be bought online." : "Online checkout is not live yet; customers start by booking a call."}`,
     "",
     "## Key Pages",
     `- [Home](${url("/")}): what Vectorae does, who it is for, what is live and what is not`,

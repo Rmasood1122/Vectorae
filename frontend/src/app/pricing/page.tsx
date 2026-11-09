@@ -23,8 +23,7 @@ import { PricingClient } from "./PricingClient";
 export const metadata: Metadata = {
   title: "Vectorae pricing",
   description:
-    `Plans for ${PRODUCT_FULL_NAME}: monthly plans (${planNames.monthly_tiers.join(", ")}), ` +
-    `or ${planNames.pay_per_meeting.toLowerCase()} booked.`,
+    `Plans for ${PRODUCT_FULL_NAME}: monthly plans (${planNames.monthly_tiers.join(", ")}).`,
   ...canonicalMeta("/pricing/"),
 };
 
@@ -54,7 +53,8 @@ function PricingIntro() {
 
 function StaticPlanList() {
   const plans = staticPlans();
-  const namesOnly = [...plans.monthly, plans.payPerMeeting].every((p) => p.features.length === 0);
+  const ppm = plans.payPerMeeting;
+  const namesOnly = [...plans.monthly, ...(ppm ? [ppm] : [])].every((p) => p.features.length === 0);
   if (namesOnly) {
     // No snapshot yet (see src/lib/seo/staticPlans.ts): one compact card of names.
     return (
@@ -63,14 +63,16 @@ function StaticPlanList() {
         <p className="mt-3 text-sm">
           <span className="font-semibold">Monthly subscription:</span> {plans.monthly.map((p) => p.name).join(", ")}
         </p>
-        <p className="mt-1 text-sm">
-          <span className="font-semibold">Or:</span> {plans.payPerMeeting.name}
-        </p>
+        {ppm && (
+          <p className="mt-1 text-sm">
+            <span className="font-semibold">Or:</span> {ppm.name}
+          </p>
+        )}
       </section>
     );
   }
   return (
-    <div className="mx-auto mb-8 grid max-w-4xl gap-6 md:grid-cols-[1.6fr_1fr]">
+    <div className={`mx-auto mb-8 grid max-w-4xl gap-6${ppm ? " md:grid-cols-[1.6fr_1fr]" : ""}`}>
       <section aria-labelledby="static-monthly" className="rounded-xl border border-border bg-card p-6">
         <h2 id="static-monthly" className="text-xl font-semibold">Monthly subscription</h2>
         {CHECKOUT_LIVE && plans.trialDays ? (
@@ -80,12 +82,14 @@ function StaticPlanList() {
           {plans.monthly.map((plan) => <PlanItem key={plan.name} plan={plan} />)}
         </ul>
       </section>
-      <section aria-labelledby="static-ppm" className="rounded-xl border border-border bg-card p-6">
-        <h2 id="static-ppm" className="text-xl font-semibold">{plans.payPerMeeting.name}</h2>
-        <ul className="mt-4">
-          <PlanItem plan={plans.payPerMeeting} hideName />
-        </ul>
-      </section>
+      {ppm && (
+        <section aria-labelledby="static-ppm" className="rounded-xl border border-border bg-card p-6">
+          <h2 id="static-ppm" className="text-xl font-semibold">{ppm.name}</h2>
+          <ul className="mt-4">
+            <PlanItem plan={ppm} hideName />
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
