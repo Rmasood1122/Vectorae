@@ -1818,6 +1818,39 @@ class GmailAccount(TimestampMixin, Base):
     last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class CustomSmtpAccount(TimestampMixin, Base):
+    """A user-connected outbound SMTP email account for outreach.
+
+    Supports up to 12 accounts per user, each limited to daily_limit sends per
+    day (default 25). The outreach engine round-robins across accounts that
+    still have capacity. Credentials are ALWAYS stored as Fernet ciphertext.
+    """
+
+    __tablename__ = "custom_smtp_accounts"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # The FROM address for this account (e.g. "john@company.com").
+    email_address: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    smtp_host: Mapped[str] = mapped_column(String(255))
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587, server_default=text("587"))
+    smtp_username: Mapped[str] = mapped_column(String(320))
+    # Fernet-encrypted SMTP password. Never returned by the API.
+    smtp_password_ciphertext: Mapped[str] = mapped_column(Text)
+    use_tls: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("1"), nullable=False
+    )
+    daily_limit: Mapped[int] = mapped_column(
+        Integer, default=25, server_default=text("25"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("1"), nullable=False
+    )
+
+
 class SuppressionEntry(Base):
     """Contacts who must NEVER be messaged again. Checked at sourcing time
     (M2) and again before every send (M3+). Compliance rule, no exceptions."""

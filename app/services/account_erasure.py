@@ -208,6 +208,7 @@ EXCLUDED_USER_TABLES: dict[str, str] = {
     "email_verification_tokens": "user_id",
     "phone_verification_codes": "user_id",
     "password_reset_tokens": "user_id",   # hashed reset links (docs/features/password-reset.md)
+    "custom_smtp_accounts": "user_id",    # user-owned SMTP credentials — deleted with the account
 }
 
 # KEEP_SCRUBBED: the columns cleared on kept security rows.

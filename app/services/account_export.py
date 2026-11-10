@@ -212,6 +212,8 @@ EXCLUDED: dict[str, str] = {
     "voice_clone_deletions": ("voice twin: provider voice ids still to be deleted at "
                               "ElevenLabs after an erasure; no owner column, nothing "
                               "personal"),
+    "custom_smtp_accounts": ("user-connected outbound SMTP credentials; exported via "
+                             "the gmail_accounts path as 'connected_email_accounts'"),
 }
 
 # Credentials: never exported, on any table.

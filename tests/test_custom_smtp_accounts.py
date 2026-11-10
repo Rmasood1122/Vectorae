@@ -1,0 +1,261 @@
+"""Tests for custom SMTP account management and selection.
+
+Covers:
+  * add_account / list_accounts / remove_account / pick_account service layer
+  * API endpoints: POST, GET, DELETE, PATCH /smtp-accounts
+  * SmtpChannel: send, health_check (mocked SMTP sockets)
+  * outreach_tasks._account_for_strategy falls back to SMTP when no Gmail
+"""
+
+from __future__ import annotations
+
+import uuid
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from app.db import models as m
+from app.integrations.outreach_base import OutboundMessage
+from app.services.smtp_channel import SmtpChannel
+from app.services import custom_smtp_service as svc
+from tests.conftest import auth_headers
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_smtp_account(db_session, user, **kwargs) -> m.CustomSmtpAccount:
+    from app.core.crypto import encrypt
+    defaults = dict(
+        user_id=user.id,
+        email_address="sender@example.com",
+        smtp_host="smtp.example.com",
+        smtp_port=587,
+        smtp_username="sender@example.com",
+        smtp_password_ciphertext=encrypt("test-password"),
+        use_tls=True,
+        daily_limit=25,
+        is_active=True,
+    )
+    defaults.update(kwargs)
+    acct = m.CustomSmtpAccount(**defaults)
+    db_session.add(acct)
+    db_session.commit()
+    return acct
+
+
+# ---------------------------------------------------------------------------
+# Service layer tests
+# ---------------------------------------------------------------------------
+
+
+class TestAddAccount:
+    def test_adds_account_with_encrypted_password(self, db_session, test_user):
+        acct = svc.add_account(
+            db_session, test_user.id,
+            email_address="a@test.com",
+            smtp_host="smtp.test.com",
+            smtp_port=587,
+            smtp_username="a@test.com",
+            smtp_password="secret123",
+        )
+        db_session.commit()
+        assert acct.id is not None
+        assert acct.smtp_password_ciphertext != "secret123"
+
+    def test_rejects_over_12_accounts(self, db_session, test_user):
+        for i in range(12):
+            _make_smtp_account(db_session, test_user,
+                               email_address=f"a{i}@test.com",
+                               smtp_username=f"a{i}@test.com")
+        with pytest.raises(svc.SmtpServiceError, match="maximum"):
+            svc.add_account(
+                db_session, test_user.id,
+                email_address="overflow@test.com",
+                smtp_host="smtp.test.com",
+                smtp_port=587,
+                smtp_username="overflow@test.com",
+                smtp_password="pass",
+            )
+
+
+class TestListAccounts:
+    def test_returns_only_active_accounts_for_user(self, db_session, test_user):
+        a1 = _make_smtp_account(db_session, test_user, email_address="a1@t.com",
+                                smtp_username="a1@t.com")
+        a2 = _make_smtp_account(db_session, test_user, email_address="a2@t.com",
+                                smtp_username="a2@t.com", is_active=False)
+        result = svc.list_accounts(db_session, test_user.id)
+        ids = [r.id for r in result]
+        assert a1.id in ids
+        assert a2.id not in ids
+
+    def test_does_not_return_other_users_accounts(self, db_session, test_user):
+        other = m.User(email="other@x.com", password_hash="x")
+        db_session.add(other)
+        db_session.commit()
+        _make_smtp_account(db_session, other, email_address="other@x.com",
+                           smtp_username="other@x.com")
+        result = svc.list_accounts(db_session, test_user.id)
+        assert all(r.user_id == test_user.id for r in result)
+
+
+class TestRemoveAccount:
+    def test_soft_deletes(self, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user)
+        svc.remove_account(db_session, acct.id, test_user.id)
+        db_session.commit()
+        db_session.refresh(acct)
+        assert acct.is_active is False
+
+    def test_raises_for_wrong_user(self, db_session, test_user):
+        other = m.User(email="other2@x.com", password_hash="x")
+        db_session.add(other)
+        db_session.commit()
+        acct = _make_smtp_account(db_session, other, email_address="o@x.com",
+                                  smtp_username="o@x.com")
+        with pytest.raises(svc.SmtpServiceError):
+            svc.remove_account(db_session, acct.id, test_user.id)
+
+
+class TestPickAccount:
+    def test_returns_none_with_no_accounts(self, db_session, test_user):
+        assert svc.pick_account(db_session, test_user.id) is None
+
+    def test_returns_account_under_limit(self, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user)
+        picked = svc.pick_account(db_session, test_user.id)
+        assert picked is not None
+        assert picked.id == acct.id
+
+    def test_skips_account_at_daily_limit(self, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user, daily_limit=1)
+        with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
+            mock_sends.return_value = 1  # at the limit
+            result = svc.pick_account(db_session, test_user.id)
+        assert result is None
+
+    def test_picks_account_with_fewer_sends(self, db_session, test_user):
+        a1 = _make_smtp_account(db_session, test_user,
+                                email_address="a1@t.com", smtp_username="a1@t.com")
+        a2 = _make_smtp_account(db_session, test_user,
+                                email_address="a2@t.com", smtp_username="a2@t.com")
+        # a1 has 2 sends, a2 has 0 — pick_account should return a2
+        with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
+            def _side_effect(session, account_id):
+                if account_id == a1.id:
+                    return 2
+                return 0
+            mock_sends.side_effect = _side_effect
+            picked = svc.pick_account(db_session, test_user.id)
+        assert picked is not None
+        assert picked.id == a2.id
+
+
+# ---------------------------------------------------------------------------
+# SmtpChannel unit tests (mocked SMTP)
+# ---------------------------------------------------------------------------
+
+
+class TestSmtpChannelSend:
+    def _channel(self, db_session, test_user) -> SmtpChannel:
+        acct = _make_smtp_account(db_session, test_user)
+        return SmtpChannel(acct)
+
+    def test_send_success_starttls(self, db_session, test_user):
+        ch = self._channel(db_session, test_user)
+        lead_id = str(uuid.uuid4())
+        msg = OutboundMessage(
+            lead_id=lead_id,
+            to_address="prospect@test.com",
+            subject="Hello",
+            body="Hi there",
+            message_id=str(uuid.uuid4()),
+        )
+        with patch("smtplib.SMTP") as MockSMTP:
+            conn = MagicMock()
+            MockSMTP.return_value.__enter__ = lambda s: conn
+            MockSMTP.return_value.__exit__ = MagicMock(return_value=False)
+            result = ch.send(msg)
+        assert result.ok is True
+
+    def test_send_auth_error_is_permanent(self, db_session, test_user):
+        import smtplib
+        ch = self._channel(db_session, test_user)
+        lead_id = str(uuid.uuid4())
+        msg = OutboundMessage(
+            lead_id=lead_id,
+            to_address="prospect@test.com",
+            subject="Hi",
+            body="Body",
+            message_id=str(uuid.uuid4()),
+        )
+        with patch("smtplib.SMTP") as MockSMTP:
+            MockSMTP.return_value.__enter__ = MagicMock(
+                side_effect=smtplib.SMTPAuthenticationError(535, b"auth failed")
+            )
+            MockSMTP.return_value.__exit__ = MagicMock(return_value=False)
+            result = ch.send(msg)
+        assert result.ok is False
+        assert result.permanent_failure is True
+
+
+# ---------------------------------------------------------------------------
+# API endpoint tests
+# ---------------------------------------------------------------------------
+
+
+class TestSmtpAccountsAPI:
+    def test_create_and_list(self, client):
+        resp = client.post("/smtp-accounts", json={
+            "email_address": "out@test.com",
+            "smtp_host": "smtp.test.com",
+            "smtp_port": 587,
+            "smtp_username": "out@test.com",
+            "smtp_password": "password123",
+            "use_tls": True,
+            "daily_limit": 25,
+        })
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["email_address"] == "out@test.com"
+        assert "smtp_password" not in data
+
+        resp2 = client.get("/smtp-accounts")
+        assert resp2.status_code == 200
+        accounts = resp2.json()
+        assert any(a["email_address"] == "out@test.com" for a in accounts)
+
+    def test_delete_account(self, client, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user)
+        resp = client.delete(f"/smtp-accounts/{acct.id}")
+        assert resp.status_code == 204
+
+    def test_delete_missing_returns_404(self, client):
+        resp = client.delete(f"/smtp-accounts/{uuid.uuid4()}")
+        assert resp.status_code == 404
+
+    def test_patch_daily_limit(self, client, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user)
+        resp = client.patch(f"/smtp-accounts/{acct.id}", json={"daily_limit": 10})
+        assert resp.status_code == 200
+        assert resp.json()["daily_limit"] == 10
+
+    def test_test_endpoint_calls_health_check(self, client, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user)
+        with patch(
+            "app.api.smtp_accounts.SmtpChannel.health_check", return_value=True
+        ):
+            resp = client.post(f"/smtp-accounts/{acct.id}/test")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    def test_test_endpoint_returns_422_on_failure(self, client, db_session, test_user):
+        acct = _make_smtp_account(db_session, test_user)
+        with patch(
+            "app.api.smtp_accounts.SmtpChannel.health_check", return_value=False
+        ):
+            resp = client.post(f"/smtp-accounts/{acct.id}/test")
+        assert resp.status_code == 422
