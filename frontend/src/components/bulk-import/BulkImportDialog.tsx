@@ -169,6 +169,7 @@ export function BulkImportDialog({
                 </p>
                 <input
                   ref={fileInputRef}
+                  id="file-input"
                   type="file"
                   accept=".csv"
                   onChange={handleFileChange}
