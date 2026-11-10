@@ -25,6 +25,7 @@ import { CrmCards } from "@/components/settings/CrmCards";
 import { ApiKeysCard, WebhooksCard } from "@/components/settings/WebhooksCard";
 import { oauthResultMessage } from "@/lib/api/ecosystem";
 import { ComplianceAuditCard, DeliverabilityCard } from "@/components/settings/DeliverabilityCard";
+import { SmtpAccountsCard } from "@/components/settings/SmtpAccountsCard";
 import { MailboxHealthCard } from "@/components/settings/MailboxHealthCard";
 import { AuditTrailCard } from "@/components/settings/AuditTrailCard";
 import { GuardrailsCard } from "@/components/settings/GuardrailsCard";
@@ -392,6 +393,9 @@ function IntegrationsSettings() {
           {/* Feature Group 4: Slack, HubSpot, Salesforce */}
           <SlackCard />
           <CrmCards />
+
+          {/* Custom SMTP accounts — multi-account round-robin sending */}
+          <SmtpAccountsCard />
 
           {/* Calendly */}
           <Card>

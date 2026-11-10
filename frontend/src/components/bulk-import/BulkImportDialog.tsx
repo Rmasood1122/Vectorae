@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Upload, Loader2 } from "lucide-react";
 import {
   Dialog,
@@ -33,6 +33,7 @@ export function BulkImportDialog({
   onSuccess,
   strategyId,
 }: BulkImportDialogProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<Step>("upload");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,31 +156,33 @@ export function BulkImportDialog({
 
           {step === "upload" && (
             <div className="space-y-4">
-              <div className="rounded-lg border-2 border-dashed border-border p-8 text-center hover:border-primary/50 transition-colors">
+              <div
+                className="rounded-lg border-2 border-dashed border-border p-8 text-center hover:border-primary/50 transition-colors cursor-pointer"
+                onClick={() => fileInputRef.current?.click()}
+              >
                 <Upload className="mx-auto h-8 w-8 text-muted-foreground mb-2" />
                 <p className="text-sm font-medium mb-2">
                   Drag and drop your CSV file here
                 </p>
                 <p className="text-xs text-muted-foreground mb-4">
-                  or click to browse
+                  or click anywhere here to browse
                 </p>
                 <input
+                  ref={fileInputRef}
+                  id="file-input"
                   type="file"
                   accept=".csv"
                   onChange={handleFileChange}
                   className="hidden"
-                  id="file-input"
                 />
-                <label htmlFor="file-input">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="cursor-pointer"
-                  >
-                    Select CSV File
-                  </Button>
-                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click(); }}
+                >
+                  Select CSV File
+                </Button>
               </div>
 
               {file && (
