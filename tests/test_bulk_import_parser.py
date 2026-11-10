@@ -78,12 +78,7 @@ def test_validate_row_success():
 
 
 def test_validate_row_missing_email():
-    """Rows without email are accepted: enrichment finds the email later.
-
-    LinkedIn Connections exports and other contact lists omit email, so
-    validate_row no longer treats a blank email as an error. The only email
-    failure is an INVALID format when an address IS supplied.
-    """
+    """Blank email fails validation — email is required for a lead to be imported."""
     row = {
         'client_name': 'John Doe',
         'email': '',
@@ -92,7 +87,7 @@ def test_validate_row_missing_email():
     }
 
     errors = validate_row(row, row_number=1)
-    assert errors == [], f"Expected no errors for a blank email, got: {errors}"
+    assert any('email' in e.lower() for e in errors)
 
 
 def test_validate_row_invalid_email():

@@ -137,12 +137,14 @@ def validate_row(row: Dict[str, str], row_number: int) -> List[str]:
     """
     errors = []
 
-    # Email is validated when present but NOT required: LinkedIn exports and
-    # other contact lists may omit it. Rows without an email are still imported
-    # as leads (enrichment will attempt to find one later).
+    # Check required email
     email = row.get('email', '').strip()
-    if email and not re.match(EMAIL_PATTERN, email):
-        errors.append(f"Row {row_number}: email is invalid format")
+    if not email:
+        errors.append(f"Row {row_number}: email is required")
+    else:
+        # Validate email format
+        if not re.match(EMAIL_PATTERN, email):
+            errors.append(f"Row {row_number}: email is invalid format")
 
     # Validate monthly_retainer if present
     retainer = row.get('monthly_retainer', '').strip()
