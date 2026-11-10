@@ -1518,7 +1518,14 @@ from app.integrations.outreach_base import (
 )
 
 # A weekday inside the 9-17 UTC send window, used everywhere for determinism.
-NOW = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)  # Tuesday 10:00 UTC
+# Dynamically computed as the Tuesday 7-13 days before today so that
+# time-window tests (e.g. 90-day lookbacks in champion_tracker) don't break
+# as the calendar advances.  Still a fixed value within any single run.
+_now_base = datetime.now(timezone.utc)
+_days_since_tue = (_now_base.weekday() - 1) % 7  # 0 when today is Tuesday
+NOW = (_now_base - timedelta(days=_days_since_tue + 7)).replace(
+    hour=10, minute=0, second=0, microsecond=0
+)
 
 
 class FakeChannel(OutreachChannel):
