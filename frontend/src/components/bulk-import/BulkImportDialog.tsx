@@ -50,7 +50,7 @@ export function BulkImportDialog({
   };
 
   const handleOpenChange = (newOpen: boolean) => {
-    if (!newOpen && step === "upload") {
+    if (!newOpen) {
       resetDialog();
     }
     onOpenChange(newOpen);
@@ -73,7 +73,6 @@ export function BulkImportDialog({
       setError("Please select a file");
       return;
     }
-
     setLoading(true);
     setError(null);
 
@@ -192,13 +191,19 @@ export function BulkImportDialog({
                 </div>
               )}
 
+              {!strategyId && (
+                <div className="rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-xs text-yellow-800">
+                  No strategy selected — leads will be imported without a sequence assignment.
+                  To assign to a strategy, import from the strategy page instead.
+                </div>
+              )}
+
               <div className="text-xs text-muted-foreground space-y-1">
                 <p>
-                  <strong>CSV Format:</strong>
+                  <strong>CSV Format:</strong> client_name, email, company, title, phone, etc.
                 </p>
                 <p>
-                  Your CSV should include columns:
-                  client_name, email, company, title, phone, etc.
+                  Also accepts LinkedIn Connections exports (First Name, Last Name, Email Address, Company, Position).
                 </p>
               </div>
 

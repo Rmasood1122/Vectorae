@@ -1,19 +1,19 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { listLeads, updateLeadStatus } from "@/lib/api/leads";
+import { listLeads } from "@/lib/api/leads";
 import {
   createSequence, enrollSequence, getLaunchLawfulBasis, sourceLeads,
 } from "@/lib/api/outreach";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  DEFAULT_SOURCE_LEADS, MAX_UI_LEADS, buildSequenceSteps, canLaunchSequence,
-  canSourceLeads, contactableLeads, launchErrorMessage, parseMaxLeads,
+  DEFAULT_SOURCE_LEADS, buildSequenceSteps, canLaunchSequence,
+  canSourceLeads, contactableLeads, launchErrorMessage,
   sourceErrorMessage, sourcingProgress,
 } from "@/lib/leadOutreach";
 import type { StrategyOut } from "@/lib/api/types";
@@ -24,7 +24,6 @@ import type { StrategyOut } from "@/lib/api/types";
 export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
   const queryClient = useQueryClient();
   const strategyId = strategy.id;
-  const [count, setCount] = useState(String(DEFAULT_SOURCE_LEADS));
   const [started, setStarted] = useState(false);
   const [name, setName] = useState("Outreach");
   const [opening, setOpening] = useState("");
@@ -49,19 +48,13 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
   });
 
   const source = useMutation({
-    mutationFn: (n: number) => sourceLeads(strategyId, n),
+    mutationFn: () => sourceLeads(strategyId, DEFAULT_SOURCE_LEADS),
     onSuccess: () => {
       setStarted(true);
-      toast.success("Finding leads. This takes a few minutes.");
+      toast.success("Finding 200 qualified leads. This takes a few minutes.");
       queryClient.invalidateQueries({ queryKey: ["strategy-leads", strategyId] });
     },
     onError: (err) => toast.error(sourceErrorMessage(err)),
-  });
-
-  const drop = useMutation({
-    mutationFn: (id: string) => updateLeadStatus(id, "dropped"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["strategy-leads", strategyId] }),
-    onError: () => toast.error("Could not remove that lead."),
   });
 
   const launch = useMutation({
@@ -95,7 +88,6 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
   const leads = leadsQuery.data?.items ?? [];
   const progress = sourcingProgress(leads);
   const contactable = contactableLeads(leads);
-  const n = parseMaxLeads(count);
   const canLaunch = canLaunchSequence({
     status: strategy.status, contactable: contactable.length,
     openingBrief: opening, confirmed,
@@ -113,18 +105,9 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
             it. Each lead uses paid Apollo and Hunter credits. Start small.
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1">
-              How many leads (1 to {MAX_UI_LEADS})
-              <input
-                className="w-16 rounded border border-border bg-background px-1 py-0.5"
-                inputMode="numeric" value={count}
-                onChange={(e) => setCount(e.target.value)}
-                aria-label={`Number of leads, 1 to ${MAX_UI_LEADS}`}
-              />
-            </label>
-            <Button size="sm" disabled={n === null || source.isPending}
-                    onClick={() => n !== null && source.mutate(n)}>
-              {source.isPending ? "Starting..." : "Find leads"}
+            <Button size="sm" disabled={source.isPending}
+                    onClick={() => source.mutate()}>
+              {source.isPending ? "Starting..." : "Auto-find 200 leads"}
             </Button>
           </div>
 
@@ -136,27 +119,9 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
                 {progress.counts.flagged ? `, ${progress.counts.flagged} flagged` : ""}
                 {progress.counts.dropped ? `, ${progress.counts.dropped} removed` : ""}.
               </p>
-              <ul className="space-y-1">
-                {leads.map((l) => (
-                  <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border p-2">
-                    <span>
-                      {l.full_name ?? "Unnamed"}
-                      <span className="block text-xs text-muted-foreground">
-                        {[l.title, l.company, l.email].filter(Boolean).join(" | ")}
-                      </span>
-                    </span>
-                    <span className="flex items-center gap-2">
-                      <Badge tone={l.status === "verified" ? "success" : "default"}>{l.status}</Badge>
-                      {(l.status === "verified" || l.status === "flagged") && (
-                        <Button variant="outline" size="sm" disabled={drop.isPending}
-                                onClick={() => drop.mutate(l.id)}>
-                          Remove
-                        </Button>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              <Link href="/leads" className="text-xs text-primary underline-offset-2 hover:underline">
+                View all leads in the Leads tab →
+              </Link>
             </div>
           )}
         </CardContent>

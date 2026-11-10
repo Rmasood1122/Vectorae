@@ -7,8 +7,8 @@ import type { LeadOut, StrategyOut } from "@/lib/api/types";
 
 /** Largest batch the screen will request in one click. Each lead spends paid
  *  credits; the server applies its own, separate ceiling. */
-export const MAX_UI_LEADS = 25;
-export const DEFAULT_SOURCE_LEADS = 5;
+export const MAX_UI_LEADS = 200;
+export const DEFAULT_SOURCE_LEADS = 200;
 
 /** Statuses where a lead is still moving through source -> enrich -> verify. */
 const IN_PROGRESS = ["sourced", "enriched", "email_found"] as const;

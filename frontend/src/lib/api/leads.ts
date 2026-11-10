@@ -1,6 +1,23 @@
 import { api } from "./client";
 import type { LeadOut, LeadStatus } from "./types";
 
+export function listAllLeads(params: {
+  status?: LeadStatus;
+  search?: string;
+  limit?: number;
+  offset?: number;
+  sort?: "score" | "created" | "fpta";
+} = {}): Promise<{ items: LeadOut[]; total: number; limit: number; offset: number }> {
+  const q = new URLSearchParams();
+  if (params.status) q.set("status", params.status);
+  if (params.search) q.set("search", params.search);
+  if (params.limit != null) q.set("limit", String(params.limit));
+  if (params.offset != null) q.set("offset", String(params.offset));
+  if (params.sort) q.set("sort", params.sort);
+  const qs = q.toString();
+  return api(`/leads${qs ? `?${qs}` : ""}`);
+}
+
 export function listLeads(
   strategyId: string,
   params: { status?: LeadStatus; page?: number } = {},
