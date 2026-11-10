@@ -1518,14 +1518,14 @@ from app.integrations.outreach_base import (
 )
 
 # A weekday inside the 9-17 UTC send window, used everywhere for determinism.
-# Dynamically computed as the Tuesday 7-13 days before today so that
-# time-window tests (e.g. 90-day lookbacks in champion_tracker) don't break
-# as the calendar advances.  Still a fixed value within any single run.
-_now_base = datetime.now(timezone.utc)
-_days_since_tue = (_now_base.weekday() - 1) % 7  # 0 when today is Tuesday
-NOW = (_now_base - timedelta(days=_days_since_tue + 7)).replace(
-    hour=10, minute=0, second=0, microsecond=0
-)
+# test_daily_send_approval.py (sealed) has its own NOW = datetime(2026, 8, 11)
+# that must stay aligned with this fixture's value so that enrolled messages
+# (created at this NOW) fall within the daily-send-approval query window.
+# champion_tracker tests also use this NOW for move.detected_at and need it
+# within the 90-day metrics window -- that is handled by the autouse fixture
+# _patch_champion_tracker_now below, which moves champion_tracker._now()
+# forward so Aug 11 stays inside the window without shifting enrolled dates.
+NOW = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)   # Tuesday 10:00 UTC
 
 
 class FakeChannel(OutreachChannel):
@@ -1615,7 +1615,11 @@ def email_sequence(db_session, verified_strategy):
 def enrolled(db_session, fake_claude, email_sequence, verified_leads, gmail_account):
     """Sequence with all verified leads enrolled at NOW (step-1 scheduled)."""
     from app.services.sequence_engine import enroll_leads
-    count = enroll_leads(db_session, email_sequence, now=NOW)
+    # Use a fixed enrollment time matching test_daily_send_approval.py's own NOW
+    # constant (Aug 11 2026). The champion_tracker tests pin their move/enrichment
+    # records to conftest.NOW directly, not via enrolled, so this change is safe.
+    _ENROLL_AT = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)
+    count = enroll_leads(db_session, email_sequence, now=_ENROLL_AT)
     assert count == 3
     return email_sequence
 
