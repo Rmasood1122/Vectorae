@@ -66,14 +66,14 @@ The AI phone channel ("phone") is also switched off for the whole deployment by 
 
 ## How much do the plans cost?
 
-Prices are in US dollars. Each plan's price is what it costs to run (database, hosting and every API it uses) plus 25%.
+Prices are in US dollars. Each plan has a fixed monthly price.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $637.50 per month
-- Growth: $1,362.50 per month
-- Scale: $3,625 per month
-- Leads Only: $362.50 per month
+- Starter: $2,115 per month
+- Growth: $4,380 per month
+- Scale: $547,520 per month
+- Leads Only: $911 per month
 
 Leads Only gives you researched, scored leads without outreach: it includes no sending channels and no sequences, so every send is refused and you run the outreach yourself.
 
@@ -83,10 +83,10 @@ Each monthly tier starts with a 14-day free trial. An account gets the trial onl
 
 **Annual subscription** (only where your deployment offers it; it is switched off by default): the same four tiers, paid once a year at the price of 10 months, so two months are free:
 
-- Starter: $6,375 per year
-- Growth: $13,625 per year
-- Scale: $36,250 per year
-- Leads Only: $3,625 per year
+- Starter: $21,150 per year
+- Growth: $43,800 per year
+- Scale: $5,475,200 per year
+- Leads Only: $9,110 per year
 
 An annual plan has exactly the same limits as the monthly plan of the same tier, and the same once-per-account 14-day free trial. It renews automatically every year at the same price until you cancel.
 

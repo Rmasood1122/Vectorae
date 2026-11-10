@@ -153,13 +153,13 @@ class TestCatalog:
         assert body["monthly"]["recommended"] is True
         assert body["pay_per_meeting"]["recommended"] is False
 
-    def test_four_monthly_tiers_priced_at_cost_plus_markup(self, anon_client):
-        """Founder pricing 2026-11-09: running cost + 25%, Enterprise no longer sold."""
+    def test_four_monthly_tiers_at_founder_prices(self, anon_client):
+        """Founder pricing 2026-11-10: fixed prices, Enterprise no longer sold."""
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "leads_only"]
         assert [t["name"] for t in tiers] == ["Starter", "Growth", "Scale", "Leads Only"]
         assert {t["id"]: t["price_cents"] for t in tiers} == {
-            "starter": 63_750, "growth": 136_250, "scale": 362_500, "leads_only": 36_250}
+            "starter": 211_500, "growth": 438_000, "scale": 54_752_000, "leads_only": 91_100}
         prices = [t["price_cents"] for t in tiers[:3]]
         assert prices == sorted(prices) and len(set(prices)) == 3
         assert all(t["trial_days"] == catalog.TRIAL_DAYS for t in tiers)

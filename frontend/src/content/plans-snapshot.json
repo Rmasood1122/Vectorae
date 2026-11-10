@@ -15,7 +15,7 @@
         {
           "id": "starter",
           "name": "Starter",
-          "price_cents": 63750,
+          "price_cents": 211500,
           "tagline": "For a founder running outbound themselves.",
           "plan": "starter",
           "trial_days": 14,
@@ -38,7 +38,7 @@
         {
           "id": "growth",
           "name": "Growth",
-          "price_cents": 136250,
+          "price_cents": 438000,
           "tagline": "For a small team adding LinkedIn to email.",
           "plan": "growth",
           "trial_days": 14,
@@ -62,7 +62,7 @@
         {
           "id": "scale",
           "name": "Scale",
-          "price_cents": 362500,
+          "price_cents": 54752000,
           "tagline": "For an agency running every channel at volume.",
           "plan": "scale",
           "trial_days": 14,
@@ -87,7 +87,7 @@
         {
           "id": "leads_only",
           "name": "Leads Only",
-          "price_cents": 36250,
+          "price_cents": 91100,
           "tagline": "Researched, scored leads. You run the outreach yourself.",
           "plan": "leads_only",
           "trial_days": 14,

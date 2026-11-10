@@ -7,7 +7,7 @@ checkout does not charge.
 
 OPTION 1 — MONTHLY SUBSCRIPTION (the Recommended option)
   Four tiers (Starter, Growth, Scale, Leads Only), each with a free trial and
-  each priced at its running cost plus MARKUP_PERCENT. Each tier's ENTITLEMENTS are the matching
+  each at the fixed monthly price in TIER_PRICE_CENTS. Each tier's ENTITLEMENTS are the matching
   key in app/core/plans.py::PLANS -- and every limit advertised here is one the
   code already enforces there (strategies, leads per strategy, sequence steps,
   channels, A/B and multi-variate testing, analytics history). Nothing is sold
@@ -74,26 +74,19 @@ LONG_TRIAL_DAYS = 31
 # Bump BOTH when the disclosure wording changes.
 DISCLOSURE_VERSION = "2026-10-11.2"
 
-# FOUNDER PRICING DECISION (2026-11-09): every monthly price is what the tier
-# costs us to run -- database, Render, Vercel, the model and data APIs and
-# every other infrastructure line -- plus MARKUP_PERCENT on top:
-#     price = cost x (100 + MARKUP_PERCENT) / 100
-# The costs are internal: they never leave this module (catalog() publishes
-# price_cents only). Change a cost or the markup here and the pricing page,
-# checkout, Stripe price_data and the renewal notices all follow.
-MARKUP_PERCENT = 25
-
-TIER_COST_CENTS: dict[str, int] = {
-    "starter": 51_000,      # $510 a month to run
-    "growth": 109_000,      # $1,090
-    "scale": 290_000,       # $2,900
-    "leads_only": 29_000,   # $290
+# FOUNDER PRICING DECISION (2026-11-10): each monthly price is set by the
+# founders directly, replacing the 2026-11-09 "running cost + 25%" formula.
+# Only the prices changed: every tier's limits in app/core/plans.py are as
+# before. Leads Only is its estimated full-use running cost ($641: hosting
+# $122, Hunter Scale $299, Claude research and scoring for 10,000 leads ~$220)
+# plus $270. Change a price here and the pricing page, checkout, Stripe
+# price_data and the renewal notices all follow.
+TIER_PRICE_CENTS: dict[str, int] = {
+    "starter": 211_500,        # $2,115
+    "growth": 438_000,         # $4,380
+    "scale": 54_752_000,       # $547,520
+    "leads_only": 91_100,      # $911
 }
-
-
-def marked_up_cents(cost_cents: int) -> int:
-    """cost + MARKUP_PERCENT, in whole cents (rounded half up)."""
-    return (int(cost_cents) * (100 + MARKUP_PERCENT) * 2 + 100) // 200
 
 
 # Order matters: it is the ladder the page renders. These are the tiers a NEW
@@ -102,28 +95,28 @@ MONTHLY_TIERS: list[dict[str, Any]] = [
     {
         "id": "starter",
         "name": "Starter",
-        "price_cents": marked_up_cents(TIER_COST_CENTS["starter"]),       # $637.50
+        "price_cents": TIER_PRICE_CENTS["starter"],
         "tagline": "For a founder running outbound themselves.",
         "plan": "starter",
     },
     {
         "id": "growth",
         "name": "Growth",
-        "price_cents": marked_up_cents(TIER_COST_CENTS["growth"]),        # $1,362.50
+        "price_cents": TIER_PRICE_CENTS["growth"],
         "tagline": "For a small team adding LinkedIn to email.",
         "plan": "growth",
     },
     {
         "id": "scale",
         "name": "Scale",
-        "price_cents": marked_up_cents(TIER_COST_CENTS["scale"]),         # $3,625
+        "price_cents": TIER_PRICE_CENTS["scale"],
         "tagline": "For an agency running every channel at volume.",
         "plan": "scale",
     },
     {
         "id": "leads_only",
         "name": "Leads Only",
-        "price_cents": marked_up_cents(TIER_COST_CENTS["leads_only"]),    # $362.50
+        "price_cents": TIER_PRICE_CENTS["leads_only"],
         "tagline": "Researched, scored leads. You run the outreach yourself.",
         "plan": "leads_only",
     },
