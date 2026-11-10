@@ -1,10 +1,9 @@
-"""Founder pricing, 2026-11-09 (app/core/billing_catalog.py).
+"""Founder pricing, 2026-11-09, re-priced 2026-11-10 (app/core/billing_catalog.py).
 
 What must hold:
-  * every monthly price is the tier's running cost (database, Render, Vercel,
-    APIs, everything) + 25%: Starter $510 -> $637.50, Growth $1,090 ->
-    $1,362.50, Scale $2,900 -> $3,625, Leads Only $290 -> $362.50; annual is
-    10x that;
+  * every monthly price is the founders' fixed price: Starter $2,115, Growth
+    $4,380, Scale $547,520, Leads Only $911; annual is 10x that;
+  * the re-price changed prices only: each tier's limits are unchanged;
   * the running costs never leave the backend (not in GET /billing/catalog);
   * Leads Only is a real, enforced plan: it can research leads but every
     sending channel is refused with a 402-style limit;
@@ -30,22 +29,31 @@ CONSENT = {"accept_renewal_terms": True, "disclosure_version": catalog.DISCLOSUR
 
 
 class TestPrices:
-    @pytest.mark.parametrize("tier_id, cost, price", [
-        ("starter", 51_000, 63_750),
-        ("growth", 109_000, 136_250),
-        ("scale", 290_000, 362_500),
-        ("leads_only", 29_000, 36_250),
+    @pytest.mark.parametrize("tier_id, price", [
+        ("starter", 211_500),
+        ("growth", 438_000),
+        ("scale", 54_752_000),
+        ("leads_only", 91_100),
     ])
-    def test_price_is_running_cost_plus_25_percent(self, tier_id, cost, price):
-        assert catalog.MARKUP_PERCENT == 25
-        assert catalog.TIER_COST_CENTS[tier_id] == cost
-        assert catalog.price_cents("monthly", tier_id) == price == cost * 125 // 100
+    def test_price_is_the_founders_fixed_price(self, tier_id, price):
+        assert catalog.TIER_PRICE_CENTS[tier_id] == price
+        assert catalog.price_cents("monthly", tier_id) == price
         assert catalog.price_cents("annual", tier_id) == price * catalog.ANNUAL_MONTHS_CHARGED
 
-    def test_markup_rounds_half_up_to_the_cent(self):
-        assert catalog.marked_up_cents(1) == 1          # 1.25 -> 1
-        assert catalog.marked_up_cents(2) == 3          # 2.50 -> 3
-        assert catalog.marked_up_cents(0) == 0
+    def test_the_reprice_changed_no_limits(self):
+        # 2026-11-10: prices only. These are the limits each tier had before.
+        expected = {
+            "starter": (10, 500, 10, ["gmail", "whatsapp"], True, True, False, 90, 25.0),
+            "growth": (25, 2500, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 60.0),
+            "scale": (-1, 10000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
+                      True, True, True, -1, 150.0),
+            "leads_only": (10, 1000, 0, [], False, False, False, 90, 25.0),
+        }
+        for tier_id, limits in expected.items():
+            p = PLANS[tier_id]
+            assert (p["max_strategies"], p["max_leads_per_strategy"], p["max_sequence_steps"],
+                    p["channels"], p["ab_testing"], p["playbook_access"], p["multi_variate"],
+                    p["analytics_history_days"], p["max_ai_spend_usd_per_day"]) == limits, tier_id
 
     def test_running_costs_are_not_published(self, anon_client):
         body = anon_client.get("/billing/catalog").json()
@@ -57,8 +65,8 @@ class TestPrices:
     def test_catalog_lists_the_four_sold_tiers(self, anon_client):
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [(t["name"], t["price_cents"]) for t in tiers] == [
-            ("Starter", 63_750), ("Growth", 136_250), ("Scale", 362_500),
-            ("Leads Only", 36_250)]
+            ("Starter", 211_500), ("Growth", 438_000), ("Scale", 54_752_000),
+            ("Leads Only", 91_100)]
 
 
 class TestLeadsOnly:
@@ -83,7 +91,7 @@ class TestLeadsOnly:
         resp = client.post("/billing/checkout",
                            json={"billing_model": "monthly", "tier": "leads_only", **CONSENT})
         assert resp.status_code == 200, resp.text
-        assert resp.json()["subscription"]["price_cents"] == 36_250
+        assert resp.json()["subscription"]["price_cents"] == 91_100
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.LEADS_ONLY
         with pytest.raises(PlanLimitExceeded):

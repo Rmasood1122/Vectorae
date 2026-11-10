@@ -36,12 +36,12 @@ An annual plan costs 10 times the monthly price, billed once a year, so you pay 
 
 | Tier | Saving per year |
 |---|---|
-| Starter | $1,275 |
-| Growth | $2,725 |
-| Scale | $7,250 |
-| Leads Only | $725 |
+| Starter | $4,230 |
+| Growth | $8,760 |
+| Scale | $1,095,040 |
+| Leads Only | $1,822 |
 
-An annual plan has exactly the same limits as the monthly plan of the same tier, gets the same once-per-account 14-day free trial, and renews automatically every year until you cancel. There is no annual version of Pay per meeting or Free. Vectorae never moves you to annual by itself; only you can choose it, at checkout. Before an annual plan renews, the account owner gets an email 30 days ahead with the amount and the date.
+An annual plan has exactly the same limits as the monthly plan of the same tier, is charged when you subscribe, like a monthly plan, and renews automatically every year until you cancel. There is no annual version of Pay per meeting or Free. Vectorae never moves you to annual by itself; only you can choose it, at checkout. Before an annual plan renews, the account owner gets an email 30 days ahead with the amount and the date.
 
 ## Can I buy or change a plan online right now?
 
@@ -56,7 +56,7 @@ Moving up and moving down work the same way: you start a checkout for the new pl
 - Your account gets the new plan's limits straight away.
 - The subscription being replaced is cancelled at once, so you are never billed for two plans.
 - If you leave the checkout page without finishing, nothing changes and you keep your current plan.
-- The free trial is once per account. If you are in a trial and switch, the trial of the old plan ends when the new checkout is completed, and the new plan does not get a second 14-day trial.
+- New checkouts have no free trial. If you are in a trial (from a pilot) and switch, the trial of the old plan ends when the new checkout is completed, and the new plan does not get a second trial.
 - If you choose the plan you are already on, you see "You are already on this plan."
 
 If you would rather go down a level only when the period you paid for ends, cancel instead (**Profile**, **Plan** card, **Cancel plan**). You keep the current plan until that date, then the account returns to Free and the app closes until you choose a new plan on **Pricing**.

@@ -26,7 +26,7 @@ import { featureList, formatPrice, payPerMeetingOffered, type Catalog } from "@/
 
 export interface StaticPlan {
   name: string;
-  /** "$637.50/mo"; absent without a snapshot. */
+  /** "$2,115/mo"; absent without a snapshot. */
   price?: string;
   tagline?: string;
   features: string[];

@@ -66,33 +66,33 @@ The AI phone channel ("phone") is also switched off for the whole deployment by 
 
 ## How much do the plans cost?
 
-Prices are in US dollars. Each plan's price is what it costs to run (database, hosting and every API it uses) plus 25%.
+Prices are in US dollars. Each plan has a fixed monthly price.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $637.50 per month
-- Growth: $1,362.50 per month
-- Scale: $3,625 per month
-- Leads Only: $362.50 per month
+- Starter: $2,115 per month
+- Growth: $4,380 per month
+- Scale: $547,520 per month
+- Leads Only: $911 per month
 
 Leads Only gives you researched, scored leads without outreach: it includes no sending channels and no sequences, so every send is refused and you run the outreach yourself.
 
 Enterprise is no longer sold to new accounts. Accounts already on Enterprise keep their plan and price.
 
-Each monthly tier starts with a 14-day free trial. An account gets the trial only once: if you have had a trial before, a later monthly checkout starts without one.
+There is no free trial: a monthly plan is charged when you subscribe.
 
 **Annual subscription** (only where your deployment offers it; it is switched off by default): the same four tiers, paid once a year at the price of 10 months, so two months are free:
 
-- Starter: $6,375 per year
-- Growth: $13,625 per year
-- Scale: $36,250 per year
-- Leads Only: $3,625 per year
+- Starter: $21,150 per year
+- Growth: $43,800 per year
+- Scale: $5,475,200 per year
+- Leads Only: $9,110 per year
 
-An annual plan has exactly the same limits as the monthly plan of the same tier, and the same once-per-account 14-day free trial. It renews automatically every year at the same price until you cancel.
+An annual plan has exactly the same limits as the monthly plan of the same tier, and is charged when you subscribe, like a monthly plan. It renews automatically every year at the same price until you cancel.
 
-Monthly and annual plans both renew automatically, so before you go to payment the Pricing page shows the amount, the date of the first charge (worked out for your account: after your free trial, after your pilot's verdict, or today if you have already had a trial), how often it renews and how to cancel. You tick "I agree to these renewal terms" before the button works.
+Monthly and annual plans both renew automatically, so before you go to payment the Pricing page shows the amount, the date of the first charge (today, or after your pilot's verdict if a pilot is running), how often it renews and how to cancel. You tick "I agree to these renewal terms" before the button works.
 
-**Running a 30-day pilot?** If your account has a pilot running when you start a monthly or annual plan, the free trial lasts until the pilot's verdict, so nothing is charged during the pilot, even if you have had a trial before.
+**Running a 30-day pilot?** If your account has a pilot running when you start a monthly or annual plan, the plan starts with a free trial that lasts until the pilot's verdict, so nothing is charged during the pilot.
 
 **Pay per meeting** is no longer offered to new accounts. An account that already pays per meeting keeps it: no monthly fee ($0) and $179 for each prospect who books a meeting through Vectorae.
 
@@ -110,7 +110,7 @@ A meeting charge can be disputed only while it is still inside its 48-hour windo
 
 ## How do I choose or change a plan?
 
-Go to the **Pricing** page. You can also reach it from **Profile**, in the **Plan** card, with the **Upgrade plan** button. On Pricing you pick a tier (and, where offered, **Monthly** or **Annual**) and press the trial button.
+Go to the **Pricing** page. You can also reach it from **Profile**, in the **Plan** card, with the **Upgrade plan** button. On Pricing you pick a tier (and, where offered, **Monthly** or **Annual**) and press the subscribe button.
 
 - You must be signed in. If you are not, the button takes you to sign-up.
 - Your phone number must be verified first (unless your production deployment deliberately has no text-message service, in which case the check is skipped). If it is not, you see "Verify your phone to choose a plan." and you are sent to the verification screen.
@@ -121,7 +121,7 @@ Go to the **Pricing** page. You can also reach it from **Profile**, in the **Pla
 - Once an annual year has been paid, it cannot be changed to another plan online before the year ends, because that would need a partial refund. Contact support, or cancel it and choose a new plan when the year ends. During the free trial of an annual plan you can still switch.
 - If a checkout you started earlier is completed after your annual year was paid, Vectorae keeps both: your annual plan stays, the new subscription will not renew, and our team contacts you about a refund. Starting a new checkout closes any earlier unfinished one.
 
-If your account has no paid plan, Vectorae takes you to the Pricing page whenever you open the app, and the app's pages and data stay closed until you choose a plan (a 14-day free trial counts). Without a plan you can still open **Profile** (your plan card, exporting your data and deleting your account), finish verifying your identity, accept a team invitation, and submit a support ticket (the AI support chat needs a plan). Members of a workspace whose owner has a plan do not need their own.
+If your account has no paid plan, Vectorae takes you to the Pricing page whenever you open the app, and the app's pages and data stay closed until you choose a plan (a pilot's free trial counts). Without a plan you can still open **Profile** (your plan card, exporting your data and deleting your account), finish verifying your identity, accept a team invitation, and submit a support ticket (the AI support chat needs a plan). Members of a workspace whose owner has a plan do not need their own.
 
 If you are a member of someone else's workspace, you work under the workspace owner's plan and are not asked to buy your own, as long as the workspace owner has a paid plan. Only the account owner can buy or cancel a plan for their account.
 

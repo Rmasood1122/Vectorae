@@ -208,11 +208,13 @@ def trial_end_for(db: Session, user_id, *, had_trial: bool,
                   now: datetime) -> tuple[datetime | None, bool]:
     """(when the trial of a new subscription ends, whether a pilot set it).
 
-    Normal: now + TRIAL_DAYS for a first trial, no trial (None) after one.
+    Normal: now + TRIAL_DAYS for a first trial, no trial (None) after one, and
+    no trial at all while TRIAL_DAYS is 0 (founder decision 2026-11-10).
     During an active pilot: max(normal end, the pilot's verdict time), at
     least STRIPE_MIN_TRIAL ahead -- never earlier than the verdict, so nothing
     is charged during a pilot, even for an account that used its trial."""
-    normal = None if had_trial else now + timedelta(days=catalog.TRIAL_DAYS)
+    normal = (None if had_trial or catalog.TRIAL_DAYS <= 0
+              else now + timedelta(days=catalog.TRIAL_DAYS))
     pilot_end = pilot_trial_end(db, user_id, now)
     if pilot_end is None or (normal is not None and normal >= pilot_end):
         return normal, False
@@ -240,7 +242,7 @@ def checkout_terms(db: Session, user: User, now: datetime | None = None) -> dict
     trial_end, pilot_set = trial_end_for(db, user.id, had_trial=used, now=now)
     pilot_end = pilot_trial_end(db, user.id, now)
     return {
-        "trial_eligible": not used,
+        "trial_eligible": not used and catalog.TRIAL_DAYS > 0,
         "trial_days": 0 if used else catalog.TRIAL_DAYS,
         "trial_ends_at": _iso(trial_end),
         "pilot_extended": pilot_set,

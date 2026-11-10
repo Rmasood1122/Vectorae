@@ -210,20 +210,22 @@ class TestCheckout:
         sub = billing.get_subscription(db_session, test_user.id)
         assert sub.renewal_consent_at is not None
 
-    def test_stub_annual_first_checkout_is_a_14_day_trial(self, client, db_session, test_user,
-                                                          annual_on):
+    def test_stub_annual_first_checkout_is_charged_at_once(self, client, db_session, test_user,
+                                                           annual_on):
+        """No free trial (2026-11-10): even a first annual checkout is active
+        (charged) at once, for a year."""
         body = client.post("/billing/checkout", json=ANNUAL).json()
         assert body["mode"] == "stub"
         assert body["subscription"]["billing_model"] == "annual"
-        assert body["subscription"]["status"] == "trialing"
+        assert body["subscription"]["status"] == "active"
         assert body["subscription"]["price_cents"] == catalog.annual_price_cents("growth")
         assert body["subscription"]["interval"] == "year"
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.GROWTH
         sub = billing.get_subscription(db_session, test_user.id)
-        trial = _aware(sub.trial_ends_at) - datetime.now(UTC)
-        assert timedelta(days=13) < trial <= timedelta(days=14)
-        assert sub.trial_started_at is not None
+        assert sub.trial_ends_at is None and sub.trial_started_at is None
+        left = _aware(sub.current_period_end) - datetime.now(UTC)
+        assert timedelta(days=364) < left <= timedelta(days=365)
 
     def test_stub_annual_after_a_trial_is_active_for_a_year(self, client, db_session,
                                                             test_user, annual_on):
@@ -244,7 +246,7 @@ class TestCheckout:
         (call,) = live_stripe["create_subscription_checkout"]
         assert call["interval"] == "year" and call["billing_model"] == "annual"
         assert call["unit_amount_cents"] == catalog.annual_price_cents("growth")
-        assert call["trial_days"] == 14 and call["trial_end"] is None
+        assert call["trial_days"] == 0 and call["trial_end"] is None   # no free trial
         assert call["price_id"] is None
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.FREE, "nothing granted before payment"
@@ -297,8 +299,13 @@ class TestCheckout:
                                                       "tier": "growth", **CONSENT})
         assert resp.status_code == 409 and "paid until" in resp.json()["detail"]
 
-    def test_a_trialing_annual_plan_can_switch(self, client, db_session, test_user, annual_on):
+    def test_a_trialing_annual_plan_can_switch(self, client, db_session, test_user, annual_on,
+                                               monkeypatch):
+        # New checkouts have no trial (2026-11-10); a trial still exists through
+        # a pilot, so the switch rule is exercised with the trial machinery on.
+        monkeypatch.setattr(catalog, "TRIAL_DAYS", 14)
         client.post("/billing/checkout", json=ANNUAL)
+        assert billing.get_subscription(db_session, test_user.id).status == "trialing"
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
                                                       "tier": "growth", **CONSENT})
         assert resp.status_code == 200
@@ -387,7 +394,19 @@ class TestPilotTrial:
         assert end.timestamp() == int(end.timestamp())
         assert now + billing.TRIAL_FLOOR <= end < now + billing.TRIAL_FLOOR + timedelta(seconds=1)
 
-    def test_no_pilot_or_an_ended_pilot_means_the_normal_trial(self, db_session, test_user):
+    def test_no_pilot_means_no_trial(self, db_session, test_user):
+        """No free trial (2026-11-10): without a pilot a new subscription has
+        no trial, whether or not the account had one before."""
+        assert catalog.TRIAL_DAYS == 0
+        now = datetime.now(UTC)
+        for had in (False, True):
+            assert billing.trial_end_for(db_session, test_user.id, had_trial=had,
+                                         now=now) == (None, False)
+
+    def test_no_pilot_or_an_ended_pilot_means_the_normal_trial(self, db_session, test_user,
+                                                               monkeypatch):
+        # The trial machinery (still used by pilots), with a trial length set.
+        monkeypatch.setattr(catalog, "TRIAL_DAYS", 14)
         now = datetime.now(UTC)
         assert billing.trial_end_for(db_session, test_user.id, had_trial=False, now=now) == (
             now + timedelta(days=catalog.TRIAL_DAYS), False)
@@ -471,7 +490,10 @@ class TestNeverAutoConvert:
 
 class TestAnnualWebhooks:
     def test_lifecycle(self, client, db_session, test_user, live_stripe, webhook_secret,
-                       annual_on):
+                       annual_on, monkeypatch):
+        # The webhook lifecycle of a trialing annual plan (a trial still exists
+        # through a pilot), exercised with the trial machinery on.
+        monkeypatch.setattr(catalog, "TRIAL_DAYS", 14)
         client.post("/billing/checkout", json=ANNUAL)
         meta = {"user_id": str(test_user.id), "billing_model": "annual", "tier": "growth"}
         # The session echoes the metadata the checkout wrote (consent + trial).
