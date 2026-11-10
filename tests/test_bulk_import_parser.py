@@ -78,7 +78,7 @@ def test_validate_row_success():
 
 
 def test_validate_row_missing_email():
-    """Verify row without email fails."""
+    """Blank email fails validation — email is required for a lead to be imported."""
     row = {
         'client_name': 'John Doe',
         'email': '',
@@ -140,3 +140,36 @@ def test_validate_all_rows():
     assert len(valid) == 2
     assert len(errors) == 1
     assert errors[0][0] == 3  # row number (1-indexed header, so row 2 is index 3)
+
+
+def test_parse_linkedin_connections_csv():
+    """LinkedIn Connections.csv has First Name/Last Name/Email Address/Company/Position/URL.
+    Email may be blank. The parser must detect the header without requiring email."""
+    csv_data = (
+        "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+        "Alice,Smith,https://linkedin.com/in/alice,,Acme Inc,VP Sales,01 Jan 2024\n"
+        "Bob,Jones,https://linkedin.com/in/bob,bob@example.com,Beta Corp,CTO,02 Jan 2024\n"
+    )
+    f = io.StringIO(csv_data)
+    result = parse_csv_file(f)
+    assert len(result.rows) == 2
+    # First row: no email, full name built from first+last
+    assert result.rows[0]['client_name'] == 'Alice Smith'
+    assert result.rows[0]['email'] == ''
+    # Second row: has email
+    assert result.rows[1]['email'] == 'bob@example.com'
+    assert result.rows[1]['linkedin_url'] == 'https://linkedin.com/in/bob'
+
+
+def test_parse_jonathan_leads_csv():
+    """Jonathan-style export with Verified Email and LinkedIn URL columns."""
+    csv_data = (
+        "Name,First Name,Last Name,Title,Company,LinkedIn URL,Verified Email\n"
+        "Carol King,Carol,King,Director,Delta Inc,https://linkedin.com/in/carol,carol@delta.com\n"
+    )
+    f = io.StringIO(csv_data)
+    result = parse_csv_file(f)
+    assert len(result.rows) == 1
+    assert result.rows[0]['email'] == 'carol@delta.com'
+    assert result.rows[0]['linkedin_url'] == 'https://linkedin.com/in/carol'
+    assert result.rows[0]['title'] == 'Director'

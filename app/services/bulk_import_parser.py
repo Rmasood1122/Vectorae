@@ -30,10 +30,12 @@ EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
 
 #: Common column names -> the field the import reads. Compared after
 #: lower-casing and collapsing spaces/dashes to "_". Covers LinkedIn's
-#: Connections.csv ("Email Address", "Position", "URL", "First Name").
+#: Connections.csv ("Email Address", "Position", "URL", "First Name") and
+#: Jonathan-style exports ("Verified Email", "LinkedIn URL", "Job Title").
 HEADER_ALIASES: Dict[str, str] = {
     'email': 'email', 'email_address': 'email', 'e_mail': 'email',
     'e_mail_address': 'email', 'work_email': 'email', 'business_email': 'email',
+    'verified_email': 'email',
     'client_name': 'client_name', 'name': 'client_name', 'full_name': 'client_name',
     'contact_name': 'client_name',
     'first_name': 'first_name', 'firstname': 'first_name',
@@ -57,10 +59,14 @@ def _canonical(header: str) -> str:
 
 
 def _find_header(lines: List[List[str]]) -> int:
-    """Index of the first line, within MAX_PREAMBLE_LINES, that has an email
-    column. -1 when there is none."""
+    """Index of the first line, within MAX_PREAMBLE_LINES, that looks like a
+    header. Triggers on an email column OR on first_name+last_name together
+    (LinkedIn/Jonathan CSVs where email is optional or blank).  -1 if none."""
     for index, cells in enumerate(lines[:MAX_PREAMBLE_LINES]):
-        if any(_canonical(cell) == 'email' for cell in cells):
+        canonical = {_canonical(cell) for cell in cells}
+        if 'email' in canonical:
+            return index
+        if 'first_name' in canonical and 'last_name' in canonical:
             return index
     return -1
 
@@ -82,8 +88,10 @@ def parse_csv_file(file_obj) -> ParseResult:
 
     header_index = _find_header(lines)
     if header_index < 0:
-        raise ParseError("CSV must contain an email column "
-                         "(for example 'email' or 'Email Address')")
+        raise ParseError(
+            "CSV must contain an email column (e.g. 'Email Address') or "
+            "both 'First Name' and 'Last Name' columns (e.g. LinkedIn export)"
+        )
 
     headers = [_canonical(cell) for cell in lines[header_index]]
     rows = []

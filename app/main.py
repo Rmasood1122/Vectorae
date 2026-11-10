@@ -111,7 +111,8 @@ from app.api.doctor import router as doctor_router                     # Doctor:
 from app.api.local_business import router as local_business_router     # local business mode
 from app.api.voice_twin import router as voice_twin_router               # voice twin
 from app.api.oauth import router as oauth_router                         # connector OAuth 2.1 AS
-from app.api.agents import router as agents_router                       # Vectorae agents + master
+from app.api.agents import router as agents_router
+from app.api.smtp_accounts import router as smtp_accounts_router                       # Vectorae agents + master
 
 # M9: registers the SQLAlchemy session listeners that publish CRM events
 # to Redis. Imported for its SIDE EFFECT -- install() is a no-op marker so
@@ -380,6 +381,7 @@ app.include_router(local_business_router)        # local business mode + win-bac
 app.include_router(voice_twin_router)            # voice twin: /me/voice-clone*, /voice-twin/*
 app.include_router(oauth_router)                 # connector OAuth: /oauth/*, /.well-known/oauth-authorization-server
 app.include_router(agents_router)                # Vectorae agents: /agents, /agents/{name}/run
+app.include_router(smtp_accounts_router)         # /smtp-accounts — custom outbound email accounts
 
 # Remote MCP server for the Claude / ChatGPT connector: the MCP path and its
 # RFC 9728 metadata (app/mcp/server.py). Plain routes, not a Mount, so the

@@ -21,6 +21,7 @@ from app.config import settings
 from app.db.base import SessionLocal
 from app.db.models import (
     ChannelType,
+    CustomSmtpAccount,
     EnrollmentStatus,
     GmailAccount,
     InboundReply,
@@ -68,20 +69,40 @@ def _now() -> datetime:
 # --------------------------------------------------------------------------
 
 
-def _account_for_strategy(session: Session, strategy: Strategy) -> GmailAccount:
+def _account_for_strategy(
+    session: Session, strategy: Strategy
+) -> GmailAccount | CustomSmtpAccount:
+    """Return a sending account for this strategy's user.
+
+    Tries Gmail first (existing path). Falls back to the custom SMTP account
+    with the most remaining daily capacity so sends distribute evenly across
+    all connected accounts (up to 12 × 25 = 300/day).
+    """
     product = session.get(Product, strategy.product_id)
-    account = session.execute(
+    gmail_account = session.execute(
         select(GmailAccount).where(GmailAccount.user_id == product.user_id)
     ).scalar_one_or_none()
-    if account is None:
-        raise RuntimeError(
-            f"no connected Gmail account for user of strategy {strategy.id} — "
-            "connect one via /integrations/gmail/auth-url first"
-        )
-    return account
+    if gmail_account is not None:
+        return gmail_account
+
+    from app.services.custom_smtp_service import pick_account as _pick_smtp
+    smtp_account = _pick_smtp(session, product.user_id)
+    if smtp_account is not None:
+        return smtp_account
+
+    raise RuntimeError(
+        f"no sending account for user of strategy {strategy.id} — "
+        "connect a Gmail account via /integrations/gmail/auth-url "
+        "or add a custom SMTP account via /smtp-accounts"
+    )
 
 
-def _get_channel(session: Session, account: GmailAccount) -> OutreachChannel:
+def _get_channel(
+    session: Session, account: GmailAccount | CustomSmtpAccount
+) -> OutreachChannel:
+    if isinstance(account, CustomSmtpAccount):
+        from app.services.smtp_channel import SmtpChannel
+        return SmtpChannel(account=account)
     from app.integrations.gmail import GmailChannel
     return GmailChannel(account=account, session=session)
 
@@ -780,10 +801,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     elif is_phone:
         message.sender_ref = "phone:ai_voice"
     else:
-        message.sender_ref = (
-            f"whatsapp:{settings.whatsapp_phone_number_id}" if is_whatsapp
-            else str(account.id)
-        )
+        if is_whatsapp:
+            message.sender_ref = f"whatsapp:{settings.whatsapp_phone_number_id}"
+        elif isinstance(account, CustomSmtpAccount):
+            message.sender_ref = f"smtp:{account.id}"
+        else:
+            message.sender_ref = str(account.id)
     session.commit()
 
     try:

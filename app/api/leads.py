@@ -150,6 +150,54 @@ def source_leads_for_strategy(
     return batch
 
 
+@router.get("/leads", response_model=LeadListOut)
+def list_all_leads(
+    status: LeadStatus | None = None,
+    search: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    sort: str = Query(default="score", pattern="^(score|created|fpta)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LeadListOut:
+    """All leads across every strategy owned by the current user.
+
+    Never returns leads from another tenant: ownership is enforced via the
+    Strategy → Product → user_id chain, not by trusting any id in the URL.
+    """
+    owned_strategy_ids = db.execute(
+        select(Strategy.id)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(Product.user_id == current_user.id)
+    ).scalars().all()
+
+    where = [Lead.strategy_id.in_(owned_strategy_ids)]
+    if status is not None:
+        where.append(Lead.status == status)
+    if search:
+        term = f"%{search}%"
+        where.append(
+            Lead.full_name.ilike(term)
+            | Lead.email.ilike(term)
+            | Lead.company.ilike(term)
+        )
+
+    total = db.execute(select(func.count(Lead.id)).where(*where)).scalar_one()
+    if sort == "score":
+        order = [Lead.ai_booking_likelihood.desc().nulls_last(), Lead.created_at]
+    elif sort == "fpta":
+        order = [Lead.fpta_overall.desc().nulls_last(), Lead.created_at]
+    else:
+        order = [Lead.created_at.desc()]
+    items = db.execute(
+        select(Lead).where(*where).order_by(*order).limit(limit).offset(offset)
+    ).scalars().all()
+    return LeadListOut(
+        total=total, limit=limit, offset=offset,
+        items=[LeadOut.model_validate(lead) for lead in items],
+    )
+
+
 @router.get("/strategies/{strategy_id}/leads", response_model=LeadListOut)
 def list_leads(
     strategy_id: uuid.UUID,

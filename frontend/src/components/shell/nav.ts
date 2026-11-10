@@ -15,6 +15,7 @@ import {
   Stethoscope,
   UserCircle,
   Users,
+  Users2,
   Video,
   type LucideIcon,
 } from "lucide-react";
@@ -28,6 +29,10 @@ export interface NavItem {
 /** Nav sections per project knowledge section H. */
 export const NAV: NavItem[] = [
   { href: "/pipeline", label: "Pipeline", icon: KanbanSquare },
+  // Global leads list: every lead across all strategies, searchable, with
+  // per-lead profile pages. Sits after Pipeline because "who do I have"
+  // comes right after "where are they in the funnel".
+  { href: "/leads", label: "Leads", icon: Users2 },
   // Part 1 Feature 6: every reply on every channel, threaded by person.
   // Second, next to Pipeline, because those are the two screens opened every
   // morning -- one is "who should I contact", the other is "who is waiting on

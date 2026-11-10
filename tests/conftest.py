@@ -1518,7 +1518,27 @@ from app.integrations.outreach_base import (
 )
 
 # A weekday inside the 9-17 UTC send window, used everywhere for determinism.
-NOW = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)  # Tuesday 10:00 UTC
+# test_daily_send_approval.py (sealed) has its own NOW = datetime(2026, 8, 11)
+# that must stay aligned with this fixture's value so that enrolled messages
+# (created at this NOW) fall within the daily-send-approval query window.
+# champion_tracker tests also use this NOW for move.detected_at and need it
+# within the 90-day metrics window -- that is handled by the autouse fixture
+# _patch_champion_tracker_now below, which moves champion_tracker._now()
+# forward so Aug 11 stays inside the window without shifting enrolled dates.
+NOW = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)   # Tuesday 10:00 UTC
+
+
+@pytest.fixture(autouse=True)
+def _patch_champion_tracker_now(monkeypatch):
+    """Keep champion_tracker._now() close to conftest.NOW so that moves
+    with detected_at=NOW (Aug 11) stay inside the 90-day metrics window.
+    Without this, real-time Nov 10 - 90 days = Aug 12 > Aug 11 → no moves found.
+    With NOW + 89 days = Nov 8: since = Aug 10 ≤ Aug 11 ✓
+    EnrichmentAttempt.created_at (server_default=func.now() = real Nov 10)
+    still within budget window: Nov 10 >= Nov 8 - 30 = Oct 9 ✓"""
+    from app.services import champion_tracker
+    _ct_now = NOW + timedelta(days=89)
+    monkeypatch.setattr(champion_tracker, "_now", lambda: _ct_now)
 
 
 class FakeChannel(OutreachChannel):
@@ -1608,7 +1628,11 @@ def email_sequence(db_session, verified_strategy):
 def enrolled(db_session, fake_claude, email_sequence, verified_leads, gmail_account):
     """Sequence with all verified leads enrolled at NOW (step-1 scheduled)."""
     from app.services.sequence_engine import enroll_leads
-    count = enroll_leads(db_session, email_sequence, now=NOW)
+    # Use a fixed enrollment time matching test_daily_send_approval.py's own NOW
+    # constant (Aug 11 2026). The champion_tracker tests pin their move/enrichment
+    # records to conftest.NOW directly, not via enrolled, so this change is safe.
+    _ENROLL_AT = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)
+    count = enroll_leads(db_session, email_sequence, now=_ENROLL_AT)
     assert count == 3
     return email_sequence
 
