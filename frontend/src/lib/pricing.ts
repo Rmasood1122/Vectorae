@@ -172,7 +172,7 @@ export function formatDate(date: Date): string {
  *  the consent; MUST equal app/core/billing_catalog.py DISCLOSURE_VERSION
  *  (tests/test_annual_billing_review.py pins it). Bump both when the
  *  wording changes. */
-export const RENEWAL_DISCLOSURE_VERSION = "2026-10-11.2";
+export const RENEWAL_DISCLOSURE_VERSION = "2026-11-10.1";
 
 /** The trial a subscription checkout started now would get — decided by the
  *  BACKEND (GET /billing/checkout-terms), never guessed here. */
@@ -221,7 +221,7 @@ export function renewalDisclosure(args: {
   } else if (trialEnd) {
     start = `${amount} is charged on ${trialEnd}, when your ${t.trial_days}-day free trial ends`;
   } else {
-    start = `${amount} is charged today (this account has already had its free trial)`;
+    start = `${amount} is charged today, when you subscribe`;
   }
   const refunds = args.interval === "annual"
     ? " Cancelling stops the next renewal; a year already paid is not refunded."

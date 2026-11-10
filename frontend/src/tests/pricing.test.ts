@@ -151,14 +151,25 @@ describe("renewal disclosure driven by the backend's terms", () => {
     expect(text).toContain("not refunded");
   });
 
-  it("a used trial is charged today — never a trial the backend will not give", () => {
+  it("no trial means charged today — never a trial the backend will not give", () => {
     const text = renewalDisclosure({ interval: "monthly", tierName: "Starter",
       amountCents: 14_900, currency: "usd", terms: used });
-    expect(text).toContain("$149 is charged today (this account has already had its free trial)");
+    expect(text).toContain("$149 is charged today, when you subscribe");
+    expect(text).not.toContain("free trial");
     expect(text).toContain("every month");
     expect(text).not.toContain("free trial ends");
     expect(text).not.toContain("refunded");
     expect(checkoutButtonLabel(used, "Starter", "monthly")).toBe("Subscribe to Starter");
+  });
+
+  it("a new account gets no trial when the backend offers none (2026-11-10)", () => {
+    const fresh = newAccountTerms(0, new Date("2026-11-10T00:00:00Z"));
+    expect(fresh.trial_eligible).toBe(false);
+    expect(fresh.trial_ends_at).toBeNull();
+    expect(fresh.first_charge_at).toBe("2026-11-10T00:00:00.000Z");
+    expect(checkoutButtonLabel(fresh, "Starter", "monthly")).toBe("Subscribe to Starter");
+    expect(renewalDisclosure({ interval: "monthly", tierName: "Starter", amountCents: 211_500,
+      currency: "usd", terms: fresh })).toContain("$2,115 is charged today, when you subscribe");
   });
 
   it("a pilot-extended trial names the verdict date", () => {

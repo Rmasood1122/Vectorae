@@ -606,10 +606,6 @@ facts:
   phrase: at the price of 10 months
   expr: app.core.billing_catalog.ANNUAL_MONTHS_CHARGED
 - article: '22'
-  phrase: Each monthly tier starts with a 14-day free trial
-  expr: app.core.billing_catalog.TRIAL_DAYS
-  shows: '{v}-day'
-- article: '22'
   phrase: no monthly fee ($0) and $179
   expr: app.core.billing_catalog.PAY_PER_MEETING_PLAN['monthly_fee_cents'] // 100
   shows: (${v})
@@ -962,14 +958,6 @@ facts:
 - article: '40'
   phrase: a background check runs every 30 minutes
   expr: sorted(app.workers.celery_app.celery_app.conf.beat_schedule['plan-hold-release']['schedule'].minute)[1] - sorted(app.workers.celery_app.celery_app.conf.beat_schedule['plan-hold-release']['schedule'].minute)[0]
-- article: '40'
-  phrase: once-per-account 14-day free trial
-  expr: app.core.billing_catalog.TRIAL_DAYS
-  shows: '{v}-day'
-- article: '40'
-  phrase: a second 14-day trial
-  expr: app.core.billing_catalog.TRIAL_DAYS
-  shows: '{v}-day'
 - article: '40'
   phrase: enrolled before 12 October 2026
   expr: app.services.plan_holds.PLAN_HOLD_EFFECTIVE_AT

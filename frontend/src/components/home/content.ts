@@ -44,9 +44,9 @@ export const HERO = {
     "each day. Replies come to you. Meetings land on your booking calendar.",
   primary: "Start free",
   secondary: "See how it works",
-  // The trial starts through Stripe checkout, so it is promised only once checkout is live.
+  // Plans are bought through Stripe checkout, so it is mentioned only once checkout is live.
   note: CHECKOUT_LIVE
-    ? "Creating an account is free. Monthly plans start with a free trial."
+    ? "Creating an account is free. Monthly plans are charged when you subscribe."
     : "Creating an account is free. Online checkout opens soon; to start a plan now, book a call.",
 };
 
@@ -337,7 +337,7 @@ export const PRICING_TEASER = {
     "Plans differ by how many strategies and leads you can run, how long a sequence can be, and which " +
     "channels you can use. " +
     (CHECKOUT_LIVE
-      ? "Monthly plans start with a free trial and can be cancelled online."
+      ? "Monthly plans are charged when you subscribe and can be cancelled online."
       : "Online checkout opens soon; to start a plan now, book a call."),
   cta: "See pricing",
 };

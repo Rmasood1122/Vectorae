@@ -49,8 +49,10 @@ export function checkoutSentence(): string {
 /** The free-trial answer, true before and after checkout goes live. */
 export function trialAnswer(): string {
   return CHECKOUT_LIVE
-    ? `Yes. Each monthly plan starts with a ${catalog.trial_days}-day free trial, once per account. A free account also exists with tight limits (3 strategies, 100 leads per strategy, email only).`
-    : "Not online yet: free trials start through online checkout, which is not live yet, so the website does not offer one today. A free account exists with tight limits (3 strategies, 100 leads per strategy, email only). To try Vectorae on your real market, [book a call](/contact) with the founders.";
+    ? (catalog.trial_days > 0
+      ? `Yes. Each monthly plan starts with a ${catalog.trial_days}-day free trial, once per account. A free account also exists with tight limits (3 strategies, 100 leads per strategy, email only).`
+      : "No. A monthly plan is charged when you subscribe. A free account exists with tight limits (3 strategies, 100 leads per strategy, email only).")
+    : "No. There is no free trial, and online checkout is not live yet. A free account exists with tight limits (3 strategies, 100 leads per strategy, email only). To try Vectorae on your real market, [book a call](/contact) with the founders.";
 }
 
 /** The canonical one-sentence description (entity card §2). */

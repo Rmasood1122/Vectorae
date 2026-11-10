@@ -195,13 +195,13 @@ class TestF2PaidAnnualAtCompletion:
 
 
 class TestF3CheckoutTerms:
-    def test_a_new_account_is_trial_eligible(self, client):
+    def test_a_new_account_is_charged_now(self, client):
+        """No free trial (2026-11-10): a new account is charged at checkout."""
         terms = client.get("/billing/checkout-terms").json()
-        assert terms["trial_eligible"] is True and terms["trial_days"] == 14
-        assert terms["pilot_extended"] is False
-        end = datetime.fromisoformat(terms["trial_ends_at"])
-        assert timedelta(days=13) < end - datetime.now(UTC) <= timedelta(days=14)
-        assert terms["first_charge_at"] == terms["trial_ends_at"]
+        assert terms["trial_eligible"] is False and terms["trial_days"] == 0
+        assert terms["pilot_extended"] is False and terms["trial_ends_at"] is None
+        first = datetime.fromisoformat(terms["first_charge_at"])
+        assert abs((first - datetime.now(UTC)).total_seconds()) < 60
         assert terms["disclosure_version"] == catalog.DISCLOSURE_VERSION
 
     def test_a_used_trial_means_charged_now(self, client, db_session, test_user):

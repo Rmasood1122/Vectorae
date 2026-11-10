@@ -33,7 +33,12 @@ from __future__ import annotations
 from typing import Any
 
 CURRENCY = "usd"
-TRIAL_DAYS = 14
+# FOUNDER DECISION (2026-11-10): no free trial. A monthly or annual checkout
+# charges the card at checkout. 0 means "no trial" everywhere (billing.py
+# trial_end_for, checkout_terms, and Stripe gets no trial_period_days). The
+# only remaining trial is the pilot-safe one: an account with an ACTIVE F09
+# pilot is still not charged before the pilot's verdict.
+TRIAL_DAYS = 0
 
 MONTHLY = "monthly"
 ANNUAL = "annual"
@@ -72,7 +77,7 @@ LONG_TRIAL_DAYS = 31
 # -- a test pins that the two are equal). A checkout must echo it back; the
 # consent stored on the subscription records which wording was agreed to.
 # Bump BOTH when the disclosure wording changes.
-DISCLOSURE_VERSION = "2026-10-11.2"
+DISCLOSURE_VERSION = "2026-11-10.1"
 
 # FOUNDER PRICING DECISION (2026-11-10): each monthly price is set by the
 # founders directly, replacing the 2026-11-09 "running cost + 25%" formula.
