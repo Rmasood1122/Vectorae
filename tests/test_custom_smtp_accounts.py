@@ -65,8 +65,9 @@ class TestAddAccount:
         assert acct.id is not None
         assert acct.smtp_password_ciphertext != "secret123"
 
-    def test_rejects_over_12_accounts(self, db_session, test_user):
-        for i in range(12):
+    def test_rejects_over_max_accounts(self, db_session, test_user):
+        from app.services.smtp_channel import MAX_ACCOUNTS_PER_USER
+        for i in range(MAX_ACCOUNTS_PER_USER):
             _make_smtp_account(db_session, test_user,
                                email_address=f"a{i}@test.com",
                                smtp_username=f"a{i}@test.com")

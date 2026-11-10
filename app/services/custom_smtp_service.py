@@ -1,6 +1,6 @@
 """Service layer for managing and picking custom SMTP accounts.
 
-Each user may connect up to MAX_ACCOUNTS_PER_USER (12) SMTP accounts.
+Each user may connect up to MAX_ACCOUNTS_PER_USER (20) SMTP accounts.
 The pick_account() function selects the account with the fewest sends today
 that is still under its daily_limit, providing round-robin distribution.
 """
