@@ -18,7 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 
-const MAX = 20;
+const MAX = 50;
 
 const SMTP_PRESETS: Record<string, { host: string; port: number }> = {
   "Gmail (App Password)": { host: "smtp.gmail.com", port: 587 },

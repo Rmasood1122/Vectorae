@@ -134,7 +134,7 @@ class TestPrerequisites:
         reason = _reason(diag.diagnose(db_session, verified_strategy, now=NOW),
                          "gmail_not_connected")
         assert reason["link"] == "/settings?tab=integrations" and reason["blocking"]
-        with pytest.raises(RuntimeError, match="no connected Gmail account"):
+        with pytest.raises(RuntimeError, match="no sending account"):
             outreach_tasks._account_for_strategy(db_session, verified_strategy)
 
     def test_linkedin_needs_nothing_configured(self, db_session, test_user):

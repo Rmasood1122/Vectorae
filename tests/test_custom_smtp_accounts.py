@@ -9,7 +9,10 @@ Covers:
 
 from __future__ import annotations
 
+import os
+import re
 import uuid
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,6 +22,30 @@ from app.integrations.outreach_base import OutboundMessage
 from app.services.smtp_channel import SmtpChannel
 from app.services import custom_smtp_service as svc
 from tests.conftest import auth_headers
+
+
+# ---------------------------------------------------------------------------
+# Migration head check
+# ---------------------------------------------------------------------------
+
+
+def test_it_is_the_only_head_and_the_activation_script_targets_it():
+    from scripts.activate_with_keys import TARGET_REVISION  # noqa: PLC0415
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    versions = os.path.join(root, "alembic", "versions")
+    revisions, parents = set(), set()
+    for name in os.listdir(versions):
+        if name.endswith(".py"):
+            source = open(os.path.join(versions, name), encoding="utf-8").read()
+            rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
+            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
+            if rev:
+                revisions.add(rev.group(1))
+            if down:
+                parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+    assert revisions - parents == {"0113_custom_smtp_accounts"}
+    assert TARGET_REVISION == "0113_custom_smtp_accounts"
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +180,64 @@ class TestPickAccount:
             picked = svc.pick_account(db_session, test_user.id)
         assert picked is not None
         assert picked.id == a2.id
+
+
+class TestWarmupLimit:
+    """warmup_limit() caps sends based on account age, never below 1."""
+
+    def _account_aged(self, db_session, test_user, days_old: int) -> m.CustomSmtpAccount:
+        from datetime import timedelta, timezone
+        acct = _make_smtp_account(db_session, test_user,
+                                  email_address=f"w{days_old}@t.com",
+                                  smtp_username=f"w{days_old}@t.com",
+                                  daily_limit=50)
+        # backdate created_at
+        acct.created_at = datetime.now(timezone.utc) - timedelta(days=days_old)
+        db_session.flush()
+        return acct
+
+    def test_day_1_capped_at_5(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 0)
+        assert svc.warmup_limit(acct) == 5
+
+    def test_day_7_still_capped_at_5(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 6)
+        assert svc.warmup_limit(acct) == 5
+
+    def test_day_8_cap_is_10(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 7)
+        assert svc.warmup_limit(acct) == 10
+
+    def test_day_15_cap_is_15(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 14)
+        assert svc.warmup_limit(acct) == 15
+
+    def test_day_22_cap_is_20(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 21)
+        assert svc.warmup_limit(acct) == 20
+
+    def test_day_29_fully_warmed_uses_daily_limit(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 28)
+        assert svc.warmup_limit(acct) == 50
+
+    def test_cap_never_exceeds_daily_limit(self, db_session, test_user):
+        acct = self._account_aged(db_session, test_user, 0)
+        acct.daily_limit = 3  # lower than warmup cap of 5
+        assert svc.warmup_limit(acct) == 3
+
+    def test_pick_account_respects_warmup(self, db_session, test_user):
+        from datetime import timedelta, timezone
+        acct = _make_smtp_account(db_session, test_user, daily_limit=50)
+        acct.created_at = datetime.now(timezone.utc) - timedelta(days=0)
+        db_session.flush()
+        # 4 sends today — still under warmup cap of 5
+        with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
+            mock_sends.return_value = 4
+            assert svc.pick_account(db_session, test_user.id) is not None
+        # 5 sends today — at warmup cap, should skip
+        with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
+            mock_sends.return_value = 5
+            assert svc.pick_account(db_session, test_user.id) is None
 
 
 # ---------------------------------------------------------------------------

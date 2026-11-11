@@ -33,7 +33,9 @@ class TestDefinitions:
         assert SEQUENCE_STEP_CAP == 20
         assert SequenceCreate.model_fields["steps"].metadata[-1].max_length == SEQUENCE_STEP_CAP
         for name, plan in PLANS.items():
-            assert 1 <= plan["max_sequence_steps"] <= SEQUENCE_STEP_CAP, name
+            # leads_only has no outreach channels; 0 steps is intentional
+            min_steps = 0 if not plan.get("channels") else 1
+            assert min_steps <= plan["max_sequence_steps"] <= SEQUENCE_STEP_CAP, name
         le = [c.le for c in StepIn.model_fields["step_no"].metadata if hasattr(c, "le")]
         assert le == [SEQUENCE_STEP_CAP]
 
