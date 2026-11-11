@@ -385,17 +385,19 @@ def enrich_leads_impl(session: Session, batch_id: uuid.UUID, source: LeadSource 
 
 
 def qualify_leads_impl(session: Session, batch_id: uuid.UUID) -> dict:
-    """Pre-verification ICP qualification gate for dataset batches.
+    """Pre-verification ICP qualification gate.
 
     Scores each ENRICHED lead with the heuristic scorer (no model call).
     Leads scoring below settings.min_qualification_score are DROPPED before
     any Hunter credit is spent.
 
-    When the gate is off (min_qualification_score == 0) or the batch is not
-    from the shared dataset, every lead passes through unchanged and the
-    function is a fast no-op.
+    When the gate is off (min_qualification_score == 0) the function is a
+    fast no-op.  By default (system setting icp_qualify_all_sources=True)
+    the gate applies to every source provider including Apollo.  When the
+    setting is False only dataset batches are gated, preserving the old
+    behaviour.
     """
-    from app.services import lead_scoring  # noqa: PLC0415
+    from app.services import lead_scoring, system_settings  # noqa: PLC0415
 
     batch = session.get(LeadBatch, batch_id)
     _set_stage(session, batch, BatchStage.QUALIFYING)
@@ -406,7 +408,9 @@ def qualify_leads_impl(session: Session, batch_id: uuid.UUID) -> dict:
                            Lead.status == LeadStatus.ENRICHED)
     ).scalars().all()
 
-    if threshold <= 0 or batch.source_provider != "dataset":
+    qualify_all = system_settings.get(session, "icp_qualify_all_sources")
+    dataset_only = not qualify_all and batch.source_provider != "dataset"
+    if threshold <= 0 or dataset_only:
         return {"qualified": len(leads), "dropped": 0, "skipped": 0}
 
     icp = batch.icp_criteria_json or {}
@@ -428,8 +432,8 @@ def qualify_leads_impl(session: Session, batch_id: uuid.UUID) -> dict:
             qualified += 1
 
     logger.info(
-        "batch %s qualify: %d passed (score >= %d), %d dropped",
-        batch_id, qualified, threshold, dropped,
+        "batch %s qualify: %d passed (score >= %d), %d dropped (source=%s)",
+        batch_id, qualified, threshold, dropped, batch.source_provider,
     )
     return {"qualified": qualified, "dropped": dropped, "skipped": 0}
 

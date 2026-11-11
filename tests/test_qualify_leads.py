@@ -1,8 +1,10 @@
-"""Tests for qualify_leads_impl() — ICP heuristic gate for dataset batches.
+"""Tests for qualify_leads_impl() — ICP heuristic gate.
 
 The gate runs between enrich_leads and find_missing_emails. It drops leads
 whose heuristic score is below settings.min_qualification_score. When the gate
-is off (score == 0) or the batch is not a dataset batch, every lead passes.
+is off (score == 0) every lead passes. By default (system setting
+icp_qualify_all_sources=True) the gate applies to ALL source providers
+including Apollo; when the setting is False only dataset batches are gated.
 """
 import pytest
 
@@ -67,9 +69,29 @@ class TestQualifyLeadsImpl:
         assert result["qualified"] == 1
         assert lead.status == m.LeadStatus.ENRICHED
 
-    def test_noop_for_apollo_batches(self, db_session, verified_strategy, monkeypatch):
-        """Non-dataset source is never gated regardless of threshold."""
+    def test_apollo_batches_gated_by_default(self, db_session, verified_strategy, monkeypatch):
+        """With icp_qualify_all_sources=True (default) Apollo batches ARE gated.
+
+        A lead with no ICP match (zookeeper / no title) scores low and is
+        dropped even though the source is Apollo.
+        """
+        monkeypatch.setattr(settings, "min_qualification_score", 50)
+        batch = _make_dataset_batch(db_session, verified_strategy,
+                                    source_provider="apollo",
+                                    icp={"industries": ["hvac"], "keywords": []})
+        lead = _make_enriched_lead(db_session, batch, industry="zookeeper", title="")
+        result = qualify_leads_impl(db_session, batch.id)
+        db_session.refresh(lead)
+        assert lead.status == m.LeadStatus.DROPPED
+        assert result["dropped"] == 1
+
+    def test_apollo_batches_noop_when_qualify_all_off(self, db_session, verified_strategy, monkeypatch):
+        """When icp_qualify_all_sources is False, Apollo batches are NOT gated."""
+        from app.services import system_settings
         monkeypatch.setattr(settings, "min_qualification_score", 90)
+        monkeypatch.setattr(system_settings, "get",
+                            lambda db, key: False if key == "icp_qualify_all_sources" else system_settings._orig_get(db, key)
+                            if hasattr(system_settings, "_orig_get") else False)
         batch = _make_dataset_batch(db_session, verified_strategy, source_provider="apollo")
         lead = _make_enriched_lead(db_session, batch)
         result = qualify_leads_impl(db_session, batch.id)
@@ -77,9 +99,12 @@ class TestQualifyLeadsImpl:
         assert result["dropped"] == 0
         assert lead.status == m.LeadStatus.ENRICHED
 
-    def test_noop_for_fakesource_batches(self, db_session, verified_strategy, monkeypatch):
-        """Any non-dataset source_provider is skipped."""
+    def test_noop_for_fakesource_batches_when_qualify_all_off(self, db_session, verified_strategy, monkeypatch):
+        """When icp_qualify_all_sources is False any non-dataset source is skipped."""
+        from app.services import system_settings
         monkeypatch.setattr(settings, "min_qualification_score", 90)
+        monkeypatch.setattr(system_settings, "get",
+                            lambda db, key: False if key == "icp_qualify_all_sources" else False)
         batch = _make_dataset_batch(db_session, verified_strategy, source_provider="fakesource")
         lead = _make_enriched_lead(db_session, batch)
         result = qualify_leads_impl(db_session, batch.id)
