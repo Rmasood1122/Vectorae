@@ -28,7 +28,7 @@ from app.core.crypto import decrypt as decrypt_str, encrypt as encrypt_str
 
 logger = logging.getLogger(__name__)
 
-MAX_ACCOUNTS_PER_USER = 20
+MAX_ACCOUNTS_PER_USER = 50
 
 
 class SmtpChannelError(Exception):
