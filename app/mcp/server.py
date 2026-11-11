@@ -41,7 +41,16 @@ from app.config import settings
 from app.mcp import context, scopes
 from app.mcp.auth import McpTokenVerifier
 from app.mcp.stepup import ScopeChallenge
-from app.mcp.tools import campaigns, chatgpt, insights, leads, messages, strategies
+from app.mcp.tools import (
+    campaigns,
+    chatgpt,
+    insights,
+    leads,
+    messages,
+    pre_auth,
+    send_approval,
+    strategies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +81,9 @@ def build_server() -> MCPServer:
     server = MCPServer(
         name=SERVER_NAME,
         title="Vectorae",
-        description=("Read the Vectorae account (leads, strategies, outreach, attribution) "
-                     "and create strategies or pause and resume campaigns."),
+        description=("Read and manage the Vectorae account: leads, strategies, outreach, "
+                     "attribution; create strategies; pause/resume campaigns; "
+                     "approve or decline daily sends; manage send pre-authorization."),
         website_url=settings.frontend_url,
         token_verifier=McpTokenVerifier(lambda: context.session_factory()),
         auth=AuthSettings(
@@ -83,7 +93,8 @@ def build_server() -> MCPServer:
             validate_token_resource=True,
         ),
     )
-    for module in (leads, strategies, messages, insights, chatgpt, campaigns):
+    for module in (leads, strategies, messages, insights, chatgpt, campaigns,
+                   pre_auth, send_approval):
         module.register(server)
     return server
 
@@ -142,7 +153,8 @@ async def running() -> AsyncIterator[None]:
     """Build a fresh server and run its session manager for one app lifespan."""
     server = build_server()
     # Write tools without leadpilot:write get the MCP scope challenge (403).
-    endpoint.http_app = ScopeChallenge(build_http_app(server), campaigns.WRITE_TOOLS)
+    all_write_tools = campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
+    endpoint.http_app = ScopeChallenge(build_http_app(server), all_write_tools)
     try:
         async with server.session_manager.run():
             yield

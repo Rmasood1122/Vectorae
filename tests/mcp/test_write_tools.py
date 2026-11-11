@@ -59,8 +59,8 @@ def test_write_tools_are_destructive_and_titled(world):
         assert annotations.destructive_hint is True, name
         assert annotations.read_only_hint is False, name
     assert tools["list_products"].annotations.read_only_hint is True
-    assert "send" not in {n for n in tools if "send" in n}  # no send/schedule tool exists
-    assert not {n for n in tools if "send" in n or "schedule" in n or "approve" in n}
+    # v2: approve_send, decline_send, get_send_approval_state now exist; schedule tools do not.
+    assert not {n for n in tools if "schedule" in n}
 
 
 # ---------------------------------------------------------------------------
