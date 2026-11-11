@@ -19,6 +19,8 @@ READ_TOOLS = {
     "get_pipeline_status", "list_messages", "get_message",
     "get_attribution_summary", "get_claim_verification", "search", "fetch",
     "list_products",
+    # v2 read tools
+    "get_send_approval_state", "get_pre_auth",
 }
 
 
@@ -27,7 +29,11 @@ READ_TOOLS = {
 # ---------------------------------------------------------------------------
 
 
-WRITE_TOOLS = {"create_strategy", "pause_campaign", "resume_campaign"}
+WRITE_TOOLS = {
+    "create_strategy", "pause_campaign", "resume_campaign",
+    # v2 write tools
+    "approve_send", "decline_send", "create_pre_auth", "cancel_pre_auth",
+}
 
 
 def test_every_read_tool_is_listed_with_a_title_and_read_only_hint(world):
@@ -259,6 +265,9 @@ def _valid_calls(world):
         ("get_claim_verification", {"lead_id": str(mine.leads[0].id)}),
         ("search", {"query": "Lead"}), ("fetch", {"id": f"lead:{mine.leads[0].id}"}),
         ("list_products", {}),
+        # v2 read tools
+        ("get_send_approval_state", {}),
+        ("get_pre_auth", {}),
     ]
 
 
