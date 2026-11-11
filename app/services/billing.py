@@ -1610,11 +1610,30 @@ def plan_access(db: Session, user: User) -> dict:
     return {"has_active_plan": bool(active), "subscription_status": status}
 
 
+def plan_days_left(sub: BillingSubscription | None) -> int:
+    """Days remaining on the current billing period or trial, 0 if none."""
+    now = datetime.now(timezone.utc)
+    if sub is None:
+        return 0
+    end: datetime | None = None
+    if sub.status == "trialing" and sub.trial_ends_at:
+        end = sub.trial_ends_at
+    elif sub.current_period_end:
+        end = sub.current_period_end
+    if end is None:
+        return 0
+    end_aware = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+    delta = end_aware - now
+    return max(0, delta.days)
+
+
 def overview(db: Session, user: User) -> dict:
+    sub = get_subscription(db, user.id)
     return {
         "plan": getattr(user.plan, "value", user.plan) or "free",
-        "subscription": subscription_out(get_subscription(db, user.id)),
+        "subscription": subscription_out(sub),
         "usage": usage_summary(db, user),
         "stub_mode": settings.billing_stub_mode,
         "checkout_terms": checkout_terms(db, user),
+        "days_left": plan_days_left(sub),
     }

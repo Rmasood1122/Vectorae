@@ -543,4 +543,9 @@ celery_app.conf.beat_schedule = {
     },
     # NOTE: outbound webhook retries (M8-C5) self-schedule via apply_async
     # countdown inside deliver_webhook — no beat sweep needed.
+    # Auto lead discovery: source 1,000 leads/day for every active strategy.
+    "auto-lead-discovery": {
+        "task": "leadpilot.leads.auto_discover",
+        "schedule": crontab(hour=3, minute=15),
+    },
 }
