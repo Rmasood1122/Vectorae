@@ -436,6 +436,11 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                                      "channel. Outside the test environment "
                                      "every channel is gated, whatever this "
                                      "says."),
+    "monthly_send_approval_mode": (False, "When enabled, a single send approval "
+                                   "is valid for 30 days instead of one "
+                                   "calendar day. Owner/manager still decides; "
+                                   "the approval window just extends to a "
+                                   "rolling 30-day period."),
     # Autopilot launch + best time to send (docs/features/autopilot-launch.md).
     # Founder report 2026-10-11 ("when Pipeline is done it doesn't send"): the
     # OPTION is offered by default; each strategy's own opt-in stays OFF until
