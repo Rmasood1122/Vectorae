@@ -280,6 +280,19 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                            "(customers, open deals, churned, do-not-contact) "
                            "at sourcing and at send time, and its approved-"
                            "claims / forbidden-phrases library."),
+    # Default lead pipeline -- Apollo → ICP qualification → Hunter → send.
+    # icp_qualify_all_sources extends the QUALIFYING BatchStage gate (which
+    # was previously only active for dataset batches) to every source
+    # provider, including Apollo. Leads that do not fully match the ICP
+    # criteria are dropped before any Hunter credit is spent on them.
+    # min_qualification_score (config.py) sets the heuristic threshold;
+    # the default of 0 means any score passes, so raise it to enforce
+    # strict matching (e.g. 60 = must match on title, industry and seniority).
+    "icp_qualify_all_sources": (True, "Apply the ICP qualification gate to "
+                                "every lead source (Apollo included), not "
+                                "only the shared dataset. Drops leads that "
+                                "do not fully match the strategy's ICP before "
+                                "Hunter credits are spent."),
     # F01 -- waterfall enrichment + bounce shield. Both OFF by default; see
     # docs/features/f01-waterfall-enrichment.md. Turn the waterfall on FIRST:
     # the shield blocks every lead that has no waterfall verdict on record.

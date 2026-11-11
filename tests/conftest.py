@@ -581,7 +581,7 @@ class FakeClaude:
                 "NOTE" if "CONNECTION NOTE" in prompt else "MESSAGE")
             return {"text": f"Hi — {kind.lower()} about your inspection backlog.",
                     "subject": "Quick question"}
-        if "personalization engine" in system:  # M3 message rendering
+        if "personalization engine" in system or "B2B outreach copywriter" in system:  # M3 message rendering
             self.personalization_calls.append((system, prompt))
             return {"subject": f"Subject v{self.completions}",
                     "body": f"Hello, this is rendered body v{self.completions}."}
