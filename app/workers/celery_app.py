@@ -89,6 +89,8 @@ celery_app = Celery(
         # Autopilot launch: advance a strategy's automatic launch + the
         # 15-minute resume sweep (app/services/autopilot.py).
         "app.workers.autopilot_tasks",
+        # Option C: pre-auth daily approval sweep (07:30 UTC).
+        "app.workers.approval_tasks",
     ],
 )
 
@@ -212,6 +214,9 @@ celery_app.conf.task_routes = {
     "leadpilot.autopilot.*": {"queue": "default"},
     # Feature 1: bulk import of CSV leads. User-initiated, one at a time per user.
     "app.workers.bulk_import_worker.*": {"queue": "default"},
+    # Option C: pre-auth daily approval sweep -- short per-user database work,
+    # same shape as audit_tasks.
+    "app.workers.approval_tasks.*": {"queue": "default"},
 }
 
 celery_app.conf.update(
@@ -543,4 +548,12 @@ celery_app.conf.beat_schedule = {
     },
     # NOTE: outbound webhook retries (M8-C5) self-schedule via apply_async
     # countdown inside deliver_webhook — no beat sweep needed.
+    # Option C -- monthly send-approval pre-authorization. 07:30 UTC: fires
+    # after the 07:25 Postmaster import and before the first burst of the day.
+    # A no-op while send_approval_pre_auth_enabled is False (default). Email
+    # only; LinkedIn is never pre-authorized.
+    "pre-auth-approvals": {
+        "task": "app.workers.approval_tasks.run_pre_auth_approvals",
+        "schedule": crontab(hour=7, minute=30),
+    },
 }

@@ -419,6 +419,19 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # a workspace owner/manager approves today's automatic sending, per
     # channel; LinkedIn needs an explicit acknowledgement that LinkedIn may
     # restrict accounts that use automation. Off = the previous behaviour.
+    # Option C -- monthly send-approval pre-authorization. OFF by default.
+    # An admin enables this ONLY after updating the Terms of Service (§3)
+    # and Privacy Policy (§3) to state that the account owner may pre-authorize
+    # automated daily sends for up to 30 days. When enabled, an owner or
+    # manager may call POST /send-approval/pre-authorize {days: N} and the
+    # 07:30 UTC beat task approves email sends automatically each day.
+    # LinkedIn is NEVER pre-authorized. All decisions land in compliance_audit_log.
+    "send_approval_pre_auth_enabled": (False, "Allow account owners to pre-authorize "
+                                       "daily automatic email sends for up to 30 days "
+                                       "(POST /send-approval/pre-authorize). The 07:30 UTC "
+                                       "beat task fires approve() for each active pre-auth. "
+                                       "LinkedIn is NEVER pre-authorized. Enable ONLY after "
+                                       "updating Terms §3 and Privacy Policy §3."),
     "daily_send_approval_enabled": (True, "Hold every AUTOMATIC send until the "
                                     "account owner (or a workspace owner/"
                                     "manager) approves today's automatic "

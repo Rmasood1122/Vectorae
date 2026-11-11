@@ -44,8 +44,8 @@ def test_it_is_the_only_head_and_the_activation_script_targets_it():
                 revisions.add(rev.group(1))
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
-    assert revisions - parents == {"0113_custom_smtp_accounts"}
-    assert TARGET_REVISION == "0113_custom_smtp_accounts"
+    assert revisions - parents == {"0114_send_approval_pre_auth"}
+    assert TARGET_REVISION == "0114_send_approval_pre_auth"
 
 
 # ---------------------------------------------------------------------------
