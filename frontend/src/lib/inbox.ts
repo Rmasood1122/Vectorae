@@ -3,7 +3,7 @@
 
 import { channelLabel } from "./conversation";
 
-export type InboxFilter = "needs_reply" | "all" | "handled";
+export type InboxFilter = "needs_reply" | "all" | "handled" | "sent";
 
 export interface InboxChannel {
   channel: string;
@@ -44,6 +44,26 @@ export interface InboxPage {
   filter: InboxFilter;
   needs_reply_total: number;
   items: InboxThread[];
+}
+
+export interface SentMessage {
+  message_id: string;
+  lead: { id: string; full_name: string | null; title: string | null;
+          company: string | null; email: string | null };
+  channel: string | null;
+  subject: string | null;
+  preview: string;
+  sent_at: string | null;
+  sequence_step: number | null;
+  origin: string | null;
+}
+
+export interface SentPage {
+  total: number;
+  limit: number;
+  offset: number;
+  filter: "sent";
+  items: SentMessage[];
 }
 
 /** The name at the top of a thread — never an empty row. */
@@ -113,5 +133,6 @@ export function badgeCount(page: InboxPage | null | undefined): number {
 export function emptyLabel(filter: InboxFilter): string {
   if (filter === "needs_reply") return "Nothing is waiting on you. ";
   if (filter === "handled") return "Nothing has been cleared yet.";
+  if (filter === "sent") return "No sent messages yet.";
   return "No replies on any channel yet.";
 }

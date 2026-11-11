@@ -32,7 +32,9 @@ import {
   threadSubtitle,
   type InboxFilter,
   type InboxThread,
+  type SentMessage,
 } from "@/lib/inbox";
+import { channelLabel } from "@/lib/conversation";
 import { ConversationThread } from "@/components/leads/ConversationThread";
 import { ReplyCopilotPanel } from "@/components/inbox/ReplyCopilotPanel";
 import { Badge } from "@/components/ui/badge";
@@ -46,6 +48,7 @@ const FILTERS: { value: InboxFilter; label: string }[] = [
   { value: "needs_reply", label: "Needs reply" },
   { value: "all", label: "All" },
   { value: "handled", label: "Cleared" },
+  { value: "sent", label: "Sent" },
 ];
 
 export default function InboxPage() {
@@ -68,6 +71,10 @@ function InboxView() {
     refetchInterval: 60_000,
   });
 
+  const needsReplyTotal = filter !== "sent"
+    ? (query.data as { needs_reply_total?: number } | undefined)?.needs_reply_total
+    : undefined;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -78,39 +85,91 @@ function InboxView() {
           {FILTERS.map((option) => (
             <Button key={option.value} size="sm"
                     variant={filter === option.value ? "default" : "ghost"}
-                    onClick={() => setFilter(option.value)}>
+                    onClick={() => { setFilter(option.value); router.replace("/inbox"); }}>
               {option.label}
-              {option.value === "needs_reply" && query.data?.needs_reply_total
-                ? ` (${query.data.needs_reply_total})` : ""}
+              {option.value === "needs_reply" && needsReplyTotal
+                ? ` (${needsReplyTotal})` : ""}
             </Button>
           ))}
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[22rem_1fr]">
-        <div>
-          <AsyncState isLoading={query.isLoading} error={query.error}
-                      empty={!query.data?.items.length}
-                      emptyLabel={emptyLabel(filter)}>
-            <ul className="space-y-2">
-              {query.data?.items.map((thread) => (
-                <ThreadRow key={thread.lead.id} thread={thread}
-                           active={selected === thread.lead.id}
-                           onOpen={() => router.replace(`/inbox?lead=${thread.lead.id}`)} />
-              ))}
-            </ul>
-          </AsyncState>
-        </div>
+      {filter === "sent" ? (
+        <AsyncState isLoading={query.isLoading} error={query.error}
+                    empty={!query.data?.items.length}
+                    emptyLabel={emptyLabel(filter)}>
+          <SentList items={(query.data?.items ?? []) as unknown as SentMessage[]} />
+        </AsyncState>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[22rem_1fr]">
+          <div>
+            <AsyncState isLoading={query.isLoading} error={query.error}
+                        empty={!query.data?.items.length}
+                        emptyLabel={emptyLabel(filter)}>
+              <ul className="space-y-2">
+                {(query.data?.items as InboxThread[] | undefined)?.map((thread) => (
+                  <ThreadRow key={thread.lead.id} thread={thread}
+                             active={selected === thread.lead.id}
+                             onOpen={() => router.replace(`/inbox?lead=${thread.lead.id}`)} />
+                ))}
+              </ul>
+            </AsyncState>
+          </div>
 
-        <div>
-          {selected
-            ? <ThreadDetail leadId={selected} filter={filter} />
-            : <Card><CardContent className="p-gutter text-sm text-muted-foreground">
-                Pick a conversation to read the whole thread — every channel, in order.
-              </CardContent></Card>}
+          <div>
+            {selected
+              ? <ThreadDetail leadId={selected} filter={filter} />
+              : <Card><CardContent className="p-gutter text-sm text-muted-foreground">
+                  Pick a conversation to read the whole thread — every channel, in order.
+                </CardContent></Card>}
+          </div>
         </div>
-      </div>
+      )}
     </div>
+  );
+}
+
+function SentList({ items }: { items: SentMessage[] }) {
+  return (
+    <ul className="space-y-2">
+      {items.map((msg) => (
+        <li key={msg.message_id}>
+          <div className="rounded border border-border bg-card/50 p-3 text-sm">
+            <div className="flex items-start justify-between gap-2">
+              <span className="truncate font-medium">
+                {msg.lead.full_name ?? msg.lead.email ?? "Unknown contact"}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {relativeTime(msg.sent_at)}
+              </span>
+            </div>
+            {(msg.lead.title || msg.lead.company) && (
+              <p className="truncate text-xs text-muted-foreground">
+                {[msg.lead.title, msg.lead.company].filter(Boolean).join(" at ")}
+              </p>
+            )}
+            {msg.subject && (
+              <p className="truncate text-xs font-medium mt-1">{msg.subject}</p>
+            )}
+            {msg.preview && (
+              <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{msg.preview}</p>
+            )}
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {msg.channel && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs">
+                  {channelLabel(msg.channel)}
+                </span>
+              )}
+              {msg.sequence_step != null && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                  Step {msg.sequence_step}
+                </span>
+              )}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 

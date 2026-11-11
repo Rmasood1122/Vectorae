@@ -748,6 +748,19 @@ def notify_if_needed(db: Session, hold: Hold, now: datetime | None = None) -> bo
                   **{f"queued_{c}": n for c, n in counts.items()}},
             webhook_payload=None)
         result["push"] = "queued" if queued else "inline"
+        try:
+            from app.services import owner_alerts  # noqa: PLC0415
+            owner_alerts.call_owner(
+                db, hold.user_id,
+                reason="Daily send approval needed",
+                details=f"Queued today: {_summary(counts)}. Open Vectorae to approve.",
+                category="send_approval",
+            )
+            result["phone_call"] = "attempted"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("daily send approval: phone call for %s failed: %s",
+                           hold.user_id, exc)
+            result["phone_call"] = "failed"
     except Exception:  # noqa: BLE001
         logger.exception("daily send approval: notification for %s failed", hold.user_id)
         result["error"] = "notification failed"
