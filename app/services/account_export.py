@@ -70,6 +70,7 @@ OWNERSHIP: dict[str, list[str]] = {
     "agent_runs": ["user_id"],                     # agent supervisor run log
     "playbook_scores": ["user_id"],                # F-DB-01: per-account learning rates
     "daily_send_approvals": ["user_id"],           # daily send approval decisions
+    "send_approval_pre_auth": ["user_id"],         # Option C: monthly pre-authorization
     "champion_moves": ["user_id"],                 # F10 (address hash only)
     "crm_custom_fields": ["user_id"],
     "crm_saved_views": ["user_id"],

@@ -6198,6 +6198,37 @@ class DailySendApproval(TimestampMixin, Base):
     notify_result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
+class SendApprovalPreAuth(TimestampMixin, Base):
+    """Monthly send-approval pre-authorization (migration 0114, Option C).
+
+    One row per account owner: they pre-authorize daily automatic sends for
+    email (NEVER LinkedIn) until `authorized_until`. The Celery Beat task at
+    07:30 UTC calls daily_send_approval.approve() for every row that is still
+    in force. All decisions are logged in compliance_audit_log via the existing
+    approve() path.
+
+    Gate: system setting `send_approval_pre_auth_enabled` must be True.
+    Default: False. An admin flips it ON only AFTER updating the Terms of
+    Service (§3) and Privacy Policy (§3).
+    """
+
+    __tablename__ = "send_approval_pre_auth"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    # The account OWNER whose daily approval is pre-authorized.
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # JSON list of channel names. Only "email" is ever written here.
+    channels_json: Mapped[list] = mapped_column(JSON, nullable=False)
+    # UTC timestamp when this pre-auth expires.
+    authorized_until: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    # The workspace owner/manager who set this up.
+    authorized_by_actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+
+
 class AutopilotLaunch(TimestampMixin, Base):
     """Autopilot launch (migration 0087) -- one row per strategy.
 
