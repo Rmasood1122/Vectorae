@@ -30,7 +30,7 @@ describe("visibleSettingsTabs", () => {
 
   it("leaves every other tab, in order, for a non-admin", () => {
     expect(visibleSettingsTabs(false)).toEqual(
-      ["appearance", "voice", "integrations", "deliverability", "sharing"],
+      ["account", "appearance", "voice", "integrations", "deliverability", "sharing", "automation"],
     );
   });
 });
@@ -46,7 +46,7 @@ describe("resolveSettingsTab", () => {
   });
 
   it("does not touch any other selection", () => {
-    for (const tab of ["appearance", "voice", "integrations", "deliverability", "sharing"] as const) {
+    for (const tab of ["account", "appearance", "voice", "integrations", "deliverability", "sharing", "automation"] as const) {
       expect(resolveSettingsTab(tab, false)).toBe(tab);
       expect(resolveSettingsTab(tab, true)).toBe(tab);
     }
