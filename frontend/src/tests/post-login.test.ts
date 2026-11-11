@@ -34,10 +34,10 @@ describe("postLoginDestination — right after sign-in", () => {
     expect(postLoginDestination(user, afterLogin)).toBe("/onboarding/verify");
   });
 
-  it("respects a deferred phone step", () => {
+  it("always requires phone verification — phoneDeferred no longer bypasses it", () => {
     const user = { ...ready, identity_required: true, phone_verified: false, has_active_plan: false };
     expect(postLoginDestination(user, afterLogin)).toBe("/onboarding/verify");
-    expect(postLoginDestination(user, { ...afterLogin, phoneDeferred: true })).toBe("/pricing");
+    expect(postLoginDestination(user, { ...afterLogin, phoneDeferred: true })).toBe("/onboarding/verify");
   });
 });
 
