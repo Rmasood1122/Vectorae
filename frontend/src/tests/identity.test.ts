@@ -74,22 +74,21 @@ describe("needsVerification (the Shell's redirect rule)", () => {
     expect(needsVerification({ identity_required: false })).toBe(false);
     expect(needsVerification({})).toBe(false);
   });
-  it("redirects until identity is complete, even when the phone is deferred", () => {
-    expect(needsVerification({ identity_required: true, identity_complete: false }, true))
+  it("redirects until identity is complete", () => {
+    expect(needsVerification({ identity_required: true, identity_complete: false }))
       .toBe(true);
   });
-  it("lets a deferred phone through, but not an undeferred one", () => {
+  it("redirects until phone is verified (no skip path)", () => {
     const user = { identity_required: true, identity_complete: true, phone_verified: false };
-    expect(needsVerification(user, false)).toBe(true);
-    expect(needsVerification(user, true)).toBe(false);
-    expect(needsVerification({ ...user, phone_verified: true }, false)).toBe(false);
+    expect(needsVerification(user)).toBe(true);
+    expect(needsVerification({ ...user, phone_verified: true })).toBe(false);
   });
   // Product defect #5: a deployment that cannot deliver a code does not
   // require one (GET /auth/me phone_required false), so no redirect for it.
   it("does not send anyone to the phone step when the phone is not required", () => {
     const user = { identity_required: true, identity_complete: true, phone_verified: false };
-    expect(needsVerification({ ...user, phone_required: false }, false)).toBe(false);
-    expect(needsVerification({ ...user, phone_required: true }, false)).toBe(true);
+    expect(needsVerification({ ...user, phone_required: false })).toBe(false);
+    expect(needsVerification({ ...user, phone_required: true })).toBe(true);
   });
 });
 

@@ -11,15 +11,17 @@
  */
 
 export type SettingsTab =
+  | "account"
   | "appearance"
   | "voice"
   | "integrations"
   | "deliverability"
   | "sharing"
+  | "automation"
   | "suppression";
 
 export const SETTINGS_TABS: SettingsTab[] = [
-  "appearance", "voice", "integrations", "deliverability", "sharing", "suppression",
+  "account", "appearance", "voice", "integrations", "deliverability", "sharing", "automation", "suppression",
 ];
 
 /** Tabs that only an admin may see. */

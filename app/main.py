@@ -114,6 +114,7 @@ from app.api.oauth import router as oauth_router                         # conne
 from app.api.agents import router as agents_router
 from app.api.smtp_accounts import router as smtp_accounts_router                       # Vectorae agents + master
 from app.api.pending import router as pending_router                                    # pending tab: user-only actions
+from app.api.settings import router as settings_router                                  # /settings/automation
 
 # M9: registers the SQLAlchemy session listeners that publish CRM events
 # to Redis. Imported for its SIDE EFFECT -- install() is a no-op marker so
@@ -384,6 +385,7 @@ app.include_router(oauth_router)                 # connector OAuth: /oauth/*, /.
 app.include_router(agents_router)                # Vectorae agents: /agents, /agents/{name}/run
 app.include_router(smtp_accounts_router)         # /smtp-accounts — custom outbound email accounts
 app.include_router(pending_router)               # /pending — user-only action queue
+app.include_router(settings_router)              # /settings/automation — user automation toggles
 
 # Remote MCP server for the Claude / ChatGPT connector: the MCP path and its
 # RFC 9728 metadata (app/mcp/server.py). Plain routes, not a Mount, so the

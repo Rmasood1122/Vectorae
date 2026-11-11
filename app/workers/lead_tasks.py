@@ -969,6 +969,28 @@ def auto_discover_leads_impl(session: Session) -> dict:
         logger.info("auto_discover_leads: started batch %s for strategy %s",
                     batch.id, strategy.id)
 
+    if started == 0 and skipped == 0:
+        # No active strategies — pipeline is fully idle. Alert every account
+        # that has strategies in any state so the owner knows to activate one.
+        from app.services import owner_alerts  # noqa: PLC0415
+        idle_users = session.execute(
+            select(Strategy.user_id).distinct()
+            .join(Product, Product.id == Strategy.product_id)
+        ).scalars().all()
+        for uid in idle_users:
+            try:
+                owner_alerts.call_owner(
+                    session, uid,
+                    reason="Pipeline is idle — no active strategies",
+                    details=(
+                        "Vectorae found no active strategies to discover leads for. "
+                        "Open the Pipeline tab and activate a strategy to resume."
+                    ),
+                    category="pipeline_idle",
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("auto_discover_leads: could not alert owner %s", uid)
+
     return {"started": started, "skipped": skipped}
 
 

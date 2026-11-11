@@ -199,6 +199,7 @@ def get_pending(
     all_items.sort(key=lambda x: x.get("created_at") or "", reverse=False)
 
     return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "summary": {
             "total": len(all_items),
             "send_approval": len(send_items),

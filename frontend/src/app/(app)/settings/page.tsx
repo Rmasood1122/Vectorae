@@ -31,6 +31,7 @@ import { MailboxHealthCard } from "@/components/settings/MailboxHealthCard";
 import { AuditTrailCard } from "@/components/settings/AuditTrailCard";
 import { GuardrailsCard } from "@/components/settings/GuardrailsCard";
 import { ShareLinksCard } from "@/components/settings/ShareLinksCard";
+import { AutomationCard } from "@/components/settings/AutomationCard";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/lib/stores/authStore";
 import {
@@ -493,6 +494,113 @@ function SuppressionViewer() {
   );
 }
 
+// ---------------------------------------------------------------- Account
+
+function AccountSettings() {
+  const toast = useToast();
+  const { user } = useAuthStore();
+  const [changing, setChanging] = useState(false);
+  const [newPhone, setNewPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [resendAt, setResendAt] = useState<string | null>(null);
+  const [wait, setWait] = useState(0);
+
+  useEffect(() => {
+    if (!resendAt) return;
+    const tick = () => {
+      const secs = Math.max(0, Math.ceil((Date.parse(resendAt) - Date.now()) / 1000));
+      setWait(secs);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [resendAt]);
+
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const { identityApi } = await import("@/lib/api/identity");
+      const { normalizePhone } = await import("@/lib/identity");
+      const phone = normalizePhone(newPhone) ?? newPhone;
+      const res = await identityApi.changePhone(phone);
+      setSentTo(res.phone_number_masked);
+      setResendAt(res.resend_available_at);
+      setCode("");
+    } catch (err) {
+      toast((err as Error).message || "Could not send code", "error");
+    }
+  }
+
+  async function handleVerify(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const { identityApi } = await import("@/lib/api/identity");
+      await identityApi.verifyCode(code);
+      toast("Phone number updated", "success");
+      setChanging(false);
+      setSentTo(null);
+      setNewPhone("");
+      setCode("");
+    } catch (err) {
+      toast((err as Error).message || "Could not verify code", "error");
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Phone number</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {user?.phone_number_masked && (
+            <p className="text-sm text-muted-foreground">
+              Verified: <span className="font-mono">{user.phone_number_masked}</span>
+            </p>
+          )}
+          {!changing ? (
+            <Button variant="outline" size="sm" onClick={() => setChanging(true)}>
+              Change phone number
+            </Button>
+          ) : (
+            <div className="space-y-3">
+              <form className="space-y-2" onSubmit={handleSend}>
+                <Label htmlFor="new-phone">New mobile number</Label>
+                <div className="flex gap-2">
+                  <Input id="new-phone" type="tel" inputMode="tel" autoComplete="tel"
+                         placeholder="+14155550123" value={newPhone}
+                         onChange={e => setNewPhone(e.target.value)} />
+                  <Button type="submit" variant="outline"
+                          disabled={!newPhone || wait > 0}>
+                    {wait > 0 ? `Resend in ${Math.floor(wait / 60)}:${String(wait % 60).padStart(2, "0")}` : sentTo ? "Resend" : "Send code"}
+                  </Button>
+                </div>
+              </form>
+              {sentTo && (
+                <form className="space-y-2" onSubmit={handleVerify}>
+                  <Label htmlFor="change-code">Code sent to {sentTo}</Label>
+                  <Input id="change-code" inputMode="numeric" autoComplete="one-time-code"
+                         maxLength={6} value={code}
+                         onChange={e => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                         className="tracking-[0.4em]" />
+                  <Button type="submit" className="w-full" disabled={code.length !== 6}>
+                    Verify
+                  </Button>
+                </form>
+              )}
+              <button type="button" onClick={() => { setChanging(false); setSentTo(null); setNewPhone(""); setCode(""); }}
+                      className="text-xs text-muted-foreground underline">
+                Cancel
+              </button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 // -------------------------------------------------------------------  Main
 
 export default function SettingsPage() {
@@ -533,6 +641,7 @@ export default function SettingsPage() {
           </button>
         ))}
       </div>
+      {tab === "account" && <AccountSettings />}
       {tab === "appearance" && <AppearanceSettings />}
       {/* Feature Group 2: the voice every outreach message is written in. */}
       {tab === "voice" && (
@@ -559,6 +668,7 @@ export default function SettingsPage() {
       )}
       {/* Feature A6: client-facing ROI dashboard links. */}
       {tab === "sharing" && <ShareLinksCard />}
+      {tab === "automation" && <AutomationCard />}
       {tab === "suppression" && <SuppressionViewer />}
     </div>
   );

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, ClipboardList, ExternalLink } from "lucide-react";
+import { CheckCircle2, ClipboardList, ExternalLink, RefreshCw } from "lucide-react";
 
 import { pendingApi, type PendingItem } from "@/lib/api/pending";
 import { Badge } from "@/components/ui/badge";
@@ -55,12 +55,23 @@ function PendingCard({ item }: { item: PendingItem }) {
   );
 }
 
+function relativeAge(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (ms < 60_000) return "just now";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
 export default function PendingPage() {
-  const { data, isLoading, error } = useQuery({
+  const query = useQuery({
     queryKey: ["pending"],
     queryFn: pendingApi.list,
-    refetchInterval: 5 * 60 * 1000,
+    refetchInterval: 24 * 60 * 60 * 1000,
   });
+  const { data, isLoading, error } = query;
 
   const items = data?.items ?? [];
   const total = data?.summary.total ?? 0;
@@ -73,7 +84,7 @@ export default function PendingPage() {
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6">
-      <div className="flex items-center gap-2 mb-6">
+      <div className="flex items-center gap-2 mb-1">
         <ClipboardList className="h-5 w-5" />
         <h1 className="text-xl font-semibold">Pending</h1>
         {total > 0 && (
@@ -81,7 +92,28 @@ export default function PendingPage() {
             {total}
           </Badge>
         )}
+        <div className="ml-auto flex items-center gap-2">
+          {data?.generated_at && (
+            <span className="text-xs text-muted-foreground">
+              Updated {relativeAge(data.generated_at)}
+            </span>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => query.refetch()}
+            disabled={query.isFetching}
+            className="gap-1"
+            aria-label="Refresh pending items"
+          >
+            <RefreshCw className={`h-3 w-3 ${query.isFetching ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
+      <p className="text-xs text-muted-foreground mb-6">
+        Shows everything only you can do. Refreshes daily — use the button to check now.
+      </p>
 
       <AsyncState isLoading={isLoading} error={error}>
         {items.length === 0 ? (

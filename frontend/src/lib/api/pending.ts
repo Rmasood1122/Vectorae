@@ -11,6 +11,7 @@ export interface PendingItem {
 
 export interface PendingResponse {
   items: PendingItem[];
+  generated_at: string;
   summary: {
     total: number;
     by_category: Record<string, number>;

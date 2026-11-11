@@ -4,9 +4,7 @@
  *
  *  Step 1 — where the person is, individual or company, and where the company
  *  is. Step 2 — an SMS code. The Shell sends post-0039 accounts here until both
- *  are done; the phone step can be put off for the session ("Do this later"),
- *  in which case starting outreach, buying a plan and creating share links
- *  still refuse with PHONE_NOT_VERIFIED. */
+ *  are done. Phone verification is required — there is no skip path. */
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -16,7 +14,6 @@ import { MapPin, ShieldCheck, Smartphone } from "lucide-react";
 import { ApiError } from "@/lib/api/client";
 import { identityApi } from "@/lib/api/identity";
 import {
-  deferPhone,
   formatCountdown,
   normalizePhone,
   sanitizeCode,
@@ -69,10 +66,6 @@ export default function VerifyPage() {
         <PhoneStep
           onDone={(next) => {
             qc.setQueryData(["verification"], next);
-            router.replace("/pipeline");
-          }}
-          onLater={() => {
-            deferPhone();
             router.replace("/pipeline");
           }}
         />
@@ -192,10 +185,8 @@ function IdentityStep({
 
 function PhoneStep({
   onDone,
-  onLater,
 }: {
   onDone: (next: Awaited<ReturnType<typeof identityApi.verifyCode>>) => void;
-  onLater: () => void;
 }) {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
@@ -269,13 +260,9 @@ function PhoneStep({
           </form>
         )}
 
-        <button type="button" onClick={onLater}
-                className="w-full text-center text-sm text-muted-foreground underline">
-          Do this later
-        </button>
         <p className="text-xs text-muted-foreground">
-          Until your phone is verified you can explore and research, but not launch
-          outreach, choose a paid plan or share dashboards.
+          A verified phone number is required to use Vectorae. This keeps your account
+          secure and lets Vectorae reach you when it needs your input.
         </p>
       </CardContent>
     </Card>

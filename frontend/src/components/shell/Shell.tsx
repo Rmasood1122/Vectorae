@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { LogoMark } from "@/components/ui/Logo";
 import { ChatWidget } from "@/components/support/ChatWidget";
 import { useBranding } from "@/lib/branding";
-import { isPhoneDeferred, needsVerification } from "@/lib/identity";
+import { needsVerification } from "@/lib/identity";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { InboxBadge } from "./InboxBadge";
 import { SendApprovalBanner } from "@/components/campaigns/SendApprovalBanner";
@@ -70,7 +70,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         // questions and verify a phone before the dashboard. Pre-0039
         // accounts carry identity_required=false and never land here.
         if (!pathname.startsWith("/onboarding/verify")
-            && needsVerification(user, isPhoneDeferred())) {
+            && needsVerification(user)) {
           router.replace("/onboarding/verify");
           setReady(true);
           return;

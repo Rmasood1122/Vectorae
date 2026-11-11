@@ -333,3 +333,35 @@ def verify_phone_code(
     raise HTTPException(status_code=400, detail=messages[outcome],
                         headers={"X-Attempts-Remaining": str(remaining)}
                         if remaining is not None else None)
+
+
+@router.post("/phone/change")
+def request_phone_change(
+    body: PhoneSendIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+) -> dict:
+    """Start a phone-change flow for a user who already has a verified phone.
+    Temporarily resets phone_verified so phone_svc.send_code can proceed,
+    then commits. The user must call /phone/verify to complete the change.
+    """
+    try:
+        phone = phone_svc.normalize_phone(body.phone_number)
+    except phone_svc.PhoneVerificationError as exc:
+        raise _phone_error(exc)
+    enforce_rate_limit(f"user:{current_user.id}", "otp_send", "RATE_LIMIT_OTP_SEND",
+                       OTP_SEND_WINDOW_SECONDS)
+    enforce_rate_limit(f"phone:{phone}", "otp_send_phone", "RATE_LIMIT_OTP_SEND",
+                       OTP_SEND_WINDOW_SECONDS)
+    was_verified = current_user.phone_verified
+    current_user.phone_verified = False
+    try:
+        result = phone_svc.send_code(db, current_user, phone)
+    except phone_svc.PhoneVerificationError as exc:
+        current_user.phone_verified = was_verified
+        raise _phone_error(exc)
+    db.commit()
+    from app.integrations.sms import mask_phone  # noqa: PLC0415
+    return {"status": "sent", "phone_number_masked": mask_phone(result.phone_number),
+            "expires_at": result.expires_at.isoformat(),
+            "resend_available_at": result.resend_available_at.isoformat()}

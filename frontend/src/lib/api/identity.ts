@@ -36,4 +36,7 @@ export const identityApi = {
     api<VerificationStatus & { status: "verified" }>("/onboarding/phone/verify", {
       body: { code },
     }),
+
+  changePhone: (phone_number: string) =>
+    api<PhoneSendResult>("/onboarding/phone/change", { body: { phone_number } }),
 };
