@@ -26,7 +26,7 @@ export function postLoginDestination(
   if (user.email_verified === false) {
     return `/check-email?email=${encodeURIComponent(user.email)}`;
   }
-  if (needsVerification(user, opts.phoneDeferred ?? false)) return "/onboarding/verify";
+  if (needsVerification(user)) return "/onboarding/verify";
   // Only an explicit `false` gates: a response without the field is from a
   // backend that predates it, and must not send anyone to pricing.
   // `afterLogin` is accepted for callers but no longer changes the answer.

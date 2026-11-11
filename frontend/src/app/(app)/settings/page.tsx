@@ -554,10 +554,8 @@ function AccountSettings() {
           <CardTitle className="text-sm">Phone number</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {user?.phone_number_masked && (
-            <p className="text-sm text-muted-foreground">
-              Verified: <span className="font-mono">{user.phone_number_masked}</span>
-            </p>
+          {!changing && (
+            <p className="text-sm text-muted-foreground">Phone number verified on this account.</p>
           )}
           {!changing ? (
             <Button variant="outline" size="sm" onClick={() => setChanging(true)}>
