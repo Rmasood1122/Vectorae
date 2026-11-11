@@ -42,8 +42,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,          // prevent zoom on input focus (mobile UX)
-  userScalable: false,
   viewportFit: 'cover',     // ← M7 addition for safe area support
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#ffffff' },

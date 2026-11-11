@@ -280,6 +280,16 @@ def complete(db: Session, user: User, task_id, outcome: str, *,
         lead = db.get(Lead, task.lead_id)
         if lead is not None:
             linkedin_outreach.after_task(db, lead, task.kind, outcome, task.completed_at)
+        # GAP-LI-06: write SENT here (actual delivery) rather than at task
+        # creation; outreach_tasks.py skips the write for LinkedIn channel.
+        if outcome in ("done", "replied"):
+            from app.db.models import Outcome, OutcomeEvent  # noqa: PLC0415
+            db.add(Outcome(lead_id=task.lead_id,
+                           event=OutcomeEvent.SENT,
+                           channel="linkedin",
+                           meta_json={"li_delivered": True,
+                                      "task_id": str(task.id),
+                                      "kind": task.kind}))
     _audit(db, TASK_COMPLETED, task, request, outcome=outcome)
     return task
 

@@ -25,6 +25,8 @@ export interface BillingOverview {
   subscription: Subscription | null;
   stub_mode: boolean;
   checkout_terms?: CheckoutTerms;
+  /** Days remaining on the current plan period (null if unknown). */
+  days_left: number | null;
   usage: {
     period_start: string;
     meetings_booked: number;
@@ -118,4 +120,6 @@ export const billingApi = {
   creditAnalytics: () => api<CreditAnalyticsData>("/billing/analytics"),
   dispute: (id: string, reason: string) =>
     api<BillableMeetingRow>(`/billing/meetings/${id}/dispute`, { body: { reason } }),
+  portal: () =>
+    api<{ url: string; stub?: boolean; message?: string }>("/billing/portal"),
 };

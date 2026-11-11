@@ -278,6 +278,36 @@ def take_over(call_id: uuid.UUID, request: Request, db: Session = Depends(get_db
 
 
 # ---------------------------------------------------------------------------
+# Owner alert call
+# ---------------------------------------------------------------------------
+
+
+class OwnerAlertIn(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=200)
+    details: str = Field("", max_length=1000)
+
+
+@router.post("/calls/owner-alert")
+def trigger_owner_alert(
+    body: OwnerAlertIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Trigger an outbound Vapi call to the owner's verified phone number.
+
+    For manual testing and for Celery workers that detect critical failures.
+    Requires phone_calling_enabled system setting OR OWNER_ALERT_OVERRIDE env var.
+    Returns immediately; the call is placed asynchronously by Vapi.
+    """
+    from app.services import owner_alerts  # noqa: PLC0415
+
+    result = owner_alerts.call_owner(
+        db, current_user.id, reason=body.reason, details=body.details,
+    )
+    return {"fired": result.fired, "reason": result.reason}
+
+
+# ---------------------------------------------------------------------------
 # Provider webhooks
 # ---------------------------------------------------------------------------
 

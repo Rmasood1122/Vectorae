@@ -1,29 +1,57 @@
 "use client";
 
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { DollarSign } from "lucide-react";
+import { CreditCard, DollarSign } from "lucide-react";
 
 import { billingApi } from "@/lib/api/billing";
 import { formatPrice } from "@/lib/pricing";
 import { AsyncState } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
 
 export default function UsagePage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ["usage"],
     queryFn: () => billingApi.usage(),
   });
+  const toast = useToast();
+  const [portalLoading, setPortalLoading] = useState(false);
+
+  async function handleChangeCard() {
+    setPortalLoading(true);
+    try {
+      const result = await billingApi.portal();
+      if (result.stub) {
+        toast(result.message ?? "Billing portal not available in test mode.", "info");
+      } else {
+        window.open(result.url, "_blank");
+      }
+    } catch {
+      toast("Could not open billing portal. Try again.", "error");
+    } finally {
+      setPortalLoading(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="flex items-center gap-2 text-xl font-semibold">
-          <DollarSign size={20} aria-hidden="true" /> Usage & Credits
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Track your credits used and meetings booked this month.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-semibold">
+            <DollarSign size={20} aria-hidden="true" /> Usage & Credits
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Track your credits used and meetings booked this month.
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={handleChangeCard} disabled={portalLoading}
+                className="shrink-0 gap-2">
+          <CreditCard className="h-4 w-4" />
+          {portalLoading ? "Opening…" : "Change payment card"}
+        </Button>
       </div>
 
       <AsyncState isLoading={isLoading} error={error}>

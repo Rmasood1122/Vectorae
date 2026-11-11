@@ -24,6 +24,7 @@
  * Rendered once in app/layout.tsx, outside the page content area.
  */
 
+import { useState, useEffect } from 'react';
 import { useNetworkState } from '@/contexts/NetworkContext';
 import { statusPageLink } from '@/lib/statusPage';
 
@@ -52,10 +53,18 @@ export const MESSAGES: Record<Exclude<BannerState, 'ok'>, { title: string; body:
 
 export function OfflineBanner({ showStatusLink }: { showStatusLink?: boolean } = {}) {
   const { online, backendReachable } = useNetworkState();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); }, []);
+
   const status = statusPageLink(showStatusLink);
   const state = resolveBannerState(online, backendReachable);
 
-  if (state === 'ok') return null;
+  // GAP-SEO-01: never render in prerender/SSR — only after client-side health
+  // check has had a chance to run. Without this guard the default context state
+  // (online=true, backendReachable=true) already returns null, but if the build
+  // host cannot reach the backend at export time the hook fires synchronously
+  // and injects the banner text into every static HTML page.
+  if (!mounted || state === 'ok') return null;
 
   const { title, body } = MESSAGES[state];
 

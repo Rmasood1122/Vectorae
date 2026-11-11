@@ -1039,10 +1039,14 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         # (bounces on verified sends) is measured on this tag. Absent when the
         # shield is off, so the meta stays byte-identical to before.
         sent_meta["email_verdict"] = email_verdict_tag
-    session.add(Outcome(lead_id=lead.id, message_id=message.id,
-                        event=OutcomeEvent.SENT,
-                        channel=message.channel.value,
-                        meta_json=sent_meta))
+    # GAP-LI-06: LinkedIn tasks are queued for the user to send manually; the
+    # OutcomeEvent.SENT for LinkedIn is written by linkedin_tasks.complete()
+    # (outcome done or replied) so analytics reflect actual delivery, not queuing.
+    if not is_linkedin:
+        session.add(Outcome(lead_id=lead.id, message_id=message.id,
+                            event=OutcomeEvent.SENT,
+                            channel=message.channel.value,
+                            meta_json=sent_meta))
     if lead.status in (LeadStatus.VERIFIED, LeadStatus.FLAGGED):
         lead.status = LeadStatus.CONTACTED
     # Feature Group 9: the region, regime and checks behind this send, in the

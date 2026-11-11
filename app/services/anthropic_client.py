@@ -384,6 +384,55 @@ class ClaudeClient:
         return require_object(data, raw)
 
 
+    def complete_with_tools(
+        self,
+        system: str,
+        messages: list[dict],
+        tools: list[dict],
+        tool_handler,  # Callable[[str, dict], str] — name, input -> result str
+        max_tokens: int | None = None,
+        max_iterations: int = 8,
+    ) -> tuple[str, list[dict]]:
+        """Agentic tool-use loop: runs until stop_reason == 'end_turn' or max_iterations.
+
+        Returns (final_text, updated_messages).
+        `tools` is a list of Anthropic tool defs: [{"name":..., "description":..., "input_schema":...}]
+        `tool_handler` is called for every tool_use block: handler(tool_name, tool_input) -> str result.
+        """
+        limit = max_tokens or settings.anthropic_max_tokens
+        msgs = list(messages)
+        final_text = ""
+        for _ in range(max_iterations):
+            resp = self._client.messages.create(
+                model=settings.anthropic_model,
+                max_tokens=limit,
+                system=system,
+                tools=tools,
+                messages=msgs,
+            )
+            text_parts = [b.text for b in resp.content if getattr(b, "type", "") == "text"]
+            final_text = "".join(text_parts)
+            if resp.stop_reason != "tool_use":
+                msgs.append({"role": "assistant", "content": resp.content})
+                break
+            msgs.append({"role": "assistant", "content": resp.content})
+            tool_results = []
+            for block in resp.content:
+                if getattr(block, "type", "") != "tool_use":
+                    continue
+                try:
+                    result = tool_handler(block.name, block.input)
+                except Exception as exc:  # noqa: BLE001
+                    result = f"error: {exc}"
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": block.id,
+                    "content": str(result),
+                })
+            msgs.append({"role": "user", "content": tool_results})
+        return final_text, msgs
+
+
 def require_object(data, raw: str = "") -> dict:
     """`data` if it is a JSON object, else ValueError.
 

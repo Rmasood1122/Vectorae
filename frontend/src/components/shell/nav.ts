@@ -2,6 +2,7 @@ import {
   BarChart3,
   Building2,
   CalendarDays,
+  ClipboardList,
   DollarSign,
   GraduationCap,
   HandCoins,
@@ -39,6 +40,9 @@ export const NAV: NavItem[] = [
   // me". The mobile bar scrolls horizontally, so an eleventh entry costs a
   // swipe rather than a hidden destination.
   { href: "/inbox", label: "Inbox", icon: Inbox },
+  // Pending actions: everything only the account owner can resolve — send
+  // approvals, inbox replies, LinkedIn tasks, review items. Updated monthly.
+  { href: "/pending", label: "Pending", icon: ClipboardList },
   // M9. Sits next to Pipeline because they are the same data seen two
   // ways -- the kanban for working a handful of leads by hand, the CRM
   // for the dashboard view and for editing hundreds at a time. Pipeline
