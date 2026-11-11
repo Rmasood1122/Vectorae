@@ -1,8 +1,16 @@
 """Service layer for managing and picking custom SMTP accounts.
 
-Each user may connect up to MAX_ACCOUNTS_PER_USER (20) SMTP accounts.
+Each user may connect up to MAX_ACCOUNTS_PER_USER (50) SMTP accounts.
 The pick_account() function selects the account with the fewest sends today
-that is still under its daily_limit, providing round-robin distribution.
+that is still under its effective daily limit (the lower of daily_limit and
+the warmup cap computed from account age).
+
+Warmup schedule (days since created_at):
+  1–7   → 5 sends/day
+  8–14  → 10 sends/day
+  15–21 → 15 sends/day
+  22–28 → 20 sends/day
+  29+   → account.daily_limit (fully warmed)
 """
 
 from __future__ import annotations
@@ -96,6 +104,31 @@ def remove_account(
     session.flush()
 
 
+def warmup_limit(account: CustomSmtpAccount) -> int:
+    """Return the warmup-capped send limit for this account based on its age.
+
+    Days since created_at → cap:  1-7 → 5, 8-14 → 10, 15-21 → 15, 22-28 → 20,
+    29+ → account.daily_limit (fully warmed, no cap).
+    """
+    created = account.created_at
+    if created is None:
+        return account.daily_limit
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    age_days = (datetime.now(timezone.utc) - created).days + 1
+    if age_days <= 7:
+        cap = 5
+    elif age_days <= 14:
+        cap = 10
+    elif age_days <= 21:
+        cap = 15
+    elif age_days <= 28:
+        cap = 20
+    else:
+        return account.daily_limit
+    return min(cap, account.daily_limit)
+
+
 def sends_today(session: Session, account_id: uuid.UUID) -> int:
     """Count messages sent from this account today (UTC)."""
     today = date.today().isoformat()
@@ -112,8 +145,9 @@ def pick_account(
 ) -> CustomSmtpAccount | None:
     """Return the active account with capacity that has sent the fewest emails today.
 
-    Returns None if the user has no active SMTP accounts or all accounts have
-    hit their daily_limit.
+    Capacity is the lower of warmup_limit(account) and account.daily_limit.
+    Returns None if the user has no active SMTP accounts or all accounts are
+    at their effective daily limit.
     """
     accounts = list_accounts(session, user_id)
     if not accounts:
@@ -124,7 +158,7 @@ def pick_account(
 
     for account in accounts:
         count = sends_today(session, account.id)
-        if count >= account.daily_limit:
+        if count >= warmup_limit(account):
             continue
         if best is None or count < best_count:
             best = account
