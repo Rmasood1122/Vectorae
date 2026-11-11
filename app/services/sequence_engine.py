@@ -23,7 +23,7 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -347,6 +347,14 @@ def enroll_leads(
         if not wanted:
             return 0
         query = query.where(Lead.id.in_(wanted))
+    # Priority: bulk-imported leads first (they represent intent the user
+    # explicitly provided), then LinkedIn connections (warmer channel), then
+    # all others ordered by creation time.
+    query = query.order_by(
+        case((Lead.source == "bulk_import", 0), else_=1),
+        case((Lead.linkedin_connection_status == "connected", 0), else_=1),
+        Lead.created_at.asc(),
+    )
     leads = session.execute(query).scalars().all()
 
     enrolled = 0

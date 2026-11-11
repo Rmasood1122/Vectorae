@@ -548,6 +548,7 @@ celery_app.conf.beat_schedule = {
     },
     # NOTE: outbound webhook retries (M8-C5) self-schedule via apply_async
     # countdown inside deliver_webhook — no beat sweep needed.
+ claude/loving-cerf-k05zea
     # Option C -- monthly send-approval pre-authorization. 07:30 UTC: fires
     # after the 07:25 Postmaster import and before the first burst of the day.
     # A no-op while send_approval_pre_auth_enabled is False (default). Email
@@ -555,5 +556,11 @@ celery_app.conf.beat_schedule = {
     "pre-auth-approvals": {
         "task": "app.workers.approval_tasks.run_pre_auth_approvals",
         "schedule": crontab(hour=7, minute=30),
+
+    # Auto lead discovery: source 1,000 leads/day for every active strategy.
+    "auto-lead-discovery": {
+        "task": "leadpilot.leads.auto_discover",
+        "schedule": crontab(hour=3, minute=15),
+ master
     },
 }

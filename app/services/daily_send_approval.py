@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 FLAG = "daily_send_approval_enabled"
 CHANNELS_SETTING = "daily_send_approval_channels"
+MONTHLY_APPROVAL_FLAG = "monthly_send_approval_mode"
 
 #: Every channel the send path can send on automatically.
 ALL_CHANNELS: tuple[str, ...] = ("email", "linkedin", "whatsapp", "phone")
@@ -170,6 +171,13 @@ def enabled(db: Session) -> bool:
     from app.services import system_settings  # noqa: PLC0415
 
     return bool(system_settings.get(db, FLAG))
+
+
+def monthly_mode_enabled(db: Session) -> bool:
+    """True when monthly approval mode is on: one approval covers 30 days."""
+    from app.services import system_settings  # noqa: PLC0415
+
+    return bool(system_settings.get(db, MONTHLY_APPROVAL_FLAG))
 
 
 def gated_channels(db: Session) -> tuple[str, ...]:
@@ -562,6 +570,9 @@ def approve(db: Session, user_id, *, actor_id, channels: list[str],
 
     tz_name, source = account_timezone(db, uid)
     today, _start, end = local_day(now, tz_name)
+    # Monthly mode: approval lasts 30 days instead of until end of today.
+    if monthly_mode_enabled(db):
+        end = now + timedelta(days=30)
     gated = gated_channels(db)
     counts = queued_counts(db, uid, now, tz_name)
     # Read-merge-write under a row lock: two approvals for different channels

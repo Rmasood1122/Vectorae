@@ -92,6 +92,30 @@ def get_billing(db: Session = Depends(get_db),
     return billing.overview(db, current_user)
 
 
+@router.get("/billing/portal")
+def get_billing_portal(request: Request, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)) -> dict:
+    """Return a Stripe Customer Portal URL so the user can update their payment card.
+    In stub mode (no Stripe key) returns a placeholder URL."""
+    sub = billing.get_subscription(db, current_user.id)
+    if settings.billing_stub_mode:
+        return {"url": "/billing", "stub": True,
+                "message": "Payment management is not yet configured. Contact support."}
+    if sub is None or not sub.stripe_customer_id:
+        raise HTTPException(status_code=409,
+                            detail="No active subscription to manage.")
+    return_url = str(request.base_url).rstrip("/") + "/billing"
+    try:
+        session = stripe_billing.create_billing_portal_session(
+            customer_id=sub.stripe_customer_id,
+            return_url=return_url,
+        )
+        return {"url": session["url"]}
+    except stripe_billing.StripeNotConfigured:
+        return {"url": "/billing", "stub": True,
+                "message": "Payment management is not yet configured."}
+
+
 @router.get("/billing/checkout-terms")
 def get_checkout_terms(db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> dict:

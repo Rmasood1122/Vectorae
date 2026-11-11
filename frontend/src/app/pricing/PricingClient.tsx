@@ -212,7 +212,9 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   {checkoutLive
-                    ? `A ${catalog.trial_days}-day free trial for a new account. Cancel anytime online.`
+                    ? (catalog.trial_days > 0
+                        ? `A ${catalog.trial_days}-day free trial for a new account. Cancel anytime online.`
+                        : "Charged when you subscribe. Cancel anytime online.")
                     : "Billed monthly. Online checkout opens soon."}
                 </p>
                 {annualOffered && (

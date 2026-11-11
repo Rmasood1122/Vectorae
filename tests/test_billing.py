@@ -153,13 +153,13 @@ class TestCatalog:
         assert body["monthly"]["recommended"] is True
         assert body["pay_per_meeting"]["recommended"] is False
 
-    def test_four_monthly_tiers_priced_at_cost_plus_markup(self, anon_client):
-        """Founder pricing 2026-11-09: running cost + 25%, Enterprise no longer sold."""
+    def test_four_monthly_tiers_at_founder_prices(self, anon_client):
+        """Founder pricing 2026-11-10: fixed prices, Enterprise no longer sold."""
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "leads_only"]
         assert [t["name"] for t in tiers] == ["Starter", "Growth", "Scale", "Leads Only"]
         assert {t["id"]: t["price_cents"] for t in tiers} == {
-            "starter": 63_750, "growth": 136_250, "scale": 362_500, "leads_only": 36_250}
+            "starter": 211_500, "growth": 438_000, "scale": 54_752_000, "leads_only": 91_100}
         prices = [t["price_cents"] for t in tiers[:3]]
         assert prices == sorted(prices) and len(set(prices)) == 3
         assert all(t["trial_days"] == catalog.TRIAL_DAYS for t in tiers)
@@ -191,19 +191,23 @@ class TestCatalog:
 
 
 class TestStubCheckout:
-    def test_monthly_starts_a_trial_and_grants_the_tier(self, client, db_session, test_user):
+    def test_monthly_is_charged_at_checkout_and_grants_the_tier(self, client, db_session,
+                                                               test_user):
+        """Founder decision 2026-11-10: no free trial -- a new account's first
+        monthly checkout is active (charged) at once, never trialing."""
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
                                                       "tier": "growth", **CONSENT})
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["mode"] == "stub" and body["checkout_url"] is None
-        assert body["subscription"]["status"] == "trialing"
+        assert body["subscription"]["status"] == "active"
         assert body["subscription"]["is_stub"] is True
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.GROWTH
         sub = billing.get_subscription(db_session, test_user.id)
-        trial = sub.trial_ends_at.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)
-        assert timedelta(days=13) < trial <= timedelta(days=14)
+        assert sub.trial_ends_at is None and sub.trial_started_at is None
+        period = sub.current_period_end.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)
+        assert timedelta(days=29) < period <= timedelta(days=30)
 
     def test_the_same_plan_twice_is_a_conflict(self, client):
         body = {"billing_model": "monthly", "tier": "starter", **CONSENT}
@@ -277,7 +281,9 @@ class TestLiveCheckoutAndWebhooks:
         assert resp.status_code == 200, resp.text
         assert resp.json()["checkout_url"].startswith("https://checkout.stripe.com/")
         (call,) = live_stripe["create_subscription_checkout"]
-        assert call["tier"]["id"] == "growth" and call["trial_days"] == 14
+        # No free trial (2026-11-10): Stripe gets no trial, so it charges at checkout.
+        assert call["tier"]["id"] == "growth" and call["trial_days"] == 0
+        assert call["trial_end"] is None
         assert call["customer_id"] == "cus_123"
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.FREE, "nothing is granted before payment"

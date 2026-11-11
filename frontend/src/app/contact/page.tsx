@@ -61,7 +61,7 @@ const FAQ = [
     // from GET /billing/catalog (app/core/billing_catalog.py).
     q: "What does Vectorae cost?",
     a: CHECKOUT_LIVE
-      ? "Every plan and price is published on the Pricing page: monthly plans with a free trial, and a pay-per-booked-meeting plan. On the call we can help you choose between them."
+      ? "Every plan and price is published on the Pricing page: monthly plans, charged when you subscribe, and a pay-per-booked-meeting plan. On the call we can help you choose between them."
       : "Every plan and price is published on the Pricing page: monthly plans and a pay-per-booked-meeting plan. Online checkout opens soon; until then, book a call to start, and we can help you choose a plan.",
   },
   {

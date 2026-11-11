@@ -916,3 +916,71 @@ def start_lead_chain(batch_id: str):
         verify_emails.s(batch_id=batch_id),
         finalize_lead_batch.s(batch_id=batch_id),
     ).apply_async()
+
+
+# --------------------------------------------------------------------------
+# Daily auto-discovery: 1,000 leads per active strategy per day
+# --------------------------------------------------------------------------
+
+AUTO_DISCOVERY_LEADS_PER_RUN = 1000
+
+
+def auto_discover_leads_impl(session: Session) -> dict:
+    """Launch a sourcing batch for every active strategy that is not already
+    running one, targeting AUTO_DISCOVERY_LEADS_PER_RUN leads.
+
+    Safe to run daily: each strategy gets at most one new batch per call.
+    Strategies whose pipeline is already running (stage not FINALIZED) are
+    skipped so we never double-source.
+    """
+    from app.db.models import BatchStage, Product, Strategy  # noqa: PLC0415
+    from app.services import sequence_engine  # noqa: PLC0415
+
+    active_strategies = session.execute(
+        select(Strategy)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(Strategy.campaign_state == sequence_engine.CAMPAIGN_ACTIVE)
+    ).scalars().all()
+
+    started = skipped = 0
+    for strategy in active_strategies:
+        # Skip if a non-finalized batch is already in-flight for this strategy.
+        running = session.execute(
+            select(LeadBatch.id)
+            .where(LeadBatch.strategy_id == strategy.id,
+                   LeadBatch.stage != BatchStage.FINALIZED)
+            .limit(1)
+        ).scalar_one_or_none()
+        if running is not None:
+            skipped += 1
+            continue
+
+        batch = LeadBatch(
+            strategy_id=strategy.id,
+            requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
+            stage=BatchStage.SOURCING,
+            source_provider=settings.lead_source_provider,
+            verifier_provider=settings.email_verifier_provider,
+        )
+        session.add(batch)
+        session.commit()
+        start_lead_chain(str(batch.id))
+        started += 1
+        logger.info("auto_discover_leads: started batch %s for strategy %s",
+                    batch.id, strategy.id)
+
+    return {"started": started, "skipped": skipped}
+
+
+@celery_app.task(name="leadpilot.leads.auto_discover", bind=True, max_retries=1)
+def auto_discover_leads(self):
+    """Daily task: source 1,000 new leads for every active strategy."""
+    session = SessionLocal()
+    try:
+        return auto_discover_leads_impl(session)
+    except Exception as exc:
+        session.rollback()
+        logger.exception("auto_discover_leads failed")
+        raise self.retry(exc=exc, countdown=300)
+    finally:
+        session.close()

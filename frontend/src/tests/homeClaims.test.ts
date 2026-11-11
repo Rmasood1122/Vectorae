@@ -94,13 +94,13 @@ describe("home page claims match the code (D1)", () => {
     expect(text).toContain("starts at 10 emails on its first day, adds 10 a day");
   });
 
-  it("the hero promises an account, not free use: a trial only once checkout is live", () => {
-    // The trial starts through Stripe checkout; until the founders mark checkout
-    // live in product-facts.json, no trial is promised (founders, 2026-10-14).
+  it("the hero promises an account, not free use, and never a free trial", () => {
+    // No free trial (founders, 2026-11-10): plans are charged at checkout.
+    const catalog = readFileSync("../app/core/billing_catalog.py", "utf8");
+    expect(catalog).toMatch(/^TRIAL_DAYS = 0$/m);
+    expect(JSON.stringify({ HERO, PRICING_TEASER })).not.toMatch(/free trial/i);
     if (CHECKOUT_LIVE) {
-      expect(HERO.note).toBe("Creating an account is free. Monthly plans start with a free trial.");
-      const catalog = readFileSync("../app/core/billing_catalog.py", "utf8");
-      expect(catalog).toMatch(/^TRIAL_DAYS = [1-9]\d*/m);
+      expect(HERO.note).toBe("Creating an account is free. Monthly plans are charged when you subscribe.");
     } else {
       expect(HERO.note).toBe("Creating an account is free. Online checkout opens soon; to start a plan now, book a call.");
       expect(JSON.stringify({ HERO, PRICING_TEASER, FAQ })).not.toMatch(/free trial|cancel(led)? online/i);

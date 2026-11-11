@@ -567,52 +567,44 @@ facts:
   phrase: more than 20 steps on any plan
   expr: app.core.plans.SEQUENCE_STEP_CAP
 - article: '22'
-  phrase: 'Starter: $637.50 per month'
+  phrase: 'Starter: $2,115 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''starter''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Growth: $1,362.50 per month'
+  phrase: 'Growth: $4,380 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''growth''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Scale: $3,625 per month'
+  phrase: 'Scale: $547,520 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''scale''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Leads Only: $362.50 per month'
+  phrase: 'Leads Only: $911 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''leads_only''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Starter: $6,375 per year'
+  phrase: 'Starter: $21,150 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Growth: $13,625 per year'
+  phrase: 'Growth: $43,800 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Scale: $36,250 per year'
+  phrase: 'Scale: $5,475,200 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Leads Only: $3,625 per year'
+  phrase: 'Leads Only: $9,110 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''leads_only''][0][''annual_price_cents''])'
 - article: '40'
-  phrase: '| Starter | $1,275 |'
+  phrase: '| Starter | $4,230 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''savings_cents''])'
 - article: '40'
-  phrase: '| Growth | $2,725 |'
+  phrase: '| Growth | $8,760 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''savings_cents''])'
 - article: '40'
-  phrase: '| Scale | $7,250 |'
+  phrase: '| Scale | $1,095,040 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''savings_cents''])'
 - article: '40'
-  phrase: '| Leads Only | $725 |'
+  phrase: '| Leads Only | $1,822 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''leads_only''][0][''savings_cents''])'
-- article: '22'
-  phrase: what it costs to run (database, hosting and every API it uses) plus 25%
-  expr: app.core.billing_catalog.MARKUP_PERCENT
-  shows: plus {v}%
 - article: '22'
   phrase: at the price of 10 months
   expr: app.core.billing_catalog.ANNUAL_MONTHS_CHARGED
-- article: '22'
-  phrase: Each monthly tier starts with a 14-day free trial
-  expr: app.core.billing_catalog.TRIAL_DAYS
-  shows: '{v}-day'
 - article: '22'
   phrase: no monthly fee ($0) and $179
   expr: app.core.billing_catalog.PAY_PER_MEETING_PLAN['monthly_fee_cents'] // 100
@@ -966,14 +958,6 @@ facts:
 - article: '40'
   phrase: a background check runs every 30 minutes
   expr: sorted(app.workers.celery_app.celery_app.conf.beat_schedule['plan-hold-release']['schedule'].minute)[1] - sorted(app.workers.celery_app.celery_app.conf.beat_schedule['plan-hold-release']['schedule'].minute)[0]
-- article: '40'
-  phrase: once-per-account 14-day free trial
-  expr: app.core.billing_catalog.TRIAL_DAYS
-  shows: '{v}-day'
-- article: '40'
-  phrase: a second 14-day trial
-  expr: app.core.billing_catalog.TRIAL_DAYS
-  shows: '{v}-day'
 - article: '40'
   phrase: enrolled before 12 October 2026
   expr: app.services.plan_holds.PLAN_HOLD_EFFECTIVE_AT

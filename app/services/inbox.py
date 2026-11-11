@@ -203,6 +203,54 @@ def threads(db: Session, user_id, *, filter: str = "needs_reply",
     }
 
 
+def sent_messages(db: Session, user_id, *, limit: int = 50, offset: int = 0) -> dict:
+    """Outbound messages sent by Vectorae, newest first.
+
+    Shows what Vectorae actually sent so the user can see activity without
+    opening every lead thread individually.
+    """
+    lead_ids = _owned_leads(user_id)
+    rows = db.execute(
+        select(Message, Lead)
+        .join(Lead, Lead.id == Message.lead_id)
+        .where(Message.lead_id.in_(lead_ids),
+               Message.status == MessageStatus.SENT)
+        .order_by(Message.sent_at.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    total_q = db.execute(
+        select(Message.id)
+        .where(Message.lead_id.in_(lead_ids),
+               Message.status == MessageStatus.SENT)
+    ).scalars().all()
+    items = []
+    for msg, lead in rows:
+        items.append({
+            "message_id": str(msg.id),
+            "lead": {
+                "id": str(lead.id),
+                "full_name": lead.full_name,
+                "title": lead.title,
+                "company": lead.company,
+                "email": lead.email,
+            },
+            "channel": msg.channel.value if msg.channel else None,
+            "subject": msg.subject,
+            "preview": " ".join((msg.body or "").split())[:PREVIEW_CHARS],
+            "sent_at": _iso(_aware(msg.sent_at)),
+            "sequence_step": msg.step_number,
+            "origin": msg.origin,
+        })
+    return {
+        "total": len(total_q),
+        "limit": limit,
+        "offset": offset,
+        "filter": "sent",
+        "items": items,
+    }
+
+
 def thread_detail(db: Session, lead: Lead) -> dict:
     """One prospect's full cross-channel timeline, plus its inbox state.
 

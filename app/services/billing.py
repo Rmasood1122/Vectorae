@@ -208,11 +208,13 @@ def trial_end_for(db: Session, user_id, *, had_trial: bool,
                   now: datetime) -> tuple[datetime | None, bool]:
     """(when the trial of a new subscription ends, whether a pilot set it).
 
-    Normal: now + TRIAL_DAYS for a first trial, no trial (None) after one.
+    Normal: now + TRIAL_DAYS for a first trial, no trial (None) after one, and
+    no trial at all while TRIAL_DAYS is 0 (founder decision 2026-11-10).
     During an active pilot: max(normal end, the pilot's verdict time), at
     least STRIPE_MIN_TRIAL ahead -- never earlier than the verdict, so nothing
     is charged during a pilot, even for an account that used its trial."""
-    normal = None if had_trial else now + timedelta(days=catalog.TRIAL_DAYS)
+    normal = (None if had_trial or catalog.TRIAL_DAYS <= 0
+              else now + timedelta(days=catalog.TRIAL_DAYS))
     pilot_end = pilot_trial_end(db, user_id, now)
     if pilot_end is None or (normal is not None and normal >= pilot_end):
         return normal, False
@@ -240,7 +242,7 @@ def checkout_terms(db: Session, user: User, now: datetime | None = None) -> dict
     trial_end, pilot_set = trial_end_for(db, user.id, had_trial=used, now=now)
     pilot_end = pilot_trial_end(db, user.id, now)
     return {
-        "trial_eligible": not used,
+        "trial_eligible": not used and catalog.TRIAL_DAYS > 0,
         "trial_days": 0 if used else catalog.TRIAL_DAYS,
         "trial_ends_at": _iso(trial_end),
         "pilot_extended": pilot_set,
@@ -1608,11 +1610,30 @@ def plan_access(db: Session, user: User) -> dict:
     return {"has_active_plan": bool(active), "subscription_status": status}
 
 
+def plan_days_left(sub: BillingSubscription | None) -> int:
+    """Days remaining on the current billing period or trial, 0 if none."""
+    now = datetime.now(timezone.utc)
+    if sub is None:
+        return 0
+    end: datetime | None = None
+    if sub.status == "trialing" and sub.trial_ends_at:
+        end = sub.trial_ends_at
+    elif sub.current_period_end:
+        end = sub.current_period_end
+    if end is None:
+        return 0
+    end_aware = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+    delta = end_aware - now
+    return max(0, delta.days)
+
+
 def overview(db: Session, user: User) -> dict:
+    sub = get_subscription(db, user.id)
     return {
         "plan": getattr(user.plan, "value", user.plan) or "free",
-        "subscription": subscription_out(get_subscription(db, user.id)),
+        "subscription": subscription_out(sub),
         "usage": usage_summary(db, user),
         "stub_mode": settings.billing_stub_mode,
         "checkout_terms": checkout_terms(db, user),
+        "days_left": plan_days_left(sub),
     }

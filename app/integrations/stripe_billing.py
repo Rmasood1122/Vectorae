@@ -238,6 +238,14 @@ def create_one_time_checkout(*, customer_id: str, user_id: str, amount_cents: in
     })
 
 
+def create_billing_portal_session(*, customer_id: str, return_url: str) -> dict:
+    """Stripe Customer Portal session: lets the user manage payment methods."""
+    return _request("POST", "/v1/billing_portal/sessions", {
+        "customer": customer_id,
+        "return_url": return_url,
+    })
+
+
 def cancel_subscription_at_period_end(subscription_id: str) -> dict:
     return _request("POST", f"/v1/subscriptions/{subscription_id}",
                     {"cancel_at_period_end": True})

@@ -94,7 +94,7 @@ The text-message service behind this step (Twilio) has not yet been verified aga
 
 ## Do I need a plan?
 
-Yes. Without a paid plan the app does not open: Vectorae shows you the **Pricing** page ("Choose a plan to start using Vectorae") every time you open the app, until you choose a plan. Each monthly tier starts with a 14-day free trial, and a trial counts as a plan. Choosing a plan requires a verified phone number. Without a plan you can still open **Profile** to export your data or delete your account, and you can submit a support ticket. Members of a workspace whose owner has a plan do not need their own. See the plans article for what each plan includes.
+Yes. Without a paid plan the app does not open: Vectorae shows you the **Pricing** page ("Choose a plan to start using Vectorae") every time you open the app, until you choose a plan. There is no free trial: a monthly plan is charged when you subscribe. Choosing a plan requires a verified phone number. Without a plan you can still open **Profile** to export your data or delete your account, and you can submit a support ticket. Members of a workspace whose owner has a plan do not need their own. See the plans article for what each plan includes.
 
 ## How do I connect Gmail?
 
@@ -131,7 +131,7 @@ Vectorae sets no timetable: research time depends on the AI service, and replies
 
 1. **Verify your email** with the link from the **Check your email** screen.
 2. **Verify your phone** when asked, or press **Do this later**. You need it before launching outreach.
-3. **Choose a plan** on **Pricing**. The app opens once you have one (a free trial counts).
+3. **Choose a plan** on **Pricing**. The app opens once you have one.
 4. **Connect Gmail**: **Settings**, **Integrations** tab.
 5. **Check your sending domain**: **Settings**, **Deliverability** tab, **Email health** card. Fix SPF, DKIM and DMARC problems before sending.
 6. **Set up booking**: in **Calendar**, set your **Weekly availability**, then create a page under **Booking pages**.

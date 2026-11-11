@@ -37,7 +37,7 @@ class HandledIn(BaseModel):
 
 @router.get("/inbox")
 def list_inbox(
-    filter: str = Query(default="needs_reply", pattern="^(needs_reply|all|handled)$"),
+    filter: str = Query(default="needs_reply", pattern="^(needs_reply|all|handled|sent)$"),
     channel: str | None = Query(default=None, max_length=20),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -50,7 +50,10 @@ def list_inbox(
     newest-first leaves the replies that have waited longest at the bottom,
     and those are the ones where a late answer costs the deal. `all` and
     `handled` are newest-first, because those are browsed rather than worked.
+    `sent` returns outbound messages Vectorae sent, newest first.
     """
+    if filter == "sent":
+        return inbox.sent_messages(db, current_user.id, limit=limit, offset=offset)
     return inbox.threads(db, current_user.id, filter=filter, channel=channel,
                          limit=limit, offset=offset)
 
