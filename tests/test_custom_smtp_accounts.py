@@ -9,6 +9,8 @@ Covers:
 
 from __future__ import annotations
 
+import os
+import re
 import uuid
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +21,30 @@ from app.integrations.outreach_base import OutboundMessage
 from app.services.smtp_channel import SmtpChannel
 from app.services import custom_smtp_service as svc
 from tests.conftest import auth_headers
+
+
+# ---------------------------------------------------------------------------
+# Migration head check
+# ---------------------------------------------------------------------------
+
+
+def test_it_is_the_only_head_and_the_activation_script_targets_it():
+    from scripts.activate_with_keys import TARGET_REVISION  # noqa: PLC0415
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    versions = os.path.join(root, "alembic", "versions")
+    revisions, parents = set(), set()
+    for name in os.listdir(versions):
+        if name.endswith(".py"):
+            source = open(os.path.join(versions, name), encoding="utf-8").read()
+            rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
+            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
+            if rev:
+                revisions.add(rev.group(1))
+            if down:
+                parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+    assert revisions - parents == {"0113_custom_smtp_accounts"}
+    assert TARGET_REVISION == "0113_custom_smtp_accounts"
 
 
 # ---------------------------------------------------------------------------

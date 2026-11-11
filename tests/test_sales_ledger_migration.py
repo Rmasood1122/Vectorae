@@ -71,25 +71,12 @@ def test_the_revision_follows_0111():
     assert module.down_revision == "0111_add_qualifying_batch_stage"
 
 
-def test_it_is_the_only_head_and_the_activation_script_targets_it():
-    import re  # noqa: PLC0415
-
-    from scripts.activate_with_keys import TARGET_REVISION  # noqa: PLC0415
-
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    versions = os.path.join(root, "alembic", "versions")
-    revisions, parents = set(), set()
-    for name in os.listdir(versions):
-        if name.endswith(".py"):
-            source = open(os.path.join(versions, name), encoding="utf-8").read()
-            rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
-            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
-            if rev:
-                revisions.add(rev.group(1))
-            if down:
-                parents.update(re.findall(r'"([^"]+)"', down.group(1)))
-    assert revisions - parents == {"0112_sales_ledger"}
-    assert TARGET_REVISION == "0112_sales_ledger"
+def test_it_is_in_the_migration_chain():
+    # 0112_sales_ledger is a merged migration, no longer the tip. The head
+    # check lives in test_custom_smtp_accounts.py (0113 supersedes 0112).
+    module = _load(MIGRATION)
+    assert module.revision == "0112_sales_ledger"
+    assert module.down_revision == "0111_add_qualifying_batch_stage"
 
 
 @pytest.mark.parametrize("table", TABLES)
