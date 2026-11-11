@@ -85,11 +85,11 @@ describe("appEntryDestination: the app routes as the old page did", () => {
       .toBe("/check-email?email=founder%40agency.com");
   });
 
-  it("identity verification still owed -> /onboarding/verify, unless the phone step was deferred", async () => {
+  it("identity verification still owed -> /onboarding/verify (phone gate is mandatory, no defer)", async () => {
     const u = { ...ready, identity_required: true, phone_verified: false } as UserOut;
     expect(await appEntryDestination(deps({ me: vi.fn().mockResolvedValue(u) }))).toBe("/onboarding/verify");
     expect(await appEntryDestination(deps({ me: vi.fn().mockResolvedValue(u), phoneDeferred: () => true })))
-      .toBe("/pipeline");
+      .toBe("/onboarding/verify");
   });
 
   it("/auth/me refusing as unverified -> /check-email; any other failure -> the dashboard", async () => {
