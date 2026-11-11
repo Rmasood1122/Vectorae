@@ -20,6 +20,7 @@ import { canCancel, cancelConsequence, subscriptionSummary } from "@/lib/pricing
 import { canUpgrade, planLabel } from "@/lib/profile";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { BillingPortalButton } from "@/components/billing/BillingPortalButton";
 
 export const CANCEL_REASONS: [string, string][] = [
   ["too_expensive", "Too expensive"],
@@ -44,6 +45,7 @@ export function PlanCard({ plan }: { plan: string }) {
                               retry: false });
   const sub = overview.data?.subscription ?? null;
   const summary = subscriptionSummary(sub, overview.data?.usage?.currency ?? "usd");
+  const daysLeft = overview.data?.days_left ?? null;
 
   const cancel = useMutation({
     mutationFn: () => billingApi.cancel({
@@ -66,6 +68,13 @@ export function PlanCard({ plan }: { plan: string }) {
       <CardContent className="space-y-3 text-sm">
         <p>You are on the <strong>{planLabel(plan)}</strong> plan.</p>
         {summary && <p className="text-muted-foreground" data-testid="plan-summary">{summary}</p>}
+        {daysLeft !== null && daysLeft !== undefined && (
+          <p className="text-muted-foreground text-xs">
+            {daysLeft > 0
+              ? `${daysLeft} day${daysLeft === 1 ? "" : "s"} remaining on your plan`
+              : "Your plan period has ended — please renew."}
+          </p>
+        )}
         {sub?.needs_support && (
           <p role="status" className="rounded-lg border border-border p-2">
             A second plan was started while your annual plan was already paid. Both are kept
@@ -82,6 +91,7 @@ export function PlanCard({ plan }: { plan: string }) {
               Cancel plan
             </Button>
           )}
+          <BillingPortalButton />
         </div>
         {confirming && sub && (
           <div role="alertdialog" aria-label="Confirm cancellation"

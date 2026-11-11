@@ -280,7 +280,8 @@ def chat(request: Request, body: ChatIn, db: Session = Depends(get_db),
     # P0-5b: counted toward the account's day, never refused -- help must stay
     # reachable even when the day's AI limit is used up.
     with metered(db, user, "support_chat"):
-        answer = support_chat.answer_question(question, history=history)
+        answer = support_chat.answer_question(question, history=history,
+                                               db=db, user_id=user.id)
 
     assistant = ChatMessage(
         session_id=session.id,

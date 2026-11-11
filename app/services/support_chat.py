@@ -75,13 +75,15 @@ from dataclasses import dataclass
 
 from app.config import settings
 from app.services import anthropic_client
+from app.services import agent_tools
 from app.services import help_center
 from app.services import support_kb
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["SupportAnswer", "answer_question", "SYSTEM_PROMPT_HEADER",
-           "resolve_mode", "MODES", "build_prompt", "render_documents"]
+           "resolve_mode", "MODES", "build_prompt", "render_documents",
+           "AGENT_SYSTEM_PROMPT"]
 
 
 # AI_MODE (Task 4). See app/config.py for what each one means.
@@ -140,6 +142,22 @@ Reply with a SINGLE JSON object and nothing else:
 # How many extra chunks a follow-up may pull in from the previous user turn,
 # so "what about the second one?" still has the documents it refers to.
 FOLLOW_UP_EXTRA_DOCUMENTS = 2
+
+# Agent-mode system prompt: extends SYSTEM_PROMPT_HEADER with tool-use guidance.
+# Used when db + user_id are available so the assistant can take real actions.
+AGENT_SYSTEM_PROMPT = SYSTEM_PROMPT_HEADER + """
+
+TOOLS
+-----
+You also have access to Vectorae tools. Use them when the user asks about their
+account data or wants to take an action (approve sends, check pipeline, etc.).
+You may call a tool and then answer based on the result — your final reply MUST
+still be the JSON object described above. Never call a tool for a purely
+documentation question; check the <documents> first.
+
+The same three guards apply to tool-assisted answers: off-topic questions are
+refused, the JSON contract is returned, hallucinated facts are not added.
+"""
 
 
 @dataclass(frozen=True)
@@ -403,14 +421,17 @@ def build_prompt(question: str, history: list[dict] | None = None) -> str:
     return "\n\n".join(parts)
 
 
-def answer_question(question: str, history: list[dict] | None = None) -> SupportAnswer:
+def answer_question(question: str, history: list[dict] | None = None,
+                    db=None, user_id=None) -> SupportAnswer:
     """Answer one support question. NEVER raises.
+
+    When `db` and `user_id` are provided the live path runs as a tool-using
+    agent that can query and act on the user's account. Without them it falls
+    back to the original single-call path.
 
     Dispatches on AI_MODE. Everything around this call -- persistence, the
     daily cap, ticket creation -- is identical in every mode, because the mode
-    only decides where the answer TEXT comes from. That is what makes mock a
-    usable pre-launch state rather than a stub: the conversation a user has
-    today is a real stored conversation.
+    only decides where the answer TEXT comes from.
     """
     text = (question or "").strip()
     if not text:
@@ -419,11 +440,16 @@ def answer_question(question: str, history: list[dict] | None = None) -> Support
     mode = resolve_mode()
     if mode in ("mock", "console"):
         return _mock_answer(text, echo=(mode == "console"))
-    return _live_answer(text, history)
+    return _live_answer(text, history, db=db, user_id=user_id)
 
 
-def _live_answer(question: str, history: list[dict] | None = None) -> SupportAnswer:
+def _live_answer(question: str, history: list[dict] | None = None,
+                 db=None, user_id=None) -> SupportAnswer:
     """The full Anthropic path, with all three refusal guards. NEVER raises.
+
+    When db + user_id are provided, runs as a tool-using agent loop so the
+    assistant can query the user's account data and take actions. Otherwise
+    falls back to the original single complete_json() call.
 
     `history` is prior turns as [{"role": "user"|"assistant", "content": str}]
     so follow-ups ("what about the second one?") make sense. It is included in
@@ -440,12 +466,35 @@ def _live_answer(question: str, history: list[dict] | None = None) -> SupportAns
     prompt = build_prompt(text, history)
 
     try:
-        payload = anthropic_client.get_client().complete_json(
-            system=SYSTEM_PROMPT_HEADER,
-            prompt=prompt,
-            max_tokens=settings.support_chat_max_tokens,
-            schema=SUPPORT_ANSWER_SCHEMA,
-        )
+        client = anthropic_client.get_client()
+        # Use the tool-using agent loop only when db + user_id are available
+        # AND the client supports complete_with_tools (the real ClaudeClient
+        # does; test mocks like ReplayClient may not).
+        if db is not None and user_id is not None and hasattr(client, "complete_with_tools"):
+            handler = agent_tools.make_handler(db, user_id)
+            messages = [{"role": "user", "content": prompt}]
+            raw_text, _ = client.complete_with_tools(
+                system=AGENT_SYSTEM_PROMPT,
+                messages=messages,
+                tools=agent_tools.TOOLS,
+                tool_handler=handler,
+                max_tokens=settings.support_chat_max_tokens,
+            )
+            # The agent returns the same JSON object the single-call path does.
+            import json as _json  # noqa: PLC0415
+            try:
+                payload = _json.loads(raw_text)
+            except Exception:
+                # Try stripping markdown fences
+                stripped = raw_text.strip().strip("```json").strip("```").strip()
+                payload = _json.loads(stripped)
+        else:
+            payload = client.complete_json(
+                system=SYSTEM_PROMPT_HEADER,
+                prompt=prompt,
+                max_tokens=settings.support_chat_max_tokens,
+                schema=SUPPORT_ANSWER_SCHEMA,
+            )
     except Exception as exc:
         # A PERMANENT failure is a configuration problem, not an outage: a
         # revoked or invalid key, an exhausted credit balance, a model name
