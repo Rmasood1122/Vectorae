@@ -48,7 +48,9 @@ from app.mcp.tools import (
     leads,
     messages,
     pre_auth,
+    review_queue,
     send_approval,
+    sequence_ops,
     strategies,
 )
 
@@ -81,9 +83,10 @@ def build_server() -> MCPServer:
     server = MCPServer(
         name=SERVER_NAME,
         title="Vectorae",
-        description=("Read and manage the Vectorae account: leads, strategies, outreach, "
-                     "attribution; create strategies; pause/resume campaigns; "
-                     "approve or decline daily sends; manage send pre-authorization."),
+        description=("Read and manage the Vectorae account: leads, strategies, sequences, "
+                     "outreach, attribution; create strategies; pause/resume campaigns; "
+                     "approve/decline sends; manage send pre-authorization; "
+                     "approve/reject review-queue messages; enroll/unenroll leads."),
         website_url=settings.frontend_url,
         token_verifier=McpTokenVerifier(lambda: context.session_factory()),
         auth=AuthSettings(
@@ -94,7 +97,7 @@ def build_server() -> MCPServer:
         ),
     )
     for module in (leads, strategies, messages, insights, chatgpt, campaigns,
-                   pre_auth, send_approval):
+                   pre_auth, send_approval, review_queue, sequence_ops):
         module.register(server)
     return server
 
@@ -153,7 +156,8 @@ async def running() -> AsyncIterator[None]:
     """Build a fresh server and run its session manager for one app lifespan."""
     server = build_server()
     # Write tools without leadpilot:write get the MCP scope challenge (403).
-    all_write_tools = campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
+    all_write_tools = (campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
+                       | review_queue.WRITE_TOOLS | sequence_ops.WRITE_TOOLS)
     endpoint.http_app = ScopeChallenge(build_http_app(server), all_write_tools)
     try:
         async with server.session_manager.run():

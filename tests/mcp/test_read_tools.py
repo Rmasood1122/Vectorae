@@ -21,6 +21,8 @@ READ_TOOLS = {
     "list_products",
     # v2 read tools
     "get_send_approval_state", "get_pre_auth",
+    # v3 read tools
+    "list_review_queue", "list_sequences",
 }
 
 
@@ -33,6 +35,9 @@ WRITE_TOOLS = {
     "create_strategy", "pause_campaign", "resume_campaign",
     # v2 write tools
     "approve_send", "decline_send", "create_pre_auth", "cancel_pre_auth",
+    # v3 write tools
+    "approve_message", "reject_message",
+    "enroll_leads_in_sequence", "unenroll_lead", "update_step_brief",
 }
 
 
@@ -268,6 +273,9 @@ def _valid_calls(world):
         # v2 read tools
         ("get_send_approval_state", {}),
         ("get_pre_auth", {}),
+        # v3 read tools
+        ("list_review_queue", {}),
+        ("list_sequences", {"strategy_id": str(mine.strategy.id)}),
     ]
 
 
