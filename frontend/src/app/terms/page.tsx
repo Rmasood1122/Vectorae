@@ -61,6 +61,15 @@ export default function TermsPage() {
               sending. Some features are switched off by default or are not available yet; the FAQ lists
               what is live. LinkedIn steps are not available.
             </p>
+            <p>
+              You may also pre-authorize up to 30 days of automatic daily email sends through the Vectorae
+              connector or the API (<code>POST /send-approval/pre-authorize</code>). When a pre-authorization
+              is active, Vectorae sends approved emails on your behalf each day without a separate per-day
+              confirmation. You remain the sender of every email; each message still passes every compliance
+              check before it is sent. You can cancel the pre-authorization at any time from the connector or
+              the API (<code>DELETE /send-approval/pre-authorize</code>). Email only — LinkedIn is never
+              covered by pre-authorization.
+            </p>
           </Section>
 
           <Section title="4. Who can use Vectorae">

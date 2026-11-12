@@ -31,9 +31,10 @@ When you connect Gmail, Vectorae asks Google for these permissions:
 
 We use them only to:
 
-- send the emails you approved, from your own Gmail address;
+- send the emails you approved — or pre-authorized for automatic daily sending — from your own Gmail address;
 - detect replies, bounces and out-of-office messages to your Vectorae emails, so a reply stops the sequence;
-- classify those replies (interested, question, objection, not interested, unsubscribe, out of office, bounce, automated) and show them to you.
+- classify those replies (interested, question, objection, not interested, unsubscribe, out of office, bounce, automated) and show them to you;
+- when you activate pre-authorization (`POST /send-approval/pre-authorize`), automatically approve daily email sends on your behalf for the period you specified (up to 30 days). Every decision is logged in your compliance audit log. Email only — LinkedIn is never pre-authorized.
 
 We do not read, store or use other email in your mailbox for any other purpose. Reply text from Gmail is sent to one AI provider, Anthropic, and only to classify the reply, suggest a reply draft for you to review, prepare your brief before a booked meeting, note when a prospect asks to be contacted again later, and let you practise a sales call against the objections the prospect raised.
 
