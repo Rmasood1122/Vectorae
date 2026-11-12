@@ -32,7 +32,7 @@ export default function TermsPage() {
       <main className="px-6 py-24">
         <article className="mx-auto max-w-3xl">
           <h1 className="text-4xl font-bold tracking-tight">Vectorae Terms of Service</h1>
-          <p className="mt-4 text-sm text-gray-400">Effective date: October 29, 2026</p>
+          <p className="mt-4 text-sm text-gray-400">Effective date: November 12, 2026</p>
 
           <Section title="1. Who we are">
             <p>
