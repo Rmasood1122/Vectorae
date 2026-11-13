@@ -21,7 +21,7 @@ register needs updating (reported, not changed by this PR).
 
 | ID | Sev | Register status | Verified 2026-11-13 | Owner | ETA |
 |---|---|---|---|---|---|
-| GAP-LI-01 | P0 | closed-pending-merge | **Merged**: `app/integrations/unipile_linkedin.py`, `linkedin_posts.py` gone; guard tests sealed (`tests/test_linkedin_guard.py`). Register's check names a deleted test file | founders | |
+| GAP-LI-01 | P0 | closed-pending-merge | **Merged**: the third-party LinkedIn provider and post-reader modules are gone from `app/integrations/`; guard tests sealed (`tests/test_linkedin_guard.py`). Register's check names a deleted test file | founders | |
 | GAP-LI-02 | P0 | closed-pending-merge | **Merged**: only the "Removed on 2 November 2026" note mentions RapidAPI (help article 43) | founders | |
 | GAP-LI-03 | P0 | closed-pending-merge | Moot after LI-01 (no Unipile session exists to end); register's test file never created | founders | |
 | GAP-SEAL-01 | P0 | closed-pending-merge | **Merged**: LinkedIn guard files in `evals/compliance_testset.yaml` | founders | |
