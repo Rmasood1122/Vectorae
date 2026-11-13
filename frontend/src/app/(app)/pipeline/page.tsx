@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listLeads, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
 import { getAccessTokenSync } from "@/lib/auth-session";
-import { BASE } from "@/lib/api/client";
+import { BASE, api } from "@/lib/api/client";
 import type { LeadOut, LeadStatus } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -178,6 +178,52 @@ function LeadCard({
   );
 }
 
+function useRunPipeline() {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [running, setRunning] = useState(false);
+
+  const run = useCallback(async () => {
+    setRunning(true);
+    try {
+      const strats = await fetch(
+        `${BASE}/strategies`,
+        { headers: { Authorization: `Bearer ${getAccessTokenSync() ?? ""}` } },
+      ).then(r => r.json()) as { id: string }[];
+
+      if (!strats.length) {
+        toast("No strategies found — create a campaign first", "error");
+        return;
+      }
+
+      let totalDispatched = 0;
+      for (const s of strats) {
+        try {
+          const result = await api<{
+            advance_queued: boolean;
+            messages_dispatched_now: number;
+          }>(`/strategies/${s.id}/run-outbound`, { method: "POST" });
+          totalDispatched += result.messages_dispatched_now ?? 0;
+        } catch {
+          // skip paused / unverified strategies silently
+        }
+      }
+
+      toast(
+        `Pipeline triggered for ${strats.length} campaign(s). ${totalDispatched} message(s) dispatched now.`,
+        "success",
+      );
+      qc.invalidateQueries({ queryKey: ["leads"] });
+    } catch {
+      toast("Failed to trigger pipeline", "error");
+    } finally {
+      setRunning(false);
+    }
+  }, [toast, qc]);
+
+  return { run, running };
+}
+
 export default function PipelinePage() {
   const { data: leads, isLoading, error } = useAllLeads();
   const qc = useQueryClient();
@@ -185,6 +231,7 @@ export default function PipelinePage() {
   const dragRef = useRef<{ lead: LeadOut } | null>(null);
   const [draggingOver, setDraggingOver] = useState<LeadStatus | null>(null);
   const [selected, setSelected] = useState<LeadOut | null>(null);
+  const { run: runPipeline, running: pipelineRunning } = useRunPipeline();
 
   const byStatus = useCallback(
     (status: LeadStatus) => (leads ?? []).filter(l => l.status === status),
@@ -213,7 +260,17 @@ export default function PipelinePage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Pipeline</h1>
-        <p className="text-sm text-muted-foreground">{leads?.length ?? "—"} leads</p>
+        <div className="flex items-center gap-3">
+          <p className="text-sm text-muted-foreground">{leads?.length ?? "—"} leads</p>
+          <Button
+            size="sm"
+            onClick={runPipeline}
+            disabled={pipelineRunning}
+            aria-busy={pipelineRunning}
+          >
+            {pipelineRunning ? "Running…" : "Run Pipeline"}
+          </Button>
+        </div>
       </div>
       <AsyncState isLoading={isLoading} error={error}
                   empty={!leads?.length}

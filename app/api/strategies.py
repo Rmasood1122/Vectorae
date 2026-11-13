@@ -492,6 +492,65 @@ def delete_strategy(
     return {"deleted": True, "id": str(strategy_id), "deleted_at": deleted_at.isoformat()}
 
 
+@router.post("/strategies/{strategy_id}/run-outbound", status_code=202)
+def run_outbound(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Manually trigger the full outbound pipeline for a verified, active strategy.
+
+    Idempotent and safe to call at any time:
+      1. Queues an autopilot advance (async): sources new leads if the pool is
+         low, enriches pending leads via Apollo/Hunter, and enrolls verified
+         leads into active sequences.
+      2. Dispatches any messages that are already due right now (sync, fast).
+
+    Returns a summary with how many messages were dispatched immediately and
+    confirms the advance was queued.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    if strategy.status is not StrategyStatus.VERIFIED:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"strategy status is '{strategy.status.value}' — "
+                "run-outbound requires a verified strategy"
+            ),
+        )
+    from app.services.sequence_engine import CAMPAIGN_ACTIVE  # noqa: PLC0415
+
+    if strategy.campaign_state != CAMPAIGN_ACTIVE:
+        raise HTTPException(
+            status_code=409,
+            detail="campaign is paused — resume it before running the pipeline",
+        )
+
+    # 1. Trigger autopilot advance asynchronously.
+    from app.workers import autopilot_tasks  # noqa: PLC0415
+
+    autopilot_tasks.enqueue_advance(db, strategy.id)
+
+    # 2. Dispatch messages that are due right now (synchronous, typically fast).
+    from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
+
+    dispatched = dispatch_due_messages_impl(db)
+
+    logger.info(
+        "run-outbound: strategy %s triggered by user %s; dispatched %d messages",
+        strategy_id, current_user.id, len(dispatched),
+    )
+    return {
+        "strategy_id": str(strategy_id),
+        "advance_queued": True,
+        "messages_dispatched_now": len(dispatched),
+        "note": (
+            "Autopilot advance queued — lead enrichment and enrollment run "
+            "asynchronously. Due messages dispatched synchronously."
+        ),
+    }
+
+
 @router.get("/strategies/{strategy_id}/campaign")
 def campaign_overview(
     strategy_id: uuid.UUID,
