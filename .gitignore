@@ -1,31 +1,70 @@
+# Vectorae .gitignore
+# ORDER MATTERS: git applies the LAST matching pattern, so every "!" exception sits
+# after the pattern it overrides. (An alphabetically sorted copy of this file put
+# "!.env.example" before ".env.*", which silently ignored both example templates.)
+# Verify a change: git check-ignore --no-index -v <path>
+# Agent config under .claude/ is COMMITTED; only its local-only parts are ignored below.
 
-!.env.example
-!.env.production.example
-# Local Phase C run artifacts (uvicorn/celery logs, scratch harness state).
-# Local production-secrets reference, if one is ever placed in-tree by mistake.
-# Local run logs from `run my full system` sessions (API, workers, beat,
-# Secrets — never commit a real env file.
-# The two *.example files are the documented templates and stay tracked.
-# `.env` alone did not cover .env.local / .env.production / .env.prod etc.,
-# frontend, pytest output). Scratch only — never commit.
-# which matters now that this repo gets pushed to GitHub for Railway deploys.
-*-secrets.txt
-*.egg-info/
-*.pyc
-*.secrets
+# ── Secrets: never commit a real env file ─────────────────────────────────────
+# `.env` alone did not cover .env.local / .env.production / .env.prod etc.
 .env
 .env.*
-.phasec/
+!.env.example
+!.env.production.example
+*-secrets.txt
+*.secrets
+# Android signing material (base64 secrets live in GitHub Actions secrets).
+*.keystore
+*.jks
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+build/
+dist/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# ── Test, eval and coverage output ────────────────────────────────────────────
+evals/candidate.json
+out_evals/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ── Runtime artifacts (local Redis / Celery beat / uploaded media) ────────────
+# dump.rdb and celerybeat-schedule.* are still TRACKED from before this rule;
+# untrack them with `git rm --cached` in a separate, founder-approved PR.
+dump.rdb
+celerybeat-schedule*
+/media/
+
+# ── Local run logs and scratch ────────────────────────────────────────────────
+# Phase C run artifacts (uvicorn/celery logs, scratch harness state).
+.phasec/
+# Logs from "run my full system" sessions (API, workers, beat, frontend, pytest).
 .runlogs/
-
-
 # Local scratch files in the repo root — kept on disk, never committed.
 /c.txt
 /tech.py
-.venv/
-__pycache__/
-build/
-dist/
-evals/candidate.json
-out_evals/
+
+# ── Agents (Claude Code and others) ───────────────────────────────────────────
+# Personal, uncommitted instructions and settings (Claude Code conventions).
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/local/
+# Scratch space for agent profiling, repro scripts and generated reports.
+.agent-scratch/
+# Repomix context packs (repomix.config.json writes here).
+.repomix/
+
+# ── OS and editors (.vscode/settings.json is shared and stays tracked) ────────
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+*~
