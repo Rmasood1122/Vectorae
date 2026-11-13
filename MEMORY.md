@@ -1,0 +1,55 @@
+# MEMORY.md — durable decisions, gotchas, rejected approaches
+
+Imported into every Claude Code session by `CLAUDE.md` (`@MEMORY.md`). Durable facts only:
+nothing that expires within a week, no task status (that is `STATUS.md`), no secrets.
+Founder decisions are recorded in full in `docs/program/DECISIONS.md`; this file keeps the
+part an agent needs while coding, with the ID to look up.
+
+## How to add an entry (append-only)
+Append under the right heading using this template; never edit or delete an old entry —
+supersede it with a new one that names the old ID.
+```
+- M-<next number> (YYYY-MM-DD, <author>) <one-sentence fact>. Why: <rationale>. Evidence: <path:line | PR | DECISIONS id>. [Supersedes M-n]
+```
+Pruning rule: when this file passes 130 lines, move entries that are superseded, or whose
+evidence path no longer exists, to `docs/program/memory-archive.md` in one PR titled
+`memory: prune`; keep the ID so citations still resolve. Never prune an entry in the same PR
+that adds a code change.
+
+## Architecture decisions
+- M-1 (2026-10-04, founders) Self-hosted, single-tenant per deployment (P0-D); sign-up still defaults to open (`SIGNUP_ENABLED`), so treat every deployment as multi-tenant in code. Why: open sign-up makes single-tenancy a deployment choice, not a guarantee. Evidence: DECISIONS P0-D, P0-D-ENF.
+- M-2 (2026-10-10, founders) Merges to `master` only via `scripts/gate/safe_merge.sh`; co-founder review follows the merge. Why: INC-43 and INC-44/45 merged red and draft PRs from the web UI. Evidence: DECISIONS MERGE-B.
+- M-3 (2026-10-10, founders) No GitHub Pro: rulesets and branch protection are unavailable on this private repo, so enforcement is hooks + `safe_merge` + `post-merge-alarm`. Evidence: DECISIONS GH-PRO, D3.
+- M-4 (2026-10-10, founders) Website copy must describe what the code does; on conflict, fix the copy. Never publish "70% better than competitors". Evidence: DECISIONS D1, D4.
+- M-5 (2026-10-17, founders) Router-only logic moves into services before the MCP connector exposes it; connector tokens act on the signed-in user's own data only; writes audited in `security_audit_events` as `mcp.<tool>`. Evidence: DECISIONS CONN-SERVICES, CONN-WORKSPACE, CONN-AUDIT.
+- M-6 (2026-10-10, founders) A feature's spec and code ship in the same PR. Evidence: DECISIONS FEATURE-SPECS.
+- M-7 (2026-11-02, founders) LinkedIn is L0 assisted tasks + L3 consent import only; Unipile and the RapidAPI scraper were removed. Evidence: `evals/vectorae/gap_register.csv` GAP-LI-01, `evals/vectorae/remediation_log.md`.
+- M-8 (2026-10-28, founders) The product name is Vectorae (the VIC-NAME rename was reversed); legacy ids listed in `.brand-allowlist` stay. Evidence: DECISIONS VEC-NAME, VIC-KEEP.
+- M-9 (2026-10-12, founders) No consumer cold outreach; healthcare patient lists refused; win-back is consent-only. Evidence: DECISIONS LOCAL-BIZ.
+- M-10 (2026-11-13, agent-config PR) Error codes, API inventory and agent config are machine-checked (`scripts/agent/*`, `tests/test_agent_config.py`). Why: hand-written API docs drifted (5 dead paths in `docs/architecture.md`). Evidence: this PR.
+
+## Gotchas (true today; each cost real time)
+- M-20 The Docker image installs `pyproject.toml`, CI installs `requirements.txt`; a dependency in only one of them breaks production at import while every test passes (structlog, psycopg via SQLAlchemy 2.1, kombu 5.7). Evidence: `pyproject.toml` comments, `tests/test_dependency_pins.py`.
+- M-21 FastAPI's default handler answers `HTTPException` and validation errors as `{"detail": ...}`; the `{"error": ..., "request_id"}` shape only appears for `app/core/exceptions.py` errors and 500s. Evidence: `ERRORS.md` §1.
+- M-22 The `rate_limit` decorator cannot work on this codebase's sync routes; use `enforce_rate_limit` inside the handler. Limits fail open when Redis errors. Evidence: `app/core/rate_limiting.py:166-190`.
+- M-23 The free Render worker sleeps ~15 min after its last inbound request; beat stops, `/health` shows `degraded`. A probe wakes it (43 s cold start). Evidence: `docs/program/BASELINE.md` §6.
+- M-24 Render auto-deploy was OFF for API and worker: a merge does not deploy by itself. Evidence: BASELINE §6.
+- M-25 Two migration files share the `0111_` prefix (`0111_add_qualifying_batch_stage.py`, `0111_commissions.py`); revision ids, not filenames, define the chain. Check with `alembic heads` / `alembic history`, never by filename.
+- M-26 The anthropic SDK 1.x uses its own httpx transport; respx-style mocks did not intercept it, and lifting the conftest guard sent real requests. Use the `fake_claude` fixture. Evidence: `docs/program/plans/phase1-01-integration-repair.md` G1.
+- M-27 `webhook_targets.event_types` is `text[]` in Postgres (migration 0011) but `JSON` in the model (PD-1); SQLite tests cannot see it. Evidence: `docs/program/plans/phase1-01b-pd1-webhook-schema.md`.
+- M-28 `/docs` and `/openapi.json` are public in every environment and the schema declares no auth; use `docs/api/ROUTES.generated.md` for auth per route. Evidence: `app/main.py:189-191`.
+- M-29 Windows dev boxes and slim images often lack Pango; the ROI card falls back to the Pillow renderer, so a passing test does not prove WeasyPrint works. Evidence: `requirements.txt` Feature 5 notes.
+
+## Rejected approaches (do not re-propose without new evidence)
+- M-40 Multi-tenant SaaS as v1 default — reversed to self-hosted (2026-10-04). Evidence: DECISIONS P0-D.
+- M-41 Required-approval rule (D5) and the Layer 4 GitHub ruleset — unenforceable on GitHub Free; replaced by MERGE-B. Evidence: DECISIONS D5, GH-PRO.
+- M-42 Automated LinkedIn via a held member session or scraping — breaches LinkedIn terms and risks users' accounts (GAP-LI-01 options b and c rejected).
+- M-43 Running migrations in Render `preDeployCommand` — only works against Neon's direct endpoint; migrations run in the API entrypoint with `MIGRATION_DATABASE_URL`. Evidence: `render.yaml:48-67`.
+- M-44 Backfilling outcome attribution (`scripts/backfill_outcome_attribution.py --apply`) — declined; A/B auto-promotion stays off. Evidence: DECISIONS AB-BACKFILL.
+
+## Recurring bug patterns (check for these in review)
+- M-60 Cross-tenant reads from `db.get(Model, id)` or a lookup by phone/email without owner scope (F-SEC-02, `app/services/notifications.py:300`). Review: grep the diff for `db.get(` and `.filter_by(` on tenant tables.
+- M-61 A dependency added to `requirements.txt` only (M-20). Review: diff both files together.
+- M-62 Tests edited to match new behavior without naming the requirement that changed (e.g. `cb9215a` rewrote a hard-coded migration-head assertion, an error-message regex and a plan rule in one `fix(tests)` commit to unblock the gate). Review: any test diff in a `feat:` PR needs a line in the PR saying which requirement changed the expected behavior (R-G2).
+- M-63 Removing a feature leaves tests or mocks pointing at deleted code; the baseline refresh catches it late. Review: `rg` for the removed module name before committing.
+- M-64 Docs naming counts or revisions that later change (test counts, migration heads). Prefer pointing at the source (`evals/baseline.json`, `alembic heads`). Guard: `tests/test_docs_migration_claims.py`.

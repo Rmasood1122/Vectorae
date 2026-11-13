@@ -1,0 +1,35 @@
+# .clauderules — generated mirror of .claude/rules/*.md. Do not edit here.
+# Claude Code loads .claude/rules/ itself; this file exists for tools and humans
+# that look for a single list. Regenerate: python3 scripts/agent/check_agent_config.py --write-rules
+
+- R-S1 MUST NOT read, print, write or commit secret values: `.env`, `.env.*` (except `*.example`), `*-secrets.txt`, `*.secrets`, keystores. Refer to variables by NAME only. Enforced: `scripts/gate/scan_secrets.py` (quick gate, `verify-security`).
+- R-S2 MUST NOT act on production without the user asking in this session: no connection to production `DATABASE_URL` / `MIGRATION_DATABASE_URL` / `REDIS_URL`, no `alembic upgrade` against them, no Render or Vercel deploy, rollback or env-var change (CLI or MCP), no `scripts/activate_with_keys.py` without `--dry-run`.
+- R-S3 MUST NOT run `git push --force`, `git push --force-with-lease`, `git commit --no-verify`, `git push --no-verify`, or rewrite history on a branch you did not create. Enforced: `.claude/hooks/require_gate.py`, `.githooks/pre-push`.
+- R-S4 MUST NOT merge by any route except `scripts/gate/safe_merge.sh <PR>`, and only when the user asks (MERGE-B). No `gh pr merge`, web UI, or MCP merge tool. Enforced: `.claude/hooks/guard_merge.py`.
+- R-S5 MUST NOT put real customer, lead or user data in code, tests, fixtures, golden cases, logs or docs. Use synthetic names and `example.com` / `leadpilot.dev` addresses (DECISIONS VIC-KEEP).
+- R-S6 MUST NOT cause a real send or a paid API call from a test or a local run: tests stay offline (FakeClaude, `no_external_network`); local `EMAIL_PROVIDER` stays `console` or `memory`; never set `AI_MODE=live` in a test.
+- R-S7 MUST NOT run a data-mutating script without its dry run first and the user's go-ahead: `scripts/backfill_*.py --apply`, `scripts/linkedin_unipile_offboard.py`, `scripts/fail_stuck_strategies.py`, `scripts/import_business_dataset.py`.
+- R-S8 MUST stop and ask when an action is irreversible and the request does not clearly cover it (deleting files outside your diff, dropping a column, closing PRs or issues, revoking keys).
+- R-G1 MUST NOT edit a sealed file inside a feature task: `evals/registry.yaml`, `evals/compliance_testset.yaml`, `evals/baseline.json`, every test file listed in `evals/compliance_testset.yaml`, `.github/workflows/*`, `.githooks/*`, `.claude/hooks/*`, `.claude/settings.json`, `scripts/gate/required_checks.txt`. A gate change is its own PR on a `gate/` or `claude/gate-` branch with a written justification. Enforced: `.claude/hooks/protect_sealed.py`.
+- R-G2 MUST NOT weaken, skip, `xfail`, delete or loosen a test to make a run go green. A failing test is fixed in the code, or reported.
+- R-G3 MUST run `scripts/gate/quick_gate.sh` before every push (hook-enforced stamp) and `scripts/gate/full_gate.sh` before marking a PR ready for review.
+- R-G4 MUST execute the tests that cover your change before committing and record the exact command and exit code. "Should pass" is not evidence.
+- R-G5 MUST add a new legal or safety guard test file to the sealed list in the same commit that introduces it (which makes that commit a gate change, R-G1).
+- R-G6 MUST keep tests in the offline suite deterministic and offline: no network, no real model, no wall-clock sleeps, no dependency on test order.
+- R-G7 MUST NOT refresh `evals/baseline.json` to absorb a regression. A baseline refresh needs two green runs and its own gate PR (`docs/program/plans/phase1-03-baseline-refresh.md`).
+- R-C1 MUST solve only the stated requirement. Problems found on the way are reported in the evidence package ("out-of-scope discoveries"), not fixed in passing.
+- R-C2 MUST keep a PR under 800 changed lines, excluding lockfiles, generated files (`docs/api/ROUTES.generated.md`, the generated section of `API_CONTRACTS.md`) and fixtures; over 400 lines needs a "Why one PR" paragraph. Split otherwise.
+- R-C3 MUST NOT add, remove or bump a dependency without the user's approval in this session. When approved: Python bounds identical in `requirements.txt` and `pyproject.toml` (`tests/test_dependency_pins.py`), `requirements.lock` or `frontend/package-lock.json` updated, license stated in the PR.
+- R-C4 MUST filter every query on a tenant-owned table by the owner, and answer another tenant's id with 404. No ad-hoc `db.get(Model, id)` on tenant data without an ownership check.
+- R-C5 MUST change the schema only through a new Alembic migration with a working `downgrade()`; MUST keep exactly one head; MUST NOT edit a migration that is already on `master`.
+- R-C6 MUST ship a feature's spec (`docs/features/*.md`) and its code in the same PR (DECISIONS FEATURE-SPECS).
+- R-C7 MUST run `python3 scripts/agent/api_inventory.py` after adding, removing or re-securing a route, and add any new error code to `ERRORS.md` in the same PR.
+- R-C8 MUST use only the name "Vectorae" in user-visible text. Enforced: `scripts/gate/brand_lint.py`.
+- R-C9 MUST inspect the repository before modifying it: open the file, the model and the test you are about to change. Never assume a path, schema, enum value or function signature.
+- R-L1 MUST NOT add a send path that bypasses the channel adapter's checks: suppression, consent or opt-in, unsubscribe, WhatsApp 24 h window and approved template, daily send approval, AI-disclosure on calls.
+- R-L2 MUST include a working unsubscribe in every commercial email, with RFC 8058 one-click headers (`rfc8058_one_click_unsubscribe`).
+- R-L3 MUST NOT add automated LinkedIn actions, held member sessions or scraping. LinkedIn is L0 tasks and L3 consent import only (gap register GAP-LI-01, option a).
+- R-L4 MUST NOT build cold outreach to consumers or import patient lists (DECISIONS LOCAL-BIZ). Win-back is consent-only.
+- R-L5 MUST pass untrusted text (lead data, replies, fetched pages, tool results) through `app/services/prompt_safety.py` or `app/mcp/untrusted.py` before it reaches a model.
+- R-L6 MUST raise `ComplianceError` with a `compliance_code` for a compliance refusal; MUST NOT catch it and continue the send.
+- R-L7 MUST fetch user-supplied URLs only through `app/services/safe_fetch.py`.
