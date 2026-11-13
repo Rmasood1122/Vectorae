@@ -1,0 +1,103 @@
+# STATUS.md — Vectorae production readiness
+
+**Last updated: 2026-11-13** against `master` @ `f49ea04` by the agent-config PR. Owner: co-founders.
+**Verdict: in production, NOT production-ready, and `master` is red.** `eval-gate` failed on `master`
+@ `f49ea04` (CI run 43404692579; alarm issue #231 open); reproduced locally on a clean checkout: 4 tests
+(T03 personalization prompt rules ×2, AI offline summary gate, connector skill tool reference). PRs kept
+merging while it was red, so MERGE-B is not being followed. Fix this before anything else.
+P0 legal/brand gaps are closed or contained; open
+items are founder-side (legal address, Google verification, privacy text, worker hosting) and engineering
+debt that makes failures silent (sleeping worker, fail-open rate limits, uncoded errors, no live AI eval).
+
+Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
+`evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,
+`docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
+ETA is blank until a founder sets one; agents do not invent dates.
+
+## 1. Gap register (all 17 rows of `gap_register.csv`)
+
+"Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
+register needs updating (reported, not changed by this PR).
+
+| ID | Sev | Register status | Verified 2026-11-13 | Owner | ETA |
+|---|---|---|---|---|---|
+| GAP-LI-01 | P0 | closed-pending-merge | **Merged**: `app/integrations/unipile_linkedin.py`, `linkedin_posts.py` gone; guard tests sealed (`tests/test_linkedin_guard.py`). Register's check names a deleted test file | founders | |
+| GAP-LI-02 | P0 | closed-pending-merge | **Merged**: only the "Removed on 2 November 2026" note mentions RapidAPI (help article 43) | founders | |
+| GAP-LI-03 | P0 | closed-pending-merge | Moot after LI-01 (no Unipile session exists to end); register's test file never created | founders | |
+| GAP-SEAL-01 | P0 | closed-pending-merge | **Merged**: LinkedIn guard files in `evals/compliance_testset.yaml` | founders | |
+| GAP-CL-01 | P0 | closed-pending-merge | Fix commit `2810b8e` on master; pricing copy not re-checked live | founders | |
+| GAP-CL-02 | P0 | closed-pending-merge | Fix commit `2810b8e` on master; `playbook_access: true` remains in `frontend/src/content/plans-snapshot.json` — confirm the copy, not the flag, was the issue | founders | |
+| GAP-BR-01 | P1 | closed-pending-deploy | Redirects present in `frontend/vercel.json`; live check needs deploy | founders | |
+| GAP-BR-02 | P1 | closed-pending-deploy | needs deploy + `brand_leaks.py --fail-on-a` | founders | |
+| GAP-BR-03 | P1 | open | **Open**: `frontend/src/content/product-facts.json:12-14` sameAs → old-name profiles | founders | |
+| GAP-A11Y-01 | P2 | closed-pending-merge | **Merged**: no `maximumScale`/`userScalable` in `frontend/src/app/layout.tsx` | founders | |
+| GAP-SEO-01 | P2 | closed-pending-merge | Fix commit `2810b8e` on master; live crawl not re-run | founders | |
+| GAP-SEO-02 | P3 | closed-pending-merge | Fix commit `2810b8e` on master; live robots.txt not re-fetched | founders | |
+| GAP-EXT-01 | P1 | open | **Open, founder-side**: Gmail restricted scopes need Google verification (console) | Rehan / Ahmad | |
+| GAP-OPS-01 | P1 | open | **Open, founder-side, legal**: CAN-SPAM postal address for production unknown | Rehan / Ahmad | |
+| GAP-LI-04 | P1 | open | **Open**: `docs/PRIVACY_POLICY.md:57` and `frontend/src/app/privacy/page.tsx:168-169` still name Unipile and RapidAPI as subprocessors (needs lawyer review, LEGAL-101) | founders + lawyer | |
+| GAP-LI-05 | P2 | open | Open: legacy `linkedin_accounts` table and Unipile lead columns kept; offboard script exists | founders | |
+| GAP-LI-06 | P2 | closed-pending-merge | **Merged**: LinkedIn `SENT` written by `linkedin_tasks.complete()` (`app/workers/outreach_tasks.py:1043`) | founders | |
+
+## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
+
+| ID | Status | What is needed |
+|---|---|---|
+| F-AI-04 | OPEN | Default model id `claude-sonnet-4-6` not verified live; health probe cannot see a wrong model name. Needs the live key. |
+| F-DB-04 | IN PROGRESS (step 1 of 3) | Drop `playbook_scores.score` via expand/contract; steps 2–3 after each deploy. |
+| F-QA-02 | OPEN | 121 `TODO: verify` markers in `app/`, `frontend/src`, `sdk`; no live vendor contract confirmed. |
+| GAP-007 | OPEN (CLAUDE.md) | `calendarharvest.com` SPF/DKIM verification in Resend unconfirmed. |
+| D2 | DEFERRED (DECISIONS) | Worker hosting: free Render web service sleeps; BASELINE §6 recommends a paid background worker. |
+
+## 3. New findings from the 2026-11-13 discovery (reported, not fixed; evidence in the named file)
+
+| ID | Sev (proposed) | Finding | Evidence |
+|---|---|---|---|
+| MASTER-RED | **P0** | Release gate BLOCKs on `master`: `test_ai_evals` T03 `n-prompt-rules`, `c-footer-rule-in-prompt`, offline summary gate (T03 consent safety slice 0.857 < 1.0), and `test_connector_skill::test_tool_reference_matches_the_server` (MCP v2/v3 tools missing from the skill's tool reference). Merged anyway (#241, #242) | CI run 43404692579; issue #231; local repro on clean `f49ea04` worktree |
+| AD-3 / D2 | High | Sends, follow-ups and reply handling stop silently while the free worker sleeps | ARCHITECTURE §9, BASELINE §6 |
+| ERR-D5 | Medium | Rate limits fail open when Redis errors | `app/core/rate_limiting.py:166` |
+| AD-2 | Medium | `/docs`, `/openapi.json` public in production; full admin route map disclosed | `app/main.py:189-191` |
+| AI-LIVE | High (for an AI product) | No live AI eval baseline: all 34 touchpoints' recorded outputs are synthetic; model quality unmeasured | `evals/ai/baseline.json` `live: {}`; `tests/ai-golden-cases/MANIFEST.md` |
+| ERR-D1..D4 | Medium | Error envelope has three shapes; 564/575 `HTTPException` raises are free text; validation handler unregistered | `ERRORS.md` §1 |
+| API-TYPES | Medium | 489 of 618 OpenAPI operations return untyped `dict`; no security scheme declared | `API_CONTRACTS.md` §1 |
+| A11Y-LINT | Medium | 28 jsx-a11y findings across `frontend/src` (14 unlabeled form controls) | `.claude/skills/accessibility-check/SKILL.md` |
+| BUILD-NET | Low | Frontend build fetches Google Fonts at build time; offline/hermetic builds fail | `frontend/src/app/layout.tsx:13` |
+| BENCH-URL | Low | `scripts/benchmark.py` defaults to a nonexistent `/api/v1` prefix | `.claude/skills/perf-profiler/SKILL.md` §1 |
+| AUTHOR | Low (process) | DECISIONS AUTHOR not followed: 27 of the last 40 commits authored `Claude <noreply@anthropic.com>` | `CONTRIBUTING.ai.md` §3 |
+| ARTIFACTS | Low | `dump.rdb`, `celerybeat-schedule.*` tracked in git | `git ls-files` |
+| GITIGNORE | Fixed in this PR | Sorted `.gitignore` ignored both `.env*.example` templates | `.gitignore` header |
+| DOC-DRIFT | Fixed in this PR (by supersession) | `docs/architecture.md` names 5 deleted files; stale API references | `ARCHITECTURE.md` header |
+
+## 4. Done (evidence on master)
+
+- Release gate live in CI with seen-it-fire fixtures and sabotage check (`.github/workflows/eval-gate.yml`).
+- Merge policy MERGE-B enforced by `scripts/gate/safe_merge.sh`, hooks, `post-merge-alarm`.
+- Security findings F-SEC-01..06 fixed (FINDINGS_REGISTER status table).
+- LinkedIn automation and scraping removed; L0/L3 rebuilt and guard-tested (GAP-LI-01).
+- Offline AI eval harness: 34 touchpoints, 1,128 cases, safety slices gated (`tests/test_ai_evals.py`).
+- Agent-native repo config: rules, skills, commands, agents, generated API inventory and golden index,
+  consistency test (this PR).
+
+## 5. Blocked (waiting on a person, not on code)
+
+| Item | Waiting on | Unblocks |
+|---|---|---|
+| GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
+| GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
+| GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |
+| D2 worker hosting | founders (~$7/mo paid worker per BASELINE §6, price unverified) | reliable sending and beat jobs |
+| AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
+| F-AI-04 model id | live key | correct model in production |
+
+## 6. Release checklist (every production deploy)
+
+- [ ] PR merged via `scripts/gate/safe_merge.sh`; all `scripts/gate/required_checks.txt` jobs green on the merge commit
+- [ ] `post-merge-alarm` has no open `master-broken` issue
+- [ ] Migrations reviewed with `.claude/skills/migration-helper/SKILL.md`; destructive steps split
+- [ ] Render: deploy `leadpilot-api`, then `leadpilot-worker` (auto-deploy is off); Vercel: production deploy
+- [ ] API log shows `[api-entrypoint] migrations complete`
+- [ ] `GET /health` → `status: ok`, `celery: ok` (worker awake, heartbeat < 120 s)
+- [ ] Smoke: log in, open a strategy, load leads, open the inbox
+- [ ] Compliance spot check: unsubscribe link works end to end on a test address
+- [ ] Rollback path known for this release (CONTRIBUTING.ai.md §6)
+- [ ] STATUS.md and the gap register updated for anything this release closed
