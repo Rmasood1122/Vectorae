@@ -41,7 +41,8 @@ from app.services import (
 )
 from mcp.types import ToolAnnotations
 
-WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign"})
+WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign",
+                         "update_icp", "run_outbound"})
 
 
 def destructive(title: str, *, idempotent: bool) -> ToolAnnotations:
@@ -187,3 +188,119 @@ def register(server) -> None:
                   outcome="resumed")
         return {"summary": f"Campaign of strategy {strategy_uuid} resumed.",
                 "strategy_id": str(strategy_uuid), **state}
+
+    @server.tool(
+        name="update_icp",
+        title="Update ICP",
+        description=(
+            "Updates the Apollo/Hunter lead-search criteria (ICP) for a strategy's "
+            "next autopilot advance. Provide at least one of: titles, industries, "
+            "locations, company_size_ranges, keywords. The new criteria replace the "
+            "cached ICP and clear any retry back-off, so the next run-outbound call "
+            "immediately uses them. Only the signed-in user's own strategies are "
+            "accessible. Requires leadpilot:write scope."),
+        annotations=destructive("Update ICP", idempotent=True),
+    )
+    def update_icp(
+        strategy_id: str,
+        titles: list[str] | None = None,
+        industries: list[str] | None = None,
+        locations: list[str] | None = None,
+        company_size_ranges: list[str] | None = None,
+        keywords: list[str] | None = None,
+    ) -> dict[str, Any]:
+        from sqlalchemy import select  # noqa: PLC0415
+        from sqlalchemy.orm.attributes import flag_modified  # noqa: PLC0415
+
+        from app.db.models import AutopilotLaunch  # noqa: PLC0415
+
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "update_icp", exc, target_type="strategy",
+                              target_id=strategy_uuid) from None
+            launch = call.db.execute(
+                select(AutopilotLaunch).where(
+                    AutopilotLaunch.strategy_id == strategy.id)
+            ).scalar_one_or_none()
+            if launch is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="No autopilot record for this strategy — run the pipeline first.",
+                )
+            current = dict(launch.icp_json) if isinstance(launch.icp_json, dict) else {}
+            updated: dict[str, Any] = {
+                "titles": titles if titles is not None else current.get("titles", []),
+                "industries": industries if industries is not None else current.get("industries", []),
+                "locations": locations if locations is not None else current.get("locations", []),
+                "company_size_ranges": (company_size_ranges if company_size_ranges is not None
+                                        else current.get("company_size_ranges", [])),
+                "keywords": keywords if keywords is not None else current.get("keywords", []),
+            }
+            launch.icp_json = updated
+            flag_modified(launch, "icp_json")
+            launch.retry_after = None
+            call.db.commit()
+            audit(call, "update_icp", target_type="strategy", target_id=strategy_uuid,
+                  outcome="updated")
+        return {
+            "summary": (f"ICP updated for strategy {strategy_uuid}. "
+                        "Call run_outbound to source new leads with these criteria."),
+            "strategy_id": str(strategy_uuid),
+            "icp": updated,
+        }
+
+    @server.tool(
+        name="run_outbound",
+        title="Run outbound pipeline",
+        description=(
+            "Manually triggers the full outbound pipeline for a verified, active strategy: "
+            "(1) queues an autopilot advance asynchronously — sources new leads via Apollo/Hunter "
+            "using the current ICP, enriches pending leads, and enrolls verified leads into "
+            "active sequences; (2) dispatches any messages already due right now. "
+            "Safe to call at any time (idempotent). "
+            "Requires the strategy to be verified and the campaign to be active. "
+            "Call update_icp first to change the lead-search criteria. "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Run outbound pipeline", idempotent=True),
+    )
+    def run_outbound(strategy_id: str) -> dict[str, Any]:
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "run_outbound", exc, target_type="strategy",
+                              target_id=strategy_uuid) from None
+            from app.db.models import StrategyStatus  # noqa: PLC0415
+
+            if strategy.status is not StrategyStatus.VERIFIED:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"strategy status is '{strategy.status.value}' — "
+                            "run_outbound requires a verified strategy"),
+                )
+            from app.services.sequence_engine import CAMPAIGN_ACTIVE  # noqa: PLC0415
+
+            if strategy.campaign_state != CAMPAIGN_ACTIVE:
+                raise HTTPException(
+                    status_code=409,
+                    detail="campaign is paused — resume it before running the pipeline",
+                )
+            from app.workers import autopilot_tasks  # noqa: PLC0415
+            from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
+
+            autopilot_tasks.enqueue_advance(call.db, strategy.id)
+            dispatched = dispatch_due_messages_impl(call.db)
+            audit(call, "run_outbound", target_type="strategy", target_id=strategy_uuid,
+                  outcome="queued")
+        return {
+            "summary": (f"Pipeline triggered for strategy {strategy_uuid}. "
+                        f"{len(dispatched)} message(s) dispatched now. "
+                        "Autopilot advance queued asynchronously."),
+            "strategy_id": str(strategy_uuid),
+            "advance_queued": True,
+            "messages_dispatched_now": len(dispatched),
+        }
