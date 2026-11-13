@@ -1,0 +1,107 @@
+# ERRORS.md — Vectorae error taxonomy
+
+Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-13 against `f49ea04`.
+Enforced by `scripts/agent/check_agent_config.py` (run by `tests/test_agent_config.py`):
+every machine-readable `"error"` code and every `ComplianceError` code in `app/` must
+have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist here.
+
+## 1. What the API actually returns (probed 2026-11-13 with TestClient)
+
+| Source of the error | HTTP | Body shape | Code location | Example |
+|---|---|---|---|---|
+| `HTTPException(detail="text")` (564 of 575 raises) | any | `{"detail": "<free text>"}` | none — text is not a contract | `GET /admin/users` no token → 401 `{"detail":"missing bearer token"}` |
+| `HTTPException(detail={...})` (11 raises) | 402/409/422/429/502/503 | `{"detail": {"error": "<code>", ...}}` | `detail.error` | 429 `{"detail":{"error":"rate_limit_exceeded","retry_after":N,"limit":L,"window":W}}` |
+| Request validation | 422 | `{"detail": [{"type","loc","msg","input"}]}` (FastAPI default) | `detail[].type` | `POST /auth/login {}` |
+| `app/core/exceptions.py` error classes, unhandled exceptions | 403/404/422/500 | `{"error": "<code>", "message"?, "compliance_code"?, "request_id"}` | top-level `error` | `compliance_error`, `internal_server_error` |
+| Unknown route | 404 | `{"detail": "Not Found"}` | none | — |
+
+Defects in the error layer (reported, not fixed here):
+- **ERR-D1** `app/core/errors.py:91` `validation_exception_handler` is defined but never
+  registered in `app/main.py`; its docstring's `validation_error` shape is never sent.
+- **ERR-D2** The `StarletteHTTPException` branch of `global_exception_handler`
+  (`app/core/errors.py:32-37`) is dead: FastAPI's default handler answers first.
+- **ERR-D3** 98% of client errors carry no stable code; clients must not parse `detail` text.
+- **ERR-D4** Compliance codes mix `UPPER_CASE` and `snake_case`; two raises send `unspecified`.
+- **ERR-D5** The rate limiter fails **open** when Redis errors (`app/core/rate_limiting.py:166`).
+
+## 2. Taxonomy
+
+| Class | HTTP | Retry? | Who fixes it |
+|---|---|---|---|
+| AUTHN — no/invalid/expired credentials | 401 | after re-login / refresh | user |
+| AUTHZ — signed in, not allowed (admin, suspended, API key on admin route) | 403 | no | user / admin |
+| NOT_FOUND — missing or not owned (owned-by-another returns 404, never 403) | 404 | no | caller |
+| VALIDATION — schema or business-rule input error | 400 / 422 | no, fix input | caller |
+| CONFLICT — state conflict (duplicate slug, wrong state) | 409 | after state change | caller |
+| PLAN — plan or quota limit | 402 | after upgrade | user |
+| SPEND — AI spend cap | 429 | after cap reset or raise | user |
+| RATE — request rate | 429 + `Retry-After` | yes, after `Retry-After` | caller |
+| COMPLIANCE — a legal rule blocked the action | 422 | **never** automatically | user (consent, template, suppression) |
+| PROVIDER — upstream vendor failed | 502 / 503 | yes, with backoff | operator |
+| INTERNAL — bug | 500 | idempotent requests only | engineering |
+
+## 3. Registered machine-readable codes
+
+`Retry` = a client may retry the identical request automatically.
+User message: what the UI may show. Log event: the structlog event to search for.
+
+| Code | HTTP | Shape | Retry | User message source | Log event | Owner area | Raised at |
+|---|---|---|---|---|---|---|---|
+| `internal_server_error` | 500 | top-level | GET only | fixed: "Something went wrong" + `request_id` | `unhandled_exception` | backend | `app/core/errors.py:83` |
+| `not_found` | 404 | top-level | no | `message` (app-written) | none | backend | `app/core/errors.py:60` |
+| `forbidden` | 403 | top-level | no | `message` | none | backend | `app/core/errors.py:66` |
+| `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py:49` |
+| `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py:104` |
+| `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
+| `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py:367` |
+| `monthly_spend_cap_reached` | 429 | `detail` (`forecast_usd`, `remaining_usd`, `cap_usd`, `message`) | no | `message` | spend guard | billing | `app/services/spend_guard.py:458` via `app/api/spend_guard.py:73`; `app/api/bounce_shield.py:118` |
+| `workspace_required` | 409 | `detail` | no | `message` | none | backend | `app/api/website_builder.py:213` |
+| `slug_conflict` | 409 | `detail` | no, pick another slug | `message` | none | backend | `app/api/website_builder.py:520` |
+| `guardrails_disabled` | 409 | `detail` | no | `message` | none | backend | `app/api/guardrails.py:75` |
+| `agent_circuit_open` | 503 | `detail` | yes, backoff ≥ breaker recovery | "Agent temporarily unavailable" | circuit breaker | AI | `app/api/agents.py:63` |
+| `agent_failed` | 502 | `detail` | yes, once | "Agent failed, try again" | agent run | AI | `app/api/agents.py:66` |
+| `access_denied` | redirect | OAuth 2.1 (RFC 6749 §4.1.2.1) | no | consent screen | oauth | connector | `app/services/oauth_server.py:399` |
+| `insufficient_scope` | 403 | MCP step-up (RFC 6750 §3.1) | after step-up | connector UI | mcp | connector | `app/mcp/stepup.py:121` |
+
+Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
+(`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
+are diagnostic strings, not API codes; they are excluded by the checker (not `snake_case`).
+
+## 4. Compliance codes (`compliance_code`, defaults to `rule`)
+
+Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
+
+| Code | Meaning | Remedy shown to user | Raised at |
+|---|---|---|---|
+| `SUPPRESSED` | Recipient unsubscribed, bounced or was suppressed | none; do not contact | `app/integrations/whatsapp.py:174`, `phone_channel.py:71`, `linkedin_channel.py:68`, `app/api/debug.py:281` |
+| `WHATSAPP_NO_OPTIN` | No recorded WhatsApp opt-in | collect opt-in via `/optin/whatsapp/{token}` | `app/integrations/whatsapp.py:187,198` |
+| `WHATSAPP_TEMPLATE_NOT_APPROVED` | Template not approved by Meta | wait for approval | `app/integrations/whatsapp.py:216` |
+| `WHATSAPP_WINDOW_CLOSED` | Outside the 24 h service window, free-form text | use an approved template | `app/integrations/whatsapp.py:227` |
+| `WHATSAPP_BLOCKED` | Recipient blocked / policy refusal | none | `app/integrations/whatsapp.py:248,260,284` |
+| `AI_CONCEALMENT` | Call brief asks the AI to hide that it is an AI | remove that instruction | `app/services/phone_calls.py:508` |
+| `MISSING_UNSUBSCRIBE` | Email lacks unsubscribe (debug harness route) | — | `app/api/debug.py:270` |
+| `rfc8058_one_click_unsubscribe` | Bulk sender without RFC 8058 one-click header | fix sending domain config | `app/services/deliverability_autopilot.py:348` |
+| `unspecified` | Raise without `rule` (ERR-D4) | `message` | `app/services/local_business.py:1158`, `app/services/reply_copilot.py:1245` |
+
+## 5. Rules for new errors
+
+1. New client-facing errors raise `HTTPException(status, detail={"error": "<snake_code>", "message": "<user-safe text>"})`
+   or a subclass of the base error in `app/core/exceptions.py`. Add the row to §3 in the **same PR**; the checker fails otherwise.
+2. A provider's text never reaches a response: wrap with `app.core.errors.public_detail`
+   (`user_safe=False` subclasses: `StripeError`, `EmailSendError`, `SmsSendError`).
+3. A code is a contract: renaming or removing one is a breaking change (`API_CONTRACTS.md` §7).
+4. Return 404, not 403, for another tenant's resource id.
+5. Compliance errors carry `compliance_code` and `remediation`; the guard test goes in the
+   sealed list in the same commit (CLAUDE.md, sealed files).
+
+## 6. Triage runbook
+
+1. Get `request_id` from the response body or the `X-Request-ID` header (exposed by CORS).
+2. Search API logs on Render for that `request_id`; the structlog event is in the table above.
+3. 500 → event `unhandled_exception` carries `error_type`, `path`, `traceback`.
+   Reproduce with an offline test first (`.claude/prompts/bug-report-template.md`).
+4. 429 storms with no `rate_limit.exceeded` events but `rate_limit.check_failed` → Redis is
+   failing and limits are **not** being enforced (ERR-D5). Treat as an incident.
+5. `/health` `degraded` + `celery: no heartbeat key found` → worker asleep (ARCHITECTURE §9).
+6. Compliance codes in volume → check consent/suppression data, never the guard.
+7. Record a recurring cause in `MEMORY.md` (recurring bug patterns).
