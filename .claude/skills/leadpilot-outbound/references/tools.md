@@ -35,7 +35,7 @@ under `untrusted_content` in every result.
 | `resume_campaign` | `strategy_id` | lets scheduled messages send again; refused if the deliverability preflight blocks it |
 | `update_icp` | `strategy_id`, `titles?`, `industries?`, `locations?`, `company_size_ranges?`, `keywords?` | replaces the lead-search criteria (ICP) for the next autopilot advance; clears retry back-off; call `run_outbound` afterward |
 | `run_outbound` | `strategy_id` | triggers the full outbound pipeline: queues an autopilot advance (source → enrich → score → enroll) and dispatches any messages due now; strategy must be verified and campaign active |
-| `update_spend_cap` | `monthly_cap_usd` (USD, 0–10 000), `strategy_id?` | updates the account's monthly AI spend cap; optionally clears the autopilot retry_after lock on a strategy |
+| `update_spend_cap` | `monthly_cap_usd` (USD, >0–10 000), `strategy_id?` | updates the account's monthly AI spend cap; optionally clears the autopilot retry_after lock on a strategy |
 | `enroll_leads_in_sequence` | `sequence_id` | enrolls all verified leads into a sequence, scheduling their first step; idempotent — already-enrolled leads are skipped |
 | `unenroll_lead` | `lead_id`, `reason?` | stops all active enrollments for a lead and cancels pending messages ("stop contacting"); idempotent |
 | `update_step_brief` | `sequence_id`, `step_no`, `brief` (10–4 000 chars) | replaces the AI messaging brief on one sequence step; affects every future message on that step |
