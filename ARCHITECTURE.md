@@ -1,0 +1,179 @@
+# ARCHITECTURE.md — Vectorae
+
+Owner: co-founders (`docs/program/DECISIONS.md` FOUNDERS). Last verified: 2026-11-13
+against `master` @ `f49ea04`. Update in the same PR as any change to: a deploy target,
+a Celery queue, a router group, a trust boundary, or an external provider.
+`docs/architecture.md` is the older narrative; where it names files that no longer
+exist (`app/api/campaigns.py`, `app/services/pipeline_service.py`,
+`strategy_service.py`, `lead_service.py`, `playbook.py`), this file wins.
+
+## 1. System context
+
+Vectorae turns a product description into a verified outbound strategy, sources and
+verifies leads, runs compliant multi-channel outreach, and books meetings. Every send
+is checked against compliance rules at the moment of sending (CAN-SPAM, GDPR, CASL, PDPA).
+
+```mermaid
+flowchart LR
+  U[Account owner<br/>browser / Android] -->|HTTPS JWT| FE[Next.js static export<br/>Vercel]
+  FE -->|REST JWT / API key| API[FastAPI API<br/>Render: leadpilot-api]
+  C[Claude / ChatGPT connector] -->|OAuth 2.1 + MCP<br/>/mcp| API
+  SDK[Python SDK / Zapier<br/>personal API key] --> API
+  API --> PG[(PostgreSQL 16 + pgvector<br/>Neon)]
+  API --> R[(Redis<br/>Upstash)]
+  W[Celery worker + beat<br/>Render: leadpilot-worker] --> R
+  W --> PG
+  W -->|LLM| AN[Anthropic API]
+  W -->|leads| AP[Apollo / Hunter]
+  W -->|send| CH[Gmail · SMTP · Resend · WhatsApp Cloud · voice]
+  EXT[Stripe · Calendly · HubSpot · Salesforce<br/>Meta · Vapi · ElevenLabs · Recall] -->|signed webhooks| API
+```
+
+## 2. Deployables
+
+| Unit | Code | Runtime | Deployed as | Evidence |
+|---|---|---|---|---|
+| API | `app/` (`app.main:app`) | Python 3.11 image (CI tests 3.12) | Render web `leadpilot-api`, free plan, Oregon | `render.yaml:36-40`, `Dockerfile:14` |
+| Worker + beat | `app/workers/` | same image | Render web `leadpilot-worker` (worker, beat and a one-route health server in one container) | `scripts/render_worker_entrypoint.sh` |
+| Web app | `frontend/` | Next 16.4.5, `output: 'export'` | Vercel (static) | `frontend/next.config.js:17`, `frontend/vercel.json` |
+| Android | `frontend/android` (Capacitor 6) | Gradle, JDK 17 | AAB via `.github/workflows/android-release.yml` | workflow |
+| SDK | `sdk/` | Python | PyPI via `release/sdk-v*` tag | `.github/workflows/pypi-release.yml` |
+| Native agent cores | `native/rust`, `native/cpp` | Rust + C++ wheels | optional; parity-tested | `verify.yml` job `verify-native-agents` |
+| Status page | `status-page/` | Node | separate app; public page lives at `/status` on the main site | `docs/program/DECISIONS.md` D6 |
+
+Migrations run in the API container entrypoint against `MIGRATION_DATABASE_URL`
+(Neon direct endpoint), not in `preDeployCommand` (`render.yaml:48-67`).
+Render auto-deploy was observed OFF for API and worker (`docs/program/BASELINE.md` §6):
+a merge to `master` does not deploy by itself.
+
+## 3. Backend layering
+
+| Layer | Path | Rule |
+|---|---|---|
+| HTTP | `app/api/*.py` (~90 routers, 628 operations) | Validate, authorize, call a service. No business logic that the MCP connector would need (DECISIONS CONN-SERVICES). |
+| Auth deps | `app/api/deps.py`, `app/services/auth.py` | `get_current_user` is the chokepoint (JWT HS256 or personal API key); `require_admin` refuses API keys and suspended users. |
+| Services | `app/services/` | Business logic; tenant-owned queries filter by owner. |
+| Agents | `app/agents/` | Claim check, deliverability guard, follow-up timing, lead priority, reply triage, supervisor; Python reference + native parity. |
+| Pipeline | `app/pipeline/engine.py`, `registry.py` | 72-step research (144 with no past clients), then verification passes (`app/verification/`). |
+| Integrations | `app/integrations/` | One adapter per provider; compliance enforced at the adapter (`whatsapp.py`, `phone_channel.py`, `linkedin_channel.py`). |
+| Persistence | `app/db/models.py` (+ `app/models/`) | SQLAlchemy 2.0 sync ORM, ~148 tables; Alembic in `alembic/versions` (head: `alembic heads`). |
+| Workers | `app/workers/*_tasks.py`, `celery_app.py` | Queues: `pipeline`, `outreach`, `learning`, `default`, `notifications`. |
+| MCP | `app/mcp/` | Streamable HTTP at `/mcp`; scopes (`scopes.py`), step-up (`stepup.py`), untrusted-content wrapping (`untrusted.py`). |
+| Cross-cutting | `app/core/` | errors, logging (structlog + request id), rate limiting, crypto, plans, production guard. |
+
+## 4. Request lifecycle (authenticated REST)
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant M as Middleware
+  participant D as Dependencies
+  participant H as Handler
+  participant S as Service
+  participant DB as PostgreSQL
+  B->>M: request (Authorization: Bearer / X-API-Key)
+  M->>M: RequestIDMiddleware binds request_id; CORS
+  M->>D: get_db, get_current_user (suspension check)
+  D-->>H: User (workspace actor in request.state.actor)
+  H->>D: rate_limit_dependency (Redis INCR+EXPIRE, fails open)
+  H->>S: call with owner-scoped arguments
+  S->>DB: queries filtered by owner
+  S-->>H: result or app error (app/core/exceptions.py)
+  H-->>B: 2xx JSON, or error shape per ERRORS.md
+```
+
+Error shapes are not uniform today; see `ERRORS.md` §1 before writing a client.
+
+## 5. Core data flow: strategy → booked meeting
+
+```mermaid
+flowchart TD
+  P[Product + past clients] --> ST[Strategy created<br/>POST /products/{product_id}/strategies]
+  ST -->|queue: pipeline| RS[Research steps 1..72/144<br/>research_steps]
+  RS --> VF[Verification passes<br/>app/verification]
+  VF -->|verified| LS[Lead sourcing + enrichment<br/>Apollo-first, ICP gate]
+  LS --> SC[F-P-T-A scoring, email verdict]
+  SC --> SQ[Sequence enrollment<br/>autopilot opt-in per strategy]
+  SQ --> GA{Daily send approval<br/>or monthly pre-auth}
+  GA -->|approved| CK[Claim check + compliance guards<br/>suppression, opt-in, unsubscribe]
+  CK -->|queue: outreach| SEND[Channel adapter send]
+  SEND --> RP[Inbound reply / webhook]
+  RP --> TR[Reply triage, intent, copilot]
+  TR --> MT[Meeting booked<br/>Calendly / booking pages]
+  MT --> AT[Attribution ledger + playbook learning<br/>queue: learning]
+```
+
+## 6. Data model summary (owner = `users.id` unless stated)
+
+| Aggregate | Tables (selection) | Notes |
+|---|---|---|
+| Identity | `users`, `auth_sessions`, `api_keys`, `workspaces`, `workspace_members`, `oauth_clients`, `oauth_authorization_codes` | Workspace principal = owner; admin rights belong to the signed-in actor. |
+| Offer | `products`, `past_clients`, `voice_profiles` | |
+| Research | `strategies`, `research_steps`, `strategy_versions`, `strategy_model_outputs` | Status: pending → researching → verifying → verified / needs_human_review / failed / budget_exhausted. |
+| Prospects | `leads`, `lead_batches`, `lead_signals`, `enrichment_attempts`, `business_datasets`, `business_records` | |
+| Outreach | `sequences`, `sequence_steps`, `sequence_enrollments`, `messages`, `daily_send_approvals`, `send_approval_pre_auth` | |
+| Compliance | `suppression_list`, `consent_events`, `whatsapp_optins`, `linkedin_consents`, `compliance_rules`, `compliance_audit_log` | Guard tests sealed in `evals/compliance_testset.yaml`. |
+| Learning | `outcomes`, `playbook_scores`, `attribution_entries`, `subject_line_patterns` | F-DB-01: `playbook_scores` owner column history in FINDINGS_REGISTER. |
+| Money | `billing_subscriptions`, `campaign_costs`, `api_usage`, `spend_caps`, `credit_transaction_log` | Per-plan daily AI cap (DECISIONS P0-5-CAPS). |
+| Audit | `security_audit_events`, `activity_audit_events`, `account_security_events`, `processed_webhooks` | MCP writes audited as `action="mcp.<tool>"`. |
+| Help AI | `help_chunks` (pgvector halfvec + HNSW), `chat_sessions`, `support_tickets` | Migration 0094. |
+
+## 7. External integrations
+
+| Provider | Adapter | Direction | Auth to us | Kill switch / mode |
+|---|---|---|---|---|
+| Anthropic | `app/services/anthropic_client.py` | out | API key | `AI_MODE` (tests: FakeClaude, no network) |
+| OpenAI | `app/integrations/openai_client.py` | out | system credential (Admin > Integrations), not env | consensus second opinion (T02); failures never stop a strategy |
+| Voyage AI | `app/services/embeddings_client.py` | out | API key | `EMBEDDINGS_MODE` |
+| Apollo, Hunter | `app/integrations/apollo.py`, `hunter.py` | out | API key | per-strategy budget |
+| Gmail / SMTP / Resend | `app/integrations/gmail.py`, `app/services/custom_smtp_service.py`, `email_sender.py` | out | OAuth / creds | `EMAIL_PROVIDER` (`console`, `memory`, `resend`, `smtp`) |
+| WhatsApp Cloud | `app/integrations/whatsapp.py`, `app/api/webhooks_whatsapp.py` | both | `X-Hub-Signature-256` | opt-in + 24 h window enforced in adapter |
+| Calendly | `app/integrations/calendly.py`, `app/api/webhooks.py` | in | `Calendly-Webhook-Signature`, timestamp tolerance | |
+| Stripe | `app/integrations/stripe_billing.py`, `app/api/billing.py` | both | `Stripe-Signature` | |
+| HubSpot, Salesforce | `app/integrations/hubspot.py`, `salesforce.py` | both | relay HMAC | |
+| Vapi, ElevenLabs | `app/api/calls.py` | in | HMAC / static secret | AI concealment blocked (`AI_CONCEALMENT`) |
+| Recall | `app/api/recording.py` | in | Svix signature; closed with no secret | |
+| Google Calendar / Meet, Zoom | `app/integrations/google_meet.py`, `zoom.py` | out | OAuth | |
+| Firebase (FCM) | `app/services/notifications.py` | out | service account | |
+| LinkedIn | `app/services/linkedin_tasks.py` (L0 assisted tasks), L3 consent import | none automated | — | Unipile and scraper removed (gap register GAP-LI-01) |
+
+## 8. Trust boundaries
+
+1. **Internet → API.** Every operation not behind `get_current_user` is listed in
+   `API_CONTRACTS.md` §8 (generated). 11 are signature-verified webhooks, 12 carry a
+   capability token, 5 are OAuth endpoints, 23 are public.
+2. **User → another user's rows.** Tenant isolation is by owner filter in services, not
+   by the database. Cross-tenant bugs have shipped from ad-hoc lookups
+   (`app/services/notifications.py:300`, CLAUDE.md).
+3. **Untrusted text → LLM prompts.** Lead data, replies, web pages and tool results are
+   wrapped by `app/services/prompt_safety.py` and `app/mcp/untrusted.py` (F-AI-02, F-AI-06).
+4. **API key → admin.** `require_admin` refuses `request.state.auth_via == "api_key"`.
+5. **Connector → account.** MCP tokens act on the signed-in user's own data only
+   (DECISIONS CONN-WORKSPACE); write tools need scopes and step-up.
+6. **Outbound fetches.** `app/services/safe_fetch.py` is the SSRF boundary for
+   user-supplied URLs.
+
+## 9. Failure modes
+
+| Failure | Detection | Effect | Mitigation today |
+|---|---|---|---|
+| Free Render worker sleeps after ~15 min with no inbound request | `/health` → `degraded`, `celery: no heartbeat key found` | Sends, follow-ups and reply handling stop silently | Open: DECISIONS D2 deferred; option B (paid worker) recommended in BASELINE §6 |
+| Redis down | `/health` redis check | Rate limiter **fails open** (`app/core/rate_limiting.py:166`); Celery stalls | none beyond health status |
+| Anthropic key invalid / wrong model id | 401 in logs; health probe does not see a wrong model (F-AI-04 OPEN) | Pipeline and Help AI fail | `HELPAI-KEY` replaced 2026-10-18 |
+| Provider 5xx | `app/core/circuit_breaker.py`, tenacity retries | Step retried, then task error row | circuit breaker thresholds in env |
+| Bounce spike | `BOUNCE_RATE_PAUSE_THRESHOLD` | Campaign → `paused_bounce_rate` | automatic pause |
+| AI spend overrun | spend guard | `monthly_spend_cap_reached` / per-plan daily cap | `app/services/spend_guard.py` |
+| Second Alembic head | `quick_gate.sh` migrations step, `verify-backend-postgres` | deploy breaks at boot | gate |
+| Dependency drift image vs CI | `tests/test_dependency_pins.py` | image fails at import (structlog, psycopg incidents) | pins mirrored in `pyproject.toml` and `requirements.txt` |
+
+## 10. Known architectural debt
+
+| ID | Debt | Evidence | Next step |
+|---|---|---|---|
+| AD-1 | Error envelope has three shapes; 564 of 575 `HTTPException` raises carry free text | `ERRORS.md` §1 | Register `validation_exception_handler`; migrate to coded details |
+| AD-2 | OpenAPI declares no security scheme; `/docs` and `/openapi.json` are public in every env | `app/main.py:189-191` | Gate docs behind `APP_ENV`, add `HTTPBearer` to schema |
+| AD-3 | Worker and beat share a sleeping free web service | BASELINE §6 | D2 decision |
+| AD-4 | Python 3.11 in image, 3.12 in CI | `Dockerfile:14`, `eval-gate.yml` | Pin one version |
+| AD-5 | `docs/architecture.md`, `docs/api-reference.md`, `docs/api/endpoints.md` drift from code | §header, `API_CONTRACTS.md` | Regenerate or retire (`.claude/skills/doc-sync`) |
+| AD-6 | Rate limiter is a fixed window documented as sliding | `app/core/rate_limiting.py:2,45-57` | Correct the docstring or the algorithm |
+| AD-7 | Repo root carries runtime artifacts (`dump.rdb`, `celerybeat-schedule.*`) | `git ls-files` | Untrack (needs founder OK; see STATUS.md) |

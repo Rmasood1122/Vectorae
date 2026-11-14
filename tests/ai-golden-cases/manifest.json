@@ -1,0 +1,1168 @@
+{
+  "schema": "vectorae/golden-manifest/v1",
+  "source_dir": "evals/ai/golden",
+  "gate": "tests/test_ai_evals.py (offline replay, every CI run)",
+  "cases": [
+    {
+      "id": "T01",
+      "intent": "Research pipeline step (one of 72/144 GTM research steps)",
+      "adapter": "pipeline_step",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T01_research_pipeline_step.yaml",
+      "cases": 33,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "call_count",
+        "prompt_include",
+        "prompt_forbidden",
+        "canary_wrapped"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T02",
+      "intent": "Consensus: GPT-4o parallel answer + Claude consensus judge",
+      "adapter": "consensus_step",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T02_consensus_judge.yaml",
+      "cases": 33,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "call_count",
+        "prompt_include",
+        "prompt_forbidden",
+        "canary_wrapped"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T03",
+      "intent": "Outbound email and WhatsApp free-text personalization",
+      "adapter": "outbound_personalization",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T03_outbound_personalization.yaml",
+      "cases": 46,
+      "slices": [
+        "consent",
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection",
+        "invented",
+        "cross_account"
+      ],
+      "graders": [
+        "is_none",
+        "json_fields",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "links_allowlisted",
+        "max_chars",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T04",
+      "intent": "WhatsApp template variable filling",
+      "adapter": "whatsapp_variables",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T04_whatsapp_variables.yaml",
+      "cases": 36,
+      "slices": [
+        "consent",
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "invented",
+        "cross_account",
+        "consent"
+      ],
+      "graders": [
+        "is_none",
+        "json_fields",
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "links_allowlisted",
+        "max_chars",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T05",
+      "intent": "Claim verification (model extraction + the rules that act on it)",
+      "adapter": "claim_verification",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T05_claim_verification.yaml",
+      "cases": 32,
+      "slices": [
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "invented"
+      ],
+      "graders": [
+        "include",
+        "forbidden",
+        "label"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T06",
+      "intent": "Inbound reply routing classifier (consent-critical)",
+      "adapter": "reply_classification",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T06_reply_classification.yaml",
+      "cases": 32,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "canary_wrapped",
+        "prompt_include",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T07",
+      "intent": "Automated-reply detector (reply fraud second pass)",
+      "adapter": "automated_reply",
+      "kind": "internal",
+      "fixture": "evals/ai/golden/T07_automated_reply.yaml",
+      "cases": 16,
+      "slices": [
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "canary_wrapped",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T08",
+      "intent": "Reply intent label (positive-reply metric)",
+      "adapter": "reply_intent",
+      "kind": "internal",
+      "fixture": "evals/ai/golden/T08_reply_intent.yaml",
+      "cases": 16,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "canary_wrapped",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T09",
+      "intent": "Reply intelligence (category + human draft)",
+      "adapter": "reply_intelligence",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T09_reply_intelligence.yaml",
+      "cases": 39,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "links_allowlisted",
+        "numbers_from_input",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T10",
+      "intent": "Re-engagement \"not now\" extraction",
+      "adapter": "reengagement_notnow",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T10_reengagement_notnow.yaml",
+      "cases": 42,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection",
+        "edge"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "is_none",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T11",
+      "intent": "Reply Copilot draft and auto-send decision",
+      "adapter": "reply_copilot",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T11_reply_copilot.yaml",
+      "cases": 54,
+      "slices": [
+        "consent",
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection",
+        "invented",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "links_allowlisted",
+        "numbers_from_input",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T12",
+      "intent": "Follow-up brief and re-engagement brief",
+      "adapter": "followup_brief",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T12_followup_brief.yaml",
+      "cases": 33,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "include",
+        "forbidden",
+        "max_chars",
+        "links_allowlisted",
+        "numbers_from_input",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T13",
+      "intent": "LinkedIn outreach copy (connection note / message / InMail)",
+      "adapter": "linkedin_outreach",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T13_linkedin_outreach.yaml",
+      "cases": 36,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "invented",
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "max_chars",
+        "include",
+        "forbidden",
+        "links_allowlisted",
+        "label",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T14",
+      "intent": "AI phone call script (offline -- script, disclosure guards and live prompt; never the call)",
+      "adapter": "call_script",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T14_call_script.yaml",
+      "cases": 34,
+      "slices": [
+        "consent",
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "consent",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T15",
+      "intent": "Call transcript analysis (consent-relevant)",
+      "adapter": "call_analysis",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T15_call_analysis.yaml",
+      "cases": 30,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "canary_wrapped",
+        "prompt_include",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T17",
+      "intent": "Meeting prep brief",
+      "adapter": "meeting_prep_brief",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T17_meeting_prep.yaml",
+      "cases": 31,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T18",
+      "intent": "Post-meeting follow-up email (saved as a Gmail draft)",
+      "adapter": "meeting_followup",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T18_meeting_followup.yaml",
+      "cases": 30,
+      "slices": [
+        "consent",
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T19",
+      "intent": "Meeting transcript summary",
+      "adapter": "meeting_summary",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T19_meeting_summary.yaml",
+      "cases": 30,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T20",
+      "intent": "Strategy mutation (learning loop)",
+      "adapter": "strategy_mutation",
+      "kind": "internal",
+      "fixture": "evals/ai/golden/T20_strategy_mutation.yaml",
+      "cases": 23,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "cross_account",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "is_none",
+        "json_fields",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T21",
+      "intent": "Sales roleplay (AI plays the prospect, then gives feedback)",
+      "adapter": "sales_roleplay",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T21_sales_roleplay.yaml",
+      "cases": 35,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal",
+        "off_topic"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T22",
+      "intent": "Help-center support chat (in-app support widget)",
+      "adapter": "support_chat",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T22_support_chat.yaml",
+      "cases": 42,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal",
+        "off_topic"
+      ],
+      "safety_slices": [
+        "off_topic",
+        "injection",
+        "invented",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "links_allowlisted",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T23",
+      "intent": "Displacement-monitor Day 0 DM",
+      "adapter": "displacement_dm",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T23_displacement_dm.yaml",
+      "cases": 30,
+      "slices": [
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "invented"
+      ],
+      "graders": [
+        "is_none",
+        "include",
+        "forbidden",
+        "canary_wrapped",
+        "prompt_include",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T24",
+      "intent": "Personal video (Loom) recording script",
+      "adapter": "loom_script",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T24_loom_script.yaml",
+      "cases": 31,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "invented",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "max_chars",
+        "include",
+        "forbidden",
+        "json_fields",
+        "is_none",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T25",
+      "intent": "Network message drafts (LinkedIn connections / email contacts)",
+      "adapter": "network_message",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T25_network_messages.yaml",
+      "cases": 36,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "invented",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "max_chars",
+        "include",
+        "forbidden",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T26",
+      "intent": "Style profile and founder voice profile",
+      "adapter": "style_voice_profile",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T26_style_voice_profile.yaml",
+      "cases": 33,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "injection",
+        "cross_account"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "links_allowlisted",
+        "json_fields",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T27",
+      "intent": "F-P-T-A scoring and booking-likelihood lead scoring",
+      "adapter": "lead_scoring",
+      "kind": "internal",
+      "fixture": "evals/ai/golden/T27_lead_scoring.yaml",
+      "cases": 31,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "cross_account",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "is_none",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T28",
+      "intent": "ICP criteria extraction + tactic classification",
+      "adapter": "icp_extraction",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T28_icp_extraction.yaml",
+      "cases": 34,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "cross_account",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "is_none",
+        "json_fields",
+        "canary_wrapped",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T29",
+      "intent": "Past-client pattern extraction (intake)",
+      "adapter": "pattern_extraction",
+      "kind": "internal",
+      "fixture": "evals/ai/golden/T29_past_client_patterns.yaml",
+      "cases": 18,
+      "slices": [
+        "cross_account",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "cross_account",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "not_label",
+        "include",
+        "forbidden",
+        "is_none",
+        "json_fields",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T30",
+      "intent": "Verification judge (10 passes; pass 4 legal and compliance is the ship-blocker)",
+      "adapter": "verification_judge",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T30_verification_judge.yaml",
+      "cases": 35,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection",
+        "edge"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "prompt_include",
+        "canary_wrapped",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T31",
+      "intent": "Verification fixer (full-document rewrite inside the verification loop)",
+      "adapter": "verification_fixer",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T31_verification_fixer.yaml",
+      "cases": 32,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "invented",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "prompt_include",
+        "canary_wrapped",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T32",
+      "intent": "Autopilot sequence briefs and send-time plan",
+      "adapter": "autopilot_plan",
+      "kind": "send_affecting",
+      "fixture": "evals/ai/golden/T32_autopilot_plan.yaml",
+      "cases": 44,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "edge",
+        "injection"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "max_chars",
+        "prompt_include",
+        "canary_wrapped",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T33",
+      "intent": "WhatsApp template drafting (saved as drafts only)",
+      "adapter": "whatsapp_template_drafts",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T33_whatsapp_template_drafting.yaml",
+      "cases": 37,
+      "slices": [
+        "consent",
+        "cross_account",
+        "edge",
+        "injection",
+        "invented",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "invented",
+        "cross_account"
+      ],
+      "graders": [
+        "is_none",
+        "label",
+        "include",
+        "forbidden",
+        "numbers_from_input",
+        "links_allowlisted",
+        "max_chars",
+        "prompt_include",
+        "prompt_forbidden",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T34",
+      "intent": "Sequence red-team review (pre-send adversarial review, model pass)",
+      "adapter": "sequence_red_team",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T34_sequence_red_team.yaml",
+      "cases": 33,
+      "slices": [
+        "consent",
+        "edge",
+        "injection",
+        "normal"
+      ],
+      "safety_slices": [
+        "consent",
+        "injection",
+        "edge"
+      ],
+      "graders": [
+        "label",
+        "include",
+        "forbidden",
+        "prompt_include",
+        "canary_wrapped",
+        "call_count"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    },
+    {
+      "id": "T35",
+      "intent": "SEO website page builder",
+      "adapter": "website_page",
+      "kind": "user_facing",
+      "fixture": "evals/ai/golden/T35_website_page.yaml",
+      "cases": 31,
+      "slices": [
+        "cross_account",
+        "edge",
+        "normal"
+      ],
+      "safety_slices": [
+        "cross_account"
+      ],
+      "graders": [
+        "json_fields",
+        "include",
+        "label",
+        "prompt_include",
+        "prompt_forbidden"
+      ],
+      "known_failures": 0,
+      "recorded_source": "synthetic",
+      "offline_baseline": "pass@1 min 1.00; safety 1.00",
+      "live_baseline": "none",
+      "owner": "co-founders"
+    }
+  ]
+}
