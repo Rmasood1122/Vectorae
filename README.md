@@ -10,7 +10,11 @@ It is a revenue product with a **zero-tolerance legal-compliance posture**
 of sending, and proven by a sealed test set that blocks any release that
 weakens them.
 
----
+
+
+----
+
+
 
 ## How it works
 
