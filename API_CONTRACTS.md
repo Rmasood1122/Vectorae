@@ -1,0 +1,276 @@
+# API_CONTRACTS.md — Vectorae HTTP API
+
+Owner: co-founders (DECISIONS FOUNDERS). Policy sections are hand-written; §8 is generated
+by `python3 scripts/agent/api_inventory.py` and checked by `tests/test_agent_config.py`.
+Last verified: 2026-11-13 against `f49ea04`.
+
+## 1. Source of truth
+
+| Question | Authority |
+|---|---|
+| Exact request/response schema of an operation | The running app: `GET /openapi.json` (also `/docs`). Locally: `python3 -c "import json,app.main as m; print(json.dumps(m.app.openapi()))"` |
+| Which operations exist, and their auth | §8 below and `docs/api/ROUTES.generated.md` (one row per operation) |
+| Error bodies and codes | `ERRORS.md` |
+| Connector (MCP) tools | `app/mcp/tools/`, `docs/program/DECISIONS.md` CONN-* |
+
+`docs/api-reference.md` and `docs/api/endpoints.md` are older hand-written references and
+are **not** authoritative where they disagree with §8.
+
+Contract gaps measured 2026-11-13 (reported, not fixed): the app routes **628** operations, 618 of
+them in OpenAPI (10 use `include_in_schema=False`: OAuth callbacks, tracking, Stripe/HubSpot/Salesforce
+webhooks, `/`). **489 of the 618**
+declare an untyped success body (`dict`); the schema declares **no security scheme** on any
+operation; `/docs` and `/openapi.json` are served in every environment (`app/main.py:189-191`).
+
+## 2. Base URLs and versioning
+
+| Surface | URL | Evidence |
+|---|---|---|
+| Production API | `https://api.calendarharvest.com` | DECISIONS CONN-HOST |
+| MCP resource | `https://api.calendarharvest.com/mcp`; metadata `/.well-known/oauth-protected-resource/mcp` (RFC 9728) | `app/mcp/server.py:64-70` |
+| Local | `http://localhost:8000` | `docker-compose.yml` |
+
+There is **no version prefix** in paths. The OpenAPI `info.version` is `1.0.0`. Consumers:
+the web app and Android app (same repo, deployed together), the Python SDK (`sdk/`,
+versioned on PyPI), personal-API-key integrations (Zapier/Make), and the MCP connector.
+
+## 3. Authentication
+
+| Scheme | How to send | Issued by | Notes |
+|---|---|---|---|
+| Session JWT (HS256) | `Authorization: Bearer <access>` | `POST /auth/login` (`email`, `password` 8–200 chars, `remember_me`) | Refresh with `POST /auth/refresh`; revoke with `POST /auth/logout`. Suspended users are refused at `get_current_user`. |
+| Personal API key | `X-API-Key: <key>` or `Authorization: Bearer <key>` | `/me/api-keys` | Refused on every admin route (`app/api/deps.py:25-26`). |
+| OAuth 2.1 (connector) | Bearer access token from `/oauth/token` | `/oauth/register` (dynamic client registration), `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`; metadata at `/.well-known/oauth-authorization-server` | Acts on the signed-in user's own data only (CONN-WORKSPACE); write tools need scopes and step-up (`insufficient_scope`). |
+| Webhook signature | provider header (see §6) | provider | No user session. |
+| Capability token | token in path or query | the app (unsubscribe, opt-in, share, tracking, SSE ticket, booking slug) | Possession is the authorization; tokens must be unguessable and scoped to one object. |
+
+Authorization levels detected per operation: `user`, `admin` (`require_admin`),
+`admin+viewer` (`require_growth_viewer`: admin **and** on `GROWTH_DASHBOARD_VIEWERS`).
+In a workspace, the principal is the workspace owner; admin rights belong to the actor
+who signed in (`request.state.actor`).
+
+## 4. Conventions every operation follows
+
+1. JSON in, JSON out, UTF-8. Uploads use `multipart/form-data` (`python-multipart`).
+2. Every response carries `X-Request-ID` (echoed if the client sent one). Quote it in bug reports.
+3. A resource owned by another account returns **404**, never 403 (ERRORS.md §5).
+4. Error bodies follow `ERRORS.md` §1; branch on `error` / `detail.error` codes, never on text.
+5. Lists that report a total set `X-Total-Count` (exposed by CORS, `app/main.py:214`).
+6. Timestamps are ISO 8601 UTC. IDs are UUIDs unless the path says otherwise.
+7. Compliance refusals are final for that request: 422 + `compliance_code` (ERRORS.md §4).
+
+## 5. Rate limits
+
+Fixed window per identity (`app/core/rate_limiting.py`), default window 3600 s, limits
+from `app/config.py` (overridable by env). Exceeded → 429, `Retry-After`,
+`detail.error = rate_limit_exceeded`. If Redis errors, limits are **not enforced** (ERRORS.md ERR-D5).
+
+| Setting (default/window) | Identity | Scopes using it |
+|---|---|---|
+| `RATE_LIMIT_STRATEGIES` 2 | user | `strategies` (create strategy) |
+| `RATE_LIMIT_LEADS_SOURCE` 5 | user | `leads_source`, `customers_import` |
+| `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute |
+| `RATE_LIMIT_AGENT_RUN` 120 | user | `agent_run` |
+| `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions |
+| `RATE_LIMIT_CALENDAR_WRITE` 300 | user | `calendar_write` |
+| `RATE_LIMIT_AUTH` 10 | account / IP | password confirm, auth endpoints |
+| `RATE_LIMIT_OTP_SEND` 5, `RATE_LIMIT_OTP_VERIFY` 10 | user / phone | phone OTP |
+| `RATE_LIMIT_OAUTH` 600 | IP | `oauth_register`, `oauth_authorize` |
+| `RATE_LIMIT_PUBLIC_SHARE` 120 | IP | `public_roi`, `audit_verify` |
+| `RATE_LIMIT_PUBLIC_STATUS` 600 | IP | `public_status` |
+| `RATE_LIMIT_OPEN_PIXEL` 30 | token | `open_pixel`, `click_redirect` |
+| `RATE_LIMIT_SUPPORT_CHAT` 20 | user | support chat messages per day |
+| `RATE_LIMIT_PUBLIC_BOOKING` 30, `RATE_LIMIT_PUBLIC_VIDEO` 120, `RATE_LIMIT_GET` 300, `RATE_LIMIT_PLAYBOOK_RECOMPUTE` 3, `RATE_LIMIT_WA_TEMPLATES` 20 | see `app/config.py` | — |
+
+AI spend is limited separately (per-plan daily cap, monthly cap → `monthly_spend_cap_reached`).
+
+## 6. Webhooks and idempotency
+
+There is **no `Idempotency-Key` support** on client-facing POSTs. Clients must not retry a
+non-GET request automatically unless ERRORS.md marks its error code retryable.
+
+| Inbound endpoint | Verification | Idempotency |
+|---|---|---|
+| `POST /webhooks/whatsapp` (+ `GET` handshake) | `X-Hub-Signature-256` HMAC-SHA256 of raw body; `hub.verify_token` | insert-first into `processed_webhooks` |
+| `POST /webhooks/calendly` | `Calendly-Webhook-Signature` + timestamp tolerance | insert-first (same pattern) |
+| `POST /webhooks/stripe` | `Stripe-Signature` (`stripe_billing.verify_webhook`) | see `app/api/billing.py` |
+| `POST /webhooks/hubspot`, `/webhooks/salesforce` | relay HMAC with timestamp (`verify_relay_signature`) | see `app/api/crm_integrations.py` |
+| `POST /webhooks/vapi`, `/webhooks/vapi/inbound`, `/webhooks/elevenlabs` | HMAC / static secret (`app/api/calls.py:319-334`) | see handler |
+| `POST /webhooks/recall` | Svix signature; **closed** (503) with no secret | see handler |
+| `POST /meetings/{meeting_id}/transcript` | HMAC with `MEETING_RECORDING_WEBHOOK_SECRET`; 503 when unset | append-only chunks |
+
+Rules: verify the signature over the **raw** body before parsing; compare with
+`hmac.compare_digest`; a missing secret closes the endpoint (503), never opens it.
+
+## 7. Change policy
+
+| Change | Class | Required |
+|---|---|---|
+| New operation, new optional request field, new response field | additive | Regenerate §8; tests; spec in `docs/features/` in the same PR (DECISIONS FEATURE-SPECS) |
+| New operation reachable without a user session | additive, **security review** | Row appears in §8 (operations without a user session); run `.claude/skills/security-audit` on it |
+| Remove/rename an operation, field, or error code; make a field required; change a type or status code; tighten auth | **breaking** | Founder approval in the PR description; update web + Android + SDK in the same PR or ship a deprecation window; SDK major bump if `sdk/` is affected |
+| Change an MCP tool's name, args or scope | breaking for connectors | DECISIONS CONN-WRITES row updated |
+| Change a webhook's verification | security | Provider docs cited with date; signature test updated |
+
+Deprecation: mark the operation `deprecated=True` in its FastAPI decorator, keep it working
+for at least one released SDK version, and record the removal date in `MEMORY.md`.
+
+## 8. Generated inventory
+
+<!-- BEGIN GENERATED: api-inventory -->
+<!-- Generated by scripts/agent/api_inventory.py. Do not edit by hand. -->
+
+**628 operations.** Auth mix: admin 78, admin+viewer 16, oauth 5, public 23, signed 11, token 12, user 483.
+
+### Operations by router module
+
+| Module | Ops | Auth mix | Path prefixes |
+|---|---:|---|---|
+| `app.api.account_data` | 2 | user 2 | `/me` |
+| `app.api.admin` | 35 | admin 33, admin+viewer 2 | `/admin` |
+| `app.api.admin_clients` | 5 | admin 5 | `/admin` |
+| `app.api.admin_integrations` | 5 | admin 5 | `/admin` |
+| `app.api.admin_sales` | 14 | admin+viewer 14 | `/admin` |
+| `app.api.agents` | 3 | user 3 | `/agents` |
+| `app.api.ai_intelligence` | 10 | user 10 | `/leads` `/strategies` |
+| `app.api.analytics` | 8 | user 8 | `/strategies` |
+| `app.api.api_keys` | 3 | user 3 | `/me` |
+| `app.api.attribution` | 4 | user 4 | `/attribution` `/leads` |
+| `app.api.audit` | 5 | public 2, user 3 | `/audit` |
+| `app.api.auth` | 14 | public 7, token 1, user 6 | `/auth` `/me` |
+| `app.api.autopilot` | 7 | user 7 | `/autopilot` `/strategies` |
+| `app.api.benchmarks` | 1 | user 1 | `/benchmarks` |
+| `app.api.billing` | 16 | admin 2, public 1, signed 1, user 12 | `/admin` `/billing` `/webhooks` |
+| `app.api.bounce_shield` | 5 | user 5 | `/bounce-shield` `/leads` |
+| `app.api.bulk_import` | 4 | user 4 | `/bulk-import` |
+| `app.api.business_datasets` | 9 | admin 7, user 2 | `/admin` `/datasets` `/strategies` |
+| `app.api.calendar` | 13 | token 3, user 10 | `/calendar` |
+| `app.api.calls` | 11 | signed 3, user 8 | `/calls` `/leads` `/strategies` `/webhooks` |
+| `app.api.champions` | 7 | user 7 | `/champions` `/leads` |
+| `app.api.claims` | 2 | user 2 | `/claim-checks` `/leads` |
+| `app.api.client_workspaces` | 9 | user 9 | `/clients` `/strategies` |
+| `app.api.commissions` | 9 | user 9 | `/commissions` |
+| `app.api.compliance_rules` | 5 | admin 5 | `/admin` |
+| `app.api.consent` | 4 | user 4 | `/compliance` `/leads` |
+| `app.api.conversations` | 6 | user 6 | `/channel-suggestions` `/leads` |
+| `app.api.conversion` | 4 | user 4 | `/conversion` `/leads` `/strategies` |
+| `app.api.crm` | 33 | token 1, user 32 | `/crm` |
+| `app.api.crm_integrations` | 13 | public 2, signed 2, user 9 | `/integrations` `/webhooks` |
+| `app.api.deals` | 5 | user 5 | `/deals` |
+| `app.api.devices` | 2 | user 2 | `/devices` |
+| `app.api.doctor` | 3 | admin 1, user 2 | `/admin` `/doctor` |
+| `app.api.email_network` | 15 | user 15 | `/email-network` |
+| `app.api.guardrails` | 11 | user 11 | `/guardrails` |
+| `app.api.health` | 3 | admin 1, public 1, user 1 | `/health` |
+| `app.api.inbox` | 5 | user 5 | `/inbox` |
+| `app.api.integrations` | 3 | public 1, user 2 | `/integrations` |
+| `app.api.leads` | 12 | user 12 | `/alerts` `/leads` `/strategies` |
+| `app.api.linkedin` | 1 | user 1 | `/leads` |
+| `app.api.linkedin_network` | 9 | user 9 | `/linkedin-network` |
+| `app.api.linkedin_tasks` | 6 | user 6 | `/linkedin-tasks` |
+| `app.api.local_business` | 3 | user 3 | `/local-business` `/strategies` |
+| `app.api.meeting_prep` | 10 | user 10 | `/leads` `/meeting-outcomes` `/meeting-prep` |
+| `app.api.meetings` | 10 | signed 1, user 9 | `/meetings` |
+| `app.api.meetings_ledger` | 2 | user 2 | `/analytics` |
+| `app.api.oauth` | 7 | oauth 5, user 2 | `/.well-known` `/oauth` |
+| `app.api.onboarding` | 7 | public 1, user 6 | `/onboarding` |
+| `app.api.pending` | 1 | user 1 | `/pending` |
+| `app.api.personalization` | 13 | public 1, user 12 | `/leads` `/me` `/products` `/public` |
+| `app.api.pilots` | 8 | user 8 | `/pilots` |
+| `app.api.playbook` | 6 | admin 2, user 4 | `/playbook` |
+| `app.api.practice` | 9 | user 9 | `/meeting-prep` `/practice` |
+| `app.api.products` | 4 | user 4 | `/products` |
+| `app.api.quickstart` | 6 | admin 1, user 5 | `/admin` `/quickstart` |
+| `app.api.recording` | 3 | signed 1, user 2 | `/meetings` `/webhooks` |
+| `app.api.reengagement` | 6 | user 6 | `/leads` `/reengagement` `/strategies` |
+| `app.api.reply_copilot` | 8 | user 8 | `/reply-copilot` |
+| `app.api.revenue_analytics` | 12 | user 12 | `/analytics` `/costs` `/strategies` |
+| `app.api.send_approval` | 6 | user 6 | `/send-approval` |
+| `app.api.send_reviews` | 5 | user 5 | `/send-reviews` |
+| `app.api.sequence_reviews` | 3 | user 3 | `/sequences` |
+| `app.api.sequences` | 9 | user 9 | `/approvals` `/launch` `/sequences` `/strategies` |
+| `app.api.share_links` | 4 | token 1, user 3 | `/public` `/share-links` |
+| `app.api.signals` | 3 | user 3 | `/leads` `/signals` |
+| `app.api.slack_integration` | 7 | public 1, user 6 | `/integrations` |
+| `app.api.smtp_accounts` | 5 | user 5 | `/smtp-accounts` |
+| `app.api.spend_guard` | 4 | user 4 | `/spend-guard` |
+| `app.api.status_public` | 1 | public 1 | `/status` |
+| `app.api.strategies` | 8 | user 8 | `/products` `/strategies` |
+| `app.api.strategies_advanced` | 3 | public 1, user 2 | `/plans` `/strategies` |
+| `app.api.support` | 8 | user 8 | `/support` |
+| `app.api.tool_integrations` | 12 | admin 7, user 5 | `/integrations` |
+| `app.api.tracking` | 2 | token 2 | `/t` |
+| `app.api.trust` | 8 | user 8 | `/compliance` `/deliverability` `/leads` |
+| `app.api.tutorials` | 5 | user 5 | `/tutorials` |
+| `app.api.ui_support` | 8 | admin 2, user 6 | `/integrations` `/leads` `/strategies` `/suppression` |
+| `app.api.unsubscribe` | 2 | token 2 | `/unsubscribe` |
+| `app.api.voice_twin` | 16 | admin 1, user 15 | `/admin` `/me` `/voice-twin` |
+| `app.api.webhook_targets` | 9 | user 9 | `/webhooks` |
+| `app.api.webhooks` | 1 | signed 1 | `/webhooks` |
+| `app.api.webhooks_whatsapp` | 2 | signed 2 | `/webhooks` |
+| `app.api.website_builder` | 12 | admin 1, public 2, user 9 | `/site` |
+| `app.api.whatsapp_optin` | 6 | token 2, user 4 | `/leads` `/optin` `/whatsapp` |
+| `app.api.whatsapp_templates` | 7 | admin 5, user 2 | `/whatsapp` |
+| `app.api.workspaces` | 15 | public 1, user 14 | `/branding` `/workspaces` |
+| `app.main` | 1 | public 1 | `/` |
+
+### Every operation reachable without a user session
+
+Each row must have a reason (webhook, capability link, auth flow, public page).
+A new row here is a security-review item (`.claude/skills/security-audit`).
+
+| Method | Path | Detected auth | Handler |
+|---|---|---|---|
+| GET | `/` | public | `app.main.root` |
+| GET | `/.well-known/oauth-authorization-server` | oauth | `app.api.oauth.authorization_server_metadata` |
+| GET | `/audit/public-key` | public | `app.api.audit.get_public_key` |
+| POST | `/audit/verify` | public | `app.api.audit.verify_report` |
+| POST | `/auth/login` | public | `app.api.auth.login` |
+| POST | `/auth/logout` | public | `app.api.auth.logout` |
+| POST | `/auth/password-reset/confirm` | public | `app.api.auth.confirm_password_reset` |
+| POST | `/auth/password-reset/request` | public | `app.api.auth.request_password_reset` |
+| POST | `/auth/refresh` | public | `app.api.auth.refresh` |
+| POST | `/auth/resend-verification` | public | `app.api.auth.resend_verification` |
+| POST | `/auth/signup` | public | `app.api.auth.signup` |
+| GET | `/auth/verify` | token | `app.api.auth.verify_email` |
+| GET | `/billing/catalog` | public | `app.api.billing.get_catalog` |
+| GET | `/branding` | public | `app.api.workspaces.public_branding` |
+| POST | `/calendar/booking-pages/{slug}/book` | token | `app.api.calendar.public_book` |
+| GET | `/calendar/booking-pages/{slug}/public` | token | `app.api.calendar.public_booking_page` |
+| GET | `/calendar/booking-pages/{slug}/slots` | token | `app.api.calendar.public_slots` |
+| GET | `/crm/stream` | token | `app.api.crm.crm_stream` |
+| GET | `/health` | public | `app.api.health.health_check` |
+| GET | `/integrations/gmail/callback` | public | `app.api.integrations.gmail_callback` |
+| GET | `/integrations/hubspot/callback` | public | `app.api.crm_integrations.hubspot_callback` |
+| GET | `/integrations/salesforce/callback` | public | `app.api.crm_integrations.salesforce_callback` |
+| GET | `/integrations/slack/callback` | public | `app.api.slack_integration.slack_callback` |
+| POST | `/meetings/{meeting_id}/transcript` | signed | `app.api.meetings.append_transcript` |
+| GET | `/oauth/authorize` | oauth | `app.api.oauth.authorize` |
+| POST | `/oauth/register` | oauth | `app.api.oauth.register` |
+| POST | `/oauth/revoke` | oauth | `app.api.oauth.revoke` |
+| POST | `/oauth/token` | oauth | `app.api.oauth.token` |
+| GET | `/onboarding/countries` | public | `app.api.onboarding.list_countries` |
+| GET | `/optin/whatsapp/{token}` | token | `app.api.whatsapp_optin.optin_page` |
+| POST | `/optin/whatsapp/{token}` | token | `app.api.whatsapp_optin.optin_submit` |
+| GET | `/plans` | public | `app.api.strategies_advanced.get_plans` |
+| GET | `/public/roi/{token}` | token | `app.api.share_links.public_roi` |
+| GET | `/public/video` | public | `app.api.personalization.public_video` |
+| GET | `/site/robots.txt` | public | `app.api.website_builder.robots_txt` |
+| GET | `/site/sitemap.xml` | public | `app.api.website_builder.sitemap_xml` |
+| GET | `/status/public` | public | `app.api.status_public.public_status` |
+| GET | `/t/c/{token}` | token | `app.api.tracking.click_redirect` |
+| GET | `/t/o/{token}.gif` | token | `app.api.tracking.open_pixel` |
+| GET | `/unsubscribe/{token}` | token | `app.api.unsubscribe.unsubscribe_get` |
+| POST | `/unsubscribe/{token}` | token | `app.api.unsubscribe.unsubscribe_post` |
+| POST | `/webhooks/calendly` | signed | `app.api.webhooks.calendly_webhook` |
+| POST | `/webhooks/elevenlabs` | signed | `app.api.calls.elevenlabs_webhook` |
+| POST | `/webhooks/hubspot` | signed | `app.api.crm_integrations.hubspot_webhook` |
+| POST | `/webhooks/recall` | signed | `app.api.recording.recall_webhook` |
+| POST | `/webhooks/salesforce` | signed | `app.api.crm_integrations.salesforce_webhook` |
+| POST | `/webhooks/stripe` | signed | `app.api.billing.stripe_webhook` |
+| POST | `/webhooks/vapi` | signed | `app.api.calls.vapi_webhook` |
+| POST | `/webhooks/vapi/inbound` | signed | `app.api.calls.vapi_inbound_webhook` |
+| GET | `/webhooks/whatsapp` | signed | `app.api.webhooks_whatsapp.whatsapp_verify` |
+| POST | `/webhooks/whatsapp` | signed | `app.api.webhooks_whatsapp.whatsapp_webhook` |
+
+<!-- END GENERATED: api-inventory -->
