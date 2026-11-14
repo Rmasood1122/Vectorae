@@ -73,6 +73,32 @@ ENV VECTORAE_REQUIRE_NATIVE=1
 COPY . .
 RUN pip install --no-deps .
 
+# --- Non-root user (security hardening) -----------------------------------
+# All build steps that require root (apt-get, pip installs, COPY) run above.
+# This block:
+#   1. Creates a locked system user (no password, no shell, no login).
+#   2. Pre-creates every directory the application writes to at runtime and
+#      grants ownership to appuser. /tmp is world-writable already (covers
+#      PID files, beat-schedule on Render, site-export task).
+#   3. Sets HOME so fontconfig (used by WeasyPrint) writes its cache to a
+#      user-owned directory instead of /root/.cache (which will be unreadable).
+#   4. Switches the runtime user to appuser.
+#
+# media/ — theme background images, voicemail audio, workspace logos
+#   (app/api/auth.py, app/api/workspaces.py, app/services/phone_calls.py)
+#   settings.media_dir defaults to "media" (relative to WORKDIR /code).
+# /var/lib/celery — PersistentScheduler beat-schedule in docker-compose.prod.yml
+#   (Render free-tier worker uses /tmp/celerybeat-schedule instead, which needs
+#   no pre-creation). Pre-creating here means the named volume celerybeat_data
+#   inherits appuser ownership when Docker initialises it on first run.
+RUN groupadd --system --gid 1001 appuser \
+    && useradd --system --uid 1001 --gid appuser \
+        --home /home/appuser --create-home --shell /bin/false appuser \
+    && mkdir -p /code/media /var/lib/celery \
+    && chown -R appuser:appuser /code/media /var/lib/celery /home/appuser
+
+USER appuser
+
 # The support assistant's knowledge base (Phase 2). .dockerignore excludes
 # docs/ except docs/help-center/, which COPY . . brings to /code. Pointing at
 # it explicitly matters because `pip install .` also puts the `app` package in
