@@ -4,7 +4,7 @@
 # Requires Docker. Not part of the offline pytest suite (needs a live daemon).
 set -euo pipefail
 
-IMAGE="leadpilot-verify:nonroot-test"
+IMAGE="vectorae-verify:nonroot-test"
 
 echo "Building production image..."
 docker build --target production -t "${IMAGE}" .
