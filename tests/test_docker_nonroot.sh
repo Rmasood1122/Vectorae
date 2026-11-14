@@ -33,6 +33,12 @@ echo "Checking /var/lib/celery is writable by the runtime user..."
 docker run --rm "${IMAGE}" sh -c "touch /var/lib/celery/probe && rm /var/lib/celery/probe"
 echo "PASS: /var/lib/celery is writable"
 
+echo "Checking celerybeat-schedule shelve can be created by the runtime user..."
+docker run --rm "${IMAGE}" sh -c \
+  "python -c \"import shelve; s=shelve.open('/var/lib/celery/celerybeat-schedule'); s.close()\" && \
+   rm -f /var/lib/celery/celerybeat-schedule*"
+echo "PASS: celerybeat-schedule shelve writable at /var/lib/celery"
+
 echo "Checking existing verify-image imports still work..."
 docker run --rm \
   -e APP_ENV=test \

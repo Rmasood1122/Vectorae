@@ -117,9 +117,16 @@ services:
       SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me-min-32-chars}
     volumes:
       - media:/app/media
-    command: celery -A app.workers.celery_app beat --loglevel=info
+      # Keep the beat schedule off /code (root-owned) so appuser can write it.
+      # Matches docker-compose.prod.yml and render_worker_entrypoint.sh.
+      - celerybeat_data:/var/lib/celery
+    command: >
+      celery -A app.workers.celery_app beat --loglevel=info
+             --scheduler celery.schedulers.PersistentScheduler
+             --schedule /var/lib/celery/celerybeat-schedule
 
 
 volumes:
   pgdata:
   media:
+  celerybeat_data:
