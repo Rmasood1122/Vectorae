@@ -80,8 +80,11 @@ RUN pip install --no-deps .
 #   2. Pre-creates every directory the application writes to at runtime and
 #      grants ownership to appuser. /tmp is world-writable already (covers
 #      PID files, beat-schedule on Render, site-export task).
-#   3. Sets HOME so fontconfig (used by WeasyPrint) writes its cache to a
-#      user-owned directory instead of /root/.cache (which will be unreadable).
+#   3. Declares HOME explicitly so fontconfig (used by WeasyPrint) writes its
+#      cache to /home/appuser/.cache instead of /root/.cache (unreadable by
+#      appuser). Docker derives HOME from /etc/passwd on USER; ENV HOME makes
+#      it visible to build-time RUN steps and prevents confusion if the base
+#      image ever changes that behaviour.
 #   4. Switches the runtime user to appuser.
 #
 # media/ — theme background images, voicemail audio, workspace logos
@@ -98,6 +101,7 @@ RUN groupadd --system --gid 1001 appuser \
     && chown -R appuser:appuser /code/media /var/lib/celery /home/appuser
 
 USER appuser
+ENV HOME=/home/appuser
 
 # The support assistant's knowledge base (Phase 2). .dockerignore excludes
 # docs/ except docs/help-center/, which COPY . . brings to /code. Pointing at
