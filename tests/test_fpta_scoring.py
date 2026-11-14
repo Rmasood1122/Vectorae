@@ -307,6 +307,25 @@ class TestEnrollmentHook:
     def test_an_empty_id_list_is_a_no_op(self, db_session, fake_claude):
         assert fpta_scoring.score_for_enrollment(db_session, []) == 0
 
+    def test_email_found_leads_are_included_in_scorable(self):
+        """email_found leads have an email address (access_signals gives 0.20).
+        They must appear in SCORABLE so rescore_strategy and score_batch reach
+        them when the verify chain was stopped by the Spend Guard."""
+        import app.db.models as m
+        assert m.LeadStatus.EMAIL_FOUND in fpta_scoring.SCORABLE
+
+    def test_score_for_enrollment_scores_email_found_leads(
+            self, db_session, fake_claude, scored_strategy):
+        """Access partial credit (0.20) must be honoured for email_found."""
+        lead = _lead(db_session, scored_strategy,
+                     ext="EF1", email="ef@blaze.test",
+                     status=m.LeadStatus.EMAIL_FOUND)
+        scored = fpta_scoring.score_for_enrollment(db_session, [lead.id], now=NOW)
+        assert scored == 1
+        db_session.refresh(lead)
+        assert lead.fpta_overall is not None
+        assert lead.fpta_access is not None and lead.fpta_access < 30
+
 
 # --------------------------------------------------------------------------
 # Output + API
