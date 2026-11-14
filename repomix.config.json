@@ -1,0 +1,81 @@
+{
+  "$schema": "https://repomix.com/schemas/latest/schema.json",
+  "input": {
+    "maxFileSize": 262144
+  },
+  "output": {
+    "filePath": ".repomix/vectorae-map.xml",
+    "style": "xml",
+    "parsableStyle": true,
+    "compress": true,
+    "headerText": "Vectorae MAP pack: agent docs, rules, app entry points, core, auth, models and deploy config. CLAUDE.md, MEMORY.md and .claude/rules bind every change. For one area, repack with --include (see CLAUDE.md). Line numbers are for path:line citations.",
+    "fileSummary": true,
+    "directoryStructure": true,
+    "removeComments": false,
+    "removeEmptyLines": true,
+    "showLineNumbers": true,
+    "topFilesLength": 20,
+    "includeEmptyDirectories": false,
+    "git": {
+      "sortByChanges": true,
+      "sortByChangesMaxCommits": 100,
+      "includeDiffs": false,
+      "includeLogs": false
+    }
+  },
+  "include": [
+    "CLAUDE.md",
+    "AGENTS.md",
+    "MEMORY.md",
+    "ARCHITECTURE.md",
+    "API_CONTRACTS.md",
+    "ERRORS.md",
+    "GLOSSARY.md",
+    "STATUS.md",
+    ".claude/rules/**/*.md",
+    "app/main.py",
+    "app/config.py",
+    "app/api/deps.py",
+    "app/core/**/*.py",
+    "app/db/models.py",
+    "app/db/session.py",
+    "app/services/auth.py",
+    "app/services/rbac.py",
+    "app/services/prompt_safety.py",
+    "app/services/recipient_guards.py",
+    "app/workers/celery_app.py",
+    "app/pipeline/engine.py",
+    "app/mcp/server.py",
+    "app/mcp/scopes.py",
+    "alembic/env.py",
+    "evals/compliance_testset.yaml",
+    "tests/conftest.py",
+    "pyproject.toml",
+    "render.yaml",
+    "scripts/render_api_entrypoint.sh",
+    "scripts/render_worker_entrypoint.sh",
+    "docs/program/DECISIONS.md",
+    "evals/vectorae/gap_register.csv"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      "**/__pycache__/**",
+      "app/**/fixtures/**",
+      "**/*.png",
+      "**/*.jpg",
+      "**/*.webp",
+      "**/*.pdf",
+      "dump.rdb",
+      "celerybeat-schedule*",
+      ".env*"
+    ]
+  },
+  "security": {
+    "enableSecurityCheck": true
+  },
+  "tokenCount": {
+    "encoding": "o200k_base"
+  }
+}
