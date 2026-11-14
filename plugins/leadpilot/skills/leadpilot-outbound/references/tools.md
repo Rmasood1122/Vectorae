@@ -15,10 +15,14 @@ under `untrusted_content` in every result.
 | `list_strategies` | `limit`, `offset` | strategies: id, product, flow_type, status, campaign_state |
 | `get_strategy` | `strategy_id` | status, campaign_state (+ pause reason), budget_usd, spent_usd, planned_steps, documents ready |
 | `get_pipeline_status` | `strategy_id` | steps done per pipeline and phase, verification passes, error |
+| `list_sequences` | `strategy_id`, `limit`, `offset` | sequences: id, channel, name, status, step_count, steps (step_no, id) |
 | `list_messages` | `status?` (scheduled, sending, sent, failed, cancelled, bounced, skipped, needs_template, awaiting_review), `channel?` (email, whatsapp, linkedin, phone), `strategy_id?`, `lead_id?`, `limit`, `offset` | messages without text: id, lead_id, channel, step_no, status, scheduled_at, sent_at, opens |
 | `get_message` | `message_id` | the message with subject and body (untrusted_content) |
 | `get_attribution_summary` | `strategy_id?`, `recent_limit` 0–20 | totals by step, channel, method; certain count; median hours to outcome; recent outcomes |
 | `get_claim_verification` | `lead_id`, `limit` | verdict counts and the claim log for one lead |
+| `list_review_queue` | `status?` (pending/approved/rejected/all, default pending), `limit`, `offset` | messages flagged for human review (objection, stalled deal, VIP, tone flag); subject/body under untrusted_content |
+| `get_send_approval_state` | — | today's approval state: approved/declined/pending, approved channels, queued counts per channel, timezone |
+| `get_pre_auth` | — | active send pre-authorization (channels, authorized_until), or `{active: false}` |
 | `search` | `query` | ChatGPT shape: `{results: [{id: "lead:<uuid>", title, url}]}`, ≤10 |
 | `fetch` | `id` (from search) | ChatGPT shape: `{id, title, text, url, metadata}` |
 
@@ -29,8 +33,18 @@ under `untrusted_content` in every result.
 | `create_strategy` | `product_id`, `flow_type?` (with_clients needs past clients; no_clients), `max_budget_usd?` | creates a strategy and starts its AI research; refused with the web app's message on a plan limit, AI spend cap, rate limit or too small a budget |
 | `pause_campaign` | `strategy_id` | stops that strategy's sending |
 | `resume_campaign` | `strategy_id` | lets scheduled messages send again; refused if the deliverability preflight blocks it |
-
-There is no tool that sends, schedules or approves a message.
+| `update_icp` | `strategy_id`, `titles?`, `industries?`, `locations?`, `company_size_ranges?`, `keywords?` | replaces the lead-search criteria (ICP) for the next autopilot advance; clears retry back-off; call `run_outbound` afterward |
+| `run_outbound` | `strategy_id` | triggers the full outbound pipeline: queues an autopilot advance (source → enrich → score → enroll) and dispatches any messages due now; strategy must be verified and campaign active |
+| `update_spend_cap` | `monthly_cap_usd` (USD, >0–10 000), `strategy_id?` | updates the account's monthly AI spend cap; optionally clears the autopilot retry_after lock on a strategy |
+| `enroll_leads_in_sequence` | `sequence_id` | enrolls all verified leads into a sequence, scheduling their first step; idempotent — already-enrolled leads are skipped |
+| `unenroll_lead` | `lead_id`, `reason?` | stops all active enrollments for a lead and cancels pending messages ("stop contacting"); idempotent |
+| `update_step_brief` | `sequence_id`, `step_no`, `brief` (10–4 000 chars) | replaces the AI messaging brief on one sequence step; affects every future message on that step |
+| `approve_message` | `review_id`, `subject?`, `body?`, `note?` | approves a pending review-queue message, releasing it to the next send burst; optional edits are hashed and verified at send time |
+| `reject_message` | `review_id`, `note?` | cancels a pending review-queue message and advances the sequence to the next step (never sends) |
+| `approve_send` | `channels` (list: email/linkedin/whatsapp/phone), `linkedin_risk_acknowledged?`, `linkedin_warning_version?` | approves today's automatic sends on the listed channels; LinkedIn requires `linkedin_risk_acknowledged=true` and the current warning version |
+| `decline_send` | `note?` | pauses today's automatic sends; messages already queued will not send until a fresh `approve_send`; idempotent |
+| `create_pre_auth` | `days` (1–30) | pre-authorizes daily email sends for up to 30 days (email only; LinkedIn is never pre-authorized); requires the `send_approval_pre_auth_enabled` system setting |
+| `cancel_pre_auth` | — | cancels the active send pre-authorization; daily sends revert to requiring `approve_send`; idempotent |
 
 ## Errors
 
