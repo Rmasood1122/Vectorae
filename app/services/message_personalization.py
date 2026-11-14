@@ -128,8 +128,8 @@ _SYSTEM = (
     "any platform, tool, or software that helped write or send this email — "
     "the reader must believe it was written and sent by a real person "
     "directly. (3) No placeholders like [Name] — use the actual lead data "
-    "given. (4) Do NOT include an unsubscribe footer (the system appends "
-    "the compliant footer itself). (5) Write a genuinely unique email "
+    "given. (4) Your email does NOT include an unsubscribe footer — the system appends "
+    "the compliant footer itself. (5) Write a genuinely unique email "
     "tailored to THIS lead's specific role, company, and context — never "
     "reuse a template verbatim."
 )
