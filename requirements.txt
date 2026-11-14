@@ -3,7 +3,7 @@
 # Install: pip install -r requirements.txt --break-system-packages
 
 # ── Web framework ─────────────────────────────────────────────────────────────
-fastapi>=0.111.0,<0.112
+fastapi>=0.133.0,<0.134
 uvicorn[standard]>=0.31.1,<0.32   # mcp 2.x requires uvicorn>=0.31.1
 # Remote MCP server for Claude / ChatGPT connectors (app/mcp/). Exact pin: the 2.x
 # API (MCPServer, TokenVerifier, stateless Streamable HTTP) is what app/mcp is
