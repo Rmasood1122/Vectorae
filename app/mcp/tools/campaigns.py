@@ -36,13 +36,14 @@ from app.services import (
     campaign_control,
     crm_service,
     security_audit,
+    spend_guard,
     strategy_read,
     strategy_write,
 )
 from mcp.types import ToolAnnotations
 
 WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign",
-                         "update_icp", "run_outbound"})
+                         "update_icp", "run_outbound", "update_spend_cap"})
 
 
 def destructive(title: str, *, idempotent: bool) -> ToolAnnotations:
@@ -303,4 +304,64 @@ def register(server) -> None:
             "strategy_id": str(strategy_uuid),
             "advance_queued": True,
             "messages_dispatched_now": len(dispatched),
+        }
+
+    @server.tool(
+        name="update_spend_cap",
+        title="Update monthly spend cap",
+        description=(
+            "Updates the account's monthly AI spend cap (the ceiling that governs "
+            "autopilot lead sourcing, enrichment, and scoring). Raising it unblocks "
+            "autopilot when it was refused with 'monthly_spend_cap_reached'. "
+            "Optionally clears the autopilot retry_after lock on a strategy so the "
+            "next run_outbound executes immediately instead of waiting until UTC midnight. "
+            "Only the account owner or manager may set the cap. Requires leadpilot:write scope."),
+        annotations=destructive("Update monthly spend cap", idempotent=True),
+    )
+    def update_spend_cap(
+        monthly_cap_usd: Annotated[float, Field(gt=0, le=10_000,
+                                                description="New monthly cap in USD (e.g. 20.0)")],
+        strategy_id: Annotated[str | None, Field(
+            description="If provided, also clears the autopilot retry_after lock on this "
+                        "strategy so the next advance runs immediately.")] = None,
+    ) -> dict[str, Any]:
+        from sqlalchemy import select  # noqa: PLC0415
+
+        from app.db.models import AutopilotLaunch  # noqa: PLC0415
+
+        with tool_call(scope=scopes.WRITE) as call:
+            old_row = spend_guard.cap_row(call.db, call.user.id)
+            old_cap = (old_row.monthly_cap_micros / 1_000_000
+                       if old_row and old_row.monthly_cap_micros else None)
+            spend_guard.set_cap(call.db, call.user.id,
+                                cap_usd=monthly_cap_usd, email_alerts=True,
+                                actor_id=call.user.id)
+            cleared_strategy = None
+            if strategy_id is not None:
+                strategy_uuid = parse_id(strategy_id, "strategy_id")
+                try:
+                    strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+                except HTTPException as exc:
+                    raise refused(call, "update_spend_cap", exc, target_type="strategy",
+                                  target_id=strategy_uuid) from None
+                launch = call.db.execute(
+                    select(AutopilotLaunch).where(
+                        AutopilotLaunch.strategy_id == strategy.id)
+                ).scalar_one_or_none()
+                if launch is not None and launch.retry_after is not None:
+                    launch.retry_after = None
+                    call.db.commit()
+                    cleared_strategy = str(strategy_uuid)
+            audit(call, "update_spend_cap", target_type="user", target_id=call.user.id,
+                  outcome="updated",
+                  detail=f"cap ${old_cap} -> ${monthly_cap_usd}")
+        summary = (f"Monthly spend cap updated from ${old_cap or 0:.2f} to "
+                   f"${monthly_cap_usd:.2f}.")
+        if cleared_strategy:
+            summary += f" retry_after cleared on strategy {cleared_strategy}."
+        return {
+            "summary": summary,
+            "old_cap_usd": old_cap,
+            "new_cap_usd": monthly_cap_usd,
+            "retry_after_cleared_for_strategy": cleared_strategy,
         }
