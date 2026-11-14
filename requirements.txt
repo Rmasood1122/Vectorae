@@ -25,6 +25,10 @@ kombu>=5.4.0,<5.7
 # ── Pydantic ──────────────────────────────────────────────────────────────────
 pydantic>=2.7.0,<3.0
 pydantic-settings>=2.3.0
+# fastapi >=0.133 moved email_validator from core to [standard] extras; pydantic's
+# [email] extra is in pyproject.toml but pip-compile --strip-extras strips extras.
+# Declare it explicitly so the lock carries it and CI installs it (M-20 pattern).
+email-validator>=2.0.0
 
 # ── AI (research pipeline + strategy generation + verification) ───────────────
 anthropic>=0.28.0
