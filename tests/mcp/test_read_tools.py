@@ -33,7 +33,7 @@ READ_TOOLS = {
 
 WRITE_TOOLS = {
     "create_strategy", "pause_campaign", "resume_campaign",
-    "update_icp", "run_outbound",
+    "update_icp", "run_outbound", "update_spend_cap",
     # v2 write tools
     "approve_send", "decline_send", "create_pre_auth", "cancel_pre_auth",
     # v3 write tools
