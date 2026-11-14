@@ -39,6 +39,7 @@ that adds a code change.
 - M-27 `webhook_targets.event_types` is `text[]` in Postgres (migration 0011) but `JSON` in the model (PD-1); SQLite tests cannot see it. Evidence: `docs/program/plans/phase1-01b-pd1-webhook-schema.md`.
 - M-28 `/docs` and `/openapi.json` are public in every environment and the schema declares no auth; use `docs/api/ROUTES.generated.md` for auth per route. Evidence: `app/main.py:189-191`.
 - M-29 Windows dev boxes and slim images often lack Pango; the ROI card falls back to the Pillow renderer, so a passing test does not prove WeasyPrint works. Evidence: `requirements.txt` Feature 5 notes.
+- M-30 (2026-11-14, agent) Render auto-deploy is ON for `leadpilot-api` and `leadpilot-worker` (both `autoDeploy: yes`, `autoDeployTrigger: commit`, branch `master`); a merge to master deploys both services automatically. Why: observed live — PR #252 merge triggered both deploys at 16:15 UTC without any manual trigger. Evidence: Render API `list_services` response 2026-11-14. [Supersedes M-24]
 
 ## Rejected approaches (do not re-propose without new evidence)
 - M-40 Multi-tenant SaaS as v1 default — reversed to self-hosted (2026-10-04). Evidence: DECISIONS P0-D.
