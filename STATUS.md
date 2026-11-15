@@ -1,6 +1,6 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-15** against `claude/nice-euler-ms2avd` (GAP-EVAL-01 branch). Previous rollup:
+**Last updated: 2026-11-15** by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`. Previous rollup:
 2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
 **Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
 it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on

@@ -174,7 +174,16 @@ def _run_single(inp: dict, client, default_rounds: int) -> dict:
             "legal": legal["result"] if legal else None,
             "legal_outcome": (legal or {}).get("outcome"),
             "failed_passes": sorted(e["key"] for e in final.values() if e["result"] != "PASS"),
-            "fixes_applied": sum(1 for e in log if e.get("fix_applied")),
+            # NOT "fixes applied". single_step logs fix_applied=True for every
+            # failing criterion as soon as a correction is OFFERED
+            # (`will_correct and not ok`), which is before the compliance-drop
+            # and unsourced-figure guards decide whether the draft survives. A
+            # rejected correction still counts here, so a case asserting
+            # "the document was corrected" must use document_changed.
+            "corrections_offered": sum(1 for e in log if e.get("fix_applied")),
+            # Whether the saved document actually moved. Guard-rejected and
+            # unsaved drafts leave it False.
+            "document_changed": document != (inp.get("document") or ""),
             "rounds_used": max((int(e.get("attempt") or 0) for e in log), default=0),
             "outcomes": outcomes,
             "document": document,

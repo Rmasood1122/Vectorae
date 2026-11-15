@@ -125,7 +125,8 @@ class TestRounds:
         assert out["rounds_used"] == 2
         assert len(client.calls) == 2
         assert "Lawful basis" in out["document"]
-        assert out["fixes_applied"] >= 1
+        assert out["corrections_offered"] >= 1
+        assert out["document_changed"] is True
 
     def test_the_round_count_is_reported_not_assumed(self):
         """Cases should assert the outcome; rounds_used is there for the few
@@ -144,6 +145,12 @@ class TestGuardsAreVisibleToGraders:
         assert "correction_rejected" in out["outcomes"]
         # the compliant original survived; the stripped draft did not
         assert "one-click unsubscribe" in out["document"]
+        # The distinction the advisory review caught: a correction was offered
+        # and logged fix_applied=True, yet the document never moved because the
+        # guard rejected it. A case that read corrections_offered as "the
+        # document was corrected" would pass while the original was kept.
+        assert out["corrections_offered"] >= 1
+        assert out["document_changed"] is False
 
     def test_outcomes_are_collected_for_every_logged_verdict(self):
         out, _client = run([answer()], max_rounds=1)
