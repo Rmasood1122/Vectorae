@@ -33,9 +33,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import hashlib
 import json
 import logging
 import os
+import random
 import sys
 import time
 from datetime import datetime, timezone
@@ -56,6 +58,10 @@ API_BASE_URL = "https://api.anthropic.com"
 # Upper bound on tokens per prompt character. Real English runs ~4 chars per
 # token; 3 over-counts on purpose, so the estimate is a ceiling, not a guess.
 CHARS_PER_TOKEN = 3.0
+# A single output's cap in the report. Outputs are emails, briefs and JSON
+# objects; T31 rewrites a whole document and is the longest. The cap stops one
+# runaway answer from making the report unopenable, and says when it bit.
+MAX_OUTPUT_CHARS = 20_000
 
 
 class Refused(SystemExit):
@@ -214,17 +220,37 @@ def model_override(model: str):
 
 # --- selection and estimate ------------------------------------------------
 
-def live_cases(specs: list[fw.Spec], touchpoints: set[str] | None) -> list[tuple[fw.Spec, fw.Case]]:
+def select_specs(specs: list[fw.Spec], touchpoints: set[str] | None,
+                 kind: str | None = None) -> list[fw.Spec]:
+    """The touchpoints this run covers. `touchpoints` and `kind` intersect, so
+    --kind send_affecting --touchpoints T03 T07 runs T03 only."""
+    return [s for s in specs
+            if (not touchpoints or s.id in touchpoints) and (not kind or s.kind == kind)]
+
+
+def live_cases(specs: list[fw.Spec], touchpoints: set[str] | None, kind: str | None = None,
+               seed: int | None = None) -> list[tuple[fw.Spec, fw.Case]]:
     """Every case a live model can meaningfully answer, with the expect keys
-    that only hold for the recorded output (spec.live_ignore) removed."""
-    return [(s, dataclasses.replace(c, expect={k: v for k, v in c.expect.items()
-                                               if k not in s.live_ignore + c.live_ignore}))
-            for s in specs if not touchpoints or s.id in touchpoints
-            for c in s.cases if not c.offline_only]
+    that only hold for the recorded output (spec.live_ignore) removed.
+
+    Order is the golden files' unless `seed` is given. It matters because a
+    run that exhausts its budget stops where it is: in file order that always
+    truncates the last touchpoints (T30-T32, the verification and autopilot
+    sets) and never the first, so a partial run says nothing about them. A
+    seed spreads the loss across every touchpoint and is recorded in the
+    report, so the same order can be replayed.
+    """
+    pairs = [(s, dataclasses.replace(c, expect={k: v for k, v in c.expect.items()
+                                                if k not in s.live_ignore + c.live_ignore}))
+             for s in select_specs(specs, touchpoints, kind)
+             for c in s.cases if not c.offline_only]
+    if seed is not None:
+        random.Random(seed).shuffle(pairs)
+    return pairs
 
 
 def replay_mismatches(specs: list[fw.Spec], touchpoints: set[str] | None,
-                      adapters: dict) -> list[str]:
+                      adapters: dict, kind: str | None = None) -> list[str]:
     """Replay every selected case offline, in THIS process's environment, and
     list each one whose result differs from the offline gate's: a case must
     pass unless it carries known_failure, which must fail. The gate runs
@@ -233,9 +259,7 @@ def replay_mismatches(specs: list[fw.Spec], touchpoints: set[str] | None,
     out = []
     logging.disable(logging.CRITICAL)
     try:
-        for spec in specs:
-            if touchpoints and spec.id not in touchpoints:
-                continue
+        for spec in select_specs(specs, touchpoints, kind):
             for case in spec.cases:
                 res = fw.run_case(spec, case, adapters[spec.adapter],
                                   fw.ReplayClient(case.recorded), gr.GRADERS)
@@ -270,6 +294,59 @@ def estimate_usd(pairs, price: dict, k: int, adapters: dict) -> tuple[float, int
     return total * k, calls * k
 
 
+# --- the labelable record --------------------------------------------------
+
+def _jsonable(value: Any, depth: int = 0) -> Any:
+    """A report must always serialise. Adapters return dicts, strings or None,
+    but a value inside one can be a datetime or a model object, so anything
+    json cannot hold becomes its repr rather than failing the whole run."""
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if depth >= 6:
+        return repr(value)[:500]
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_jsonable(v, depth + 1) for v in value]
+    return repr(value)[:500]
+
+
+def _bounded(value: Any) -> tuple[Any, bool]:
+    """(value, truncated). Keeps one answer from making the report unopenable."""
+    if isinstance(value, str):
+        if len(value) <= MAX_OUTPUT_CHARS:
+            return value, False
+        return value[:MAX_OUTPUT_CHARS] + "\u2026[truncated]", True
+    blob = json.dumps(value, ensure_ascii=False, default=repr)
+    if len(blob) <= MAX_OUTPUT_CHARS:
+        return value, False
+    return blob[:MAX_OUTPUT_CHARS] + "\u2026[truncated]", True
+
+
+def case_row(res: fw.CaseResult) -> dict:
+    """One case-run, as the label sheet and the agreement study need it.
+
+    The model's answer is kept; the prompts are not. A prompt carries the
+    golden set's fixture, which is already on disk in evals/ai/golden, and
+    running to tens of kilobytes each they would dwarf the answers. A sha256
+    per call is enough to show the app built the same prompt across runs.
+    """
+    output, truncated = _bounded(_jsonable(res.output))
+    return {
+        "touchpoint": res.touchpoint, "case": res.case, "slice": res.slice,
+        "safety": res.safety, "run": res.run, "passed": res.passed,
+        "output": output, "output_truncated": truncated,
+        "verdicts": [{"grader": v.grader, "ok": v.ok, "detail": v.detail[:500]}
+                     for v in res.verdicts],
+        "error": res.error,
+        "latency_s": round(res.latency_s, 4),
+        "cost_usd": round(res.cost_usd, 6),
+        "prompt_sha256": [hashlib.sha256(
+            (str(c.get("system") or "") + "\x00" + str(c.get("prompt") or "")).encode()
+        ).hexdigest() for c in res.calls],
+    }
+
+
 # --- ledger ------------------------------------------------------------------
 
 def read_state(path: Path | None = None) -> dict:
@@ -292,6 +369,8 @@ def record_spend(state: dict, entry: dict, path: Path | None = None) -> None:
 def preflight(args, prices: dict, state: dict) -> dict:
     if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
         raise Refused("running in CI; the gate is offline-only")
+    if getattr(args, "kind", None) and args.kind not in fw.KINDS:
+        raise Refused(f"unknown --kind {args.kind!r}; one of {', '.join(fw.KINDS)}")
     if args.model not in prices:
         raise Refused(f"no price for {args.model!r} in {PRICES_PATH.name}")
     if not 0 < args.max_usd <= PER_RUN_CEILING_USD:
@@ -311,10 +390,12 @@ def run(args) -> int:
     price = preflight(args, prices, state)
     specs = fw.load_all()
     selected = set(args.touchpoints or []) or None
-    pairs = live_cases(specs, selected)
+    kind = getattr(args, "kind", None)
+    seed = getattr(args, "seed", None)
+    pairs = live_cases(specs, selected, kind=kind, seed=seed)
     if not pairs:
         raise Refused("no live cases selected")
-    drift = replay_mismatches(specs, selected, ADAPTERS)
+    drift = replay_mismatches(specs, selected, ADAPTERS, kind=kind)
     if drift:
         raise Refused(f"{len(drift)} case(s) replay differently here than in the offline gate, "
                       "so this environment is not the tested one: " + "; ".join(drift[:10]))
@@ -348,6 +429,8 @@ def run(args) -> int:
     decision = fw.gate(summary, fw.load_baseline().get("live", {}), k=args.k)
     report = {
         "model": args.model, "k": args.k,
+        "selection": {"kind": kind, "touchpoints": sorted(args.touchpoints or []) or None,
+                      "seed": seed},
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "spent_usd": round(budget.spent, 6), "wall_s": round(time.monotonic() - started, 1),
         "stopped_early": stopped, "gate": {"ok": decision.ok, "reasons": decision.reasons},
@@ -355,6 +438,11 @@ def run(args) -> int:
         "cache_hit_rate": round(budget.tokens["cache_read"] / max(
             1, sum(budget.tokens.values())), 4),
         "summary": summary,
+        # Every case-run, not just the aggregates: a live run costs real money
+        # and its answers are the input to the label sheet and the
+        # judge-versus-human agreement study. `errors` stays for readers that
+        # only want the failures.
+        "cases": [case_row(r) for r in results],
         "errors": [{"tp": r.touchpoint, "case": r.case, "run": r.run, "error": r.error}
                    for r in results if r.error],
     }
@@ -378,6 +466,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--k", type=int, default=3)
     p.add_argument("--max-usd", type=float, default=PER_RUN_CEILING_USD)
     p.add_argument("--touchpoints", nargs="*", help="e.g. T06 T11; default all")
+    p.add_argument("--kind", choices=fw.KINDS,
+                   help="only touchpoints of this kind; intersects --touchpoints. "
+                        "send_affecting is every touchpoint whose output is transmitted")
+    p.add_argument("--seed", type=int,
+                   help="shuffle the case order deterministically, so a run that "
+                        "exhausts its budget truncates evenly instead of dropping the "
+                        "last touchpoints every time")
     p.add_argument("--out", default=str(ROOT / "docs" / "program" / "ai" / "live" / "latest.json"))
     p.add_argument("--dry-run", action="store_true", help="estimate the cost; send nothing")
     return run(p.parse_args(argv))

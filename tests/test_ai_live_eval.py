@@ -63,7 +63,7 @@ def ledger(tmp_path, monkeypatch):
 
 def _args(**kw):
     base = dict(model="claude-sonnet-4-6", k=1, max_usd=10.0, touchpoints=["T07"],
-                out="", dry_run=False)
+                out="", dry_run=False, kind=None, seed=None)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -242,3 +242,139 @@ def test_cache_tokens_are_charged_and_counted(fake_sdk, monkeypatch):
     assert budget.spent == pytest.approx((billed_in * 3.0 + 100 * 15.0) / 1e6)
     assert budget.tokens == {"input": 1000, "cache_write": 2000, "cache_read": 3000}
     assert client.calls[0]["prompt"] == "shared docP"
+
+
+class TestSelection:
+    """--kind and --seed (PR1). The selector has to agree with the golden
+    sets themselves, so nothing here hard-codes a case count: a new case in
+    a send-affecting set must change the expectation automatically (M-64)."""
+
+    def _specs(self):
+        from evals.ai import framework as fw
+
+        return fw.load_all()
+
+    def test_kind_selects_exactly_that_kind(self):
+        specs = self._specs()
+        pairs = le.live_cases(specs, None, kind="send_affecting")
+        expected_tps = {s.id for s in specs if s.kind == "send_affecting"}
+        assert {s.id for s, _c in pairs} == expected_tps
+        expected_cases = sum(len([c for c in s.cases if not c.offline_only])
+                             for s in specs if s.kind == "send_affecting")
+        assert len(pairs) == expected_cases
+        assert expected_cases  # the selector found something
+
+    def test_kind_excludes_the_other_kinds(self):
+        specs = self._specs()
+        pairs = le.live_cases(specs, None, kind="internal")
+        assert all(s.kind == "internal" for s, _c in pairs)
+
+    def test_kind_and_touchpoints_intersect(self):
+        specs = self._specs()
+        # T07 is internal, so asking for it as send_affecting selects nothing.
+        assert le.live_cases(specs, {"T07"}, kind="send_affecting") == []
+        pairs = le.live_cases(specs, {"T03", "T07"}, kind="send_affecting")
+        assert {s.id for s, _c in pairs} == {"T03"}
+
+    def test_an_unknown_kind_is_refused_before_any_spend(self, ledger, fake_sdk):
+        with pytest.raises(le.Refused, match="kind"):
+            le.run(_args(kind="send-affecting", dry_run=True))
+        assert fake_sdk.instances == []
+
+    def test_a_seed_reorders_deterministically_without_losing_a_case(self):
+        specs = self._specs()
+        plain = le.live_cases(specs, None, kind="send_affecting")
+        a = le.live_cases(specs, None, kind="send_affecting", seed=7)
+        b = le.live_cases(specs, None, kind="send_affecting", seed=7)
+        c = le.live_cases(specs, None, kind="send_affecting", seed=8)
+        key = lambda ps: [(s.id, x.id) for s, x in ps]  # noqa: E731
+        assert key(a) == key(b)                 # same seed, same order
+        assert key(a) != key(plain)             # it really shuffled
+        assert key(c) != key(a)                 # a different seed, a different order
+        assert sorted(key(a)) == sorted(key(plain))   # the same cases, reordered
+
+    def test_no_seed_keeps_the_golden_file_order(self):
+        specs = self._specs()
+        pairs = le.live_cases(specs, None, kind="send_affecting")
+        in_file_order = [(s.id, c.id) for s in specs if s.kind == "send_affecting"
+                         for c in s.cases if not c.offline_only]
+        assert [(s.id, c.id) for s, c in pairs] == in_file_order
+
+
+class TestCaseRows:
+    """PR1: a live run has to leave something a human can label. Before this,
+    the report held only aggregates and the cases that errored, so a paid run
+    produced no labelable artifact."""
+
+    def test_the_report_holds_one_row_per_case_run(self, ledger, fake_sdk, tmp_path,
+                                                   monkeypatch):
+        from evals.ai import framework as fw
+
+        monkeypatch.setenv("EVAL_ANTHROPIC_API_KEY", "sk-eval")
+        out = tmp_path / "report.json"
+        le.run(_args(out=str(out), touchpoints=["T07"], k=2))
+        report = json.loads(out.read_text())
+        live = len([c for s in fw.load_all() if s.id == "T07"
+                    for c in s.cases if not c.offline_only])
+        assert live
+        assert len(report["cases"]) == live * 2
+        assert {r["run"] for r in report["cases"]} == {0, 1}
+        assert all(r["touchpoint"] == "T07" for r in report["cases"])
+
+    def test_a_row_carries_what_a_labeller_needs(self, ledger, fake_sdk, tmp_path,
+                                                 monkeypatch):
+        monkeypatch.setenv("EVAL_ANTHROPIC_API_KEY", "sk-eval")
+        out = tmp_path / "report.json"
+        le.run(_args(out=str(out), touchpoints=["T07"], k=1))
+        rows = json.loads(out.read_text())["cases"]
+        row = rows[0]
+        assert set(row) >= {"touchpoint", "case", "slice", "safety", "run", "passed",
+                            "output", "verdicts", "error", "latency_s", "cost_usd",
+                            "prompt_sha256"}
+        assert isinstance(row["passed"], bool)
+        assert all(set(v) == {"grader", "ok", "detail"} for v in row["verdicts"])
+        # The prompts themselves are not stored (they are long and the fixtures
+        # live in the golden set); a sha256 per call is enough to spot drift.
+        # Not every case calls the model: several T07 cases are answered by a
+        # deterministic check before any call, so they carry no hash at all.
+        assert all(len(h) == 64 for r in rows for h in r["prompt_sha256"])
+        assert any(r["prompt_sha256"] for r in rows)
+
+    def test_the_run_records_its_selection_so_a_report_is_self_describing(
+            self, ledger, fake_sdk, tmp_path, monkeypatch):
+        monkeypatch.setenv("EVAL_ANTHROPIC_API_KEY", "sk-eval")
+        out = tmp_path / "report.json"
+        le.run(_args(out=str(out), touchpoints=["T07"], k=1, kind="internal", seed=3))
+        report = json.loads(out.read_text())
+        assert report["selection"] == {"kind": "internal", "touchpoints": ["T07"], "seed": 3}
+
+    def test_a_runaway_output_is_truncated_not_dropped(self):
+        row = le.case_row(_result(output="x" * (le.MAX_OUTPUT_CHARS + 500)))
+        assert len(row["output"]) < le.MAX_OUTPUT_CHARS + 200
+        assert row["output"].endswith("…[truncated]")
+        assert row["output_truncated"] is True
+
+    def test_an_output_json_cannot_hold_is_coerced_not_crashed(self):
+        class Opaque:
+            def __repr__(self): return "<opaque>"
+
+        row = le.case_row(_result(output={"when": Opaque(), "n": 1}))
+        assert json.dumps(row)  # the report must still serialise
+        assert row["output"]["n"] == 1
+        assert "opaque" in str(row["output"]["when"])
+
+    def test_a_row_survives_a_case_that_errored(self):
+        res = _result(output=None, error="ValueError: boom")
+        row = le.case_row(res)
+        assert row["error"] == "ValueError: boom"
+        assert row["passed"] is False
+
+
+def _result(output=None, error="", verdicts=None, calls=None):
+    from evals.ai import framework as fw
+
+    return fw.CaseResult(
+        touchpoint="T07", case="c1", slice="normal", safety=False, run=0,
+        output=output, calls=calls if calls is not None else [{"system": "S", "prompt": "P"}],
+        verdicts=verdicts if verdicts is not None else [fw.Verdict("label", True, "")],
+        error=error, latency_s=1.5, cost_usd=0.002)

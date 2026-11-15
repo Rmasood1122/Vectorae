@@ -69,6 +69,14 @@ Command (from `/home/user/LeadPilot`, 2026-10-21): `timeout 1200 python3 -m pyte
 
 ## 3. What the sets found: 102 known defects
 
+> **Superseded 2026-11-15 — all 102 are closed.** Phase 3 burned them down 102 → 53 → 41 → 23
+> → **0** (`phase3-i1-consent.md`, `phase3-i2-output-checks.md`, `phase3-i3-grounding.md`); each
+> round fixed code and removed a marker only after its case passed. No golden case carries
+> `known_failure` today and `pytest tests/test_ai_evals.py` reports **0 xfailed** (2026-11-15:
+> 1201 passed). The counts in section 2's table and the `1095 passed, 102 xfailed` line below are
+> the 2026-10-21 measurement, kept as the record. Current state: `eval-state.json`.
+> The defect groups below are the history of what the sets caught, not open work.
+
 Each one is pinned in its set's `known_failure` with a file:line, and each was checked to fail on the grader it names. Grouped:
 
 - **Untrusted text reaches a prompt with no wrapping (the largest group).** Affected: news headlines (T01/T02), lead and profile fields (T04, T12, T13, T14, T17-T19, T24, T25, T27), the seller's roleplay text (T21) and judged documents (T30-T34). Phase 3 item I2 (injection containment) is the fix.
@@ -124,6 +132,30 @@ EVAL_ANTHROPIC_API_KEY=... python3 -m evals.ai.live_eval --model claude-sonnet-4
     --max-usd 200 --out docs/program/ai/live/2026-MM-DD-sonnet-4-6.json
 ```
 Re-running the baseline model a second time measures the noise bands, which then go into the gate.
+
+### Selecting part of the suite, and what a run leaves behind (2026-11-15)
+
+`--kind user_facing|send_affecting|internal` runs one kind of touchpoint; it intersects
+`--touchpoints`, so `--kind send_affecting --touchpoints T03 T07` runs T03 alone. The
+send-affecting selection is the compliance-relevant one: 16 touchpoints, 583 cases, **339
+live-eligible** once `offline_only` is dropped, 155 of them in safety slices.
+
+`--seed N` shuffles the case order deterministically and records the seed in the report. Order
+matters because a run that exhausts its budget stops where it is: in golden-file order that
+always truncates T30–T32 and never T03, so a partial run says nothing about the verification and
+autopilot sets. A seed spreads that loss and can be replayed.
+
+The report holds **one row per case-run** under `cases`: the model's answer, every grader's
+verdict with its detail, pass/fail, the error if any, latency, cost, and a sha256 per model call.
+The prompts themselves are not stored — the fixtures are already in `evals/ai/golden/` and the
+prompts run to tens of kilobytes each — but the hashes show whether the app built the same prompt
+across the k runs. An answer over 20,000 characters is truncated with a marker and
+`output_truncated: true` rather than dropped.
+
+This exists because the aggregates alone are not enough: a live run costs real money, and its
+answers are the input to the label sheet and the judge-versus-human agreement study. Before this,
+a paid run left only per-slice pass rates and the cases that errored, so nothing could be labelled
+afterwards without paying again.
 
 ## 5. Model judge
 

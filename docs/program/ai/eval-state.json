@@ -5,10 +5,12 @@
     "status": "done",
     "touchpoints_with_sets": 34,
     "cases": 1128,
-    "known_defects": 102,
+    "known_defects": 0,
     "offline_only": 465,
-    "baseline": "evals/ai/baseline.json (offline, 1026 cases, pass@1 1.0)",
-    "doc": "docs/program/ai/eval-baseline.md"
+    "baseline": "evals/ai/baseline.json (offline, 1128 cases, pass@1 1.0) -- every case is scored now that none is xfailed",
+    "doc": "docs/program/ai/eval-baseline.md",
+    "known_defects_note": "All 102 defects the Phase 2 sets pinned are closed: Phase 3 I1 53->41, I2 41->23, I3 23->0 (docs/program/ai/phase3-i{1,2,3}-*.md). No golden case carries known_failure today; `pytest tests/test_ai_evals.py` reports 0 xfailed. The 102 in eval-baseline.md section 3 is the 2026-10-21 record, not current state.",
+    "verified": "2026-11-15: 1201 passed, 0 xfailed (tests/test_ai_evals.py + test_ai_live_eval.py)"
   },
   "live": {
     "status": "blocked: no live-eval API key (EVAL_ANTHROPIC_API_KEY) from the founders",
