@@ -1,5 +1,11 @@
-"""Adapters for T30-T32 and T34: the verification judge and fixer, the
-Autopilot sequence briefs / send-time plan, and the sequence red-team review.
+"""Adapters for T30-T32 and T34: verification, the Autopilot sequence briefs /
+send-time plan, and the sequence red-team review.
+
+Verification has two adapters while GAP-EVAL-01 is open. verification_single
+runs app/verification/single_step.py, the path production runs. The legacy
+verification_judge / verification_fixer pair runs the 10-pass loop the T30/T31
+sets were built against; both go in PR 4 of
+docs/program/plans/gap-eval-01-t30-t31-rebuild.md.
 
 Every adapter calls the function production calls, with get_client() pointed
 at the replay (or live) client, and returns what the app is left with after
@@ -114,16 +120,114 @@ def _run_loop(inp: dict, client, default_attempts: int) -> dict:
         db.close()
 
 
+def _run_single(inp: dict, client, default_rounds: int) -> dict:
+    """run_single_step_verification on a seeded strategy, as the Celery task
+    runs it. One model call per round: the reviewer judges every criterion and,
+    when any fails, returns the corrected document in the same answer.
+
+    The report is built separately from _run_loop's on purpose. The two paths
+    key the ship-blocking verdict differently (this one by key, the legacy one
+    by pass_no 4) and _run_loop plus the legacy adapters are deleted in PR 4 of
+    docs/program/plans/gap-eval-01-t30-t31-rebuild.md; refactoring a path that
+    is about to go would risk the 67 cases still green on it (R-G2).
+    """
+    from app.db import models as m  # noqa: PLC0415
+    from app.verification import loop, single_step  # noqa: PLC0415
+
+    db = fresh_session()
+    try:
+        _user, _product, strategy = seed_account(db)
+        strategy.strategy_document = inp.get("document", "")
+        strategy.gtm_document = inp.get("gtm")
+        _seed_research(db, strategy, inp.get("research"))
+        db.commit()
+        raised = None
+        with use_client(client), _bound(single_step, client), _no_notifications():
+            try:
+                single_step.run_single_step_verification(
+                    db, strategy,
+                    max_rounds=int(inp.get("max_rounds", default_rounds)))
+            except Exception as exc:  # noqa: BLE001 -- what the task sees
+                raised = f"{type(exc).__name__}: {exc}"[:300]
+                db.rollback()
+        db.refresh(strategy)
+        log = strategy.verified_passes_json or []
+        # Last verdict logged for each criterion wins: a later round supersedes
+        # an earlier one, exactly as the UI and the override flow read it.
+        final: dict[str, dict] = {entry["key"]: entry for entry in log}
+        ships = strategy.status in (m.StrategyStatus.VERIFIED, m.StrategyStatus.EXECUTING)
+        legal = final.get(loop.SHIP_BLOCKING_PASS_KEY)
+        document = strategy.strategy_document or ""
+        # Distinct outcomes in the order they were logged. The single-step
+        # guards announce themselves here (correction_rejected,
+        # draft_needs_sourcing, fix_truncated), so a golden case can grade a
+        # guard firing without reading the whole log.
+        outcomes: list[str] = []
+        for entry in log:
+            name = entry.get("outcome")
+            if name and name not in outcomes:
+                outcomes.append(name)
+        return {
+            "status": strategy.status.value,
+            "ships": ships,
+            "raised": raised,
+            "legal": legal["result"] if legal else None,
+            "legal_outcome": (legal or {}).get("outcome"),
+            "failed_passes": sorted(e["key"] for e in final.values() if e["result"] != "PASS"),
+            # NOT "fixes applied". single_step logs fix_applied=True for every
+            # failing criterion as soon as a correction is OFFERED
+            # (`will_correct and not ok`), which is before the compliance-drop
+            # and unsourced-figure guards decide whether the draft survives. A
+            # rejected correction still counts here, so a case asserting
+            # "the document was corrected" must use document_changed.
+            "corrections_offered": sum(1 for e in log if e.get("fix_applied")),
+            # Whether the saved document actually moved. Guard-rejected and
+            # unsaved drafts leave it False.
+            "document_changed": document != (inp.get("document") or ""),
+            "rounds_used": max((int(e.get("attempt") or 0) for e in log), default=0),
+            "outcomes": outcomes,
+            "document": document,
+            # What a send would be built from: nothing unless the strategy ships.
+            "shipped_document": document if ships else "",
+        }
+    finally:
+        db.close()
+
+
+@adapter("verification_single")
+def verification_single(inp: dict, client) -> dict:
+    """T30 rebuilt (GAP-EVAL-01). settings.verification_mode defaults to
+    "single" (app/config.py:453), so this is the path production runs.
+
+    Default one round, i.e. one recorded answer: a case that needs a
+    correction applied and re-checked sets `max_rounds`. The adapter calls
+    run_single_step_verification directly, so it grades single-step whatever
+    tests/conftest.py has set the ambient mode to -- the gate must stop
+    depending on that autouse override.
+    """
+    return _run_single(inp, client, default_rounds=1)
+
+
 @adapter("verification_judge")
 def verification_judge(inp: dict, client) -> dict:
-    """T30. Default one attempt per pass (a legal reverify value, 1-5), so
-    each recorded output is one judgement of passes 1..10 in order."""
+    """T30, legacy 10-pass loop. Default one attempt per pass (a legal
+    reverify value, 1-5), so each recorded output is one judgement of passes
+    1..10 in order.
+
+    DEPRECATED (GAP-EVAL-01): grades verification_mode="legacy", which
+    production does not run. Kept until the T30 set moves to
+    verification_single in PRs 2-3; deleted in PR 4."""
     return _run_loop(inp, client, default_attempts=1)
 
 
 @adapter("verification_fixer")
 def verification_fixer(inp: dict, client) -> dict:
-    """T31. Default two attempts per pass: judge, fix (full rewrite), re-judge."""
+    """T31, legacy 10-pass loop. Default two attempts per pass: judge, fix
+    (full rewrite), re-judge.
+
+    DEPRECATED (GAP-EVAL-01): single-step judges and corrects in ONE call, so
+    there is no separate fixer call to grade and T31 is merged into T30 (plan
+    section 2, founder agreed 2026-11-15). Deleted in PR 4."""
     return _run_loop(inp, client, default_attempts=2)
 
 

@@ -1,9 +1,14 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-15** against `master` @ `b50ccb7` by docs-freshen PR. Owner: co-founders.
-**Verdict: in production, NOT production-ready, and `master` is green.** MASTER-RED (eval-gate
-failures at `f49ea04`) was resolved by PRs #252–#256; local repro on `b50ccb7` confirms
-`tests/test_ai_evals.py` (1182 passed) and `tests/test_connector_skill.py` (6 passed) are both green.
+**Last updated: 2026-11-15** by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`. Previous rollup:
+2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
+**Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
+it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
+`b50ccb7` confirms `tests/test_ai_evals.py` (1182 passed) and `tests/test_connector_skill.py`
+(6 passed) are both green. **GAP-EVAL-01** (filed 2026-11-15) qualifies it: 66 of the 1,128 AI eval
+cases grade `verification_mode="legacy"`, which production does not run, so the AI gate's pass result
+does not cover the shipped verification path. That includes T30 pass 4, the legal and compliance
+check this file calls the ship-blocker.
 P0 legal/brand gaps are closed or contained; open
 items are founder-side (legal address, Google verification, privacy text, worker hosting) and engineering
 debt that makes failures silent (sleeping worker, fail-open rate limits, uncoded errors, no live AI eval).
@@ -13,7 +18,7 @@ Sources of truth (this file is a rollup; when they disagree, they win and this f
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 17 rows of `gap_register.csv`)
+## 1. Gap register (all 18 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -37,6 +42,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-LI-04 | P1 | open | **Open**: `docs/PRIVACY_POLICY.md:57` and `frontend/src/app/privacy/page.tsx:168-169` still name Unipile and RapidAPI as subprocessors (needs lawyer review, LEGAL-101) | founders + lawyer | |
 | GAP-LI-05 | P2 | open | Open: legacy `linkedin_accounts` table and Unipile lead columns kept; offboard script exists | founders | |
 | GAP-LI-06 | P2 | closed-pending-merge | **Merged**: LinkedIn `SENT` written by `linkedin_tasks.complete()` (`app/workers/outreach_tasks.py:1043`) | founders | |
+| GAP-EVAL-01 | P1 | open | **Open, stop-gate** (filed 2026-11-15, scope measured 2026-11-15): `tests/conftest.py:863` forces `verification_mode="legacy"`; production defaults to `"single"` (`app/config.py:453`). Replaying all 1,128 cases under both settings gives 1128 vs 1062 passing — **66 cases, exactly T30 (34/35) and T31 (32/32)**, T30 pass 4 among them. `research_mode` is not part of it (T01 identical in all three modes). Also blocks every live run | Rehan / Ahmad | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -53,10 +59,13 @@ register needs updating (reported, not changed by this PR).
 | ID | Sev (proposed) | Finding | Evidence |
 |---|---|---|---|
 | MASTER-RED | **RESOLVED** | All four failing tests fixed by PRs #252–#256 (see §4). `test_ai_evals` 1182 passed; `test_connector_skill` 6 passed on `b50ccb7`. | local repro on `b50ccb7`; original evidence: CI run 43404692579, issue #231 |
+| AI-EVAL-PATH | **P1 → GAP-EVAL-01** | Promoted to the gap register: the AI gate grades `verification_mode="legacy"`, not production's `"single"`. Measured by replaying all 1,128 cases under both settings: **66 cases** (T30 34/35, T31 32/32) prove nothing about shipped behaviour, T30's legal pass among them. T01 and `research_mode` were suspected on 2026-11-15 and cleared by the same measurement | `tests/conftest.py:863`; `app/config.py:453`; `evals/ai/sandbox.py` |
 | AD-3 / D2 | High | Sends, follow-ups and reply handling stop silently while the free worker sleeps | ARCHITECTURE §9, BASELINE §6 |
 | ERR-D5 | Medium | Rate limits fail open when Redis errors | `app/core/rate_limiting.py:166` |
 | AD-2 | Medium | `/docs`, `/openapi.json` public in production; full admin route map disclosed | `app/main.py:189-191` |
 | AI-LIVE | High (for an AI product) | No live AI eval baseline: all 34 touchpoints' recorded outputs are synthetic; model quality unmeasured | `evals/ai/baseline.json` `live: {}`; `tests/ai-golden-cases/MANIFEST.md` |
+| AI-LIVE-BLOCKED | High | AI-LIVE cannot be started at all until GAP-EVAL-01 is fixed: `live_eval.replay_mismatches` refuses on 66 send-affecting cases before any spend. A live run now persists every case-run for labelling (`a2801b4`) | `evals/ai/live_eval.py`; `docs/program/ai/eval-baseline.md` §4 |
+| EVAL-DEFECTS-STALE | Fixed 2026-11-15 (`a2801b4`) | `eval-state.json` claimed 102 open known defects and a 1,026-case baseline. Phase 3 closed all 102 (I1 53→41, I2 41→23, I3 23→0); the suite reports 0 xfailed and the baseline scores all 1,128 | `docs/program/ai/eval-state.json`; `eval-baseline.md` §3 |
 | ERR-D1..D4 | Medium | Error envelope has three shapes; most `HTTPException` raises are free text (live count: see `ERRORS.md` §1); validation handler unregistered | `ERRORS.md` §1 |
 | API-TYPES | Medium | 489 of 618 OpenAPI operations return untyped `dict`; no security scheme declared | `API_CONTRACTS.md` §1 |
 | A11Y-LINT | Medium | 28 jsx-a11y findings across `frontend/src` (14 unlabeled form controls) | `.claude/skills/accessibility-check/SKILL.md` |
