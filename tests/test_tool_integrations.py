@@ -292,6 +292,22 @@ def test_postiq_user_flow(client, monkeypatch):
     assert client.get("/integrations/tools/postiq").json() == {"connected": False}
 
 
+def test_postiq_drafts_stays_deprecated_in_the_schema(client):
+    """GAP-RT-02: the 501-only operation must stay marked deprecated until removal.
+
+    API_CONTRACTS.md section 7 requires `deprecated=True` on the decorator for at
+    least one released SDK version before an operation is removed, with the removal
+    date in MEMORY.md (M-12: on or after 2026-12-15). Without this assertion the
+    flag can be dropped silently and the deprecation window restarts unnoticed.
+    /openapi.json is public in every environment (M-28), so no auth is needed.
+    """
+    op = client.get("/openapi.json").json()["paths"][
+        "/integrations/tools/postiq/drafts"]["get"]
+    assert op.get("deprecated") is True, "deprecated=True was removed from the decorator"
+    # Behaviour is unchanged by the deprecation: it never succeeded and still must not.
+    assert client.get("/integrations/tools/postiq/drafts").status_code == 501
+
+
 # ── Celery tasks ───────────────────────────────────────────────────────────
 
 @pytest.fixture()

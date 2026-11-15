@@ -115,6 +115,21 @@ Rules: verify the signature over the **raw** body before parsing; compare with
 Deprecation: mark the operation `deprecated=True` in its FastAPI decorator, keep it working
 for at least one released SDK version, and record the removal date in `MEMORY.md`.
 
+**Deprecated operations.** Removal dates are recorded in `MEMORY.md`; this table is the index.
+
+| Operation | Deprecated | Removal on or after | Why | Gap |
+|---|---|---|---|---|
+| `GET /integrations/tools/postiq/drafts` | 2026-11-15 | 2026-12-15 (M-12) | Unconditional 501 — never succeeded for any caller; PostIQ has no read API | GAP-RT-02 |
+
+**Operator-only operations.** Several admin operations have no control in the admin UI and
+are reached by an operator with curl, so a zero client-reference count does NOT mean they
+are unused (GAP-RT-07). In particular `GET /admin/webhook-deliveries` is cross-tenant with
+a `status` filter and is **not** a duplicate of the owner-filtered `GET
+/webhooks/outbound/deliveries`; it is the only cross-tenant delivery log an operator has.
+Never retire an operation on a static reference count alone — inbound provider webhooks,
+recipient compliance links, the OAuth AS endpoints and crawler routes all have zero
+in-repo callers by construction (M-65).
+
 ## 8. Generated inventory
 
 <!-- BEGIN GENERATED: api-inventory -->
