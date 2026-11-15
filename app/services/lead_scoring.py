@@ -307,8 +307,8 @@ def _heuristic_reason(f: dict) -> str:
             f"weakest is {label[weakest]}.")
 
 
-SCORABLE = (LeadStatus.VERIFIED, LeadStatus.FLAGGED, LeadStatus.CONTACTED,
-            LeadStatus.REPLIED)
+SCORABLE = (LeadStatus.EMAIL_FOUND, LeadStatus.VERIFIED, LeadStatus.FLAGGED,
+            LeadStatus.CONTACTED, LeadStatus.REPLIED)
 
 
 def score_batch(session: Session, batch_id, now: datetime | None = None) -> int:

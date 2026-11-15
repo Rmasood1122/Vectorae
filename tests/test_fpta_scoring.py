@@ -307,6 +307,43 @@ class TestEnrollmentHook:
     def test_an_empty_id_list_is_a_no_op(self, db_session, fake_claude):
         assert fpta_scoring.score_for_enrollment(db_session, []) == 0
 
+    def test_email_found_leads_are_included_in_scorable(self):
+        """email_found leads have an email address (access_signals gives 0.20).
+        They must appear in SCORABLE so rescore_strategy and score_batch reach
+        them when the verify chain was stopped by the Spend Guard."""
+        import app.db.models as m
+        assert m.LeadStatus.EMAIL_FOUND in fpta_scoring.SCORABLE
+
+    def test_score_batch_includes_email_found_leads(
+            self, db_session, fake_claude, scored_strategy, lead_batch):
+        """score_batch filters by SCORABLE; EMAIL_FOUND must be in that tuple.
+
+        This test fails on master (before the fix): without EMAIL_FOUND in
+        SCORABLE the WHERE clause excludes the lead, score_batch returns 0,
+        and fpta_overall stays None.
+        """
+        from app.services import lead_scoring, system_settings
+
+        system_settings.set(db_session, "lead_scoring_enabled", True)
+        lead = m.Lead(
+            strategy_id=scored_strategy.id,
+            batch_id=lead_batch.id,
+            source="apollo",
+            full_name="Email Found User",
+            company="Test Co",
+            email="ef2@blaze.test",
+            status=m.LeadStatus.EMAIL_FOUND,
+        )
+        db_session.add(lead)
+        db_session.commit()
+
+        scored = lead_scoring.score_batch(db_session, lead_batch.id, now=NOW)
+        assert scored >= 1, (
+            "score_batch skipped the EMAIL_FOUND lead — EMAIL_FOUND is not in SCORABLE"
+        )
+        db_session.refresh(lead)
+        assert lead.ai_booking_likelihood is not None
+
 
 # --------------------------------------------------------------------------
 # Output + API

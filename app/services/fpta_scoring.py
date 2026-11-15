@@ -473,8 +473,8 @@ def score_lead(session: Session, lead: Lead, now: datetime | None = None,
     return lead
 
 
-SCORABLE = (LeadStatus.VERIFIED, LeadStatus.FLAGGED, LeadStatus.CONTACTED,
-            LeadStatus.REPLIED)
+SCORABLE = (LeadStatus.EMAIL_FOUND, LeadStatus.VERIFIED, LeadStatus.FLAGGED,
+            LeadStatus.CONTACTED, LeadStatus.REPLIED)
 
 
 def score_for_enrollment(session: Session, lead_ids: list, now: datetime | None = None) -> int:
