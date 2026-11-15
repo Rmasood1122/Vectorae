@@ -304,7 +304,12 @@ jobs:
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
           git diff -U0 "$base" HEAD > "$RUNNER_TEMP/diff.txt"
           python scripts/gate/scan_secrets.py < "$RUNNER_TEMP/diff.txt"
-      - name: Python dependency audit (report only)
+      - name: Python dependency audit (fail on fixable)
+        # Blocks the build when pip-audit reports a vulnerability that already
+        # has a released fix.  Unfixable vulns (fix_versions=[]) are reported
+        # in the step summary but do not block; they require a manual waiver.
+        # If pip-audit cannot produce a parseable report, we also block:
+        # a silent scan is not a clean scan.
         run: |
           pip install -q pip-audit
           set +e
@@ -314,13 +319,22 @@ jobs:
           import json, sys
           try:
               deps = json.load(open(sys.argv[1])).get("dependencies", [])
-          except Exception as exc:  # report-only step: never fail the job here
-              print(f"pip-audit produced no readable report: {exc}"); raise SystemExit(0)
-          rows = [(d["name"], d["version"], v["id"], ",".join(v.get("fix_versions") or []) or "none")
+          except Exception as exc:
+              print(f"pip-audit produced no readable report: {exc}")
+              raise SystemExit(1)
+          rows = [(d["name"], d["version"], v["id"], v.get("fix_versions") or [])
                   for d in deps for v in d.get("vulns", [])]
-          print(f"### pip-audit: {len(rows)} known vulnerabilit{'y' if len(rows)==1 else 'ies'}")
-          for name, ver, vid, fix in rows:
-              print(f"- {name} {ver}: {vid} (fix: {fix})")
+          fixable   = [(n, v, vid, fix) for n, v, vid, fix in rows if fix]
+          unfixable = [(n, v, vid, fix) for n, v, vid, fix in rows if not fix]
+          total = len(rows)
+          print(f"### pip-audit: {total} known vulnerabilit{'y' if total==1 else 'ies'}")
+          for n, v, vid, fix in fixable:
+              print(f"- **FIXABLE** {n} {v}: {vid} (fix: {','.join(fix)})")
+          for n, v, vid, fix in unfixable:
+              print(f"- {n} {v}: {vid} (no fix available)")
+          if fixable:
+              print(f"\n:x: {len(fixable)} fixable vulnerabilit{'y' if len(fixable)==1 else 'ies'} — update the affected packages.")
+              raise SystemExit(1)
           PY
       - name: npm audit (report only)
         working-directory: frontend
