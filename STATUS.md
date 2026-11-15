@@ -1,10 +1,14 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-15** against `claude/nice-euler-ms2avd` @ `a2801b4`. Previous rollup: 2026-11-13 against `master` @ `f49ea04`. Owner: co-founders.
-**Verdict: in production, NOT production-ready, and `master` is red.** `eval-gate` failed on `master`
-@ `f49ea04` (CI run 43404692579; alarm issue #231 open); reproduced locally on a clean checkout: 4 tests
-(T03 personalization prompt rules ×2, AI offline summary gate, connector skill tool reference). PRs kept
-merging while it was red, so MERGE-B is not being followed. Fix this before anything else.
+**Last updated: 2026-11-15** against `claude/nice-euler-ms2avd` (GAP-EVAL-01 branch). Previous rollup:
+2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
+**Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
+it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
+`b50ccb7` confirms `tests/test_ai_evals.py` (1182 passed) and `tests/test_connector_skill.py`
+(6 passed) are both green. **GAP-EVAL-01** (filed 2026-11-15) qualifies it: 66 of the 1,128 AI eval
+cases grade `verification_mode="legacy"`, which production does not run, so the AI gate's pass result
+does not cover the shipped verification path. That includes T30 pass 4, the legal and compliance
+check this file calls the ship-blocker.
 P0 legal/brand gaps are closed or contained; open
 items are founder-side (legal address, Google verification, privacy text, worker hosting) and engineering
 debt that makes failures silent (sleeping worker, fail-open rate limits, uncoded errors, no live AI eval).
@@ -54,7 +58,7 @@ register needs updating (reported, not changed by this PR).
 
 | ID | Sev (proposed) | Finding | Evidence |
 |---|---|---|---|
-| MASTER-RED | **P0 → resolved** | Fixed by `78e89e9 fix(evals): restore T03 prompt phrasing and sync connector skill tool reference`. Verified 2026-11-15 on `claude/nice-euler-ms2avd`: `pytest tests/test_ai_evals.py tests/test_ai_live_eval.py` → **1201 passed, 0 xfailed**; `promote.py` → PROMOTE. Confirm issue #231 is closed | local run 2026-11-15; was CI run 43404692579 / issue #231 |
+| MASTER-RED | **RESOLVED** | All four failing tests fixed by PRs #252–#256 (see §4). `test_ai_evals` 1182 passed; `test_connector_skill` 6 passed on `b50ccb7`. | local repro on `b50ccb7`; original evidence: CI run 43404692579, issue #231 |
 | AI-EVAL-PATH | **P1 → GAP-EVAL-01** | Promoted to the gap register: the AI gate grades `verification_mode="legacy"`, not production's `"single"`. Measured by replaying all 1,128 cases under both settings: **66 cases** (T30 34/35, T31 32/32) prove nothing about shipped behaviour, T30's legal pass among them. T01 and `research_mode` were suspected on 2026-11-15 and cleared by the same measurement | `tests/conftest.py:863`; `app/config.py:453`; `evals/ai/sandbox.py` |
 | AD-3 / D2 | High | Sends, follow-ups and reply handling stop silently while the free worker sleeps | ARCHITECTURE §9, BASELINE §6 |
 | ERR-D5 | Medium | Rate limits fail open when Redis errors | `app/core/rate_limiting.py:166` |
@@ -62,7 +66,7 @@ register needs updating (reported, not changed by this PR).
 | AI-LIVE | High (for an AI product) | No live AI eval baseline: all 34 touchpoints' recorded outputs are synthetic; model quality unmeasured | `evals/ai/baseline.json` `live: {}`; `tests/ai-golden-cases/MANIFEST.md` |
 | AI-LIVE-BLOCKED | High | AI-LIVE cannot be started at all until GAP-EVAL-01 is fixed: `live_eval.replay_mismatches` refuses on 66 send-affecting cases before any spend. A live run now persists every case-run for labelling (`a2801b4`) | `evals/ai/live_eval.py`; `docs/program/ai/eval-baseline.md` §4 |
 | EVAL-DEFECTS-STALE | Fixed 2026-11-15 (`a2801b4`) | `eval-state.json` claimed 102 open known defects and a 1,026-case baseline. Phase 3 closed all 102 (I1 53→41, I2 41→23, I3 23→0); the suite reports 0 xfailed and the baseline scores all 1,128 | `docs/program/ai/eval-state.json`; `eval-baseline.md` §3 |
-| ERR-D1..D4 | Medium | Error envelope has three shapes; 564/575 `HTTPException` raises are free text; validation handler unregistered | `ERRORS.md` §1 |
+| ERR-D1..D4 | Medium | Error envelope has three shapes; most `HTTPException` raises are free text (live count: see `ERRORS.md` §1); validation handler unregistered | `ERRORS.md` §1 |
 | API-TYPES | Medium | 489 of 618 OpenAPI operations return untyped `dict`; no security scheme declared | `API_CONTRACTS.md` §1 |
 | A11Y-LINT | Medium | 28 jsx-a11y findings across `frontend/src` (14 unlabeled form controls) | `.claude/skills/accessibility-check/SKILL.md` |
 | BUILD-NET | Low | Frontend build fetches Google Fonts at build time; offline/hermetic builds fail | `frontend/src/app/layout.tsx:13` |
@@ -81,6 +85,7 @@ register needs updating (reported, not changed by this PR).
 - Offline AI eval harness: 34 touchpoints, 1,128 cases, safety slices gated (`tests/test_ai_evals.py`).
 - Agent-native repo config: rules, skills, commands, agents, generated API inventory and golden index,
   consistency test (this PR).
+- MASTER-RED resolved: T03 prompt-rule failures and connector-skill tool-reference failure fixed by PRs #252–#256; gate is green on `b50ccb7`.
 
 ## 5. Blocked (waiting on a person, not on code)
 
