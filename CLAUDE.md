@@ -31,10 +31,10 @@ default, and cross-tenant bugs have shipped before from ad-hoc lookups
 (`app/services/notifications.py:300`); never query tenant-owned rows without an
 ownership filter (R-C4).
 
-## Verified stack (2026-11-13, `f49ea04`)
+## Verified stack (2026-11-15, `b50ccb7`)
 | Area | Choice | Evidence |
 |---|---|---|
-| Backend | Python ≥3.11 (image 3.11-slim, CI 3.12), FastAPI 0.111, Pydantic 2, SQLAlchemy 2.0 sync (psycopg2) | `pyproject.toml`, `Dockerfile` |
+| Backend | Python ≥3.11 (image 3.11-slim, CI 3.12), FastAPI ≥0.133, Pydantic 2, SQLAlchemy 2.0 sync (psycopg2) | `pyproject.toml`, `Dockerfile` |
 | Jobs | Celery 5.4 + Redis 5 client; queues `pipeline,outreach,learning,default,notifications` | `app/workers/celery_app.py` |
 | DB | PostgreSQL 16 + pgvector (Neon), Alembic, one head | `alembic/versions/`, `verify.yml` |
 | AI | Anthropic SDK (FakeClaude in tests), Voyage embeddings | `app/services/anthropic_client.py` |

@@ -9,7 +9,7 @@ have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist her
 
 | Source of the error | HTTP | Body shape | Code location | Example |
 |---|---|---|---|---|
-| `HTTPException(detail="text")` (564 of 575 raises) | any | `{"detail": "<free text>"}` | none — text is not a contract | `GET /admin/users` no token → 401 `{"detail":"missing bearer token"}` |
+| `HTTPException(detail="text")` (most raises; live count: `rg -c "HTTPException" app/ --include "*.py" \| awk -F: '{s+=$2}END{print s}'`) | any | `{"detail": "<free text>"}` | none — text is not a contract | `GET /admin/users` no token → 401 `{"detail":"missing bearer token"}` |
 | `HTTPException(detail={...})` (11 raises) | 402/409/422/429/502/503 | `{"detail": {"error": "<code>", ...}}` | `detail.error` | 429 `{"detail":{"error":"rate_limit_exceeded","retry_after":N,"limit":L,"window":W}}` |
 | Request validation | 422 | `{"detail": [{"type","loc","msg","input"}]}` (FastAPI default) | `detail[].type` | `POST /auth/login {}` |
 | `app/core/exceptions.py` error classes, unhandled exceptions | 403/404/422/500 | `{"error": "<code>", "message"?, "compliance_code"?, "request_id"}` | top-level `error` | `compliance_error`, `internal_server_error` |
