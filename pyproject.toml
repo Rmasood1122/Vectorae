@@ -15,17 +15,19 @@ dependencies = [
     # which is not installed -- and every worker deploy died at import with
     # "No module named 'psycopg'", while every test passed on 2.0.x.
     #
-    # fastapi: requirements.txt said >=0.111,<0.112 and this file said >=0.115,
-    # which no version satisfies. The code is written against and tested on
-    # 0.111 (app/main.py's lifespan note; the whole suite runs on 0.111.x) and
-    # uses nothing introduced later, so 0.111.x is the range in both files.
-    "fastapi>=0.111.0,<0.112",
+    # fastapi: bumped to 0.133.0 to clear all 7 starlette CVEs (PYSEC-2026-*).
+    # 0.133.0 is the first version with an open starlette upper bound (>=0.40.0),
+    # which resolves to starlette 1.10.0 and clears all pip-audit findings.
+    "fastapi>=0.133.0,<0.134",
     # uvicorn >=0.31.1 is required by mcp 2.x (connector Q5, DECISIONS.md CONN-DEPS).
     "uvicorn[standard]>=0.31.1,<0.32",
     # Remote MCP server (app/mcp/); same exact pin as requirements.txt.
     "mcp==2.3.0",
     "pydantic[email]>=2.7.0,<3.0",
     "pydantic-settings>=2.3.0",
+    # fastapi >=0.133 moved email_validator from core to [standard] extras; declared
+    # explicitly so pip install . carries it even without pydantic's extras (M-20).
+    "email-validator>=2.0.0",
     "sqlalchemy>=2.0.30,<2.1",
     "psycopg2-binary>=2.9",
     "alembic>=1.13.0,<1.14",
