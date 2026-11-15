@@ -167,9 +167,28 @@ two-by-two. Three things it fixes:
 **k runs of a case are not k observations.** The runs share the case's prompt, fixture and
 send moment. The case is the unit of analysis, so Wilson on `n = cases x k` overstates
 precision by up to `sqrt(k)`. Each slice now reports `icc` (measured between-case
-correlation; `None` at k=1, where it cannot be measured), `n_eff` (runs after the
-`1 + (k-1)*icc` discount), `pass_at_1_ci` (Wilson on `n_eff`) and `pass_pow_k_ci` (exact —
-its unit is the case, which passed all k runs or did not).
+correlation), `icc_basis`, `n_eff` (runs after the `1 + (k0-1)*icc` discount),
+`pass_at_1_ci` (Wilson on `n_eff`) and `pass_pow_k_ci` (exact — its unit is the case, which
+passed all k runs or did not).
+
+Group sizes are usually unbalanced on a live run: when the budget runs out, `live_eval.run`
+drops the incomplete result but keeps that case's earlier runs, so the last case is short.
+The unbalanced one-way estimator is used, with the effective cluster size
+`k0 = (N - sum(ni^2)/N)/(n-1)` rather than the nominal k; it reduces to k when the groups are
+balanced. `icc_basis` says where the number came from, because a bare `null` read the same in
+a harmless case and a dangerous one:
+
+| `icc_basis` | meaning | `n_eff` |
+|---|---|---|
+| `measured` | estimated from the runs | runs after the discount |
+| `k=1` | one run per case (an offline summary): nothing to discount | runs |
+| `assumed_1.0` | k > 1 but unmeasurable: full clustering assumed | cases (conservative) |
+
+The `assumed_1.0` branch matters. Treating an unmeasurable ICC as **zero** instead would hand
+back a run-level interval up to `sqrt(k)` too narrow — exactly the error this section exists
+to prevent. The advisory review of #259 caught that in the first version of this code: with
+49 full cases and one short one it reported `n_eff` 148 instead of 50, an interval 1.68x too
+narrow, on the very budget-exhaustion path `--seed` was added for.
 
 **A green safety slice is not evidence of 100%.** The Wilson lower bound at `p = 1` is
 `n / (n + z^2)`. For the send-affecting safety slices, a flawless run licenses only:

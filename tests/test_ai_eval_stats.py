@@ -259,3 +259,96 @@ class TestSummariseCarriesIntervals:
         assert "pass_at_1_ci" in cand["T30"]["slices"]["consent"]
         assert "pass_at_1_ci" not in stored["T30"]["slices"]["consent"]
         assert fw.gate(cand, stored, k=1).ok
+
+
+class TestUnbalancedGroups:
+    """A live run that exhausts its budget stops mid-case
+    (live_eval.run: the incomplete result is dropped, the earlier runs of that
+    case are already kept), so the last case has fewer than k runs. Treating
+    that as "no clustering" produced a sqrt(k)-too-narrow interval -- the exact
+    error this module exists to prevent. Found by the advisory review of #259.
+    """
+
+    def test_unequal_group_sizes_still_give_a_measured_icc(self):
+        # 3 cases of 3 runs + 1 case of 1 run, with real between-case variance.
+        groups = [[1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0]]
+        icc = stats.icc_oneway(groups)
+        assert icc is not None
+        assert 0.0 < icc <= 1.0
+
+    def test_the_unbalanced_estimator_reduces_to_the_balanced_one(self):
+        """k0 = (N - sum(ni^2)/N)/(n-1) equals k when every group is size k,
+        so the generalisation must not move the balanced answers."""
+        for groups in ([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0]],
+                       [[1.0, 0.0, 1.0], [1.0, 0.0, 1.0]],
+                       [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]):
+            assert stats.mean_cluster_size(groups) == pytest.approx(len(groups[0]))
+
+    def test_mean_cluster_size_on_an_unbalanced_set(self):
+        # sizes 3, 3, 4 -> N = 10, sum(ni^2) = 9 + 9 + 16 = 34, n = 3
+        # k0 = (10 - 34/10) / 2 = 3.3
+        # (k0 sits between the mean size 3.33 and the max; it is NOT the mean.)
+        assert stats.mean_cluster_size([[1.0] * 3, [1.0] * 3, [1.0] * 4]) == pytest.approx(3.3)
+        # A short last case pulls k0 below k, which is the live-run shape.
+        assert stats.mean_cluster_size([[1.0] * 3] * 49 + [[1.0]]) == pytest.approx(
+            2.9595, abs=5e-4)
+
+    def test_still_unmeasurable_when_it_genuinely_is(self):
+        assert stats.icc_oneway([[1.0], [0.0], [1.0]]) is None   # every group size 1 (k=1)
+        assert stats.icc_oneway([[1.0, 1.0, 1.0]]) is None       # one case
+        assert stats.icc_oneway([]) is None
+
+    def test_design_effect_accepts_a_fractional_cluster_size(self):
+        assert stats.design_effect(2.5, 1.0) == pytest.approx(2.5)
+        assert stats.effective_n(148, 2.96, 1.0) == pytest.approx(50.0, rel=0.01)
+
+
+class TestSummariseHandlesAStoppedRun:
+    def _results(self, pattern, slice_name="normal", safety=False):
+        from evals.ai import framework as fw
+
+        out = []
+        for case, runs in pattern.items():
+            for i, passed in enumerate(runs):
+                out.append(fw.CaseResult(
+                    touchpoint="T03", case=case, slice=slice_name, safety=safety,
+                    run=i, output=None, calls=[],
+                    verdicts=[fw.Verdict("label", bool(passed), "")],
+                    error="" if passed else "boom"))
+        return out
+
+    def test_a_short_last_case_does_not_silently_lose_the_discount(self):
+        """The regression this class exists for: before the fix the slice
+        reported n_eff == runs and a sqrt(k)-too-narrow pass_at_1_ci."""
+        from evals.ai import framework as fw
+
+        pattern = {f"p{i}": [1, 1, 1] for i in range(40)}
+        pattern.update({f"f{i}": [0, 0, 0] for i in range(9)})
+        pattern["short"] = [1]                       # budget died mid-case
+        s = fw.summarise(self._results(pattern), k=3)["T03"]["slices"]["normal"]
+        assert s["cases"] == 50 and s["runs"] == 148
+        assert s["icc"] is not None                  # measured, not None
+        assert s["icc_basis"] == "measured"
+        assert s["n_eff"] < 60                       # discounted, not 148
+        assert s["n_eff"] == pytest.approx(50.0, abs=2.0)
+
+    def test_an_unmeasurable_icc_at_k_above_one_is_assumed_conservative(self):
+        """If the ICC cannot be measured at all but k > 1, assume full
+        clustering (n_eff = cases). The optimistic 0.0 would hand back a
+        run-level interval, which is the bug this replaces."""
+        from evals.ai import framework as fw
+
+        # Two cases, one run each, declared k=3: nothing to measure.
+        s = fw.summarise(self._results({"a": [1], "b": [0]}), k=3)["T03"]["slices"]["normal"]
+        assert s["icc"] is None
+        assert s["icc_basis"] == "assumed_1.0"
+        assert s["n_eff"] == pytest.approx(2.0)      # = cases, not runs
+
+    def test_k_one_is_labelled_as_such_and_not_discounted(self):
+        from evals.ai import framework as fw
+
+        s = fw.summarise(self._results({f"c{i}": [1] for i in range(12)}),
+                         k=1)["T03"]["slices"]["normal"]
+        assert s["icc"] is None
+        assert s["icc_basis"] == "k=1"
+        assert s["n_eff"] == pytest.approx(12.0)     # no clustering to discount

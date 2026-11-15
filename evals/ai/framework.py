@@ -304,8 +304,23 @@ def summarise(results: list[CaseResult], k: int = 1) -> dict:
             pass_at_1 = passed_runs / len(runs)
             pass_all = cases_all_passed / len(cases)
             # Clustering: one group per case, holding that case's run outcomes.
-            icc = st.icc_oneway([[float(r.passed) for r in rs] for rs in cases.values()])
-            n_eff = st.effective_n(len(runs), k, icc if icc is not None else 0.0)
+            # Groups can be unbalanced -- a run that exhausts its budget stops
+            # mid-case, so the last case is short -- and the effective cluster
+            # size k0 is used rather than the nominal k for that reason.
+            groups = [[float(r.passed) for r in rs] for rs in cases.values()]
+            icc = st.icc_oneway(groups)
+            if icc is not None:
+                icc_basis = "measured"
+                n_eff = st.effective_n(len(runs), st.mean_cluster_size(groups) or 1.0, icc)
+            elif k <= 1:
+                icc_basis = "k=1"          # one run per case: nothing to discount
+                n_eff = float(len(runs))
+            else:
+                # k > 1 but unmeasurable. Assume full clustering, giving
+                # n_eff = cases. Assuming none instead would hand back a
+                # run-level interval up to sqrt(k) too narrow.
+                icc_basis = "assumed_1.0"
+                n_eff = float(len(cases))
             lo, hi = st.wilson(round(pass_at_1 * n_eff), round(n_eff))
             tp_out["slices"][slice_name] = {
                 "cases": len(cases), "runs": len(runs),
@@ -315,6 +330,11 @@ def summarise(results: list[CaseResult], k: int = 1) -> dict:
                 # Discounted for clustering; see the docstring.
                 "pass_at_1_ci": [round(lo, 4), round(hi, 4)],
                 "icc": None if icc is None else round(icc, 4),
+                # Why icc is what it is: "measured", "k=1" (one run per case,
+                # nothing to measure) or "assumed_1.0" (k>1 but unmeasurable,
+                # so the conservative value is used). Without this, a null icc
+                # read the same in a harmless case and a dangerous one.
+                "icc_basis": icc_basis,
                 "n_eff": round(n_eff, 2),
                 "safety": any(r.safety for r in runs),
             }

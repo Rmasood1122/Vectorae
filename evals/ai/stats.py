@@ -70,33 +70,60 @@ def wilson_lower(successes: int, n: int, z: float = Z_95) -> float:
     return wilson(successes, n, z)[0]
 
 
+def mean_cluster_size(groups: Sequence[Sequence[float]]) -> float | None:
+    """k0, the effective cluster size: ``(N - sum(ni^2)/N) / (n - 1)``.
+
+    Reduces to k when every group holds k observations, so the unbalanced
+    formulas below give the balanced answers unchanged. ``None`` when there
+    are fewer than two groups.
+    """
+    sizes = [len(g) for g in groups]
+    n = len(sizes)
+    total = sum(sizes)
+    if n < 2 or total == 0:
+        return None
+    return (total - sum(x * x for x in sizes) / total) / (n - 1)
+
+
 def icc_oneway(groups: Sequence[Sequence[float]]) -> float | None:
     """ICC(1), the one-way random-effects intra-class correlation.
 
-    ``groups`` is one sequence per case holding that case's k run outcomes
+    ``groups`` is one sequence per case holding that case's run outcomes
     (1.0 passed, 0.0 failed). Returns the share of total variance that lies
     between cases rather than within them: 1.0 when every case is perfectly
     repeatable, 0.0 when the runs of a case vary as much as cases do.
 
-    Returns ``None`` when it cannot be measured -- fewer than two cases, or
-    only one run per case (an offline k=1 summary). A negative estimate, which
-    the point estimator can produce when between-case variance is nil, is
-    clamped to 0.0; it means "no evidence of clustering", not a negative share.
+    Groups may be unbalanced, which is the normal case for a live run that
+    exhausted its budget: ``live_eval.run`` drops the incomplete result but
+    keeps that case's earlier runs, so the last case is short. The unbalanced
+    one-way estimator is used (see :func:`mean_cluster_size`); it reduces to
+    the balanced one when every group is the same size. Refusing unbalanced
+    input here used to make the caller assume "no clustering", which handed
+    back a run-level interval up to sqrt(k) too narrow -- the very error this
+    module exists to prevent.
 
-    Groups of unequal length are refused rather than silently averaged: the
-    balanced formula below would not apply.
+    Returns ``None`` only when the correlation genuinely cannot be measured:
+    fewer than two cases, or exactly one observation per case (an offline k=1
+    summary), where there is no within-case variation to compare against. A
+    negative point estimate, which arises when between-case variance is nil,
+    is clamped to 0.0: that means "no evidence of clustering", not a negative
+    share.
     """
-    sizes = {len(g) for g in groups}
-    if len(groups) < 2 or sizes in ({0}, {1}) or len(sizes) != 1:
+    sizes = [len(g) for g in groups]
+    n = len(sizes)
+    total = sum(sizes)
+    if n < 2 or total == 0 or total == n:
+        # total == n: every case has exactly one run, so within-case variance
+        # has no degrees of freedom. Unmeasurable, not zero.
         return None
-    k = sizes.pop()
-    n = len(groups)
-    means = [sum(g) / k for g in groups]
-    grand = sum(means) / n
-    ms_between = k * sum((m - grand) ** 2 for m in means) / (n - 1)
+    k0 = mean_cluster_size(groups)
+    means = [sum(g) / len(g) for g in groups if g]
+    grand = sum(sum(g) for g in groups) / total
+    ms_between = sum(len(g) * (m - grand) ** 2
+                     for g, m in zip(groups, means, strict=True)) / (n - 1)
     ms_within = sum((x - m) ** 2 for g, m in zip(groups, means, strict=True)
-                    for x in g) / (n * (k - 1))
-    denominator = ms_between + (k - 1) * ms_within
+                    for x in g) / (total - n)
+    denominator = ms_between + (k0 - 1) * ms_within
     if denominator == 0:
         # No variance anywhere: every run of every case agreed. Perfectly
         # repeatable, so all the variance there is (none) is between cases.
@@ -104,18 +131,19 @@ def icc_oneway(groups: Sequence[Sequence[float]]) -> float | None:
     return max(0.0, (ms_between - ms_within) / denominator)
 
 
-def design_effect(k: int, icc: float) -> float:
+def design_effect(k: float, icc: float) -> float:
     """How much a cluster design inflates variance: ``1 + (k-1) * icc``.
 
     k=1, or no clustering, gives 1.0 (no penalty). k=3 fully correlated gives
-    3.0, i.e. three runs of a case carry the information of one.
+    3.0, i.e. three runs of a case carry the information of one. k may be
+    fractional: an unbalanced run's effective cluster size (k0) usually is.
     """
     if k < 1:
         raise ValueError(f"k must be at least 1, got {k}")
     return 1.0 + (k - 1) * icc
 
 
-def effective_n(n_runs: int, k: int, icc: float) -> float:
+def effective_n(n_runs: int, k: float, icc: float) -> float:
     """Run count discounted for clustering, for use as Wilson's n.
 
     With k=3 and icc=1.0, 1017 runs of 339 cases give back 339 -- the number
