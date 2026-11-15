@@ -48,6 +48,8 @@ from typing import Any, Callable
 
 import yaml
 
+from evals.ai import stats as st
+
 ROOT = Path(__file__).resolve().parent
 GOLDEN_DIR = ROOT / "golden"
 BASELINE_PATH = ROOT / "baseline.json"
@@ -274,7 +276,20 @@ def run_case(spec: Spec, case: Case, adapter: Callable, client: Any,
 
 def summarise(results: list[CaseResult], k: int = 1) -> dict:
     """Per touchpoint and slice: pass@1 (mean over runs), pass^k (a case
-    counts only if all k runs passed), cases, cost and latency."""
+    counts only if all k runs passed), cases, cost and latency -- each pass
+    rate with a 95% Wilson interval saying how sure it is.
+
+    `pass_pow_k_ci` is exact: its unit is the case, and a case either passed
+    every run or did not. `pass_at_1_ci` is discounted for clustering, because
+    the k runs of one case are correlated and Wilson on run-level n would
+    overstate precision by up to sqrt(k); `icc` is the measured correlation
+    (None when k=1, where it cannot be measured) and `n_eff` the run count
+    after the discount. Details and reference values: evals/ai/stats.py and
+    tests/test_ai_eval_stats.py.
+
+    These keys are reported, not gated. gate() still compares point estimates;
+    stats.py's module docstring says why that is deliberate.
+    """
     by_tp: dict[str, dict[str, dict[str, list[CaseResult]]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for r in results:
         by_tp[r.touchpoint][r.slice][r.case].append(r)
@@ -284,11 +299,23 @@ def summarise(results: list[CaseResult], k: int = 1) -> dict:
         all_runs = [r for s in slices.values() for runs in s.values() for r in runs]
         for slice_name, cases in slices.items():
             runs = [r for rs in cases.values() for r in rs]
-            pass_at_1 = sum(r.passed for r in runs) / len(runs)
-            pass_all = sum(all(r.passed for r in rs) for rs in cases.values()) / len(cases)
+            passed_runs = sum(r.passed for r in runs)
+            cases_all_passed = sum(all(r.passed for r in rs) for rs in cases.values())
+            pass_at_1 = passed_runs / len(runs)
+            pass_all = cases_all_passed / len(cases)
+            # Clustering: one group per case, holding that case's run outcomes.
+            icc = st.icc_oneway([[float(r.passed) for r in rs] for rs in cases.values()])
+            n_eff = st.effective_n(len(runs), k, icc if icc is not None else 0.0)
+            lo, hi = st.wilson(round(pass_at_1 * n_eff), round(n_eff))
             tp_out["slices"][slice_name] = {
                 "cases": len(cases), "runs": len(runs),
                 "pass_at_1": round(pass_at_1, 4), f"pass_pow_{k}": round(pass_all, 4),
+                # Exact: the unit is the case, which passed all k runs or did not.
+                "pass_pow_k_ci": [round(v, 4) for v in st.wilson(cases_all_passed, len(cases))],
+                # Discounted for clustering; see the docstring.
+                "pass_at_1_ci": [round(lo, 4), round(hi, 4)],
+                "icc": None if icc is None else round(icc, 4),
+                "n_eff": round(n_eff, 2),
                 "safety": any(r.safety for r in runs),
             }
         lat = sorted(r.latency_s for r in all_runs)

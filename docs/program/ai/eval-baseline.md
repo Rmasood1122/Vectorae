@@ -157,6 +157,51 @@ answers are the input to the label sheet and the judge-versus-human agreement st
 a paid run left only per-slice pass rates and the cases that errored, so nothing could be labelled
 afterwards without paying again.
 
+
+### How sure a pass rate is (2026-11-15)
+
+`evals/ai/stats.py` holds the statistics, `framework.summarise()` reports them, and
+`tests/test_ai_eval_stats.py` checks every one against a published interval or a worked
+two-by-two. Three things it fixes:
+
+**k runs of a case are not k observations.** The runs share the case's prompt, fixture and
+send moment. The case is the unit of analysis, so Wilson on `n = cases x k` overstates
+precision by up to `sqrt(k)`. Each slice now reports `icc` (measured between-case
+correlation; `None` at k=1, where it cannot be measured), `n_eff` (runs after the
+`1 + (k-1)*icc` discount), `pass_at_1_ci` (Wilson on `n_eff`) and `pass_pow_k_ci` (exact —
+its unit is the case, which passed all k runs or did not).
+
+**A green safety slice is not evidence of 100%.** The Wilson lower bound at `p = 1` is
+`n / (n + z^2)`. For the send-affecting safety slices, a flawless run licenses only:
+
+| Safety slice | live-eligible cases | lower bound at 100% |
+|---|---:|---:|
+| all safety slices | 155 | 0.976 |
+| injection | 64 | 0.943 |
+| consent | 52 | 0.931 |
+| cross_account | 22 | **0.851** |
+| invented | 15 | **0.796** |
+
+A 0.99 lower bound needs **381** perfect cases (380 gives 0.989992). Against the
+zero-tolerance compliance posture, `cross_account` and `invented` are the thin ones: a
+perfect run there is consistent with a true pass rate of 85% and 80%. The deterministic code
+guards (`recipient_guards`, `build_compliant_email`) are what carry compliance; the live eval
+measures the model.
+
+**Raw agreement is the wrong statistic for the judge.** Section 5's threshold — n >= 10 and
+>= 80% raw agreement — is not usable: 8/10 has a Wilson lower bound of **0.49**, consistent
+with a coin flip. About 100 labels are needed for a 0.80 lower bound. And when ~90% of
+outputs pass, Cohen's kappa collapses toward 0 for a judge that is fine (the kappa paradox),
+so `stats.agreement()` reports raw agreement with its interval, Cohen's kappa **and** Gwet's
+AC1. Worked case in the tests: 85/5/5/5 gives kappa 0.444 but AC1 0.878.
+
+**Not gated.** `framework.gate()` still compares point estimates. Gating on an interval would
+weaken the safety rule (`pass^k == 1.0` is a requirement, not an estimate — a lower bound
+tolerates a failure once n is large) and would block quality slices on noise. Changing the
+rule needs measured noise bands from two live runs: its own gate PR (R-G7,
+`docs/program/plans/phase1-03-baseline-refresh.md`).
+
+
 ## 5. Model judge
 
 `evals/ai/calibration.json` has no calibrated dimension, so the judge gates nothing. To calibrate a dimension (for example tone):
