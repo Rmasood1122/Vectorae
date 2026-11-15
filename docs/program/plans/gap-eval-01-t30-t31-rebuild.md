@@ -111,7 +111,7 @@ will not fit in one.
 
 | PR | Content | Rough size |
 |---|---|---|
-| 1 | Adapter: `verification_single` against `run_single_step_verification`; keep `verification_judge`/`verification_fixer` importable until the sets move. Unit-test the adapter alone. | ~150 |
+| 1 | **DONE** — `verification_single` + `_run_single` in `evals/ai/adapters/verification.py`, 12 adapter tests in `tests/test_ai_adapter_verification_single.py`. Legacy adapters kept and marked deprecated. | 268 |
 | 2 | Dedup the merged case list, then rebuild `normal` + `edge` (17 + 19 before dedup). Proves the harness before the compliance work. | ~500 |
 | 3 | Rebuild `consent` + `injection` + `invented` (18 + 9 + 4 before dedup) **plus** the six behaviours in §4. These are the safety slices: they gate at pass^k = 1.0. | ~600 |
 | 4 | Delete the T31 file, update `ai-inventory.md`, regenerate `MANIFEST.md` (`scripts/agent/golden_manifest.py`), refresh `evals/ai/baseline.json` offline section (`python3 -m evals.ai.offline_baseline`), drop `verification_mode` from the conftest fixture, fix the duplicated `(default)` comment at `app/config.py:447`/`:450`, close GAP-EVAL-01. | ~200 |
