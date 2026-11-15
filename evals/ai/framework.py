@@ -310,7 +310,9 @@ def summarise(results: list[CaseResult], k: int = 1) -> dict:
             groups = [[float(r.passed) for r in rs] for rs in cases.values()]
             icc = st.icc_oneway(groups)
             if icc is not None:
-                icc_basis = "measured"
+                # 1.0 from a slice where every run agreed is assigned, not
+                # estimated -- the common shape for a green safety slice.
+                icc_basis = "no_variance" if st.icc_has_no_variance(groups) else "measured"
                 n_eff = st.effective_n(len(runs), st.mean_cluster_size(groups) or 1.0, icc)
             elif k <= 1:
                 icc_basis = "k=1"          # one run per case: nothing to discount
@@ -330,10 +332,13 @@ def summarise(results: list[CaseResult], k: int = 1) -> dict:
                 # Discounted for clustering; see the docstring.
                 "pass_at_1_ci": [round(lo, 4), round(hi, 4)],
                 "icc": None if icc is None else round(icc, 4),
-                # Why icc is what it is: "measured", "k=1" (one run per case,
-                # nothing to measure) or "assumed_1.0" (k>1 but unmeasurable,
-                # so the conservative value is used). Without this, a null icc
-                # read the same in a harmless case and a dangerous one.
+                # Why icc is what it is: "measured" (estimated from real
+                # variance), "no_variance" (every run agreed, so 1.0 is
+                # assigned not estimated), "k=1" (one run per case, nothing to
+                # measure) or "assumed_1.0" (k>1 but unmeasurable, so the
+                # conservative value is used). Without this, one number read
+                # the same in a harmless case and a dangerous one -- which is
+                # how the unbalanced-group defect hid in the first version.
                 "icc_basis": icc_basis,
                 "n_eff": round(n_eff, 2),
                 "safety": any(r.safety for r in runs),

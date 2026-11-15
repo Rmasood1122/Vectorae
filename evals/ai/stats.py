@@ -85,6 +85,17 @@ def mean_cluster_size(groups: Sequence[Sequence[float]]) -> float | None:
     return (total - sum(x * x for x in sizes) / total) / (n - 1)
 
 
+def icc_has_no_variance(groups: Sequence[Sequence[float]]) -> bool:
+    """True when every observation in every group is identical.
+
+    :func:`icc_oneway` returns 1.0 there, which is the conservative choice but
+    is ASSIGNED, not estimated. A fully green safety slice is the common case,
+    so a caller that reports "measured" for it would be overclaiming.
+    """
+    values = {x for g in groups for x in g}
+    return len(values) <= 1
+
+
 def icc_oneway(groups: Sequence[Sequence[float]]) -> float | None:
     """ICC(1), the one-way random-effects intra-class correlation.
 

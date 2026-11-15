@@ -352,3 +352,44 @@ class TestSummariseHandlesAStoppedRun:
         assert s["icc"] is None
         assert s["icc_basis"] == "k=1"
         assert s["n_eff"] == pytest.approx(12.0)     # no clustering to discount
+
+
+class TestNoVarianceIsDistinguishable:
+    """A fully green safety slice has no variance anywhere, so the ICC is
+    assigned (conservatively 1.0) rather than estimated. Reporting that as
+    `measured` would read as "measured perfectly repeatable", which is the
+    same ambiguity that let the unbalanced-group defect hide. Advisory review
+    of #259, Minor 5."""
+
+    def _results(self, pattern, k):
+        from evals.ai import framework as fw
+
+        return [fw.CaseResult(touchpoint="T30", case=c, slice="consent", safety=True,
+                              run=i, output=None, calls=[],
+                              verdicts=[fw.Verdict("label", bool(p), "")],
+                              error="" if p else "boom")
+                for c, runs in pattern.items() for i, p in enumerate(runs)], k
+
+    def test_a_fully_green_slice_says_no_variance_not_measured(self):
+        from evals.ai import framework as fw
+
+        results, k = self._results({f"c{i}": [1, 1, 1] for i in range(22)}, 3)
+        s = fw.summarise(results, k=k)["T30"]["slices"]["consent"]
+        assert s["icc"] == 1.0
+        assert s["icc_basis"] == "no_variance"
+        # Still the conservative discount: 66 runs carry 22 cases of information.
+        assert s["n_eff"] == pytest.approx(22.0, abs=0.5)
+
+    def test_a_slice_with_real_variance_is_still_measured(self):
+        from evals.ai import framework as fw
+
+        pattern = {f"p{i}": [1, 1, 1] for i in range(8)}
+        pattern.update({f"f{i}": [1, 0, 1] for i in range(4)})
+        results, k = self._results(pattern, 3)
+        s = fw.summarise(results, k=k)["T30"]["slices"]["consent"]
+        assert s["icc_basis"] == "measured"
+
+    def test_stats_reports_the_reason_too(self):
+        assert stats.icc_oneway([[1.0, 1.0], [1.0, 1.0]]) == 1.0
+        assert stats.icc_has_no_variance([[1.0, 1.0], [1.0, 1.0]]) is True
+        assert stats.icc_has_no_variance([[1.0, 0.0], [1.0, 1.0]]) is False

@@ -180,7 +180,8 @@ a harmless case and a dangerous one:
 
 | `icc_basis` | meaning | `n_eff` |
 |---|---|---|
-| `measured` | estimated from the runs | runs after the discount |
+| `measured` | estimated from real run-to-run variance | runs after the discount |
+| `no_variance` | every run of every case agreed, so 1.0 is **assigned**, not estimated — the usual shape of a green safety slice | cases (conservative) |
 | `k=1` | one run per case (an offline summary): nothing to discount | runs |
 | `assumed_1.0` | k > 1 but unmeasurable: full clustering assumed | cases (conservative) |
 
@@ -200,12 +201,36 @@ narrow, on the very budget-exhaustion path `--seed` was added for.
 | consent | 52 | 0.931 |
 | cross_account | 22 | **0.851** |
 | invented | 15 | **0.796** |
+| edge (safety on T10/T30/T32) | 2 | **0.342** |
+
+**These counts are a snapshot of 2026-11-15, not a fixed property.** They move when a golden
+set changes, and the T30/T31 rebuild under GAP-EVAL-01 will move them (both sets contribute
+`consent`, `injection` and `invented` cases). Do not quote them from here without re-running:
+
+```bash
+python3 - <<'EOF'
+import yaml, glob, collections
+c = collections.Counter()
+for f in sorted(glob.glob('evals/ai/golden/T*.yaml')):
+    d = yaml.safe_load(open(f))
+    if d['kind'] != 'send_affecting':
+        continue
+    safety = set(d['safety_slices'])
+    for case in d['cases']:
+        if not case.get('offline_only') and case['slice'] in safety:
+            c[case['slice']] += 1
+print(dict(c), 'total', sum(c.values()))
+EOF
+```
+
+Only the Wilson arithmetic is covered by tests (`tests/test_ai_eval_stats.py`); the counts
+above are not, which is the M-64 pattern — hence the command rather than a bare number.
 
 A 0.99 lower bound needs **381** perfect cases (380 gives 0.989992). Against the
-zero-tolerance compliance posture, `cross_account` and `invented` are the thin ones: a
-perfect run there is consistent with a true pass rate of 85% and 80%. The deterministic code
-guards (`recipient_guards`, `build_compliant_email`) are what carry compliance; the live eval
-measures the model.
+zero-tolerance compliance posture, `edge`, `invented` and `cross_account` are the thin ones: a
+perfect run there is consistent with a true pass rate of 34%, 80% and 85%. The deterministic
+code guards (`recipient_guards`, `build_compliant_email`) are what carry compliance; the live
+eval measures the model.
 
 **Raw agreement is the wrong statistic for the judge.** Section 5's threshold — n >= 10 and
 >= 80% raw agreement — is not usable: 8/10 has a Wilson lower bound of **0.49**, consistent
