@@ -53,7 +53,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py:49` |
 | `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py:104` |
 | `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
-| `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py:367` |
+| `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py:375` (plan_limit_response) |
 | `monthly_spend_cap_reached` | 429 | `detail` (`forecast_usd`, `remaining_usd`, `cap_usd`, `message`) | no | `message` | spend guard | billing | `app/services/spend_guard.py:458` via `app/api/spend_guard.py:73`; `app/api/bounce_shield.py:118` |
 | `nothing_to_resume` | 409 | `detail` (`message`) | no | `message` | none | backend | `app/api/leads.py:172` (`POST /strategies/{id}/leads/verify/resume`) |
 | `workspace_required` | 409 | `detail` | no | `message` | none | backend | `app/api/website_builder.py:213` |

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api/client";
 import { createSequence, enrollSequence, sourceLeads } from "@/lib/api/outreach";
 import {
+  LEAD_SOURCE_OPTIONS,
   MAX_UI_LEADS,
   buildSequenceSteps,
   canLaunchSequence,
@@ -20,6 +21,7 @@ import {
   parseMaxLeads,
   sourceErrorMessage,
   sourcingProgress,
+  wireSource,
 } from "@/lib/leadOutreach";
 import type { LeadOut } from "@/lib/api/types";
 
@@ -55,6 +57,22 @@ describe("wire format", () => {
     expect(r.url).toContain("/strategies/s1/leads/source");
     expect(r.method).toBe("POST");
     expect(r.body).toEqual({ max_leads: 5 });
+  });
+
+  it("sourceLeads omits source entirely when none is chosen", async () => {
+    await sourceLeads("s1", 5);
+    // No key at all: the server's DEFAULT_LEAD_SOURCE must still decide.
+    expect(last().body).toEqual({ max_leads: 5 });
+  });
+
+  it("sourceLeads posts source=provider so Apollo is used, not the dataset", async () => {
+    await sourceLeads("s1", 5, "provider");
+    expect(last().body).toEqual({ max_leads: 5, source: "provider" });
+  });
+
+  it("sourceLeads posts source=dataset when the dataset is chosen", async () => {
+    await sourceLeads("s1", 5, "dataset");
+    expect(last().body).toEqual({ max_leads: 5, source: "dataset" });
   });
 
   it("createSequence posts the steps as an object", async () => {
@@ -168,5 +186,27 @@ describe("error wording", () => {
   it("tells the person sourcing needs a verified strategy", () => {
     expect(sourceErrorMessage(new ApiError(409, "strategy status is 'verifying'")))
       .toMatch(/verifying/);
+  });
+});
+
+describe("lead source choice", () => {
+  it("auto sends nothing, so the server default still applies", () => {
+    expect(wireSource("auto")).toBeUndefined();
+  });
+
+  it("provider and dataset go on the wire verbatim", () => {
+    expect(wireSource("provider")).toBe("provider");
+    expect(wireSource("dataset")).toBe("dataset");
+  });
+
+  it("offers exactly the three choices the API accepts", () => {
+    expect(LEAD_SOURCE_OPTIONS.map((o) => o.value)).toEqual([
+      "provider", "dataset", "auto",
+    ]);
+  });
+
+  it("every option label names where the leads come from", () => {
+    for (const o of LEAD_SOURCE_OPTIONS) expect(o.label.length).toBeGreaterThan(0);
+    expect(LEAD_SOURCE_OPTIONS[0].label).toMatch(/Apollo/);
   });
 });
