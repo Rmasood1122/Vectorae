@@ -237,11 +237,11 @@ def test_integration(
 ) -> dict:
     try:
         if provider == "apollo":
-            from app.integrations.apollo import ApolloSource
-            return {"healthy": ApolloSource().health_check()}
+            from app.integrations.apollo import ApolloAdapter
+            return {"healthy": ApolloAdapter().health_check()}
         if provider == "hunter":
-            from app.integrations.hunter import HunterVerifier
-            return {"healthy": HunterVerifier().health_check()}
+            from app.integrations.hunter import HunterAdapter
+            return {"healthy": HunterAdapter().health_check()}
         if provider == "whatsapp":
             from app.integrations.whatsapp import WhatsAppChannel
             return {"healthy": WhatsAppChannel(session=db).health_check()}
