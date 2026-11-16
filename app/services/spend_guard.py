@@ -84,7 +84,7 @@ CALIBRATION_MAX_RUNS = 10
 #: Lead scoring (app/services/lead_scoring.py): one model call per 15 leads,
 #: max_tokens=2048. Tokens per call until the account has its own average.
 LEAD_SCORING_BATCH = 15
-LEAD_SCORING_DEFAULT_TOKENS = (2500, 1000)
+LEAD_SCORING_DEFAULT_TOKENS = (1560, 520)
 LEAD_SCORING_MIN_CALLS = 3
 HISTORY_DAYS = 90
 
@@ -317,6 +317,8 @@ def forecast_strategy_run(db: Session, *, flow_type, steps_per_phase: int | None
     purposes = (("pipeline",) if include_pipeline else ()) + (
         ("verification",) if include_verification else ())
     units: dict[str, int] = {}
+    # Only forecast market intel if the feature is enabled AND will actually run
+    # (not just if market_intel_pending is True; that is a default parameter).
     if (include_pipeline and steps > 0 and market_intel_pending
             and system_settings.get(db, "competitor_intel_enabled")):
         units["apollo"] = 1     # market_intel's one organization search
