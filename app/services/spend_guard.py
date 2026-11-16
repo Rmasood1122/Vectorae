@@ -220,6 +220,10 @@ def cap_row(db: Session, user_id):
 
 
 def cap_micros(db: Session, user_id) -> int | None:
+    from app.core import limit_exempt  # noqa: PLC0415
+
+    if limit_exempt.is_exempt_user_id(db, user_id):
+        return None  # operator-exempted account: no monthly cap, whatever is stored
     row = cap_row(db, user_id)
     if row is None or row.monthly_cap_micros is None or row.monthly_cap_micros <= 0:
         return None

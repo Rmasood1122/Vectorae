@@ -51,7 +51,8 @@ BUDGETED_PURPOSES = ("pipeline", "verification")
 # claimed but unsent or a booked meeting without its brief, and their spend is
 # small. Pipelines, verification and lead scoring are where the money goes
 # (one Flow-2 strategy ~ $8.29) and they stop cleanly: the strategy becomes
-# BUDGET_EXHAUSTED (resumable) and lead scoring falls back to no score.
+# BUDGET_EXHAUSTED (resumable) and lead scoring falls back to the heuristic
+# score (lead_scoring.score_leads), never to no score.
 #
 # P0-5b. Every model call now runs inside a scope (request handlers, webhooks
 # and Celery tasks open one), so the purposes below name every kind of work.
@@ -285,6 +286,10 @@ def account_daily_cap(session: Session, user_id) -> tuple[int | None, str]:
     if user is None:
         return None, ""
     plan_name = getattr(user.plan, "value", user.plan) or "free"
+    from app.core import limit_exempt  # noqa: PLC0415
+
+    if limit_exempt.is_exempt_user(user):
+        return None, plan_name  # operator-exempted account: no daily limit
     usd = plans.get_plan(plan_name).get("max_ai_spend_usd_per_day", -1)
     if usd is None or usd < 0:
         return None, plan_name
@@ -403,6 +408,12 @@ def scope(session: Session, *, strategy_id=None, user_id=None, purpose: str = "o
     # that is NOT the strategy's: a caller that passes its own `prior_micros`
     # (F06 Quickstart's per-run cap) is metering against its own ledger, so
     # that budget is armed whatever the purpose.
+    # An operator-exempted account (app/core/limit_exempt.py) runs without a
+    # strategy or run budget; its spend is still noted and recorded below.
+    from app.core import limit_exempt  # noqa: PLC0415
+
+    if limit_exempt.is_exempt_user_id(session, active.user_id):
+        budget_micros = None
     if budget_micros is not None and (purpose in BUDGETED_PURPOSES
                                       or prior_micros is not None):
         active.budget_micros = int(budget_micros)
