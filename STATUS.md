@@ -117,7 +117,7 @@ register needs updating (reported, not changed by this PR).
 - [ ] PR merged via `scripts/gate/safe_merge.sh`; all `scripts/gate/required_checks.txt` jobs green on the merge commit
 - [ ] `post-merge-alarm` has no open `master-broken` issue
 - [ ] Migrations reviewed with `.claude/skills/migration-helper/SKILL.md`; destructive steps split
-- [ ] Render: deploy `leadpilot-api`, then `leadpilot-worker` (auto-deploy is off); Vercel: production deploy
+- [ ] Render: confirm `leadpilot-api` then `leadpilot-worker` redeployed themselves (auto-deploy is ON, `trigger: new_commit`, ~2 min — M-35); deploy by hand only if they did not; Vercel: production deploy
 - [ ] **First non-root deploy only**: if `celerybeat_data` volume exists from a root-based run, remove it first so Docker re-initialises it owned by appuser: `docker volume rm <project>_celerybeat_data` (project prefix = compose project name, default = directory name)
 - [ ] API log shows `[api-entrypoint] migrations complete`
 - [ ] `GET /health` → `status: ok`, `celery: ok` (worker awake, heartbeat < 120 s)
