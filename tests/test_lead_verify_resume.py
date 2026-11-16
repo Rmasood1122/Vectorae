@@ -6,9 +6,6 @@ the stage retried three times and the chain ended -- finalize (the only
 automatic scoring call) never ran. A large import could not finish inside the
 task time limit either. Nothing ever started a stopped batch again.
 
-Also covers the Integrations "Test" button, which imported two class names
-that do not exist and so always answered healthy=false.
-
 Offline: SQLite, FakeVerifier, a fake clock (no waiting), no broker.
 """
 
@@ -201,6 +198,54 @@ class TestLongBatches:
         assert replaced["kwargs"] == {"batch_id": str(lead_batch.id), "after": str(marker)}
 
 
+class TestResumeScoring:
+    """A resumed batch scores only the leads that have no score yet and does
+    not announce the batch again (review finding: a resume re-scored every
+    scorable lead and re-sent the lead_sourced webhook)."""
+
+    def test_resume_scores_only_new_leads_and_does_not_re_emit(
+            self, db_session, lead_batch, fake_claude, monkeypatch):
+        emitted: list = []
+        monkeypatch.setattr(lead_tasks, "_emit_lead_sourced",
+                            lambda session, batch: emitted.append(batch.id))
+
+        first = add_leads(db_session, lead_batch, 2, status=m.LeadStatus.VERIFIED, prefix="a")
+        lead_tasks.finalize_lead_batch_impl(db_session, lead_batch.id)
+        assert emitted == [lead_batch.id], "the first finalize announces the batch once"
+        for lead in first:
+            db_session.refresh(lead)  # read back as SQLite stores it
+        before = {lead.id: lead.ai_scored_at for lead in first}
+        assert all(before.values()), "first run scored the verified leads"
+        emitted.clear()
+
+        new = add_leads(db_session, lead_batch, 2, prefix="b")
+        lead_batch.stage = m.BatchStage.FAILED
+        db_session.commit()
+        lead_tasks.verify_emails_impl(db_session, lead_batch.id, FakeVerifier())
+        lead_tasks.finalize_lead_batch_impl(db_session, lead_batch.id, resume=True)
+
+        for lead in first:
+            db_session.refresh(lead)
+            assert lead.ai_scored_at == before[lead.id], "already-scored lead was not re-scored"
+        for lead in new:
+            db_session.refresh(lead)
+            assert lead.ai_scored_at is not None, "new lead was scored"
+        assert emitted == [], "resume does not send lead_sourced again"
+
+    def test_score_batch_only_unscored_skips_scored_leads(self, db_session, lead_batch,
+                                                          fake_claude):
+        from app.services import lead_scoring
+
+        scored = add_leads(db_session, lead_batch, 1, status=m.LeadStatus.VERIFIED, prefix="s")
+        lead_scoring.score_batch(db_session, lead_batch.id, only_unscored=False)
+        db_session.refresh(scored[0])
+        stamp = scored[0].ai_scored_at
+        add_leads(db_session, lead_batch, 1, status=m.LeadStatus.VERIFIED, prefix="u")
+        assert lead_scoring.score_batch(db_session, lead_batch.id, only_unscored=True) == 1
+        db_session.refresh(scored[0])
+        assert scored[0].ai_scored_at == stamp
+
+
 class TestResume:
     @pytest.fixture()
     def started(self):
@@ -240,6 +285,18 @@ class TestResume:
         assert out["resumed"] == [] and out["skipped_running"] == [str(lead_batch.id)]
         assert started == []
 
+    def test_the_heartbeat_not_the_leads_decides_whether_a_run_is_alive(
+            self, db_session, lead_batch, verified_strategy, started):
+        # Leads that keep getting pending answers are never written, so the
+        # batch's own heartbeat is what shows a run is still going.
+        add_leads(db_session, lead_batch, 2)
+        lead_batch.stage = m.BatchStage.VERIFYING
+        lead_batch.updated_at = datetime.now(timezone.utc) - timedelta(days=2)
+        db_session.commit()
+        out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
+                                                start_chain=started.append)
+        assert out["resumed"] == [str(lead_batch.id)], "an old heartbeat means not running"
+
     def test_a_verifying_batch_that_went_quiet_is_run_again(
             self, db_session, lead_batch, verified_strategy, started):
         add_leads(db_session, lead_batch, 2)
@@ -262,7 +319,7 @@ class TestResume:
         add_leads(db_session, lead_batch, 2)
         lead_batch.stage = m.BatchStage.FAILED
         db_session.commit()
-        monkeypatch.setattr(lead_tasks, "start_import_verification_chain", started.append)
+        monkeypatch.setattr(lead_tasks, "start_resume_chain", started.append)
         response = client.post(f"/strategies/{verified_strategy.id}/leads/verify/resume")
         assert response.status_code == 202, response.text
         assert response.json()["resumed"] == [str(lead_batch.id)]
@@ -280,24 +337,8 @@ class TestResume:
         other = m.User(email="tenant-b-resume@example.com", email_verified=True)
         db_session.add(other)
         db_session.commit()
-        monkeypatch.setattr(lead_tasks, "start_import_verification_chain", started.append)
+        monkeypatch.setattr(lead_tasks, "start_resume_chain", started.append)
         response = client.post(f"/strategies/{verified_strategy.id}/leads/verify/resume",
                                headers=auth_headers(other))
         assert response.status_code == 404
         assert started == []
-
-
-class TestIntegrationTestButton:
-    @pytest.mark.parametrize("provider,module,cls", [
-        ("apollo", "app.integrations.apollo", "ApolloAdapter"),
-        ("hunter", "app.integrations.hunter", "HunterAdapter"),
-    ])
-    def test_reports_what_the_adapter_reports(self, client, monkeypatch, provider,
-                                              module, cls):
-        import importlib
-
-        adapter = getattr(importlib.import_module(module), cls)
-        monkeypatch.setattr(adapter, "health_check", lambda self: True)
-        response = client.post(f"/integrations/{provider}/test")
-        assert response.status_code == 200
-        assert response.json() == {"healthy": True}

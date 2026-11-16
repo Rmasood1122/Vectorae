@@ -22,6 +22,7 @@ broker/API usage.
 import logging
 import time
 import uuid
+from datetime import datetime, timezone
 
 from celery import chain
 from sqlalchemy import func, or_, select
@@ -563,6 +564,11 @@ def verify_emails_impl(
     batch = session.get(LeadBatch, batch_id)
     _set_stage(session, batch, BatchStage.VERIFYING)
     verifier = verifier or _get_verifier(batch)
+    # Heartbeat: a resume treats a batch whose verify stage wrote nothing for
+    # a while as dead (app/services/lead_batch_resume.py). Refreshed here at
+    # every run and every handover.
+    batch.updated_at = datetime.now(timezone.utc)
+    session.commit()
 
     from app.services import waterfall_enrichment  # noqa: PLC0415
 
@@ -769,7 +775,11 @@ def _verify_emails_waterfall(session: Session, batch: LeadBatch,
     return counts
 
 
-def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID) -> dict:
+def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
+                             resume: bool = False) -> dict:
+    """Close the batch and score its leads. `resume=True` (a re-run of a
+    stopped batch) scores only leads that have no score yet and does NOT send
+    the lead_sourced webhook again: the batch's leads were already announced."""
     batch = session.get(LeadBatch, batch_id)
     rows = session.execute(select(Lead.status).where(Lead.batch_id == batch_id)).scalars().all()
     summary = {status.value: 0 for status in LeadStatus}
@@ -789,10 +799,11 @@ def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID) -> dict:
 
     strategy = session.get(_Strategy, batch.strategy_id) if batch else None
     with usage_meter.owner_scope(session, strategy, "lead_scoring"):
-        scored = lead_scoring.score_batch(session, batch_id)
+        scored = lead_scoring.score_batch(session, batch_id, only_unscored=resume)
     if scored:
         logger.info("batch %s: scored %d leads", batch_id, scored)
-    _emit_lead_sourced(session, batch)
+    if not resume:
+        _emit_lead_sourced(session, batch)
     return batch.summary_json
 
 
@@ -898,8 +909,11 @@ def verify_emails(self, _prev=None, *, batch_id: str, after: str | None = None):
 
 
 @celery_app.task(name="leadpilot.leads.finalize", bind=True, max_retries=3)
-def finalize_lead_batch(self, _prev=None, *, batch_id: str):
-    return _run_stage(finalize_lead_batch_impl, batch_id, self)
+def finalize_lead_batch(self, _prev=None, *, batch_id: str, resume: bool = False):
+    def impl(session: Session, bid: uuid.UUID) -> dict:
+        return finalize_lead_batch_impl(session, bid, resume=resume)
+
+    return _run_stage(impl, batch_id, self)
 
 
 #: LeadBatch.source_provider of a batch made for a CSV import. Never a real
@@ -984,6 +998,16 @@ def start_import_verification_chain(batch_id: str):
     return chain(
         verify_emails.s(batch_id=batch_id),
         finalize_lead_batch.s(batch_id=batch_id),
+    ).apply_async()
+
+
+def start_resume_chain(batch_id: str):
+    """Enqueue verify -> finalize for a batch being resumed. Finalize scores
+    only unscored leads and skips the lead_sourced webhook (see
+    finalize_lead_batch_impl)."""
+    return chain(
+        verify_emails.s(batch_id=batch_id),
+        finalize_lead_batch.s(batch_id=batch_id, resume=True),
     ).apply_async()
 
 

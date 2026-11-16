@@ -311,8 +311,11 @@ SCORABLE = (LeadStatus.EMAIL_FOUND, LeadStatus.VERIFIED, LeadStatus.FLAGGED,
             LeadStatus.CONTACTED, LeadStatus.REPLIED)
 
 
-def score_batch(session: Session, batch_id, now: datetime | None = None) -> int:
+def score_batch(session: Session, batch_id, now: datetime | None = None, *,
+                only_unscored: bool = False) -> int:
     """Hook for the sourcing chain: score the batch's surviving leads.
+    `only_unscored` (a resumed batch) skips leads already scored by an earlier
+    run, so a resume never pays the model again for them.
     Never raises -- sourcing has already succeeded by the time this runs."""
     from app.db.models import LeadBatch  # noqa: PLC0415
     from app.services import system_settings  # noqa: PLC0415
@@ -324,9 +327,10 @@ def score_batch(session: Session, batch_id, now: datetime | None = None) -> int:
         strategy = session.get(Strategy, batch.strategy_id) if batch else None
         if strategy is None:
             return 0
-        leads = session.execute(
-            select(Lead).where(Lead.batch_id == batch_id, Lead.status.in_(SCORABLE))
-        ).scalars().all()
+        query = select(Lead).where(Lead.batch_id == batch_id, Lead.status.in_(SCORABLE))
+        if only_unscored:
+            query = query.where(Lead.ai_scored_at.is_(None))
+        leads = session.execute(query).scalars().all()
         scored = score_leads(session, strategy, list(leads), now=now)
         # Feature Group 2: leads above loom_score_threshold get a personal
         # video script and the owner ONE notification for the batch.

@@ -51,8 +51,9 @@ class DataSubjectOptedOut(Exception):
 
 class VerificationPending(ExternalAPIError):
     """Hunter answered 202 (verification still running) or 222 (the remote
-    mail server failed; retry later). Not an answer: raised so the stage
-    retries, and never cached."""
+    mail server failed; retry later). Not an answer, and never cached. The
+    verify stage catches it and leaves that one lead unverified; a later
+    resume checks it again."""
 
 
 @register_email_verifier
