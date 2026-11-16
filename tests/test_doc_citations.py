@@ -151,6 +151,44 @@ def test_anchor_rejected_when_the_symbol_is_absent(tmp_path):
     assert len(errors) == 1 and "is not within" in errors[0], errors
 
 
+# These docs write citations as `path:line`, so the closing backtick lands
+# between the line number and the anchor. The anchor group must tolerate it:
+# an anchor that is silently unparsed is worse than no anchor, because M-33
+# tells agents to rely on the anchored form as the exact rule.
+# Reported as Major on PR #262 and reproduced before fixing.
+
+def test_anchor_is_enforced_when_the_citation_is_backticked(tmp_path):
+    errors = _planted_src(tmp_path, ANCHORED, "`app/mod.py:3` (gone_symbol)")
+    assert len(errors) == 1 and "is not within" in errors[0], (
+        "a backticked citation must still have its anchor enforced, not silently skipped")
+
+
+def test_backticked_anchor_accepted_when_the_symbol_is_there(tmp_path):
+    assert _planted_src(tmp_path, ANCHORED, "`app/mod.py:3` (target_symbol)") == []
+
+
+def test_anchor_enforced_with_the_backtick_inside_the_citation(tmp_path):
+    errors = _planted_src(tmp_path, ANCHORED, "`app/mod.py:3 (gone_symbol)`")
+    assert len(errors) == 1 and "is not within" in errors[0], errors
+
+
+@pytest.mark.parametrize("spelling", [
+    "app/mod.py:3 (target_symbol)",
+    "`app/mod.py:3` (target_symbol)",
+    "`app/mod.py:3 (target_symbol)`",
+])
+def test_every_accepted_spelling_actually_captures_the_anchor(spelling, tmp_path):
+    """Guard the guard: prove the regex CAPTURED the anchor rather than
+    falling through to the weaker blank/structural heuristic, which would
+    pass for the wrong reason."""
+    mod = _load()
+    m = mod.CITE.search(spelling)
+    assert m is not None, f"citation not matched at all: {spelling}"
+    assert m.group(4) == "target_symbol", (
+        f"anchor not captured for {spelling!r}; group(4)={m.group(4)!r} - "
+        "the citation would silently fall back to the weak heuristic")
+
+
 # ── 3. a deprecated operation cannot lose its removal date ────────────────
 
 def _deprecated_paths() -> set[str]:

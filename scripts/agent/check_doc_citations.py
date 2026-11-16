@@ -60,7 +60,11 @@ DOCS = [
 CITE = re.compile(
     r"\b((?:app|scripts|evals|tests|alembic|sdk|native)/[A-Za-z0-9_./-]+"
     r"\.(?:py|ts|tsx|yaml|yml|json|sh|md|csv|toml|cpp|rs)):(\d+)(?:-(\d+))?"
-    r"(?:\s*\(([A-Za-z_][A-Za-z0-9_]*)\))?"
+    # The closing backtick is optional because these docs write citations as
+    # `path:line`, which would otherwise put a backtick between the line number
+    # and the anchor and make the anchor silently unparsed -- a guard that does
+    # not apply is worse than none, because M-33 tells agents to rely on it.
+    r"(?:`?\s*\(([A-Za-z_][A-Za-z0-9_]*)\))?"
 )
 
 # How far an anchor symbol may sit from its cited line before it counts as drift.
