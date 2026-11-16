@@ -248,6 +248,16 @@ def get_plan(plan_name: str) -> dict[str, Any]:
     return PLANS.get(plan_name, PLANS["free"])
 
 
+def _numeric_limit(user, plan: dict[str, Any], resource: str):
+    """The plan's number for `resource`, or -1 (unlimited) for an account the
+    operator exempted from limits (app/core/limit_exempt.py)."""
+    from app.core import limit_exempt  # noqa: PLC0415
+
+    if limit_exempt.is_exempt_user(user):
+        return -1
+    return plan.get(resource, -1)
+
+
 def check_plan_limit(user, resource: str, current_count: int) -> None:
     """
     Raise PlanLimitExceeded if current_count would exceed the user's plan limit.
@@ -256,7 +266,7 @@ def check_plan_limit(user, resource: str, current_count: int) -> None:
     """
     plan_name = getattr(user, "plan", "free") or "free"
     plan = get_plan(plan_name)
-    limit = plan.get(resource, -1)
+    limit = _numeric_limit(user, plan, resource)
 
     if limit == -1:
         return  # unlimited
@@ -326,7 +336,7 @@ def check_plan_quantity(user, resource: str, requested: int, what: str) -> None:
     """
     plan_name = getattr(user, "plan", "free") or "free"
     plan = get_plan(plan_name)
-    limit = plan.get(resource, -1)
+    limit = _numeric_limit(user, plan, resource)
     if limit == -1 or requested <= limit:
         return
     raise PlanLimitExceeded(
@@ -343,7 +353,7 @@ def check_plan_quantity(user, resource: str, requested: int, what: str) -> None:
 def plan_limit_remaining(user, resource: str, used: int) -> Optional[int]:
     """How many more of `resource` the plan allows, or None for unlimited."""
     plan_name = getattr(user, "plan", "free") or "free"
-    limit = get_plan(plan_name).get(resource, -1)
+    limit = _numeric_limit(user, get_plan(plan_name), resource)
     if limit == -1:
         return None
     return max(int(limit) - int(used), 0)

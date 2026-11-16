@@ -65,6 +65,13 @@ class Settings(BaseSettings):
     pipeline_max_usd_default: float = 15.0
     pipeline_max_usd_ceiling: float = 50.0
 
+    # Accounts exempt from every spend and quantity limit: the plan's daily AI
+    # limit, the monthly spend cap, strategy / run budgets and plan quantity
+    # limits (app/core/limit_exempt.py). Comma-separated account emails; empty
+    # (the default) exempts nobody. Spend is still recorded. Set per deployment
+    # by the operator -- never commit a real address here (R-S5).
+    limit_exempt_emails: str = ""
+
     # F-AI-01b. How the pipeline fits itself to a budget (app/pipeline/budget_plan.py).
     # ESTIMATES, not measurements: one pipeline step is priced at this many input
     # and output tokens at the admin-set model prices. Deliberately on the high

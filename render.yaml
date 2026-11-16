@@ -100,6 +100,8 @@ services:
         sync: false
       - key: CORS_ORIGINS          # comma-separated, NEVER a JSON array
         sync: false
+      - key: LIMIT_EXEMPT_EMAILS   # optional; accounts with no spend limits. SAME on the worker
+        sync: false
       - key: PUBLIC_BASE_URL       # this service's own https URL
         sync: false
       # The Vercel origin. NOT cosmetic: GET /auth/verify redirects the browser
@@ -199,6 +201,8 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: CORS_ORIGINS
+        sync: false
+      - key: LIMIT_EXEMPT_EMAILS   # optional; must match the api's value
         sync: false
       - key: PUBLIC_BASE_URL
         sync: false
