@@ -21,6 +21,14 @@ fixed against the code. The per-sentence tables below carry the final verdicts
 Code defects the check found are reported, not fixed, in
 `docs/program/help-center-discoveries.md`.
 
+**The `file.py:line` references below are a snapshot of the code as it stood on
+2026-10-10/11, when the check ran.** They are evidence of what was verified then,
+not live pointers, and later edits have already moved some of them (PR #260 added
+15 lines to `app/api/tool_integrations.py`, shifting the health-check references in
+article 40). Do not treat a reference here as current, and do not renumber them:
+that would misstate what the check actually looked at. Re-run the
+`help-center-fact-checker` agent instead (M-64, GAP-RT-11).
+
 
 ---
 

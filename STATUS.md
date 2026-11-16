@@ -19,7 +19,7 @@ Sources of truth (this file is a rollup; when they disagree, they win and this f
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 28 rows of `gap_register.csv`)
+## 1. Gap register (all 29 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -54,6 +54,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-RT-08 | P2 | open | Open: dormant behind two flags and self-declared UNVERIFIED against a real Postmaster account; will run untested code the first time a flag is flipped | Rehan / Ahmad | |
 | GAP-RT-09 | P2 | open | **Open**: default-on daily sourcing of 1,000 leads per active strategy, no on/off flag. Spend is capped by `spend_guard.batch_scope`, so this is controllability, not uncapped spend | Rehan / Ahmad | |
 | GAP-RT-10 | P3 | open | Open: `os.getenv` against the settings standard plus process-local dedup that resets when the worker sleeps (M-23). Deliberately NOT fixed here: a bool settings field changes `OWNER_ALERT_OVERRIDE=0` behaviour (R-C1) | founders | |
+| GAP-RT-11 | P3 | open | **Open, guard shipped**: `scripts/agent/check_doc_citations.py` + `tests/test_doc_citations.py` guard the 10 live agent-facing docs (92 citations, 0 failures) and fire on a replay of the real #260 drift. Still blind to a citation that drifts onto a different real code line without an anchor; `docs/` outside those 10 files is untriaged | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
