@@ -20,7 +20,9 @@ broker/API usage.
 """
 
 import logging
+import time
 import uuid
+from datetime import datetime, timezone
 
 from celery import chain
 from sqlalchemy import func, or_, select
@@ -42,7 +44,8 @@ from app.integrations.base import (
 import app.integrations.apollo  # noqa: F401
 import app.services.dataset_lead_source  # noqa: F401  (lead source "dataset", local DB only)
 import app.integrations.hunter  # noqa: F401
-from app.integrations.hunter import DataSubjectOptedOut
+from app.integrations.hunter import DataSubjectOptedOut, VerificationPending
+from app.integrations.plumbing import ExternalAPIError
 
 from app.workers.celery_app import celery_app
 
@@ -529,30 +532,97 @@ def find_missing_emails_impl(
     return {"found": found, "already_had": already_had, "dropped": dropped}
 
 
+class StageIncomplete(Exception):
+    """A stage used its share of the task time limit with leads still to do.
+    Not a failure: the task wrapper runs the stage again from `after`."""
+
+    def __init__(self, after: uuid.UUID, counts: dict) -> None:
+        super().__init__(f"more leads to verify after {after}")
+        self.after = after
+        self.counts = counts
+
+
+#: Share of the Celery soft time limit one verify run may use before it hands
+#: over to a fresh task. A large import (tens of thousands of leads) cannot be
+#: verified inside one task; without the handover the task was killed at the
+#: limit, retried three times and the chain ended before finalize and scoring.
+VERIFY_TIME_SHARE = 0.6
+#: Leads read per verify run (the handover point when the clock is not hit).
+VERIFY_CHUNK = 500
+#: Provider errors in a row (quota used up, auth, outage) after which the
+#: stage stops asking: the rest stay EMAIL_FOUND and the chain goes on to
+#: finalize, so they are still scored and can be verified later.
+VERIFY_PROVIDER_FAILURE_LIMIT = 3
+
+_clock = time.monotonic  # tests replace this; no wall-clock waits
+
+
 def verify_emails_impl(
-    session: Session, batch_id: uuid.UUID, verifier: EmailVerifier | None = None
+    session: Session, batch_id: uuid.UUID, verifier: EmailVerifier | None = None,
+    *, after: uuid.UUID | None = None,
 ) -> dict:
     batch = session.get(LeadBatch, batch_id)
     _set_stage(session, batch, BatchStage.VERIFYING)
     verifier = verifier or _get_verifier(batch)
+    # Heartbeat: a resume treats a batch whose verify stage wrote nothing for
+    # a while as dead (app/services/lead_batch_resume.py). Refreshed here at
+    # every run and every handover.
+    batch.updated_at = datetime.now(timezone.utc)
+    session.commit()
 
     from app.services import waterfall_enrichment  # noqa: PLC0415
 
     if waterfall_enrichment.enabled(session):
         return _verify_emails_waterfall(session, batch, verifier)
 
-    leads = session.execute(
-        select(Lead).where(Lead.batch_id == batch_id, Lead.status == LeadStatus.EMAIL_FOUND)
-    ).scalars().all()
+    query = (select(Lead).where(Lead.batch_id == batch_id,
+                                Lead.status == LeadStatus.EMAIL_FOUND)
+             .order_by(Lead.id).limit(VERIFY_CHUNK + 1))
+    if after is not None:
+        query = query.where(Lead.id > after)
+    leads = session.execute(query).scalars().all()
+    more_after_chunk = len(leads) > VERIFY_CHUNK
+    leads = leads[:VERIFY_CHUNK]
 
+    deadline = _clock() + settings.pipeline_step_timeout_seconds * VERIFY_TIME_SHARE
     counts = {"verified": 0, "flagged": 0, "dropped": 0}
-    for lead in leads:
+    failures_in_a_row = 0
+    last_id = after
+    for index, lead in enumerate(leads):
+        if index and _clock() >= deadline:
+            raise StageIncomplete(last_id, counts)
+        last_id = lead.id
         try:
             result = verifier.verify(lead.email)
         except DataSubjectOptedOut:
             _opted_out_at_provider(session, lead)
             counts["dropped"] += 1
             continue
+        except VerificationPending:
+            # No answer yet for THIS address (HTTP 202 / 222). It stays
+            # EMAIL_FOUND; one slow mail server must not end the batch.
+            counts["pending"] = counts.get("pending", 0) + 1
+            failures_in_a_row = 0
+            continue
+        except ExternalAPIError as exc:
+            # Quota used up, bad key, provider outage. The lead stays
+            # EMAIL_FOUND. After a few in a row stop asking -- every further
+            # call would fail the same way -- and let the chain finalize.
+            counts["unverified"] = counts.get("unverified", 0) + 1
+            failures_in_a_row += 1
+            logger.warning("batch %s: verifier error (status=%s), lead left unverified",
+                           batch_id, getattr(exc, "status", None))
+            if failures_in_a_row >= VERIFY_PROVIDER_FAILURE_LIMIT:
+                batch = session.get(LeadBatch, batch_id)
+                batch.error = (f"email verification stopped: {batch.verifier_provider} "
+                               f"returned errors (last HTTP status "
+                               f"{getattr(exc, 'status', None)}). Unverified leads "
+                               "were kept and scored; resume the batch to verify them.")
+                session.commit()
+                counts["stopped"] = "verifier_errors"
+                return counts
+            continue
+        failures_in_a_row = 0
         lead.status = result.lead_status
         lead.enrichment_json = {
             **(lead.enrichment_json or {}),
@@ -572,6 +642,8 @@ def verify_emails_impl(
             counts["flagged"] += 1
         else:
             counts["dropped"] += 1
+    if more_after_chunk:
+        raise StageIncomplete(last_id, counts)
     return counts
 
 
@@ -703,7 +775,11 @@ def _verify_emails_waterfall(session: Session, batch: LeadBatch,
     return counts
 
 
-def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID) -> dict:
+def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
+                             resume: bool = False) -> dict:
+    """Close the batch and score its leads. `resume=True` (a re-run of a
+    stopped batch) scores only leads that have no score yet and does NOT send
+    the lead_sourced webhook again: the batch's leads were already announced."""
     batch = session.get(LeadBatch, batch_id)
     rows = session.execute(select(Lead.status).where(Lead.batch_id == batch_id)).scalars().all()
     summary = {status.value: 0 for status in LeadStatus}
@@ -723,10 +799,11 @@ def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID) -> dict:
 
     strategy = session.get(_Strategy, batch.strategy_id) if batch else None
     with usage_meter.owner_scope(session, strategy, "lead_scoring"):
-        scored = lead_scoring.score_batch(session, batch_id)
+        scored = lead_scoring.score_batch(session, batch_id, only_unscored=resume)
     if scored:
         logger.info("batch %s: scored %d leads", batch_id, scored)
-    _emit_lead_sourced(session, batch)
+    if not resume:
+        _emit_lead_sourced(session, batch)
     return batch.summary_json
 
 
@@ -783,6 +860,8 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
         # refused call), and the later stages skip.
         spend_guard.stop_batch(session, uuid.UUID(batch_id), exc)
         return {"stopped": spend_guard.STOP_PREFIX}
+    except StageIncomplete:
+        raise  # not a failure: the task wrapper continues the stage
     except Exception as exc:
         session.rollback()
         batch = session.get(LeadBatch, uuid.UUID(batch_id))
@@ -816,13 +895,25 @@ def find_missing_emails(self, _prev=None, *, batch_id: str):
 
 
 @celery_app.task(name="leadpilot.leads.verify", bind=True, max_retries=3)
-def verify_emails(self, _prev=None, *, batch_id: str):
-    return _run_stage(verify_emails_impl, batch_id, self)
+def verify_emails(self, _prev=None, *, batch_id: str, after: str | None = None):
+    def impl(session: Session, bid: uuid.UUID) -> dict:
+        return verify_emails_impl(session, bid,
+                                  after=uuid.UUID(after) if after else None)
+
+    try:
+        return _run_stage(impl, batch_id, self)
+    except StageIncomplete as more:
+        # Hand the rest to a fresh task (fresh time limit, fresh retries).
+        # replace() keeps the rest of the chain, so finalize still follows.
+        raise self.replace(verify_emails.s(batch_id=batch_id, after=str(more.after)))
 
 
 @celery_app.task(name="leadpilot.leads.finalize", bind=True, max_retries=3)
-def finalize_lead_batch(self, _prev=None, *, batch_id: str):
-    return _run_stage(finalize_lead_batch_impl, batch_id, self)
+def finalize_lead_batch(self, _prev=None, *, batch_id: str, resume: bool = False):
+    def impl(session: Session, bid: uuid.UUID) -> dict:
+        return finalize_lead_batch_impl(session, bid, resume=resume)
+
+    return _run_stage(impl, batch_id, self)
 
 
 #: LeadBatch.source_provider of a batch made for a CSV import. Never a real
@@ -907,6 +998,16 @@ def start_import_verification_chain(batch_id: str):
     return chain(
         verify_emails.s(batch_id=batch_id),
         finalize_lead_batch.s(batch_id=batch_id),
+    ).apply_async()
+
+
+def start_resume_chain(batch_id: str):
+    """Enqueue verify -> finalize for a batch being resumed. Finalize scores
+    only unscored leads and skips the lead_sourced webhook (see
+    finalize_lead_batch_impl)."""
+    return chain(
+        verify_emails.s(batch_id=batch_id),
+        finalize_lead_batch.s(batch_id=batch_id, resume=True),
     ).apply_async()
 
 
