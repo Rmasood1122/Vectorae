@@ -5,7 +5,13 @@
 **Tests** `tests/test_limit_exempt.py` ·
 **Decision** LIMIT-EXEMPT (`docs/program/DECISIONS.md`)
 
+> **Status: proposed.** The decision row LIMIT-EXEMPT in `DECISIONS.md` is
+> agent-drafted and waits for founder confirmation before this takes effect.
+
 ## What it does
+
+Only a **verified** account (`email_verified = true`) is exempt. An unverified
+account with the same address is not.
 
 The operator names accounts, by email, that run without spend or quantity
 limits. For an account on the list:
@@ -36,6 +42,12 @@ page and the admin cost reports show what the account costs.
 2. Redeploy both services. The value is read at process start.
 3. To restore the limits, remove the email and redeploy. Nothing is stored in
    the database, so there is nothing to undo.
+
+## Effect on other gaps
+
+- GAP-RT-09 (daily auto-discovery, 1,000 leads per active strategy): for an
+  exempt account, sourcing is **not** capped by Spend Guard or the daily AI
+  limit. Its spend is bounded only by the provider accounts' limits.
 
 ## Risk the operator accepts
 

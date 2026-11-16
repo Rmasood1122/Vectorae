@@ -44,7 +44,14 @@ def is_exempt_email(email: str | None) -> bool:
 
 
 def is_exempt_user(user) -> bool:
-    """True for a User (or anything with `.email`) on the exempt list."""
+    """True for a verified User on the exempt list.
+
+    The email must also be VERIFIED. With email verification off and sign-up
+    open, anyone could register a listed address first and inherit the
+    exemption; a verified account proves it controls the address.
+    """
+    if not getattr(user, "email_verified", False):
+        return False
     return is_exempt_email(getattr(user, "email", None))
 
 

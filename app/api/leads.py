@@ -150,31 +150,6 @@ def source_leads_for_strategy(
     return batch
 
 
-@router.post("/strategies/{strategy_id}/leads/verify/resume", status_code=202)
-def resume_lead_verification(
-    strategy_id: uuid.UUID,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> dict:
-    """Run email verification (then scoring) again for this strategy's lead
-    batches that still hold unverified leads -- after a spend cap, a verifier
-    outage or a time limit stopped the first run. Only leads without a verdict
-    are checked; a batch that is still running is left alone.
-
-    409 `nothing_to_resume` when no batch has leads waiting."""
-    from app.services import lead_batch_resume  # noqa: PLC0415
-
-    enforce_rate_limit(str(current_user.id), "leads_source", "RATE_LIMIT_LEADS_SOURCE")
-    strategy = _owned_strategy(db, strategy_id, current_user)
-    result = lead_batch_resume.resume_strategy(db, strategy)
-    if not result["resumed"] and not result["skipped_running"]:
-        raise HTTPException(status_code=409, detail={
-            "error": "nothing_to_resume",
-            "message": "No lead batch of this strategy has leads waiting for "
-                       "email verification."})
-    return result
-
-
 @router.get("/leads", response_model=LeadListOut)
 def list_all_leads(
     status: LeadStatus | None = None,

@@ -67,6 +67,12 @@ class TestTheList:
         assert not limit_exempt.is_exempt_user_id(db_session, None)
         assert not limit_exempt.is_exempt_user_id(db_session, "not-a-uuid")
 
+    def test_an_unverified_account_on_the_list_is_not_exempt(self, exempt, db_session):
+        # Sign-up can be open, so a listed address that was never verified
+        # must not inherit the exemption.
+        pretender = m.User(email=exempt.email, password_hash="x", email_verified=False)
+        assert not limit_exempt.is_exempt_user(pretender)
+
     def test_by_id(self, exempt, db_session):
         assert limit_exempt.is_exempt_user_id(db_session, exempt.id)
         assert limit_exempt.is_exempt_user_id(db_session, str(exempt.id))

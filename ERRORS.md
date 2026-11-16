@@ -55,7 +55,6 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
 | `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py:367` |
 | `monthly_spend_cap_reached` | 429 | `detail` (`forecast_usd`, `remaining_usd`, `cap_usd`, `message`) | no | `message` | spend guard | billing | `app/services/spend_guard.py:458` via `app/api/spend_guard.py:73`; `app/api/bounce_shield.py:118` |
-| `nothing_to_resume` | 409 | `detail` (`message`) | no | `message` | none | backend | `app/api/leads.py` (`POST /strategies/{id}/leads/verify/resume`) |
 | `workspace_required` | 409 | `detail` | no | `message` | none | backend | `app/api/website_builder.py:213` |
 | `slug_conflict` | 409 | `detail` | no, pick another slug | `message` | none | backend | `app/api/website_builder.py:520` |
 | `guardrails_disabled` | 409 | `detail` | no | `message` | none | backend | `app/api/guardrails.py:75` |
