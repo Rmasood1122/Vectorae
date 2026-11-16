@@ -15,10 +15,25 @@ Per-user endpoints (PostIQ is per-user because the Web App URL is personal):
   PUT    /integrations/tools/postiq              save webapp_url + token
   POST   /integrations/tools/postiq/test         reachability + token check
   DELETE /integrations/tools/postiq              disconnect -> 204
-  GET    /integrations/tools/postiq/drafts       501 — PostIQ has no read API
+  GET    /integrations/tools/postiq/drafts       501 — PostIQ has no read API (DEPRECATED)
 
 Secrets (PostIQ token, SIGNALFORGE operator key) are write-only: no endpoint
 returns them.
+
+Status (2026-11-15, GAP-RT-01, founder decision M-11): CONNECT-ONLY AND DORMANT,
+parked deliberately — neither removed nor wired up. These routes store a config
+and check health; nothing consumes the connection. No frontend, SDK or MCP caller
+references them, and the two tasks in app/workers/tool_integration_tasks.py
+(audit_draft, signalforge_research) are registered in the Celery app but have no
+dispatcher anywhere in app/ or scripts/.
+
+Do not wire a task on without lawyer review: docs/PRIVACY_POLICY.md and
+help-center article 43 both state that no draft or personal data is sent to these
+tools, and tests/test_privacy_docs_truth.py asserts that text and is SEALED
+(evals/compliance_testset.yaml). Dispatching either task makes a published legal
+statement false. Removal is likewise not a feature task: it spans the routes, the
+service, three integration clients, the queue routes and the privacy text, so it
+needs its own PRs under R-C2 plus a gate PR under R-G1.
 """
 
 from __future__ import annotations
@@ -146,8 +161,15 @@ def postiq_disconnect(db: Session = Depends(get_db),
     return Response(status_code=204)
 
 
-@router.get("/postiq/drafts")
+@router.get("/postiq/drafts", deprecated=True)
 def postiq_get_drafts(_user: User = Depends(get_current_user)) -> dict:
+    """DEPRECATED (GAP-RT-02): removal on or after 2026-12-15 (MEMORY.md M-12).
+
+    This operation has never been able to succeed — PostIQ exposes no API for
+    reading generated drafts, so the handler is an unconditional 501. Kept for
+    one released SDK version per API_CONTRACTS.md section 7 rather than removed
+    outright, because removing an operation is a breaking change.
+    """
     raise HTTPException(status_code=501, detail=(
         "PostIQ has no API for reading generated drafts. It delivers them to you "
         "automatically on Telegram / WhatsApp."))

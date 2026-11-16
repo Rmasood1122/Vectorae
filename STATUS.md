@@ -1,6 +1,7 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-15** by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`. Previous rollup:
+**Last updated: 2026-11-15** by the route/job usage-evidence PR (GAP-RT-01..10), against `master` @ `a21caae`.
+Previous rollup: 2026-11-15 by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`. Earlier:
 2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
 **Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
 it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
@@ -18,7 +19,7 @@ Sources of truth (this file is a rollup; when they disagree, they win and this f
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 18 rows of `gap_register.csv`)
+## 1. Gap register (all 28 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -43,6 +44,16 @@ register needs updating (reported, not changed by this PR).
 | GAP-LI-05 | P2 | open | Open: legacy `linkedin_accounts` table and Unipile lead columns kept; offboard script exists | founders | |
 | GAP-LI-06 | P2 | closed-pending-merge | **Merged**: LinkedIn `SENT` written by `linkedin_tasks.complete()` (`app/workers/outreach_tasks.py:1043`) | founders | |
 | GAP-EVAL-01 | P1 | open | **Open, stop-gate** (filed 2026-11-15, scope measured 2026-11-15): `tests/conftest.py:863` forces `verification_mode="legacy"`; production defaults to `"single"` (`app/config.py:453`). Replaying all 1,128 cases under both settings gives 1128 vs 1062 passing — **66 cases, exactly T30 (34/35) and T31 (32/32)**, T30 pass 4 among them. `research_mode` is not part of it (T01 identical in all three modes). Also blocks every live run | Rehan / Ahmad | |
+| GAP-RT-01 | P2 | open | **Parked as dormant+documented by founder decision 2026-11-15.** 12 connect-only routes; both tasks confirmed orphaned (no dispatcher outside their own module). Privacy text is asserted by the sealed `tests/test_privacy_docs_truth.py`, so removal or wiring needs a gate PR (R-G1) | Rehan / Ahmad | |
+| GAP-RT-02 | P3 | closed-pending-merge | **Deprecated in this PR**: handler raised 501 unconditionally, so no caller ever succeeded. `deprecated=True`; removal on or after 2026-12-15 (M-12) | founders | |
+| GAP-RT-03 | P2 | open | **Open**: beat entry runs every 12h while the post source was removed 2026-11-02; output read only by two zero-client routes. Needs two read-only production SQL counts (R-S2 blocks an agent) | Rehan / Ahmad | |
+| GAP-RT-04 | P3 | open | Open: kept "for existing callers" (Zapier / Make) per the module docstring; whether any remain is exactly what static analysis cannot see | Rehan / Ahmad | |
+| GAP-RT-05 | P2 | open | **Open, enabling gap**: no access logging by route template, so GAP-RT-03/04/06/07/09 are all undecidable. Log the template only — four candidate paths carry recipient tokens (R-S5) | Rehan / Ahmad | |
+| GAP-RT-06 | P2 | open | Open: ~35 operations with no shipped client caller; several are protected by sealed guard tests, so none is a removal candidate without a gate PR (R-G1) | founders | |
+| GAP-RT-07 | P2 | open | **Open, keep-not-kill**: `/admin/webhook-deliveries` verified cross-tenant with a status filter, NOT a duplicate of the owner-filtered user route. Includes two money paths | founders | |
+| GAP-RT-08 | P2 | open | Open: dormant behind two flags and self-declared UNVERIFIED against a real Postmaster account; will run untested code the first time a flag is flipped | Rehan / Ahmad | |
+| GAP-RT-09 | P2 | open | **Open**: default-on daily sourcing of 1,000 leads per active strategy, no on/off flag. Spend is capped by `spend_guard.batch_scope`, so this is controllability, not uncapped spend | Rehan / Ahmad | |
+| GAP-RT-10 | P3 | open | Open: `os.getenv` against the settings standard plus process-local dedup that resets when the worker sleeps (M-23). Deliberately NOT fixed here: a bool settings field changes `OWNER_ALERT_OVERRIDE=0` behaviour (R-C1) | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -72,6 +83,7 @@ register needs updating (reported, not changed by this PR).
 | BUILD-NET | Low | Frontend build fetches Google Fonts at build time; offline/hermetic builds fail | `frontend/src/app/layout.tsx:13` |
 | BENCH-URL | Low | `scripts/benchmark.py` defaults to a nonexistent `/api/v1` prefix | `.claude/skills/perf-profiler/SKILL.md` §1 |
 | AUTHOR | Low (process) | DECISIONS AUTHOR not followed: 27 of the last 40 commits authored `Claude <noreply@anthropic.com>` | `CONTRIBUTING.ai.md` §3 |
+| ROUTE-USAGE | **P2/P3 -> GAP-RT-01..10** | Static usage sweep of all 628 operations and 87 Celery tasks: 524 client-referenced, 91 tests-only, 13 docs-only, 0 unreferenced; 2 orphan tasks. Only 1 operation was safe to act on offline (GAP-RT-02). Filed as GAP-RT-01..10 | `docs/api/ROUTES.generated.md`; `app/workers/celery_app.py`; `evals/vectorae/gap_register.csv` |
 | ARTIFACTS | Low | `dump.rdb`, `celerybeat-schedule.*` tracked in git | `git ls-files` |
 | GITIGNORE | Fixed in this PR | Sorted `.gitignore` ignored both `.env*.example` templates | `.gitignore` header |
 | DOC-DRIFT | Fixed in this PR (by supersession) | `docs/architecture.md` names 5 deleted files; stale API references | `ARCHITECTURE.md` header |
@@ -97,6 +109,7 @@ register needs updating (reported, not changed by this PR).
 | D2 worker hosting | founders (~$7/mo paid worker per BASELINE §6, price unverified) | reliable sending and beat jobs |
 | AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
 | F-AI-04 model id | live key | correct model in production |
+| GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |
 
 ## 6. Release checklist (every production deploy)
 
