@@ -87,13 +87,20 @@ HISTORICAL_ROWS = {
     "GAP-LI-03": "closed by deleting the routes the row cites; the file then shrank",
     "GAP-LI-05": "records legacy schema and modules kept or removed at closure",
 }
-# A citation that legitimately points at a block opener or a blank separator.
-ALLOWED_STRUCTURAL: dict[str, str] = {}
+REGISTER = "evals/vectorae/gap_register.csv"
 
 
-def _historical(line: str) -> bool:
-    """True when the citing line is a historical record of a closed gap."""
-    return any(gap in line for gap in HISTORICAL_ROWS)
+def _historical(doc: str, line: str) -> bool:
+    """True only for a gap-register ROW whose own id is exempt.
+
+    Deliberately not "any line mentioning the id": a STATUS.md or MEMORY.md
+    sentence that cross-references GAP-LI-01 is not a historical record and
+    must not inherit the exemption.
+    """
+    if doc != REGISTER:
+        return False
+    first_field = line.split(",", 1)[0].strip().strip('"')
+    return first_field in HISTORICAL_ROWS
 
 
 def resolve(rel: str) -> Path | None:
@@ -111,14 +118,15 @@ def check() -> list[str]:
             errors.append(f"{doc}: listed for checking but missing")
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
+        doc_lines = text.splitlines()
         for m in CITE.finditer(text):
             rel, start = m.group(1), int(m.group(2))
             end = int(m.group(3)) if m.group(3) else start
-            line_of_match = text.count("\n", 0, m.start())
-            citing_line = text.splitlines()[line_of_match] if text.splitlines() else ""
+            idx = text.count("\n", 0, m.start())
+            citing_line = doc_lines[idx] if idx < len(doc_lines) else ""
             target = resolve(rel)
             if target is None:
-                if _historical(citing_line):
+                if _historical(doc, citing_line):
                     continue
                 errors.append(f"{doc}: cites {m.group(0)} but no such file "
                               f"(tried repo root and frontend/src/)")
@@ -126,7 +134,7 @@ def check() -> list[str]:
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
             n = len(lines)
             if start < 1 or end > n:
-                if _historical(citing_line):
+                if _historical(doc, citing_line):
                     continue
                 errors.append(f"{doc}: cites {m.group(0)} but "
                               f"{target.relative_to(ROOT)} has {n} lines")
@@ -139,8 +147,6 @@ def check() -> list[str]:
                     errors.append(
                         f"{doc}: cites {m.group(0)} but {anchor!r} is not within "
                         f"{ANCHOR_WINDOW} lines of {rel}:{start}")
-                continue
-            if rel in ALLOWED_STRUCTURAL:
                 continue
             if lines[start - 1].strip() in STRUCTURAL:
                 errors.append(

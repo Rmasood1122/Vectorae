@@ -1,6 +1,8 @@
 """Guards that keep docs honest about the code they cite.
 
-Two independent checks, both offline:
+Three offline checks. The third (deprecation) rides along because it is the
+same failure shape -- a doc claim that silently stops matching the code -- and
+it closes the #261 review item that nothing enforced the removal date.
 
 1. Every `path:line` citation in the LIVE agent-facing docs resolves
    (scripts/agent/check_doc_citations.py). M-64: PR #260 broke its own
@@ -81,6 +83,44 @@ def test_checker_catches_a_range_whose_end_overshoots(tmp_path):
 
 def test_checker_accepts_a_citation_that_resolves(tmp_path):
     assert _planted(tmp_path, "app/real.py:2") == []
+
+
+# ── the historical-row exemption must stay narrow ─────────────────────────
+
+def test_exemption_applies_to_a_gap_register_row(tmp_path):
+    """A register row whose own id is exempt may cite code that was deleted
+    to close it."""
+    mod = _load(root=tmp_path, docs=["evals/vectorae/gap_register.csv"])
+    (tmp_path / "evals" / "vectorae").mkdir(parents=True)
+    (tmp_path / "evals" / "vectorae" / "gap_register.csv").write_text(
+        "GAP-ID,title\nGAP-LI-01,removed app/integrations/gone.py:1-9 when closing it\n",
+        encoding="utf-8")
+    assert mod.check() == []
+
+
+def test_exemption_does_not_leak_to_a_doc_that_merely_mentions_the_gap_id(tmp_path):
+    """STATUS.md cross-referencing GAP-LI-01 is not a historical record.
+
+    The first version keyed on "any line containing the id", which would have
+    let an unrelated stale citation through anywhere in the agent docs."""
+    mod = _load(root=tmp_path, docs=["STATUS.md"])
+    (tmp_path / "STATUS.md").write_text(
+        "| GAP-LI-01 | see app/integrations/gone.py:1-9 for context |\n", encoding="utf-8")
+    errors = mod.check()
+    assert len(errors) == 1 and "no such file" in errors[0], (
+        "the exemption must not apply outside the gap register")
+
+
+def test_exemption_does_not_leak_to_a_different_register_row(tmp_path):
+    """A row whose own id is NOT exempt gets no exemption, even if its text
+    mentions one that is."""
+    mod = _load(root=tmp_path, docs=["evals/vectorae/gap_register.csv"])
+    (tmp_path / "evals" / "vectorae").mkdir(parents=True)
+    (tmp_path / "evals" / "vectorae" / "gap_register.csv").write_text(
+        "GAP-ID,title\nGAP-RT-99,follow-up to GAP-LI-01 citing app/integrations/gone.py:1-9\n",
+        encoding="utf-8")
+    errors = mod.check()
+    assert len(errors) == 1 and "no such file" in errors[0], errors
 
 
 def test_checker_reports_a_doc_it_cannot_read(tmp_path):
@@ -200,22 +240,42 @@ def _deprecated_paths() -> set[str]:
     return found
 
 
+def _deprecated_table(contracts: str) -> str:
+    """Only the deprecated-operations table.
+
+    A whole-file substring match would be satisfied by the path appearing
+    anywhere else in API_CONTRACTS.md -- the generated inventory in section 8,
+    or prose -- and the check would silently stop proving anything. That is the
+    same "guard that does not guard" failure this module exists to catch.
+    """
+    start = contracts.index("**Deprecated operations.**")
+    rest = contracts[start:]
+    return rest[:rest.index("**Operator-only operations.**")]
+
+
+def _missing_from_the_table(contracts: str) -> list[str]:
+    """The one comparison. Both the real test and its seen-it-fire twin call
+    this, so a change to the rule cannot leave the fire test passing."""
+    table = _deprecated_table(contracts)
+    return sorted(p for p in _deprecated_paths() if p not in table)
+
+
 def test_every_deprecated_operation_is_listed_in_api_contracts():
     """API_CONTRACTS section 7: deprecate, keep one SDK version, record the
     removal date in MEMORY.md. Without this, a deprecation is marked in code
     and then forgotten (advisory review of #261, Minor 2)."""
     contracts = (ROOT / "API_CONTRACTS.md").read_text(encoding="utf-8")
-    missing = [p for p in _deprecated_paths() if p not in contracts]
+    missing = _missing_from_the_table(contracts)
     assert not missing, (
         "operations marked deprecated=True but absent from the deprecated-operations "
-        f"table in API_CONTRACTS.md: {sorted(missing)}")
+        f"table in API_CONTRACTS.md: {missing}")
 
 
 def test_the_deprecated_table_names_a_removal_date_for_each_entry():
-    contracts = (ROOT / "API_CONTRACTS.md").read_text(encoding="utf-8")
+    table = _deprecated_table((ROOT / "API_CONTRACTS.md").read_text(encoding="utf-8"))
     import re
     for path in sorted(_deprecated_paths()):
-        row = next((ln for ln in contracts.splitlines() if path in ln and ln.startswith("|")), None)
+        row = next((ln for ln in table.splitlines() if path in ln and ln.startswith("|")), None)
         assert row is not None, f"{path} has no row in the deprecated-operations table"
         assert re.search(r"\b20\d{2}-\d{2}-\d{2}\b", row), (
             f"the deprecated-operations row for {path} names no removal date: {row}")
@@ -228,10 +288,22 @@ def test_known_deprecation_is_tracked_end_to_end():
     assert "2026-12-15" in (ROOT / "MEMORY.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("missing_from", ["API_CONTRACTS.md"])
-def test_deprecation_check_fires_when_the_table_entry_is_absent(missing_from):
-    """Seen-it-fire: strip the row and the assertion must fail."""
-    contracts = (ROOT / missing_from).read_text(encoding="utf-8")
+def test_deprecation_check_fires_when_the_table_entry_is_absent():
+    """Seen-it-fire, through the real rule rather than a copy of it."""
+    contracts = (ROOT / "API_CONTRACTS.md").read_text(encoding="utf-8")
     stripped = contracts.replace("/integrations/tools/postiq/drafts", "REMOVED-FOR-TEST")
-    missing = [p for p in _deprecated_paths() if p not in stripped]
-    assert missing == ["/integrations/tools/postiq/drafts"], missing
+    assert _missing_from_the_table(stripped) == ["/integrations/tools/postiq/drafts"]
+
+
+def test_a_path_mentioned_outside_the_table_does_not_satisfy_the_check():
+    """The table scoping has to matter, or it is decoration.
+
+    Move the entry out of the table and into prose below it: a whole-file
+    substring match would still pass, the scoped rule must not."""
+    contracts = (ROOT / "API_CONTRACTS.md").read_text(encoding="utf-8")
+    moved = contracts.replace(
+        "| `GET /integrations/tools/postiq/drafts` |", "| `GET /REMOVED-FOR-TEST` |", 1)
+    moved += "\n\nSee also `GET /integrations/tools/postiq/drafts` in passing prose.\n"
+    assert "/integrations/tools/postiq/drafts" in moved, "precondition: still in the file"
+    assert _missing_from_the_table(moved) == ["/integrations/tools/postiq/drafts"], (
+        "a path mentioned outside the deprecated-operations table must not count")
