@@ -10,6 +10,28 @@ import type { LeadOut, StrategyOut } from "@/lib/api/types";
 export const MAX_UI_LEADS = 200;
 export const DEFAULT_SOURCE_LEADS = 200;
 
+/** Where a batch looks for people. Mirrors SourceLeadsRequest.source in
+ *  app/api/schemas.py, plus "auto" for sending no preference at all.
+ *
+ *  Apollo is listed first and is the screen's default: DEFAULT_LEAD_SOURCE
+ *  ships as "dataset", so before this control existed every batch went to the
+ *  shared business dataset whenever it held one matching row, and Apollo ran
+ *  only as the empty-match fallback (app/services/business_dataset.py
+ *  choose_source). Picking a source here makes that explicit per run. */
+export type LeadSourceChoice = "provider" | "dataset" | "auto";
+
+export const LEAD_SOURCE_OPTIONS: { value: LeadSourceChoice; label: string }[] = [
+  { value: "provider", label: "Apollo - live search (uses paid credits)" },
+  { value: "dataset", label: "Shared business dataset (no provider credits)" },
+  { value: "auto", label: "Automatic - let the server decide" },
+];
+
+/** What the choice puts on the wire. "auto" sends nothing, so the server's
+ *  DEFAULT_LEAD_SOURCE decides exactly as it did before this control. */
+export function wireSource(choice: LeadSourceChoice): "provider" | "dataset" | undefined {
+  return choice === "auto" ? undefined : choice;
+}
+
 /** Statuses where a lead is still moving through source -> enrich -> verify. */
 const IN_PROGRESS = ["sourced", "enriched", "email_found"] as const;
 

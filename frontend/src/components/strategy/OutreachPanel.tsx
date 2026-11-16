@@ -11,11 +11,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { NativeSelect } from "@/components/ui/native-select";
 import {
-  DEFAULT_SOURCE_LEADS, buildSequenceSteps, canLaunchSequence,
+  DEFAULT_SOURCE_LEADS, LEAD_SOURCE_OPTIONS, buildSequenceSteps, canLaunchSequence,
   canSourceLeads, contactableLeads, launchErrorMessage,
-  sourceErrorMessage, sourcingProgress,
+  sourceErrorMessage, sourcingProgress, wireSource,
 } from "@/lib/leadOutreach";
+import type { LeadSourceChoice } from "@/lib/leadOutreach";
 import type { StrategyOut } from "@/lib/api/types";
 
 /** Two steps for a VERIFIED strategy: find leads, then email the verified ones.
@@ -32,6 +34,9 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
   const [confirmed, setConfirmed] = useState(false);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
+  // Apollo by default: DEFAULT_LEAD_SOURCE ships as "dataset", so without an
+  // explicit choice a batch only reached Apollo when the dataset matched nobody.
+  const [leadSource, setLeadSource] = useState<LeadSourceChoice>("provider");
 
   // The confirmation text is the server's (it records the version ticked).
   const lawfulBasis = useQuery({ queryKey: ["launch-lawful-basis"],
@@ -48,7 +53,8 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
   });
 
   const source = useMutation({
-    mutationFn: () => sourceLeads(strategyId, DEFAULT_SOURCE_LEADS),
+    mutationFn: () => sourceLeads(strategyId, DEFAULT_SOURCE_LEADS,
+                                  wireSource(leadSource)),
     onSuccess: () => {
       setStarted(true);
       toast.success("Finding 200 qualified leads. This takes a few minutes.");
@@ -104,6 +110,17 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
             Finds people who match this strategy, looks up their email and checks
             it. Each lead uses paid Apollo and Hunter credits. Start small.
           </p>
+          <label className="block max-w-sm">
+            Where to look
+            <NativeSelect className="mt-1" value={leadSource}
+                          disabled={source.isPending}
+                          onChange={(e) =>
+                            setLeadSource(e.target.value as LeadSourceChoice)}>
+              {LEAD_SOURCE_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </NativeSelect>
+          </label>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={source.isPending}
                     onClick={() => source.mutate()}>

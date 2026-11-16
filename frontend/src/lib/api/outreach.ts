@@ -18,9 +18,19 @@ export interface LeadBatch {
 
 /** Start sourcing for a VERIFIED strategy. Spends paid Apollo and Hunter
  *  credits, so callers always cap `maxLeads`. The server refuses (409) any
- *  strategy that has not passed verification. */
-export function sourceLeads(strategyId: string, maxLeads: number): Promise<LeadBatch> {
-  return api(`/strategies/${strategyId}/leads/source`, { body: { max_leads: maxLeads } });
+ *  strategy that has not passed verification.
+ *
+ *  `source` picks where the leads come from: "provider" = the configured data
+ *  provider (Apollo), "dataset" = the shared business dataset. Omitted, the key
+ *  is left off the body entirely and the server's DEFAULT_LEAD_SOURCE decides. */
+export function sourceLeads(
+  strategyId: string,
+  maxLeads: number,
+  source?: "provider" | "dataset",
+): Promise<LeadBatch> {
+  const body: Record<string, unknown> = { max_leads: maxLeads };
+  if (source) body.source = source;
+  return api(`/strategies/${strategyId}/leads/source`, { body });
 }
 
 export function createSequence(
