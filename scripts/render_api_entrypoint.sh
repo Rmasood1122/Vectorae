@@ -33,7 +33,7 @@
 #     reaches the server directly rather than a bash wrapper that would ignore
 #     it and force a 30-second kill.
 #
-# CELERY BEAT RUNS HERE NOW (GAP-LV-07, 2026-11-17)
+# CELERY BEAT RUNS HERE NOW, UNDER A SUPERVISOR (GAP-LV-07, 2026-11-17)
 # Beat used to live in the worker container. Measured on 2026-11-17 that
 # container sat at 508.0 MiB of a 512.0 MiB limit and was OOM-killed 11 times
 # in 20 hours, while THIS service sat at 237.9 MiB of the same limit. Beat is a
@@ -47,10 +47,23 @@
 # This costs the `exec` above: supervising a second process means bash has to
 # stay as PID 1. The TERM/INT trap below replaces what `exec` gave us for
 # free, forwarding Render's shutdown signal to uvicorn so a redeploy is still
-# graceful rather than a 30-second kill. Beat is also supervised: if it dies
-# the whole service exits non-zero and Render restarts it, because an API
-# serving happily while nothing is scheduled is the silent-green failure this
-# repo keeps hitting.
+# graceful rather than a 30-second kill.
+#
+# HOW A BEAT FAILURE IS HANDLED, AND WHY NOT THE OBVIOUS WAY
+# The first version of this change had any beat exit bring the whole service
+# down, reasoning that a silently unscheduled system is worse than a loud
+# crash. That got the trade-off backwards about WHICH surface fails. This
+# container serves /unsubscribe/{token} (minted at
+# app/services/sequence_engine.py:647) plus the open-tracking and opt-in
+# routes, so an API crashloop breaks unsubscribe links in mail that has
+# already been delivered. That is a CAN-SPAM exposure, not just downtime, and
+# a transient Upstash blip at boot must not cause it.
+#
+# So beat runs under scripts/beat_supervisor.sh: a dead beat is restarted, and
+# only BEAT_MAX_RESTARTS fast failures in a row are fatal. Both halves matter.
+# The restart keeps the compliance surface up through a blip; the eventual
+# fatal exit keeps a real misconfiguration loud instead of leaving the
+# schedule silently dead, which is the failure shape this repo keeps hitting.
 #
 # --proxy-headers + --forwarded-allow-ips is what makes request.client.host the
 # real client IP behind Render's proxy. app/core/rate_limiting.py's client_ip()
@@ -78,12 +91,6 @@ echo "[api-entrypoint] reindexing the help center"
 timeout 180 python -m scripts.help_center.reindex \
   || echo "[api-entrypoint] help-center reindex did not complete (exit $?); serving with the existing index"
 
-# Beat needs a writable schedule path. Render's disk is ephemeral, so this
-# lives in /tmp and is rebuilt on every boot — fine, the schedule is declared
-# in code, not stored.
-BEAT_SCHEDULE="${CELERY_BEAT_SCHEDULE:-/tmp/celerybeat-schedule}"
-LOGLEVEL="${CELERY_LOGLEVEL:-info}"
-
 # Prefix every child's output with its name so Render's single interleaved log
 # stream says who said what. Pure bash, one line at a time, so nothing is held
 # in a buffer when a child dies.
@@ -94,10 +101,17 @@ prefix_lines() {
   done
 }
 
-echo "[api-entrypoint] starting Celery beat (the only beat in the deployment)"
-celery -A app.workers.celery_app beat \
-  --schedule "${BEAT_SCHEDULE}" \
-  --loglevel "${LOGLEVEL}" > >(prefix_lines beat) 2>&1 &
+# Beat runs under scripts/beat_supervisor.sh, NOT directly. The supervisor
+# absorbs a transient beat failure (an Upstash blip at boot) by restarting it,
+# and only exits non-zero after BEAT_MAX_RESTARTS fast failures in a row.
+# That matters because this container serves /unsubscribe/{token} and the
+# open-tracking and opt-in routes: an API crashloop would break unsubscribe
+# links in mail already delivered, which is a CAN-SPAM exposure rather than
+# mere downtime. A persistent failure is still fatal, so a bad beat_schedule
+# import or a wrong broker URL cannot leave the schedule silently dead. The
+# policy and its three behaviours are executed in tests/test_beat_supervisor.py.
+echo "[api-entrypoint] starting the Celery beat supervisor (the only beat in the deployment)"
+bash "$(dirname "$0")/beat_supervisor.sh" > >(prefix_lines beat) 2>&1 &
 BEAT_PID=$!
 
 echo "[api-entrypoint] migrations complete; starting uvicorn on 0.0.0.0:${PORT}"
@@ -110,7 +124,7 @@ API_PID=$!
 
 child_name() {
   case "$1" in
-    "${BEAT_PID}") echo "beat" ;;
+    "${BEAT_PID}") echo "beat-supervisor (beat failed persistently)" ;;
     "${API_PID}")  echo "api" ;;
     *)             echo "unknown (pid $1)" ;;
   esac

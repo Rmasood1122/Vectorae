@@ -39,9 +39,14 @@ API_ENTRYPOINT = REPO_ROOT / "scripts" / "render_api_entrypoint.sh"
 # `celery -A <app> beat`, as the entrypoints actually spell it. Anchored at the
 # start of the line so a mention inside a comment cannot match -- comments are
 # stripped first anyway, but the anchor keeps the intent obvious.
-BEAT_INVOCATION = re.compile(r"^celery\s+-A\s+\S+\s+beat\b")
+BEAT_INVOCATION = re.compile(r"celery\s+-A\s+\S+\s+beat\b")
+# Beat is launched indirectly: the API entrypoint runs the supervisor, which
+# runs celery beat. A container counts as running beat either way, or the
+# "exactly one beat" check could be defeated by adding the indirection.
+SUPERVISOR_INVOCATION = re.compile(r"beat_supervisor\.sh")
 WORKER_INVOCATION = re.compile(r"^celery\s+-A\s+\S+\s+worker\b")
 UVICORN_INVOCATION = re.compile(r"\buvicorn\s+app\.main:app\b")
+SUPERVISOR = REPO_ROOT / "scripts" / "beat_supervisor.sh"
 
 
 def _command_lines(script: Path) -> list[str]:
@@ -61,7 +66,11 @@ def _command_lines(script: Path) -> list[str]:
 
 
 def _starts_beat(script: Path) -> bool:
-    return any(BEAT_INVOCATION.match(line) for line in _command_lines(script))
+    """True if this script causes a beat to run, directly or via the supervisor."""
+    return any(
+        BEAT_INVOCATION.search(line) or SUPERVISOR_INVOCATION.search(line)
+        for line in _command_lines(script)
+    )
 
 
 def test_entrypoints_exist() -> None:
@@ -89,6 +98,22 @@ def test_beat_runs_in_the_api_container_not_the_worker() -> None:
     assert not _starts_beat(WORKER_ENTRYPOINT), (
         "the worker entrypoint must NOT start celery beat any more; leaving it "
         "here is what OOM-killed the container"
+    )
+
+
+def test_the_supervisor_actually_runs_beat() -> None:
+    """The indirection must terminate in a real beat.
+
+    _starts_beat() accepts a reference to beat_supervisor.sh as "this container
+    runs beat". That is only sound while the supervisor really does invoke
+    celery beat -- otherwise the exactly-one-beat check above could pass with
+    no beat running anywhere, which is the silent-dead-schedule failure.
+    """
+    assert SUPERVISOR.is_file(), f"missing {SUPERVISOR}"
+    body = SUPERVISOR.read_text(encoding="utf-8")
+    assert BEAT_INVOCATION.search(body), (
+        "beat_supervisor.sh no longer invokes celery beat, so nothing in the "
+        "deployment schedules anything"
     )
 
 

@@ -21,9 +21,16 @@ WHY THIS REPORTS REAL LIVENESS INSTEAD OF ALWAYS 200
     and returns 503 if they are not, which makes Render restart the service.
     A crashed worker becomes a visible restart rather than silent nothing.
 
-The PIDs come from the entrypoint script via WORKER_PID_FILE / BEAT_PID_FILE.
-When those are unset — running this module by hand — the checks are skipped
-rather than failing, so local use is not booby-trapped.
+The PIDs come from the entrypoint script via WORKER_PID_FILE. When that is
+unset — running this module by hand — the check is skipped rather than
+failing, so local use is not booby-trapped.
+
+BEAT_PID_FILE is no longer set in this container: GAP-LV-07 moved celery beat
+into the API service, because this one was being OOM-killed at 512 MiB. The
+beat component below therefore reports "unmonitored" here, which is NOT
+"down" and so does not make /health return 503. Beat's liveness is covered
+instead by the API's own /health, which reads the heartbeat key that beat
+refreshes, and by scripts/beat_supervisor.sh.
 """
 
 from __future__ import annotations
