@@ -45,14 +45,17 @@ page and the admin cost reports show what the account costs.
 
 ## Effect on other gaps
 
-- GAP-RT-09 (daily auto-discovery, 1,000 leads per active strategy): for an
+- GAP-RT-09 (daily auto-discovery, `AUTO_DISCOVERY_LEADS_PER_RUN` leads per
+  active strategy — see `app/workers/lead_tasks.py`, not restated here per
+  M-64; reduced from 1000 to 50 under GAP-LV-07): for an
   exempt account, sourcing is **not** capped by Spend Guard or the daily AI
   limit. Its spend is bounded only by the provider accounts' limits.
 
 ## Risk the operator accepts
 
 An exempt account has **no spending ceiling inside Vectorae**. A loop, a very
-large import or daily auto-discovery (1,000 leads per active strategy per day)
+large import or daily auto-discovery (`AUTO_DISCOVERY_LEADS_PER_RUN` leads per
+active strategy per day)
 spends until the model or data provider's own account limit stops it. Set a
 monthly limit in the Anthropic console and watch the Hunter and Apollo quotas
 before adding an account.

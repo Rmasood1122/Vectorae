@@ -565,7 +565,9 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.approval_tasks.run_pre_auth_approvals",
         "schedule": crontab(hour=7, minute=30),
     },
-    # Auto lead discovery: source 1,000 leads/day for every active strategy.
+    # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for
+    # every active strategy (app/workers/lead_tasks.py defines the number; do
+    # not restate it here -- M-64).
     "auto-lead-discovery": {
         "task": "leadpilot.leads.auto_discover",
         "schedule": crontab(hour=3, minute=15),
