@@ -1,7 +1,11 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-15** by the route/job usage-evidence PR (GAP-RT-01..10), against `master` @ `a21caae`.
-Previous rollup: 2026-11-15 by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`. Earlier:
+**Last updated: 2026-11-17** by the LeadValets pipeline audit (GAP-LV-01..07): a read-only
+connector audit of the one active strategy, plus a read-only Render audit that found the worker
+OOM-crashlooping (GAP-LV-07) and corrected the ~$7/mo D2 recommendation, which was wrong.
+No code behaviour changed; register, rollup and one comment block only.
+Previous rollup: 2026-11-15 by the route/job usage-evidence PR (GAP-RT-01..10), against `master`
+@ `a21caae`. Earlier: 2026-11-15 by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`;
 2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
 **Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
 it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
@@ -19,7 +23,7 @@ Sources of truth (this file is a rollup; when they disagree, they win and this f
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 29 rows of `gap_register.csv`)
+## 1. Gap register (all 36 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -55,6 +59,13 @@ register needs updating (reported, not changed by this PR).
 | GAP-RT-09 | P2 | open | **Open**: default-on daily sourcing of 1,000 leads per active strategy, no on/off flag. Spend is capped by `spend_guard.batch_scope`, so this is controllability, not uncapped spend. **Exception:** accounts listed in `LIMIT_EXEMPT_EMAILS` (proposed, `docs/features/limit-exempt-accounts.md`) are not capped | Rehan / Ahmad | |
 | GAP-RT-10 | P3 | open | Open: `os.getenv` against the settings standard plus process-local dedup that resets when the worker sleeps (M-23). Deliberately NOT fixed here: a bool settings field changes `OWNER_ALERT_OVERRIDE=0` behaviour (R-C1) | founders | |
 | GAP-RT-11 | P3 | open | **Open, guard shipped**: `scripts/agent/check_doc_citations.py` + `tests/test_doc_citations.py` guard the 10 live agent-facing docs (92 citations, 0 failures) and fire on a replay of the real #260 drift. Still blind to a citation that drifts onto a different real code line without an anchor; `docs/` outside those 10 files is untriaged | founders | |
+| GAP-LV-01 | P1 | open | **Open, filed 2026-11-17, highest-value of this batch**: 451 of 542 leads (83%) on the only active strategy dropped `no_email_found`; 7 of 9 sampled also carry `domain_lookup={'result':'error'}`. `app/services/domain_lookup.py:126` writes that from a bare `except Exception`, and the `counts` dict holding the error tally is discarded by its only caller (`app/workers/lead_tasks.py:456`), so nothing alarms on the rate. A provider fault is indistinguishable from a clean negative. Second, independent fault: one lead with `result=accepted` and a real domain still dropped | Rehan / Ahmad | |
+| GAP-LV-02 | P1 | open | **Open, filed 2026-11-17**: F-P-T-A coverage is **1 of 542 (0.2%)**. The one scored lead is 38/weak with problem 25, timing 30 — the no-evidence floors — because dataset rows carry no title, city, state, country or employee count. Problem+Timing are 0.5 of the rubric weight, so the ICP cannot be falsified by the score | Rehan / Ahmad | |
+| GAP-LV-03 | P1 | open | **Open, filed 2026-11-17, root cause reproduced**: `person_name` (`app/services/domain_lookup.py:79`) treats any comma as `LAST, FIRST`, so `TEXADIA HOME TECHNOLOGIES, LLC` → `Llc Texadia Home Technologies`. A first-name merge renders "Hi Llc". Affected rows reach `email_found`, and the corrupted name is also what the email finder searches on (`app/workers/lead_tasks.py:484`) | founders | |
+| GAP-LV-04 | P1 | open | **Open, filed 2026-11-17, stop-gate for sending**: domain matching accepted `jandmelectrical.co.uk` for a Dallas-county contractor and minted an email on it; lead is at `email_found` and enrollable. Wrong company, and outside the strategy's own US-only Wave 1 scope with no GDPR basis recorded. Row carries `country=null`, so no geography check was possible | founders + lawyer | |
+| GAP-LV-05 | P2 | open | **Open, filed 2026-11-17**: company-news enrichment keyed on `lead.company` alone returned PyPI package listings (`gges 0.0.12`, "Geography and Environmental Science") as a prospect's news. Feeds Timing scoring and personalization. **Not** an injection breach — `prompt_safety.block` wraps it (`app/services/fpta_scoring.py:377`), so R-L5 holds; this is precision only | founders | |
+| GAP-LV-06 | P1 | open | **Open, filed 2026-11-17, stop-gate for sending**: three `active` email sequences on one strategy, all named "Outreach", enroll the same lead — proven by three step-1 messages at an identical `2026-11-16T18:14:00+00:00` (all cancelled). Send approval is pre-authorized to **2026-12-12** across all four channels, so no human approval intervenes. Contradicts the strategy's own 2-per-area contact cap | Rehan / Ahmad | |
+| GAP-LV-07 | P1 | open | **Open, filed 2026-11-17, live production outage**: `leadpilot-worker` is **OOM-killed in a crashloop** at the free tier's 512 MiB — **11 `server_failed` events** with `oomKilled.memoryLimit: 512Mi`, memory at **508.0 MiB of 512.0 MiB (99.2%)** while CPU sat at 0.027 of a 0.15 limit. `/health` reports `celery: degraded, no heartbeat key found`. Every beat job (sends, follow-ups, reply polling, sourcing) has been dying partway for 20+ hours — this is AD-3/D2 actually happening. **Not** M-23: the worker is awake, not asleep. Five Python processes in one container (`scripts/render_worker_entrypoint.sh:69` (CELERY_CONCURRENCY)). **Corrected the ~$7 fix figure**: Starter keeps the same 512 MB | Rehan / Ahmad | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -107,10 +118,13 @@ register needs updating (reported, not changed by this PR).
 | GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
 | GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
 | GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |
-| D2 worker hosting | founders (~$7/mo paid worker per BASELINE §6, price unverified) | reliable sending and beat jobs |
+| D2 worker hosting | founders (budget). **The ~$7/mo figure was wrong** — Render Starter is 0.5 CPU / 512 MB, the same limit now OOM-killing the worker (GAP-LV-07). Standard, 1 CPU / 2 GB, is ~$25/mo; the free config-only mitigations are BASELINE §6 option D | reliable sending and beat jobs |
 | AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
 | F-AI-04 model id | live key | correct model in production |
 | GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |
+| GAP-LV-06 canonical sequence | founders (which of the three `active` "Outreach" email sequences is canonical) | any send from the LeadValets strategy without triple-contacting the recipient |
+| GAP-LV-01 provider fault | founders (domain-lookup provider key, quota, rate limit) | re-running the lookup for the 451 dropped leads instead of re-sourcing them |
+| Lead deletion | founders (no connector tool deletes a lead; web app or a DB-side script only) | bulk removal of a lead pool, which an agent cannot perform under R-S2/R-S8 |
 
 ## 6. Release checklist (every production deploy)
 

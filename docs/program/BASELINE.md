@@ -321,11 +321,19 @@ and the key appears), a crashed child (both PIDs alive), a missing beat entry.
 | Option | What to do | Cost | Risk |
 |---|---|---|---|
 | A. Monitor the worker | UptimeRobot HTTP monitor on `https://leadpilot-worker-708k.onrender.com/health`, 5-minute interval | $0 | An always-awake worker uses ~730 of Render's 750 free instance-hours per month (`DEPLOY_RENDER_FREE.md:256-269`, figures UNVERIFIED against Render's current terms). The API shares the same 750. When they run out Render suspends **all** free services until next month |
-| B. Paid background worker | Render Background Worker, $7/mo per `render_worker_entrypoint.sh` (price UNVERIFIED today) | ~$7/mo | none of the above; needs no pinger and no health server |
+| B. Paid background worker, **Starter** | Render Background Worker on Starter | ~$7/mo | **Does NOT fix the current fault.** Starter is 0.5 CPU / **512 MB** — the same memory limit that is OOM-killing the worker today (GAP-LV-07). It removes spin-down and the pinger requirement, and gives 5× the CPU, but CPU measured 0.027 of a 0.15 limit, so CPU was never the constraint. Verified against Render's compute-plans doc, 2026-11-17 |
+| B2. Paid background worker, **Standard** | Render Background Worker on Standard, 1 CPU / **2 GB** | ~$25/mo | The lowest tier that actually raises the 512 MB limit. ~4× headroom over the measured 508 MiB baseline |
+| D. Shrink the footprint (free) | `CELERY_CONCURRENCY=1` (drops one fork of five Python processes), Celery `worker_max_memory_per_child` so a child recycles instead of the container being OOM-killed, and `AUTO_DISCOVERY_LEADS_PER_RUN` below 1000 (`app/workers/lead_tasks.py:1030`) | $0 | Baseline is 508 MiB of a 512 MiB limit, so the savings may not survive a large sourcing batch; measure `memory_usage` after each step. No spin-down fix |
 | C. A + time window | Option A restricted to business hours | $0 | tasks (sends, follow-ups, reply handling) do not run outside the window |
 
-Recommendation: **B**. Option A trades a silent outage now for a total
-suspension later in the month.
+Recommendation (revised 2026-11-17 by the GAP-LV-07 measurement): **D first, then
+B2 if D is not enough.** The earlier recommendation of **B** rested on the premise
+that the worker's problem is spin-down. Measurement says otherwise: the worker is
+awake and OOM-killed at 512 MiB (GAP-LV-07), and Starter keeps that same 512 MB,
+so B would be money spent without fixing the fault. Option A remains a bad trade
+on its own — it swaps a silent outage now for a total suspension later in the
+month — and note that the 750 free instance-hours are shared, so a second
+always-awake free service is not available as a workaround.
 
 Related facts found on Render (read-only service list):
 

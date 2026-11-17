@@ -27,8 +27,23 @@
 # processing stops silently.
 #
 # This is an accepted trade-off of running for $0, NOT a bug to fix in code.
-# The real fix is $7/mo for a Render Background Worker, which never sleeps and
-# needs no pinger. Do that first, before any other paid upgrade.
+#
+# CORRECTION 2026-11-17 (GAP-LV-07): this block used to say "the real fix is
+# $7/mo for a Render Background Worker. Do that first, before any other paid
+# upgrade." That advice was wrong, and STATUS.md and BASELINE.md repeated it.
+# Render's Starter plan is 0.5 CPU / 512 MB -- the SAME memory limit this
+# service already has. The measured fault today is not spin-down at all: the
+# worker is awake and is OOM-killed at 512 MiB, sitting at 508.0 MiB (99.2%)
+# while using 0.027 of a 0.15 CPU limit. Starter buys 5x the CPU, which was
+# never the constraint, and 0 extra RAM. The lowest plan that raises the limit
+# is Standard, 1 CPU / 2 GB, at ~$25/mo.
+#
+# Before spending anything, shrink the footprint: this script starts FIVE
+# Python processes (Celery MainProcess + CONCURRENCY forks + beat + uvicorn).
+# Setting CELERY_CONCURRENCY=1 drops one fork; Celery's
+# worker_max_memory_per_child recycles a bloated child instead of letting the
+# container be OOM-killed; and AUTO_DISCOVERY_LEADS_PER_RUN (1000) sizes the
+# batch that triggers the spike. See BASELINE.md section 6 option D.
 # ============================================================================
 #
 # QUEUES
