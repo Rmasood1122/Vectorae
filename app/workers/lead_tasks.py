@@ -1024,10 +1024,17 @@ def start_lead_chain(batch_id: str):
 
 
 # --------------------------------------------------------------------------
-# Daily auto-discovery: 1,000 leads per active strategy per day
+# Daily auto-discovery: AUTO_DISCOVERY_LEADS_PER_RUN leads per active strategy
+# per day. The number is below, not repeated here (M-64).
 # --------------------------------------------------------------------------
 
-AUTO_DISCOVERY_LEADS_PER_RUN = 1000
+# GAP-LV-07 / GAP-RT-09: was 1000. A thousand-lead batch is what spiked the
+# worker past its 512 MiB limit; the enrichment and scoring passes hold the
+# batch in memory. 50 keeps the peak small and still sources 350/week per
+# active strategy. This is still a module constant, so changing it needs a
+# deploy -- moving it into app/config.py is GAP-RT-09's own fix and is
+# deliberately NOT done here (R-C1).
+AUTO_DISCOVERY_LEADS_PER_RUN = 50
 
 
 def auto_discover_leads_impl(session: Session) -> dict:
@@ -1079,7 +1086,8 @@ def auto_discover_leads_impl(session: Session) -> dict:
 
 @celery_app.task(name="leadpilot.leads.auto_discover", bind=True, max_retries=1)
 def auto_discover_leads(self):
-    """Daily task: source 1,000 new leads for every active strategy."""
+    """Daily task: source AUTO_DISCOVERY_LEADS_PER_RUN new leads for every
+    active strategy."""
     session = SessionLocal()
     try:
         return auto_discover_leads_impl(session)

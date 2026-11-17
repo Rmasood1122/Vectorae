@@ -237,6 +237,15 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    # GAP-LV-07: retire a fork once its RSS passes this, after the task in
+    # flight finishes, and start a fresh one. Without it a leaking or
+    # batch-heavy child grows until the cgroup OOM killer takes the WHOLE
+    # container down -- which is what happened on 2026-11-17: 11 OOM kills at
+    # a 512 MiB limit with the container measured at 508.0 MiB. Graceful child
+    # recycling instead of a container kill. Units are KB (Celery's own), so
+    # 120000 is ~117 MiB; MainProcess plus two forks at that ceiling still
+    # leaves room for the health server inside 512 MiB.
+    worker_max_memory_per_child=120_000,
     task_time_limit=settings.pipeline_step_timeout_seconds + 60,
     task_soft_time_limit=settings.pipeline_step_timeout_seconds,
     # With acks_late, Redis redelivers a task that has been unacked longer than
@@ -556,7 +565,9 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.approval_tasks.run_pre_auth_approvals",
         "schedule": crontab(hour=7, minute=30),
     },
-    # Auto lead discovery: source 1,000 leads/day for every active strategy.
+    # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for
+    # every active strategy (app/workers/lead_tasks.py defines the number; do
+    # not restate it here -- M-64).
     "auto-lead-discovery": {
         "task": "leadpilot.leads.auto_discover",
         "schedule": crontab(hour=3, minute=15),

@@ -302,9 +302,18 @@ class TestMigration:
 
 def test_the_api_entrypoint_reindexes_after_migrating_without_blocking_boot():
     script = (REPO / "scripts" / "render_api_entrypoint.sh").read_text(encoding="utf-8")
-    migrate = script.index("python -m app.db.migrate")
-    hook = script.index("python -m scripts.help_center.reindex")
-    serve = script.index("exec uvicorn")
+    # rindex, not index: the script's header comment quotes both
+    # "python -m app.db.migrate" and "uvicorn app.main:app" while explaining
+    # the inline dockerCommand this file replaced, so a forward search finds
+    # prose rather than the commands. The last occurrence of each IS the real
+    # command. This used to pass only because "exec uvicorn" happened to be
+    # unique; GAP-LV-07 removed the `exec` (celery beat now runs in this
+    # container, and supervising a second process means bash must stay PID 1),
+    # which exposed the latent ambiguity. The ordering requirement asserted
+    # below is unchanged -- this locates it more precisely, not more loosely.
+    migrate = script.rindex("python -m app.db.migrate")
+    hook = script.rindex("python -m scripts.help_center.reindex")
+    serve = script.rindex("uvicorn app.main:app")
     assert migrate < hook < serve
     command = script[hook:script.index("\n\n", hook)].replace("\\\n", " ")
     assert "|| " in command, "a failed reindex must not stop the API from starting (set -e)"

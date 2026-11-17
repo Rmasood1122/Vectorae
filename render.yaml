@@ -14,7 +14,8 @@
 # WHY THE WORKER IS A "WEB SERVICE" AND NOT A WORKER
 # Render's free plan has no free `worker` service type — `type: worker` is a
 # paid-only feature. A free Web Service must bind $PORT and answer HTTP, so the
-# Celery worker and beat run behind a one-route health server
+# Celery worker runs behind a one-route health server; beat runs in the API
+# service (GAP-LV-07 — the worker container was OOM-killed at 512 MiB)
 # (app/worker_health.py) purely to qualify. See scripts/render_worker_entrypoint.sh.
 #
 #   >>> Both free services SLEEP after ~15 minutes without an inbound HTTP
@@ -148,7 +149,9 @@ services:
         sync: false
 
   # ---------------------------------------------------------------------------
-  # Worker — Celery worker + beat + health server in one free service
+  # Worker — Celery worker + health server in one free service. Beat is NOT
+  # here: it moved to leadpilot-api under scripts/beat_supervisor.sh
+  # (GAP-LV-07). Exactly one container may run beat.
   # ---------------------------------------------------------------------------
   - type: web
     name: leadpilot-worker
