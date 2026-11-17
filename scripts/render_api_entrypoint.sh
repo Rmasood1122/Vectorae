@@ -33,6 +33,25 @@
 #     reaches the server directly rather than a bash wrapper that would ignore
 #     it and force a 30-second kill.
 #
+# CELERY BEAT RUNS HERE NOW (GAP-LV-07, 2026-11-17)
+# Beat used to live in the worker container. Measured on 2026-11-17 that
+# container sat at 508.0 MiB of a 512.0 MiB limit and was OOM-killed 11 times
+# in 20 hours, while THIS service sat at 237.9 MiB of the same limit. Beat is a
+# whole Python interpreter, so it moved to the container with room.
+#
+# EXACTLY ONE container may run beat. Two would fire every entry in
+# celery_app.py's beat_schedule twice -- outreach sends included -- and
+# nothing would log an error. tests/test_worker_topology.py guards that
+# invariant from both sides.
+#
+# This costs the `exec` above: supervising a second process means bash has to
+# stay as PID 1. The TERM/INT trap below replaces what `exec` gave us for
+# free, forwarding Render's shutdown signal to uvicorn so a redeploy is still
+# graceful rather than a 30-second kill. Beat is also supervised: if it dies
+# the whole service exits non-zero and Render restarts it, because an API
+# serving happily while nothing is scheduled is the silent-green failure this
+# repo keeps hitting.
+#
 # --proxy-headers + --forwarded-allow-ips is what makes request.client.host the
 # real client IP behind Render's proxy. app/core/rate_limiting.py's client_ip()
 # keys the auth rate limiter on it; without these every request on the internet
@@ -59,9 +78,96 @@ echo "[api-entrypoint] reindexing the help center"
 timeout 180 python -m scripts.help_center.reindex \
   || echo "[api-entrypoint] help-center reindex did not complete (exit $?); serving with the existing index"
 
+# Beat needs a writable schedule path. Render's disk is ephemeral, so this
+# lives in /tmp and is rebuilt on every boot — fine, the schedule is declared
+# in code, not stored.
+BEAT_SCHEDULE="${CELERY_BEAT_SCHEDULE:-/tmp/celerybeat-schedule}"
+LOGLEVEL="${CELERY_LOGLEVEL:-info}"
+
+# Prefix every child's output with its name so Render's single interleaved log
+# stream says who said what. Pure bash, one line at a time, so nothing is held
+# in a buffer when a child dies.
+prefix_lines() {
+  local tag="$1" line
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    printf '[%s] %s\n' "${tag}" "${line}"
+  done
+}
+
+echo "[api-entrypoint] starting Celery beat (the only beat in the deployment)"
+celery -A app.workers.celery_app beat \
+  --schedule "${BEAT_SCHEDULE}" \
+  --loglevel "${LOGLEVEL}" > >(prefix_lines beat) 2>&1 &
+BEAT_PID=$!
+
 echo "[api-entrypoint] migrations complete; starting uvicorn on 0.0.0.0:${PORT}"
-exec uvicorn app.main:app \
+uvicorn app.main:app \
   --host 0.0.0.0 \
   --port "${PORT}" \
   --proxy-headers \
-  --forwarded-allow-ips='*'
+  --forwarded-allow-ips='*' > >(prefix_lines api) 2>&1 &
+API_PID=$!
+
+child_name() {
+  case "$1" in
+    "${BEAT_PID}") echo "beat" ;;
+    "${API_PID}")  echo "api" ;;
+    *)             echo "unknown (pid $1)" ;;
+  esac
+}
+
+shutdown() {
+  echo "[api-entrypoint] shutting down children"
+  kill "${BEAT_PID}" "${API_PID}" 2>/dev/null || true
+  wait || true
+}
+
+# This is what `exec` used to give us: Render's SIGTERM must reach uvicorn so
+# in-flight requests drain, instead of bash swallowing it and the container
+# being killed 30 seconds later.
+SIGNALLED=""
+on_signal() {
+  SIGNALLED="$1"
+  echo "[api-entrypoint] received SIG${SIGNALLED}"
+  shutdown
+}
+trap 'on_signal TERM' TERM
+trap 'on_signal INT' INT
+
+# Return as soon as either child exits. errexit is OFF for this block only:
+# `wait` returns the reaped child's status, so under `set -e` a failed child
+# would abort on the `wait` line itself and the lines that report which
+# process died would never run.
+EXITED_PID=""
+EXIT_CODE=0
+set +e
+if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) \
+    && [[ -z "${ENTRYPOINT_FORCE_POLL:-}" ]]; then
+  wait -n -p EXITED_PID "${BEAT_PID}" "${API_PID}"
+  EXIT_CODE=$?
+else
+  while [[ -z "${EXITED_PID}" && -z "${SIGNALLED}" ]]; do
+    for pid in "${BEAT_PID}" "${API_PID}"; do
+      if ! kill -0 "${pid}" 2>/dev/null; then
+        EXITED_PID="${pid}"
+        wait "${pid}"
+        EXIT_CODE=$?
+        break
+      fi
+    done
+    [[ -z "${EXITED_PID}" ]] && sleep 1
+  done
+fi
+set -e
+
+if [[ -n "${SIGNALLED}" ]]; then
+  echo "[api-entrypoint] stopped by SIG${SIGNALLED}"
+  exit 143
+fi
+
+echo "[api-entrypoint] child '$(child_name "${EXITED_PID}")' exited with code ${EXIT_CODE}; stopping the service so Render restarts it"
+shutdown
+if [[ "${EXIT_CODE}" -eq 0 ]]; then
+  EXIT_CODE=1
+fi
+exit "${EXIT_CODE}"

@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 #
-# Render FREE-tier Celery worker: worker + beat + a health HTTP server, all in
-# one service.
+# Render FREE-tier Celery worker: worker + a health HTTP server.
+#
+# BEAT LIVES IN THE API CONTAINER, NOT HERE (GAP-LV-07, 2026-11-17)
+# This service used to run beat too. Measured on 2026-11-17 it sat at 508.0
+# MiB of a 512.0 MiB limit and was OOM-killed 11 times in 20 hours, while
+# leadpilot-api sat at 237.9 MiB of the same limit. Beat is a whole Python
+# interpreter, so it moved to scripts/render_api_entrypoint.sh where there is
+# room. EXACTLY ONE container may run beat: two would fire every entry in
+# celery_app.py's beat_schedule twice, outreach sends included, with nothing
+# logging an error. tests/test_worker_topology.py guards that.
 #
 # WHY THIS EXISTS
 # Render's free plan has no background-worker service type. Only Web Services
@@ -56,12 +64,17 @@
 # If you add a route in celery_app.py's task_routes, add its queue here.
 #
 # SUPERVISION
-# All three processes run as children and `wait -n` returns as soon as ANY of
-# them exits. We then kill the rest and exit non-zero so Render restarts the
+# Both processes run as children and `wait -n` returns as soon as EITHER
+# exits. We then kill the rest and exit non-zero so Render restarts the
 # whole service. Without this, a crashed Celery worker would leave the HTTP
 # server answering 200 forever and Render would see a perfectly healthy service
 # consuming nothing. app/worker_health.py independently reports 503 if a child
 # died, which covers the window before the restart lands.
+#
+# BEAT_PID_FILE is deliberately NOT exported any more. app/worker_health.py's
+# _check() returns "unmonitored" (not "down") for an unset pid-file variable,
+# so /health stays 200 and simply stops claiming to watch a process that is
+# no longer in this container.
 
 set -euo pipefail
 
@@ -69,13 +82,7 @@ PORT="${PORT:-10000}"
 CONCURRENCY="${CELERY_CONCURRENCY:-2}"
 LOGLEVEL="${CELERY_LOGLEVEL:-info}"
 
-# Beat needs a writable schedule path. Render's free disk is ephemeral, so this
-# lives in /tmp and is rebuilt on every boot — fine, the schedule is declared in
-# code, not stored.
-BEAT_SCHEDULE="${CELERY_BEAT_SCHEDULE:-/tmp/celerybeat-schedule}"
-
 export WORKER_PID_FILE="${WORKER_PID_FILE:-/tmp/celery-worker.pid}"
-export BEAT_PID_FILE="${BEAT_PID_FILE:-/tmp/celery-beat.pid}"
 
 # Every line a child writes (stdout AND stderr) is prefixed with its name, so
 # Render's single interleaved log stream says who said what. Pure bash, one
@@ -98,13 +105,6 @@ celery -A app.workers.celery_app worker \
 WORKER_PID=$!
 echo "${WORKER_PID}" > "${WORKER_PID_FILE}"
 
-echo "[entrypoint] starting Celery beat"
-celery -A app.workers.celery_app beat \
-  --schedule "${BEAT_SCHEDULE}" \
-  --loglevel "${LOGLEVEL}" > >(prefix_lines beat) 2>&1 &
-BEAT_PID=$!
-echo "${BEAT_PID}" > "${BEAT_PID_FILE}"
-
 echo "[entrypoint] starting health server on 0.0.0.0:${PORT} (Render requires a bound port)"
 uvicorn app.worker_health:app --host 0.0.0.0 --port "${PORT}" > >(prefix_lines health) 2>&1 &
 HTTP_PID=$!
@@ -112,7 +112,6 @@ HTTP_PID=$!
 child_name() {
   case "$1" in
     "${WORKER_PID}") echo "worker" ;;
-    "${BEAT_PID}")   echo "beat" ;;
     "${HTTP_PID}")   echo "health-server" ;;
     *)               echo "unknown (pid $1)" ;;
   esac
@@ -120,7 +119,7 @@ child_name() {
 
 shutdown() {
   echo "[entrypoint] shutting down children"
-  kill "${WORKER_PID}" "${BEAT_PID}" "${HTTP_PID}" 2>/dev/null || true
+  kill "${WORKER_PID}" "${HTTP_PID}" 2>/dev/null || true
   wait || true
 }
 
@@ -146,13 +145,13 @@ set +e
 if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) \
     && [[ -z "${ENTRYPOINT_FORCE_POLL:-}" ]]; then
   # bash >= 5.1: `-p` stores the PID of the child that `wait -n` reaped.
-  wait -n -p EXITED_PID "${WORKER_PID}" "${BEAT_PID}" "${HTTP_PID}"
+  wait -n -p EXITED_PID "${WORKER_PID}" "${HTTP_PID}"
   EXIT_CODE=$?
 else
-  # Older bash has no `wait -n -p`: poll the three PIDs once a second, then
-  # reap the one that has gone to collect its exit status.
+  # Older bash has no `wait -n -p`: poll both PIDs once a second, then reap the
+  # one that has gone to collect its exit status.
   while [[ -z "${EXITED_PID}" && -z "${SIGNALLED}" ]]; do
-    for pid in "${WORKER_PID}" "${BEAT_PID}" "${HTTP_PID}"; do
+    for pid in "${WORKER_PID}" "${HTTP_PID}"; do
       if ! kill -0 "${pid}" 2>/dev/null; then
         EXITED_PID="${pid}"
         wait "${pid}"
@@ -174,7 +173,7 @@ fi
 echo "[entrypoint] child '$(child_name "${EXITED_PID}")' exited with code ${EXIT_CODE}; stopping the service so Render restarts it"
 shutdown
 # Always non-zero, so Render restarts the service: a child that exits 0 has
-# still gone, and this service is not doing its job without all three.
+# still gone, and this service is not doing its job without both of them.
 if [[ "${EXIT_CODE}" -eq 0 ]]; then
   EXIT_CODE=1
 fi

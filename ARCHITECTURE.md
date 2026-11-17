@@ -21,7 +21,8 @@ flowchart LR
   SDK[Python SDK / Zapier<br/>personal API key] --> API
   API --> PG[(PostgreSQL 16 + pgvector<br/>Neon)]
   API --> R[(Redis<br/>Upstash)]
-  W[Celery worker + beat<br/>Render: leadpilot-worker] --> R
+  W[Celery worker<br/>Render: leadpilot-worker] --> R
+  API -->|beat only, GAP-LV-07| R
   W --> PG
   W -->|LLM| AN[Anthropic API]
   W -->|leads| AP[Apollo / Hunter]
@@ -34,7 +35,8 @@ flowchart LR
 | Unit | Code | Runtime | Deployed as | Evidence |
 |---|---|---|---|---|
 | API | `app/` (`app.main:app`) | Python 3.11 image (CI tests 3.12) | Render web `leadpilot-api`, free plan, Oregon | `render.yaml:36-40`, `Dockerfile:14` |
-| Worker + beat | `app/workers/` | same image | Render web `leadpilot-worker` (worker, beat and a one-route health server in one container) | `scripts/render_worker_entrypoint.sh` |
+| Worker | `app/workers/` | same image | Render web `leadpilot-worker` (Celery worker and a one-route health server; **beat is NOT here** since GAP-LV-07) | `scripts/render_worker_entrypoint.sh` |
+| Beat | `app/workers/celery_app.py` `beat_schedule` | same image | Runs inside the **API** container, which had 274 MiB spare against the worker's 4 MiB (GAP-LV-07). **Exactly one** beat may run anywhere, or every scheduled job fires twice | `scripts/render_api_entrypoint.sh`, `tests/test_worker_topology.py` |
 | Web app | `frontend/` | Next 16.4.5, `output: 'export'` | Vercel (static) | `frontend/next.config.js:17`, `frontend/vercel.json` |
 | Android | `frontend/android` (Capacitor 6) | Gradle, JDK 17 | AAB via `.github/workflows/android-release.yml` | workflow |
 | SDK | `sdk/` | Python | PyPI via `release/sdk-v*` tag | `.github/workflows/pypi-release.yml` |
@@ -157,7 +159,8 @@ flowchart TD
 
 | Failure | Detection | Effect | Mitigation today |
 |---|---|---|---|
-| Free Render worker sleeps after ~15 min with no inbound request | `/health` → `degraded`, `celery: no heartbeat key found` | Sends, follow-ups and reply handling stop silently | Open: DECISIONS D2 deferred; option B (paid worker) recommended in BASELINE §6 |
+| Worker OOM-killed at the free tier's 512 MiB | Render `server_failed` events with `oomKilled.memoryLimit: 512Mi`; `/health` → `degraded`, `celery: no heartbeat key found` | Every beat job (sends, follow-ups, reply polling, sourcing) is interrupted partway and restarts; nothing errors | **Measured 2026-11-17 (GAP-LV-07): this, not sleeping, was the live fault** — 11 kills in 20 h at 508.0/512.0 MiB. Mitigated by moving beat to the API container, `worker_max_memory_per_child`, and a 50-lead sourcing batch. Headroom still thin; BASELINE §6 option B2 (Standard, 2 GB) if it recurs |
+| Free Render worker sleeps after ~15 min with no inbound request | `/health` → `degraded`, `celery: no heartbeat key found` | Sends, follow-ups and reply handling stop silently | Open: DECISIONS D2 deferred. Note Render's own health check polls `/health` every ~5 s, so this has not been the observed fault — do not diagnose it without checking `server_failed` events first (GAP-LV-07) |
 | Redis down | `/health` redis check | Rate limiter **fails open** (`app/core/rate_limiting.py:166`); Celery stalls | none beyond health status |
 | Anthropic key invalid / wrong model id | 401 in logs; health probe does not see a wrong model (F-AI-04 OPEN) | Pipeline and Help AI fail | `HELPAI-KEY` replaced 2026-10-18 |
 | Provider 5xx | `app/core/circuit_breaker.py`, tenacity retries | Step retried, then task error row | circuit breaker thresholds in env |
@@ -172,7 +175,7 @@ flowchart TD
 |---|---|---|---|
 | AD-1 | Error envelope has three shapes; 564 of 575 `HTTPException` raises carry free text | `ERRORS.md` §1 | Register `validation_exception_handler`; migrate to coded details |
 | AD-2 | OpenAPI declares no security scheme; `/docs` and `/openapi.json` are public in every env | `app/main.py:189-191` | Gate docs behind `APP_ENV`, add `HTTPBearer` to schema |
-| AD-3 | Worker and beat share a sleeping free web service | BASELINE §6 | D2 decision |
+| AD-3 | Worker runs on a free 512 MiB web service with thin headroom; beat was split into the API container to fit (GAP-LV-07) | BASELINE §6, `tests/test_worker_topology.py` | D2 decision; Standard (2 GB) is BASELINE §6 option B2 |
 | AD-4 | Python 3.11 in image, 3.12 in CI | `Dockerfile:14`, `eval-gate.yml` | Pin one version |
 | AD-5 | `docs/architecture.md`, `docs/api-reference.md`, `docs/api/endpoints.md` drift from code | §header, `API_CONTRACTS.md` | Regenerate or retire (`.claude/skills/doc-sync`) |
 | AD-6 | Rate limiter is a fixed window documented as sliding | `app/core/rate_limiting.py:2,45-57` | Correct the docstring or the algorithm |
