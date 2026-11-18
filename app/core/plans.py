@@ -46,9 +46,20 @@ logger = get_logger("core.plans")
 # per UTC day across its pipelines, verification and lead scoring, enforced
 # before each model call by app/services/usage_meter.py. Every plan has a
 # finite number on purpose -- "unlimited" here is the $398/day-per-free-account
-# hole the audit found. The numbers are PLACEHOLDERS pending the founders'
-# pricing decision (docs/program/DECISIONS.md, P0-5-CAPS); they live only here.
-# A typical full Flow-2 strategy costs about $8.29, so Free allows one a day.
+# hole the audit found.
+#
+# FOUNDER DECISION (2026-11-18, PRICE-COST): on every SOLD tier the cap is no
+# longer a placeholder. It is set so that cap x 30 does not exceed that tier's
+# monthly price in app/core/billing_catalog.py -- i.e. an account that runs
+# flat out at its cap every single day of the month still cannot cost more in
+# model spend than it pays. Before this, Starter's $25/day allowed $750/mo of
+# model spend against a price the founders then set at $2,115; at the new
+# cost-based $279 price that same cap would have been a 269%-of-revenue hole.
+# A typical full Flow-2 strategy costs about $8.29, so each sold tier's cap
+# still allows at least one full strategy launch per day.
+# Derivation and the cost model: docs/features/cost-based-pricing.md.
+# RAISE A CAP ONLY TOGETHER WITH THE PRICE. `free`, `pro` and `enterprise`
+# are untouched here and are still the pre-2026-11-18 placeholders.
 # The most steps one sequence can have, on any plan: the API refuses more
 # (app/api/sequences.py SequenceCreate / StepIn). Plans used to say -1
 # ("Unlimited") here while the API capped at 20 (product defect #18).
@@ -62,7 +73,14 @@ SEQUENCE_STEP_CAP = 20
 PLANS: dict[str, dict[str, Any]] = {
     "free": {
         "max_strategies": 3,
-        "max_ai_spend_usd_per_day": 10.0,
+        # Never above the LOWEST paid cap (Leads Only's $8.30): a free account
+        # must not be allowed more model spend than any paying one. Still one
+        # full Flow-2 strategy (~$8.29) a day, exactly as before. The residual
+        # exposure -- $249/mo of model spend on an account that pays nothing --
+        # needs a MONTHLY or lifetime free-tier budget, which does not exist in
+        # this module; reported in docs/features/cost-based-pricing.md section
+        # 7, not invented here (R-C1).
+        "max_ai_spend_usd_per_day": 8.3,
         "max_leads_per_strategy": 100,
         "max_sequence_steps": 5,
         "channels": ["gmail"],
@@ -78,7 +96,8 @@ PLANS: dict[str, dict[str, Any]] = {
     },
     "starter": {
         "max_strategies": 10,
-        "max_ai_spend_usd_per_day": 25.0,
+        # $9/day x 30 = $270/mo, under the $279 price. Was 25.0 ($750/mo).
+        "max_ai_spend_usd_per_day": 9.0,
         "max_leads_per_strategy": 500,
         "max_sequence_steps": 10,
         "channels": ["gmail", "whatsapp"],
@@ -96,7 +115,8 @@ PLANS: dict[str, dict[str, Any]] = {
     # stays so accounts already on it keep exactly what they have.
     "growth": {
         "max_strategies": 25,
-        "max_ai_spend_usd_per_day": 60.0,
+        # $18/day x 30 = $540/mo, under the $549 price. Was 60.0 ($1,800/mo).
+        "max_ai_spend_usd_per_day": 18.0,
         "max_leads_per_strategy": 2500,
         "max_sequence_steps": 15,
         "channels": ["gmail", "whatsapp", "linkedin"],
@@ -111,7 +131,8 @@ PLANS: dict[str, dict[str, Any]] = {
     },
     "scale": {
         "max_strategies": -1,
-        "max_ai_spend_usd_per_day": 150.0,
+        # $53/day x 30 = $1,590/mo, under the $1,599 price. Was 150.0 ($4,500/mo).
+        "max_ai_spend_usd_per_day": 53.0,
         "max_leads_per_strategy": 10000,
         "max_sequence_steps": SEQUENCE_STEP_CAP,
         "channels": ["gmail", "whatsapp", "linkedin", "phone"],
@@ -130,7 +151,12 @@ PLANS: dict[str, dict[str, Any]] = {
     # research is the model spend this plan runs.
     "leads_only": {
         "max_strategies": 10,
-        "max_ai_spend_usd_per_day": 25.0,
+        # Driven by the PRODUCT floor, not the price: this plan exists to run
+        # research, and one full Flow-2 strategy costs ~$8.29, so a cap below
+        # that would make the plan unable to do the only thing it sells. $8.30
+        # is the tightest cap that still completes one strategy a day, so its
+        # $259 price is set above 30 x that ($249). Was 25.0 ($750/mo).
+        "max_ai_spend_usd_per_day": 8.3,
         "max_leads_per_strategy": 1000,
         "max_sequence_steps": 0,
         "channels": [],
@@ -148,7 +174,11 @@ PLANS: dict[str, dict[str, Any]] = {
     # outcome, so the caps bound the platform's own sending cost.
     "pay_per_meeting": {
         "max_strategies": 10,
-        "max_ai_spend_usd_per_day": 60.0,
+        # No monthly fee, so the cap is the ONLY bound on what an account can
+        # cost before it books anything. $12/day x 30 = $360/mo; at the
+        # benchmark 4 meetings per 1,000 leads that month also books roughly
+        # 4 x $109 = $436. Was 60.0 ($1,800/mo against $0 guaranteed revenue).
+        "max_ai_spend_usd_per_day": 12.0,
         "max_leads_per_strategy": 1000,
         "max_sequence_steps": 10,
         "channels": ["gmail", "whatsapp", "linkedin"],

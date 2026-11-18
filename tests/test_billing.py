@@ -154,12 +154,13 @@ class TestCatalog:
         assert body["pay_per_meeting"]["recommended"] is False
 
     def test_four_monthly_tiers_at_founder_prices(self, anon_client):
-        """Founder pricing 2026-11-10: fixed prices, Enterprise no longer sold."""
+        """Founder pricing 2026-11-18: cost-based prices, Enterprise not sold.
+        The derivation of each number is docs/features/cost-based-pricing.md."""
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "leads_only"]
         assert [t["name"] for t in tiers] == ["Starter", "Growth", "Scale", "Leads Only"]
         assert {t["id"]: t["price_cents"] for t in tiers} == {
-            "starter": 211_500, "growth": 438_000, "scale": 54_752_000, "leads_only": 91_100}
+            "starter": 27_900, "growth": 54_900, "scale": 159_900, "leads_only": 25_900}
         prices = [t["price_cents"] for t in tiers[:3]]
         assert prices == sorted(prices) and len(set(prices)) == 3
         assert all(t["trial_days"] == catalog.TRIAL_DAYS for t in tiers)
@@ -174,7 +175,7 @@ class TestCatalog:
     def test_pay_per_meeting_terms(self):
         ppm = catalog.catalog()["pay_per_meeting"]
         assert ppm["monthly_fee_cents"] == 0
-        assert ppm["price_per_meeting_cents"] == 17_900
+        assert ppm["price_per_meeting_cents"] == 10_900
         assert ppm["grace_hours"] == 48
 
     def test_upgrade_ladder(self):
@@ -214,15 +215,16 @@ class TestStubCheckout:
         assert client.post("/billing/checkout", json=body).status_code == 200
         assert client.post("/billing/checkout", json=body).status_code == 409
 
-    def test_a_monthly_account_cannot_switch_to_pay_per_meeting(self, client, db_session,
-                                                                test_user):
-        """Pay per meeting is closed to accounts that do not already have it."""
+    def test_a_monthly_account_can_switch_to_pay_per_meeting(self, client, db_session,
+                                                             test_user):
+        """2026-11-18: pay per meeting is open again, so a monthly account may
+        move to it. The replaced monthly subscription is cancelled by the same
+        checkout path as any other plan switch."""
         client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "scale", **CONSENT})
         resp = client.post("/billing/checkout", json={"billing_model": "pay_per_meeting"})
-        assert resp.status_code == 409
-        assert "no longer offered" in resp.json()["detail"]
+        assert resp.status_code == 200, resp.text
         db_session.refresh(test_user)
-        assert test_user.plan is m.PlanTier.SCALE, "the monthly plan is untouched"
+        assert test_user.plan is m.PlanTier.PAY_PER_MEETING
 
     def test_an_existing_pay_per_meeting_account_can_reactivate(self, client, db_session,
                                                                 test_user):
@@ -265,7 +267,7 @@ class TestStubCheckout:
         body = client.get("/billing").json()
         assert body["plan"] == "pay_per_meeting"
         assert body["stub_mode"] is True
-        assert body["usage"]["price_per_meeting_cents"] == 17_900
+        assert body["usage"]["price_per_meeting_cents"] == 10_900
 
 
 # --------------------------------------------------------------------------
@@ -411,7 +413,7 @@ class TestMetering:
         _book(db_session, lead)
         (meeting,) = _meetings(db_session)
         assert meeting.user_id == ppm_account.user_id
-        assert meeting.amount_cents == 17_900 and meeting.status == "pending"
+        assert meeting.amount_cents == 10_900 and meeting.status == "pending"
         assert meeting.strategy_id == lead.strategy_id and meeting.source == "calendly"
         grace = meeting.charge_after - meeting.occurred_at
         assert grace == timedelta(hours=48)

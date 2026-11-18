@@ -30,7 +30,12 @@ from app.services.anthropic_client import is_permanent_error
 from app.workers.tasks import run_pipeline, run_verification
 from tests.test_strategy_budget import _NoCloseSession, _strategy, metered_client
 
-FREE_CAP = 10_000_000  # $10.00 in micros (plans.py, "free")
+# Derived from the source of truth, never re-pinned here: the free cap is a
+# founder pricing decision (2026-11-18 moved it from $10.00 to $8.30 so that no
+# free account is allowed more model spend than a paying one -- see
+# docs/features/cost-based-pricing.md). This file tests the GATE, not the
+# number; the number is pinned by tests/test_founder_pricing.py.
+FREE_CAP = int(plans.PLANS["free"]["max_ai_spend_usd_per_day"] * 1_000_000)
 
 
 def _spend(db, user_id, micros, *, purpose="pipeline", ts=None):
@@ -172,7 +177,8 @@ class TestApi:
         assert resp.status_code == 429, resp.text
         detail = resp.json()["detail"]
         assert detail["error"] == "daily_ai_limit_reached"
-        assert detail["limit_usd"] == 10.0 and detail["plan"] == "free"
+        assert detail["limit_usd"] == plans.PLANS["free"]["max_ai_spend_usd_per_day"]
+        assert detail["plan"] == "free"
         assert len(enqueued) == before
 
     def test_create_is_allowed_below_the_cap(self, client, db_session, product_with_strategy, test_user):

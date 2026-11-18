@@ -84,21 +84,22 @@ Separately from each strategy's budget, every plan has a limit on how much AI sp
 
 | Plan | Daily AI limit |
 |---|---|
-| Free | $10 |
-| Starter | $25 |
-| Growth | $60 |
-| Pay per meeting | $60 |
-| Scale | $150 |
-| Pro | $150 |
-| Enterprise | $400 |
+| Free | $8.30 |
+| Leads Only | $8.30 |
+| Starter | $9.00 |
+| Pay per meeting | $12.00 |
+| Growth | $18.00 |
+| Scale | $53.00 |
+| Pro | $150.00 |
+| Enterprise | $400.00 |
 
-These are the amounts in the current release. They have not been finalized and may change.
+On every plan that is sold today, this limit is set so that a whole month at the limit still costs less than the plan's monthly price. Pro and Enterprise are no longer sold and keep their earlier limits.
 
 All AI use on your account counts toward the day's total. The limit is enforced on research, verification and lead scoring. Message writing, meeting briefs and call analysis are not stopped partway when the limit is reached.
 
 When the limit is used up:
 
-- Starting a new strategy is refused with a message like "Your Free plan's daily AI limit ($10.00) is used up. It resets at 00:00 UTC."
+- Starting a new strategy is refused with a message like "Your Free plan's daily AI limit ($8.30) is used up. It resets at 00:00 UTC."
 - A strategy that is already running stops as `budget_exhausted`. Resume it after the reset, or upgrade your plan.
 - Resuming (and re-verifying) is refused until the reset, with the same message.
 
