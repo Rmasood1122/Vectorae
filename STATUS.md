@@ -5,7 +5,10 @@
 `CELERY_CONCURRENCY=1`) — measured flat at 227-235 MiB of 512 MiB with no `server_failed` event
 since the 06:08Z deploy, where it had been 508 MiB and 11 OOM kills in 20 h. The same PR adds the
 `set_lead_status` connector tool (GAP-LV-04 containment) and files GAP-LV-08..11, three of which it
-found while building it. Previous rollup: 2026-11-17 by the LeadValets pipeline audit
+found while building it. A follow-up commit adds **GAP-LV-12**: one dead lead batch had
+permanently stopped all automatic sourcing for the active strategy (production returned
+`{'started': 0, 'skipped': 2}` daily while the newest lead was a week old) — the daily job is
+fixed; Autopilot's own one-batch-ever dead end is reported, not fixed. Previous rollup: 2026-11-17 by the LeadValets pipeline audit
 (GAP-LV-01..07): a read-only connector audit of the one active strategy plus a read-only Render
 audit. Earlier: 2026-11-15 by the route/job usage-evidence PR (GAP-RT-01..10), against `master`
 @ `a21caae`. Earlier: 2026-11-15 by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`;
@@ -27,7 +30,7 @@ Sources of truth (this file is a rollup; when they disagree, they win and this f
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 40 rows of `gap_register.csv`)
+## 1. Gap register (all 42 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -74,6 +77,8 @@ register needs updating (reported, not changed by this PR).
 | GAP-LV-09 | P1 | open | **Filed 2026-11-18**: `cancel_pre_auth` succeeded and `get_pre_auth` reads `active: false`, yet the next day `get_send_approval_state` read **approved on all four channels** from a `decided_at` of 2026-11-12 valid to 2026-12-12. `decline_send` covers today only, so the daily gate reverted to the long-dated record. Nothing sent — but only because no lead reached `verified`, not because the stop held | Rehan / Ahmad | |
 | GAP-LV-10 | P3 | open | **Filed 2026-11-18, gate PR (R-G1)**: `safe_merge.py:194-200` requires **every** run per required check to be `success`. A draft PR's `skipped` runs stay on the head SHA, so a PR marked ready with no later commit can never merge — it refuses with five "concluded skipped" problems that read like CI failures. Hit on #270. Fix: take the latest run per name, still refusing on `failure`/`cancelled`/`timed_out`. Deliberately not fixed by the PR that found it | founders | |
 | GAP-LV-11 | P3 | open | **Filed 2026-11-18**: `LeadStatus.PROPOSAL_SENT` has **no entry** in `ALLOWED_TRANSITIONS`, and the lookup is `.get(current, set())`, so a lead there cannot be moved anywhere — not `dropped`, not `closed_won` — by the kanban, the CRM grid or `set_lead_status`. Found by `tests/test_lead_status_service.py` on its first run; that test pins the gap in both directions. Which moves it may make is a product rule, so reported not invented (R-C1) | founders | |
+| GAP-LV-12 | P1 | open | **Filed and half-fixed 2026-11-18 — this is why no lead had been sourced since 2026-11-11.** `auto_discover_leads_impl` skipped a strategy whenever a batch had `stage != FINALIZED`, but `FAILED` is terminal and **no automatic path resets a batch stage** (the user-triggered `lead_batch_resume.resume_strategy` does, but only for batches still holding `email_found` leads — not one that died during `SOURCING`), so one dead batch ended that strategy's sourcing for good: production returned `{'started': 0, 'skipped': 2}` every day. Autopilot is dead-ended the same way by `row.batch_id`, assigned once (`app/services/autopilot.py:941`) and never cleared — `advance` returned `blocked` on every sweep from 2026-11-17 20:32Z. **Fixed here**: the daily job excludes both terminal stages in SQL. Deliberately **not** sharing `autopilot._batch_done` — the #271 review showed that would double-source and pay providers twice. **Not fixed (R-C1)**: Autopilot still sources one batch per strategy, ever | Rehan / Ahmad | |
+| GAP-LV-13 | P2 | closed-pending-merge | **Shipped to production, then fixed.** The advisory reviewer raised it on #270 at 06:48Z; the PR was merged unread at 07:24Z, so it went live in `0e71733`. Confirmed by execution: `categorize('mcp_set_lead_status')` → `other`, **not** in `AUTHORISED`, while the identical kanban move stores `lead_removed`. The tool's default reason always overrode `status_stop_reason()`, so the connector path could never produce a recognised category — every deliberate drop was reported as an **unauthorised drop**, and model free text (possible lead PII) was written to `sequence_enrollments.stop_reason`. Fixed by storing `status_stop_reason(target) + '_mcp'` and keeping the caller's reason in the audit row only. The review's second Major was also real: the tool had no test of its own — 7 added | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -132,6 +137,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |
 | GAP-LV-06 canonical sequence | founders (which of the three `active` "Outreach" email sequences is canonical) | any send from the LeadValets strategy without triple-contacting the recipient |
 | GAP-LV-01 provider fault | founders (domain-lookup provider key, quota, rate limit) | re-running the lookup for the 451 dropped leads instead of re-sourcing them |
+| GAP-LV-12 Autopilot re-sourcing | founders (should Autopilot re-source after its batch finishes, and how often?) | Autopilot sourcing more than one batch per strategy. The daily job is fixed and unblocked |
 | Lead deletion | founders (no connector tool deletes a lead; web app or a DB-side script only) | bulk removal of a lead pool, which an agent cannot perform under R-S2/R-S8 |
 
 ## 6. Release checklist (every production deploy)

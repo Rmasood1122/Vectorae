@@ -21,6 +21,12 @@ Security posture:
     messages) and require write scope.
   - update_step_brief is destructive: changing the brief changes what the
     AI will write for every future message on that step.
+  - set_lead_status is destructive: `dropped` stops live enrollments and
+    cancels their pending messages. The caller's `reason` is recorded in the
+    audit row only; the reason stored on the enrollment is derived from the
+    target status (sequence_engine.status_stop_reason) so the completion
+    report categorises a connector drop exactly as it categorises the web
+    app's, and so model free text cannot put lead PII there.
   - Tenant isolation: every sequence and lead is verified against call.user
     via crm_service.owned_* before any mutation.
 """
@@ -214,7 +220,8 @@ def register(server) -> None:
             "email_found -> dropped; verified <-> flagged -> dropped; and the "
             "post-meeting stages). Setting the status the lead already has is a "
             "no-op, not an error. A disallowed move is refused and changes "
-            "nothing. Requires leadpilot:write scope."),
+            "nothing. A connected CRM is updated by the next 15-minute sync, "
+            "not immediately. Requires leadpilot:write scope."),
         annotations=destructive("Set lead status", idempotent=True),
     )
     def set_lead_status(
@@ -224,7 +231,7 @@ def register(server) -> None:
                         "the pipeline")],
         reason: Annotated[str, Field(
             max_length=500,
-            description="Why, recorded on the stopped enrollments")] = "mcp_set_lead_status",
+            description="Why. Recorded in the audit trail, not on the lead")] = "",
     ) -> dict[str, Any]:
         lead_uuid = parse_id(lead_id, "lead_id")
         try:
@@ -237,8 +244,20 @@ def register(server) -> None:
             try:
                 lead = crm_service.owned_lead(call.db, lead_uuid, call.user)
                 previous = lead.status
+                # The caller's reason goes in the AUDIT row only (below).
+                # What is stored on the stopped enrollments must stay inside
+                # sequence_completion's vocabulary, or categorize() returns
+                # `other` and this deliberate removal is counted as an
+                # UNAUTHORISED drop -- while the identical move through
+                # PATCH /leads/{id} is counted as `lead_removed`. The "_mcp"
+                # suffix still records the channel: categorize() matches on
+                # prefix, so `lead_removed_mcp` -> lead_removed and
+                # `crm_closed_won_mcp` -> crm_closed. Free model text would
+                # also put lead PII in a field that completion reports read.
                 moved = lead_status.set_status(
-                    call.db, lead, target, reason=reason[:200], commit=False)
+                    call.db, lead, target,
+                    reason=f"{sequence_engine.status_stop_reason(target)}_mcp",
+                    commit=False)
                 call.db.flush()
             except lead_status.InvalidTransition as exc:
                 # A refused move is the backend doing its job, so it is audited
@@ -252,7 +271,8 @@ def register(server) -> None:
             audit(call, "set_lead_status", target_type="lead",
                   target_id=lead_uuid,
                   outcome="moved" if moved else "unchanged",
-                  detail=f"{previous.value}->{target.value} reason={reason[:100]}")
+                  detail=f"{previous.value}->{target.value}"
+                         + (f" reason={reason[:200]}" if reason else ""))
         return {
             "summary": (f"Lead {lead_uuid} moved from {previous.value} to "
                         f"{target.value}." if moved else

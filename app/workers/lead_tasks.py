@@ -1037,17 +1037,41 @@ def start_lead_chain(batch_id: str):
 AUTO_DISCOVERY_LEADS_PER_RUN = 50
 
 
+#: The stages a batch never leaves. Anything else is in flight, however long
+#: ago it was touched -- see auto_discover_leads_impl.
+_TERMINAL_STAGES = ("FINALIZED", "FAILED")
+
+
 def auto_discover_leads_impl(session: Session) -> dict:
     """Launch a sourcing batch for every active strategy that is not already
     running one, targeting AUTO_DISCOVERY_LEADS_PER_RUN leads.
 
     Safe to run daily: each strategy gets at most one new batch per call.
-    Strategies whose pipeline is already running (stage not FINALIZED) are
-    skipped so we never double-source.
+    A strategy with a batch in flight is skipped so we never double-source.
+
+    GAP-LV-12: this used to ask `stage != FINALIZED`, which counts the
+    TERMINAL `FAILED` stage as still running. No AUTOMATIC path ever resets a
+    batch's stage (the user-triggered `lead_batch_resume.resume_strategy`
+    does, but only for batches that still hold `email_found` leads), so a
+    batch that failed at sourcing made this job skip its strategy on every
+    future run -- measured in production as `{'started': 0, 'skipped': 2}`
+    while no lead had been sourced for a week.
+
+    "In flight" here means "not in a terminal stage", and deliberately NOT
+    `autopilot._batch_done`. That predicate also retires a batch that has
+    carried an error untouched for two hours, which answers a different
+    question -- "can Autopilot proceed with the leads it has?" -- and is
+    unsafe here: `batch.error` is set by any transient stage error
+    (`_run_stage`) and is never cleared on a successful retry, only the
+    verify stage refreshes `updated_at`, and `pipeline_task_timeout_seconds`
+    is itself 7200 s. A batch that errored once, recovered, and then spent
+    over two hours in sourcing would read as finished and we would pay a
+    second provider run on the same ICP.
     """
     from app.db.models import BatchStage, Product, Strategy  # noqa: PLC0415
     from app.services import sequence_engine  # noqa: PLC0415
 
+    terminal = [getattr(BatchStage, name) for name in _TERMINAL_STAGES]
     active_strategies = session.execute(
         select(Strategy)
         .join(Product, Product.id == Strategy.product_id)
@@ -1056,11 +1080,13 @@ def auto_discover_leads_impl(session: Session) -> dict:
 
     started = skipped = 0
     for strategy in active_strategies:
-        # Skip if a non-finalized batch is already in-flight for this strategy.
+        # Both terminal stages are excluded in SQL, so this stays a bounded
+        # existence check: every FAILED batch a strategy ever had would
+        # otherwise be loaded in full, every day, for ever.
         running = session.execute(
             select(LeadBatch.id)
             .where(LeadBatch.strategy_id == strategy.id,
-                   LeadBatch.stage != BatchStage.FINALIZED)
+                   LeadBatch.stage.not_in(terminal))
             .limit(1)
         ).scalar_one_or_none()
         if running is not None:
