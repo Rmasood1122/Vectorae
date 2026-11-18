@@ -19,17 +19,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # Runner (sealed change, 2026-11-18): GitHub's hosted runner unless the
+    # repository variable GATE_RUNNER names a self-hosted runner label. Unset or
+    # empty means ubuntu-latest, exactly as before this line changed. The job
+    # needs only git, bash and network access to PyPI and GitHub; setup-python
+    # installs Python. A label no online runner carries leaves the job queued
+    # and blocks every merge: delete the variable to go back.
+    runs-on: ${{ vars.GATE_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt fakeredis pyyaml pytest pytest-asyncio pytest-mock
+      - run: pip install -r requirements.txt fakeredis pyyaml pytest pytest-asyncio pytest-mock pytest-xdist==3.8.0
       - name: Registry schema lint (hard block)
         run: python3 evals/tools/registry_lint.py evals/registry.yaml
       - name: Produce candidate (run the 1,985-test offline suite, junit-scored)
+        # Two workers (sealed change, 2026-11-18): the same tests, split across
+        # the runner's two cores by pytest-xdist. Every test still runs and is
+        # still scored from the junit file; only the wall time changes. The
+        # setting is scoped to this step, so the sabotage sub-runs below stay
+        # single-process. If pytest-xdist is missing, pytest exits with a usage
+        # error and run_evals.py fails the step ("not a measurement"): it cannot
+        # pass by accident. To go back: delete the two env lines.
+        env:
+          PYTEST_ADDOPTS: "-n 2"
         run: python3 evals/run_evals.py
       - name: Gate (candidate vs baseline)
         run: python3 evals/tools/promote.py
