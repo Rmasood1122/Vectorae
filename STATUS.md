@@ -30,7 +30,7 @@ Sources of truth (this file is a rollup; when they disagree, they win and this f
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 41 rows of `gap_register.csv`)
+## 1. Gap register (all 42 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -78,6 +78,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-LV-10 | P3 | open | **Filed 2026-11-18, gate PR (R-G1)**: `safe_merge.py:194-200` requires **every** run per required check to be `success`. A draft PR's `skipped` runs stay on the head SHA, so a PR marked ready with no later commit can never merge — it refuses with five "concluded skipped" problems that read like CI failures. Hit on #270. Fix: take the latest run per name, still refusing on `failure`/`cancelled`/`timed_out`. Deliberately not fixed by the PR that found it | founders | |
 | GAP-LV-11 | P3 | open | **Filed 2026-11-18**: `LeadStatus.PROPOSAL_SENT` has **no entry** in `ALLOWED_TRANSITIONS`, and the lookup is `.get(current, set())`, so a lead there cannot be moved anywhere — not `dropped`, not `closed_won` — by the kanban, the CRM grid or `set_lead_status`. Found by `tests/test_lead_status_service.py` on its first run; that test pins the gap in both directions. Which moves it may make is a product rule, so reported not invented (R-C1) | founders | |
 | GAP-LV-12 | P1 | open | **Filed and half-fixed 2026-11-18 — this is why no lead had been sourced since 2026-11-11.** `auto_discover_leads_impl` skipped a strategy whenever a batch had `stage != FINALIZED`, but `FAILED` is terminal and **nothing in `app/` ever clears a batch stage**, so one dead batch ended that strategy's sourcing for good: production returned `{'started': 0, 'skipped': 2}` every day. Autopilot is dead-ended the same way by `row.batch_id`, which is assigned once (`app/services/autopilot.py:941`) and never cleared — `advance` returned `blocked` on every sweep from 2026-11-17 20:32Z. **Fixed here for the daily job**: one shared predicate, `autopilot.batch_finished`. **Not fixed (R-C1)**: Autopilot still sources exactly one batch per strategy, ever — that is a product decision | Rehan / Ahmad | |
+| GAP-LV-13 | P2 | closed-pending-merge | **Shipped to production, then fixed.** The advisory reviewer raised it on #270 at 06:48Z; the PR was merged unread at 07:24Z, so it went live in `0e71733`. Confirmed by execution: `categorize('mcp_set_lead_status')` → `other`, **not** in `AUTHORISED`, while the identical kanban move stores `lead_removed`. The tool's default reason always overrode `status_stop_reason()`, so the connector path could never produce a recognised category — every deliberate drop was reported as an **unauthorised drop**, and model free text (possible lead PII) was written to `sequence_enrollments.stop_reason`. Fixed by storing `status_stop_reason(target) + '_mcp'` and keeping the caller's reason in the audit row only. The review's second Major was also real: the tool had no test of its own — 7 added | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 

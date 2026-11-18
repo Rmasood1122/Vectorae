@@ -58,7 +58,9 @@ class TestTransitionTable:
         names it, so it looks like an oversight.
 
         Deliberately NOT fixed here: deciding what proposal_sent may become is
-        a product rule, not a refactor (R-C1). This assertion is exact in both
+        a product rule, not a refactor (R-C1). Filed as GAP-LV-11 in
+        evals/vectorae/gap_register.csv -- whoever trips this assertion should
+        read that row, which is where the decision lives. It is exact in both
         directions, so it fires if a NEW status is added without transitions,
         and it also fires once proposal_sent is given some -- at which point
         update this test rather than widening it.

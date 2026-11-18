@@ -17,7 +17,7 @@ from sqlalchemy import select
 from app.db import models as m
 from tests.mcp.conftest import call_tool, data, error_text, list_tools, mcp_token
 
-WRITE_TOOLS = {"create_strategy", "pause_campaign", "resume_campaign"}
+WRITE_TOOLS = {"create_strategy", "pause_campaign", "resume_campaign", "set_lead_status"}
 WRITE = "leadpilot:read leadpilot:write"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream",
                "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25"}
@@ -255,9 +255,129 @@ def test_invalid_input(world, tool, args):
 def test_suspended_account_is_refused(world, db_session, pipelines, tool):
     world.me.is_suspended = True
     db_session.commit()
-    args = ({"product_id": str(world.mine.product.id)} if tool == "create_strategy"
-            else {"strategy_id": str(world.mine.strategy.id)})
+    args = {"create_strategy": {"product_id": str(world.mine.product.id)},
+            "set_lead_status": {"lead_id": str(world.mine.leads[0].id),
+                                "status": "dropped"},
+            }.get(tool, {"strategy_id": str(world.mine.strategy.id)})
     assert "account suspended" in error_text(call_tool(world.me, tool, args, scope=WRITE))
     db_session.expire_all()
     assert db_session.get(m.Strategy, world.mine.strategy.id).campaign_state == "active"
     assert pipelines == []
+
+
+# ---------------------------------------------------------------------------
+# set_lead_status (GAP-LV-04). Added after the #270 review: the tool shipped
+# with no test of its own and a comment in test_read_tools.py claiming tests
+# here that did not exist. These are the five behaviours that claim made.
+# ---------------------------------------------------------------------------
+
+
+def _enroll(db, lead, sequence):
+    """One LIVE enrollment, so a drop has something to stop."""
+    row = m.SequenceEnrollment(sequence_id=sequence.id, lead_id=lead.id,
+                               status=m.EnrollmentStatus.ACTIVE, current_step=1)
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_set_lead_status_drops_a_lead_and_persists_it(world, db_session):
+    lead = world.mine.leads[0]
+    out = data(call_tool(world.me, "set_lead_status",
+                         {"lead_id": str(lead.id), "status": "dropped"}, scope=WRITE))
+
+    assert out["moved"] is True
+    assert (out["previous_status"], out["status"]) == ("verified", "dropped")
+    db_session.expire_all()
+    assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.DROPPED, (
+        "the tool depends on audit() committing; if it stops, this fails")
+
+
+def test_a_connector_drop_is_counted_as_an_authorised_removal(world, db_session):
+    """The #270 Major: the connector's stop reason must categorise the same
+    way the kanban's does.
+
+    `sequence_completion.categorize()` reports anything outside its vocabulary
+    as an UNAUTHORISED drop. The tool used to pass its own default
+    ("mcp_set_lead_status") or the model's free text straight into
+    stop_for_status, which overrides status_stop_reason(), so a deliberate
+    removal through the connector landed in that bucket while the identical
+    move through PATCH /leads/{id} landed in `lead_removed`. The service this
+    tool shares with the web app then gave the two surfaces different answers,
+    which is the whole thing it exists to prevent.
+    """
+    from app.services import sequence_completion
+
+    lead = world.mine.leads[0]
+    enrollment = _enroll(db_session, lead, world.mine.sequence)
+
+    data(call_tool(world.me, "set_lead_status",
+                   {"lead_id": str(lead.id), "status": "dropped",
+                    "reason": "wrong company, outside the US-only scope"}, scope=WRITE))
+
+    db_session.expire_all()
+    stored = db_session.get(m.SequenceEnrollment, enrollment.id).stop_reason
+    assert sequence_completion.categorize(stored) == sequence_completion.LEAD_REMOVED, (
+        f"stored reason {stored!r} categorises as "
+        f"{sequence_completion.categorize(stored)}, so a deliberate removal is "
+        f"reported as an unauthorised drop")
+    assert sequence_completion.categorize(stored) in sequence_completion.AUTHORISED
+
+
+def test_the_model_s_free_text_never_reaches_the_stored_stop_reason(world, db_session):
+    """Lead PII in a reason would end up in completion reports (R-S5 spirit)."""
+    lead = world.mine.leads[0]
+    enrollment = _enroll(db_session, lead, world.mine.sequence)
+    secret = "Jane Doe jane@acme.example said stop"
+
+    data(call_tool(world.me, "set_lead_status",
+                   {"lead_id": str(lead.id), "status": "dropped", "reason": secret},
+                   scope=WRITE))
+
+    db_session.expire_all()
+    stored = db_session.get(m.SequenceEnrollment, enrollment.id).stop_reason
+    assert secret not in stored
+    assert "jane@acme.example" not in stored
+    # ...but the operator's reason is still recoverable, in the audit trail.
+    detail = _audit_rows(db_session, "mcp.set_lead_status")[-1].details_json["detail"]
+    assert secret[:40] in detail
+
+
+def test_setting_the_same_status_is_a_no_op_not_an_error(world, db_session):
+    lead = world.mine.leads[0]
+    out = data(call_tool(world.me, "set_lead_status",
+                         {"lead_id": str(lead.id), "status": "verified"}, scope=WRITE))
+    assert out["moved"] is False
+    assert _audit_rows(db_session, "mcp.set_lead_status")[-1].details_json["outcome"] == \
+        "unchanged"
+
+
+def test_a_disallowed_move_is_refused_audited_and_changes_nothing(world, db_session):
+    lead = world.mine.leads[0]
+    text = error_text(call_tool(world.me, "set_lead_status",
+                                {"lead_id": str(lead.id), "status": "closed_won"},
+                                scope=WRITE))
+    assert "cannot move a lead from verified to closed_won" in text
+    db_session.expire_all()
+    assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.VERIFIED
+    assert _audit_rows(db_session, "mcp.set_lead_status")[-1].details_json["outcome"] == \
+        "refused", "CONN-AUDIT: a refusal must be visible, not silent"
+
+
+def test_an_unknown_status_lists_the_valid_values(world):
+    """A real lead_id, so the status error is what comes back and not the
+    id parse error that is raised first."""
+    text = error_text(call_tool(world.me, "set_lead_status",
+                                {"lead_id": str(world.mine.leads[0].id),
+                                 "status": "banana"}, scope=WRITE))
+    assert "banana" in text and "dropped" in text and "verified" in text
+
+
+def test_another_accounts_lead_is_not_found_and_untouched(world, db_session):
+    theirs = world.theirs.leads[0]
+    text = error_text(call_tool(world.me, "set_lead_status",
+                                {"lead_id": str(theirs.id), "status": "dropped"},
+                                scope=WRITE))
+    assert "lead not found" in text, "R-C4: another tenant's id is a 404"
+    db_session.expire_all()
+    assert db_session.get(m.Lead, theirs.id).status is m.LeadStatus.VERIFIED
