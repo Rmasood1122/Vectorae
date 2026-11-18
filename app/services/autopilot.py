@@ -515,23 +515,22 @@ def _stalled(db: Session, row: AutopilotLaunch, batch: LeadBatch, now: datetime)
     return has_leads is None and now - _aware(row.chain_published_at) > CHAIN_STALL
 
 
-def batch_finished(batch: LeadBatch, now: datetime) -> bool:
+def _batch_done(batch: LeadBatch, now: datetime) -> bool:
     """Finalized, failed, or stopped with an error for over two hours (its
     retries are spent) -- then Autopilot works with what it has.
 
-    Public because the daily sourcing job needs the SAME answer: it decides
-    whether a strategy already has a batch in flight, and it used to ask
-    `stage != FINALIZED`, which counts the terminal FAILED stage as running.
-    Nothing clears a batch's stage, so one dead batch deadlocked that job for
-    the strategy permanently (GAP-LV-12). One predicate, two callers.
+    NOT the right question for the daily sourcing job, which asks something
+    different: "would starting another batch now double-spend on this ICP?"
+    The two-hour rule answers "can I proceed with the leads I have", and
+    `pipeline_task_timeout_seconds` is itself 7200 s, so a batch can be
+    legitimately mid-run at the moment this returns True. The daily job
+    therefore counts only the terminal stages -- see
+    lead_tasks.auto_discover_leads_impl (GAP-LV-12).
     """
     if batch.stage in (BatchStage.FINALIZED, BatchStage.FAILED):
         return True
     updated = _aware(getattr(batch, "updated_at", None))
     return bool(batch.error) and updated is not None and now - updated > timedelta(hours=2)
-
-
-_batch_done = batch_finished        # pre-GAP-LV-12 name, kept for callers
 
 
 def _dataset_batch_ids(db: Session, batch_ids: list[uuid.UUID]) -> set[uuid.UUID]:

@@ -1037,9 +1037,9 @@ def start_lead_chain(batch_id: str):
 AUTO_DISCOVERY_LEADS_PER_RUN = 50
 
 
-def _auto_discovery_now() -> datetime:
-    """Seam so the deadlock tests can pin the two-hour rule's clock."""
-    return datetime.now(timezone.utc)
+#: The stages a batch never leaves. Anything else is in flight, however long
+#: ago it was touched -- see auto_discover_leads_impl.
+_TERMINAL_STAGES = ("FINALIZED", "FAILED")
 
 
 def auto_discover_leads_impl(session: Session) -> dict:
@@ -1047,38 +1047,49 @@ def auto_discover_leads_impl(session: Session) -> dict:
     running one, targeting AUTO_DISCOVERY_LEADS_PER_RUN leads.
 
     Safe to run daily: each strategy gets at most one new batch per call.
-    A strategy whose batch is genuinely mid-run is skipped so we never
-    double-source -- "mid-run" per `autopilot.batch_finished`, the one
-    predicate Autopilot itself uses.
+    A strategy with a batch in flight is skipped so we never double-source.
 
     GAP-LV-12: this used to ask `stage != FINALIZED`, which counts the
-    TERMINAL `FAILED` stage as still running. Nothing in the codebase clears
-    a batch's stage, so a single dead batch made this job skip its strategy
-    on every future run -- measured in production as
-    `{'started': 0, 'skipped': 2}` while no lead had been sourced for a week.
+    TERMINAL `FAILED` stage as still running. No AUTOMATIC path ever resets a
+    batch's stage (the user-triggered `lead_batch_resume.resume_strategy`
+    does, but only for batches that still hold `email_found` leads), so a
+    batch that failed at sourcing made this job skip its strategy on every
+    future run -- measured in production as `{'started': 0, 'skipped': 2}`
+    while no lead had been sourced for a week.
+
+    "In flight" here means "not in a terminal stage", and deliberately NOT
+    `autopilot._batch_done`. That predicate also retires a batch that has
+    carried an error untouched for two hours, which answers a different
+    question -- "can Autopilot proceed with the leads it has?" -- and is
+    unsafe here: `batch.error` is set by any transient stage error
+    (`_run_stage`) and is never cleared on a successful retry, only the
+    verify stage refreshes `updated_at`, and `pipeline_task_timeout_seconds`
+    is itself 7200 s. A batch that errored once, recovered, and then spent
+    over two hours in sourcing would read as finished and we would pay a
+    second provider run on the same ICP.
     """
     from app.db.models import BatchStage, Product, Strategy  # noqa: PLC0415
-    from app.services import autopilot, sequence_engine  # noqa: PLC0415
+    from app.services import sequence_engine  # noqa: PLC0415
 
+    terminal = [getattr(BatchStage, name) for name in _TERMINAL_STAGES]
     active_strategies = session.execute(
         select(Strategy)
         .join(Product, Product.id == Strategy.product_id)
         .where(Strategy.campaign_state == sequence_engine.CAMPAIGN_ACTIVE)
     ).scalars().all()
 
-    now = _auto_discovery_now()
     started = skipped = 0
     for strategy in active_strategies:
-        # Skip only while a batch is really in flight. FINALIZED is excluded
-        # in SQL because it is the common case; every other stage still has
-        # to pass batch_finished, which also retires FAILED and a batch that
-        # has carried an error untouched for two hours.
-        candidates = session.execute(
-            select(LeadBatch)
+        # Both terminal stages are excluded in SQL, so this stays a bounded
+        # existence check: every FAILED batch a strategy ever had would
+        # otherwise be loaded in full, every day, for ever.
+        running = session.execute(
+            select(LeadBatch.id)
             .where(LeadBatch.strategy_id == strategy.id,
-                   LeadBatch.stage != BatchStage.FINALIZED)
-        ).scalars().all()
-        if any(not autopilot.batch_finished(b, now) for b in candidates):
+                   LeadBatch.stage.not_in(terminal))
+            .limit(1)
+        ).scalar_one_or_none()
+        if running is not None:
             skipped += 1
             continue
 

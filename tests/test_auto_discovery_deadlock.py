@@ -3,16 +3,28 @@
 WHY THIS FILE EXISTS
     GAP-LV-12. The daily sourcing job skips a strategy when it finds a batch
     whose `stage != FINALIZED`. `BatchStage.FAILED` is terminal, so one dead
-    batch makes the job skip that strategy on every run, for ever, and no code
-    path anywhere clears `LeadBatch.stage` or starts a replacement. Measured in
+    batch makes the job skip that strategy on every run, for ever. Measured in
     production on 2026-11-18: `leadpilot.leads.auto_discover` returned
     `{'started': 0, 'skipped': 2}` while the account had sourced nothing since
     2026-11-11 and the owner was asking why no leads were arriving.
 
-    Autopilot already had the right predicate -- `_batch_done`, now
-    `batch_finished` -- which counts FINALIZED, FAILED, and "errored and not
-    touched for two hours" as over. The two definitions of "a batch is still
-    running" had drifted apart; this pins them together.
+    No AUTOMATIC path resets a batch's stage. One user-triggered path does:
+    `lead_batch_resume.resume_strategy` (POST
+    /strategies/{id}/leads/verify/resume) rewrites a non-running batch to
+    VERIFYING and clears its error -- but only for batches that still hold
+    `email_found` leads, so a batch that failed during SOURCING, with no
+    leads, is not recoverable that way.
+
+WHY NOT autopilot._batch_done
+    It was tempting to share Autopilot's predicate, and it is wrong here.
+    `_batch_done` also retires a batch whose error is over two hours old,
+    which answers "can Autopilot proceed with the leads it has?". This job
+    asks "would another batch double-spend?". `batch.error` is set by any
+    transient stage error and never cleared on a successful retry; only the
+    verify stage refreshes `updated_at`; and `pipeline_task_timeout_seconds`
+    is itself 7200 s. Sharing the predicate would let a recovered batch that
+    is still mid-run read as finished, and we would pay twice for one ICP.
+    So "in flight" here is simply "not in a terminal stage".
 
 WHAT MUST NOT REGRESS
     A batch that is genuinely mid-run must still block. Sourcing twice at once
@@ -94,17 +106,20 @@ class TestADeadBatchDoesNotBlockForever:
         _batch(db_session, strategy, m.BatchStage.FINALIZED)
         assert lead_tasks.auto_discover_leads_impl(db_session)["started"] == 1
 
-    def test_a_batch_stuck_with_an_error_for_over_two_hours_does_not_block(
+    def test_a_batch_stopped_by_the_spend_cap_does_not_block_tomorrow(
             self, db_session) -> None:
-        """Same two-hour rule autopilot already applies (batch_finished)."""
+        """spend_guard.stop_batch writes FAILED. Before GAP-LV-12 that ended
+        the strategy's sourcing for good; now it resumes when the cap does.
+
+        The cost of this is one FAILED row per day while the cap holds, each
+        batch stopping immediately with nothing spent. That is the intended
+        trade: a monthly cap should pause sourcing, not end it.
+        """
         strategy = _strategy(db_session)
-        _batch(db_session, strategy, m.BatchStage.ENRICHING, error="provider 500",
-               updated=NOW - timedelta(hours=3))
+        _batch(db_session, strategy, m.BatchStage.FAILED,
+               error="spend cap reached: monthly AI cap of $15.00 reached")
 
-        with _frozen(NOW):
-            result = lead_tasks.auto_discover_leads_impl(db_session)
-
-        assert result["started"] == 1
+        assert lead_tasks.auto_discover_leads_impl(db_session)["started"] == 1
 
     def test_the_new_batch_asks_for_the_configured_size_and_is_published(
             self, db_session, no_chain) -> None:
@@ -133,16 +148,30 @@ class TestALiveBatchStillBlocks:
         assert result == {"started": 0, "skipped": 1}, stage
         assert no_chain == []
 
-    def test_a_recent_error_still_blocks(self, db_session) -> None:
-        """Retries are not spent yet; only two hours of silence end it."""
+    @pytest.mark.parametrize("age_hours", [0.16, 3, 48], ids=["10min", "3h", "2days"])
+    def test_an_errored_batch_that_is_not_terminal_blocks_at_any_age(
+            self, db_session, age_hours) -> None:
+        """The review Minor on #271, pinned.
+
+        An earlier version shared `autopilot._batch_done`, which retires a
+        batch whose error is over two hours old. `batch.error` is set by any
+        transient stage error and is NOT cleared when the retry succeeds, and
+        only the verify stage refreshes `updated_at` -- so a batch that
+        errored once, recovered, and is still enriching reads as "finished"
+        after two hours. Starting a second batch then pays the source and
+        enrichment providers twice for one ICP. Age must not matter: only a
+        terminal stage ends a batch for this job.
+        """
         strategy = _strategy(db_session)
         _batch(db_session, strategy, m.BatchStage.ENRICHING, error="provider 500",
-               updated=NOW - timedelta(minutes=10))
+               updated=NOW - timedelta(hours=age_hours))
 
         with _frozen(NOW):
             result = lead_tasks.auto_discover_leads_impl(db_session)
 
-        assert result == {"started": 0, "skipped": 1}
+        assert result == {"started": 0, "skipped": 1}, (
+            "an errored-but-not-terminal batch may still be mid-run; "
+            "double-sourcing spends twice on one ICP")
 
     def test_a_paused_campaign_is_never_sourced_for(self, db_session, no_chain) -> None:
         strategy = _strategy(db_session)
@@ -154,36 +183,55 @@ class TestALiveBatchStillBlocks:
         assert no_chain == []
 
 
-class TestOneDefinitionOfFinished:
-    """The drift that caused GAP-LV-12 was two predicates, not one bad one."""
+class TestDeliberatelyNotAutopilotsPredicate:
+    """#271 review: sharing `autopilot._batch_done` here would be a money bug.
+
+    Kept as an executable record of WHY the two differ, so a later tidy-up
+    that "removes the duplication" fails instead of re-introducing it.
+    """
+
+    def test_autopilot_retires_a_stale_errored_batch(self, db_session) -> None:
+        strategy = _strategy(db_session)
+        batch = _batch(db_session, strategy, m.BatchStage.ENRICHING,
+                       error="provider 500", updated=NOW - timedelta(hours=3))
+        assert autopilot._batch_done(batch, NOW) is True
+
+    def test_the_daily_job_does_not(self, db_session) -> None:
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.ENRICHING, error="provider 500",
+               updated=NOW - timedelta(hours=3))
+        with _frozen(NOW):
+            assert lead_tasks.auto_discover_leads_impl(db_session)["started"] == 0
 
     @pytest.mark.parametrize("stage", LIVE_STAGES, ids=[s.value for s in LIVE_STAGES])
-    def test_autopilot_and_the_daily_job_agree_on_every_live_stage(
+    def test_they_agree_that_a_clean_live_batch_is_not_finished(
             self, db_session, stage) -> None:
         strategy = _strategy(db_session)
         batch = _batch(db_session, strategy, stage)
-        assert autopilot.batch_finished(batch, NOW) is False
+        assert autopilot._batch_done(batch, NOW) is False
 
     @pytest.mark.parametrize("stage", [m.BatchStage.FINALIZED, m.BatchStage.FAILED],
                              ids=["finalized", "failed"])
-    def test_autopilot_and_the_daily_job_agree_on_every_terminal_stage(
-            self, db_session, stage) -> None:
+    def test_they_agree_on_both_terminal_stages(self, db_session, stage) -> None:
         strategy = _strategy(db_session)
         batch = _batch(db_session, strategy, stage)
-        assert autopilot.batch_finished(batch, NOW) is True
+        assert autopilot._batch_done(batch, NOW) is True
 
 
 class _frozen:
-    """Pin lead_tasks' clock without reaching for a date library."""
+    """A no-op clock pin.
+
+    The daily job no longer reads a clock at all -- that is the point of the
+    fix -- so these cases pass at any wall-clock time. Kept so the tests state
+    the age they mean, and so re-introducing a time-dependent rule has an
+    obvious place to hook.
+    """
 
     def __init__(self, when: datetime) -> None:
         self.when = when
-        self._real = None
 
     def __enter__(self):
-        self._real = lead_tasks._auto_discovery_now
-        lead_tasks._auto_discovery_now = lambda: self.when
         return self
 
     def __exit__(self, *exc) -> None:
-        lead_tasks._auto_discovery_now = self._real
+        return None
