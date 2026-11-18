@@ -39,6 +39,12 @@ WRITE_TOOLS = {
     # v3 write tools
     "approve_message", "reject_message",
     "enroll_leads_in_sequence", "unenroll_lead", "update_step_brief",
+    # GAP-LV-04: set_lead_status retires a lead for good (dropped stops live
+    # enrollments AND makes the send path refuse it), which unenroll_lead
+    # cannot do for a lead that was never enrolled. Listed here so the
+    # read-only assertions below skip it; its own hints are asserted in
+    # tests/mcp/test_write_tools.py.
+    "set_lead_status",
 }
 
 

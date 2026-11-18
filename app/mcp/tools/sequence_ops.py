@@ -1,5 +1,5 @@
 """Sequence operation tools: list_sequences, enroll_leads, update_step_brief,
-unenroll_lead.
+unenroll_lead, set_lead_status.
 
 list_sequences and enroll_leads give Claude control over which leads enter
 the outreach pipeline for a strategy. update_step_brief lets Claude edit
@@ -8,6 +8,13 @@ renderer reads to personalize each message.
 
 unenroll_lead stops a lead's enrollment (all live enrollments for that
 lead). This is a human-interpretable "stop contacting" action.
+
+set_lead_status moves a lead between pipeline statuses under the same
+transition table the web app uses (app/services/lead_status.py). It is the
+stronger form of unenroll_lead: unenrolling a lead that was never enrolled
+returns {stopped: 0} and leaves it enrollable, whereas moving it to `dropped`
+also makes the send path refuse it. Reaching for unenroll_lead when the lead
+must never be contacted again is the mistake this tool exists to prevent.
 
 Security posture:
   - enroll_leads and unenroll_lead are destructive (they schedule or cancel
@@ -26,16 +33,16 @@ from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy import select
 
-from app.db.models import Sequence, SequenceStep
+from app.db.models import LeadStatus, Sequence, SequenceStep
 from app.mcp import scopes
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
-from app.services import crm_service, sequence_engine
+from app.services import crm_service, lead_status, sequence_engine
 from mcp.server.mcpserver.exceptions import ToolError
 
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence", "unenroll_lead",
-                          "update_step_brief"})
+                          "update_step_brief", "set_lead_status"})
 
 
 def _owned_sequence(db, sequence_id, user) -> Sequence:
@@ -192,4 +199,66 @@ def register(server) -> None:
             "summary": f"Stopped {stopped} enrollment(s) for lead {lead_uuid}.",
             "lead_id": str(lead_uuid),
             "stopped": stopped,
+        }
+
+    @server.tool(
+        name="set_lead_status",
+        title="Set lead status",
+        description=(
+            "Moves one lead to a new status, applying the same transition rules "
+            "the web app enforces. Use this to take a lead out of the pipeline: "
+            "'dropped' stops every live enrollment, cancels its pending messages, "
+            "and the send path then refuses the lead, so it is the way to stop a "
+            "wrong or non-compliant lead for good rather than only unenrolling it. "
+            "Allowed moves depend on the current status (sourced/enriched/"
+            "email_found -> dropped; verified <-> flagged -> dropped; and the "
+            "post-meeting stages). Setting the status the lead already has is a "
+            "no-op, not an error. A disallowed move is refused and changes "
+            "nothing. Requires leadpilot:write scope."),
+        annotations=destructive("Set lead status", idempotent=True),
+    )
+    def set_lead_status(
+        lead_id: Annotated[str, Field(description="Lead UUID from list_leads")],
+        status: Annotated[str, Field(
+            description="Target status, e.g. 'dropped' to take the lead out of "
+                        "the pipeline")],
+        reason: Annotated[str, Field(
+            max_length=500,
+            description="Why, recorded on the stopped enrollments")] = "mcp_set_lead_status",
+    ) -> dict[str, Any]:
+        lead_uuid = parse_id(lead_id, "lead_id")
+        try:
+            target = LeadStatus(status)
+        except ValueError:
+            raise ToolError(
+                f"unknown status {status!r}; one of: "
+                f"{', '.join(sorted(s.value for s in LeadStatus))}") from None
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                lead = crm_service.owned_lead(call.db, lead_uuid, call.user)
+                previous = lead.status
+                moved = lead_status.set_status(
+                    call.db, lead, target, reason=reason[:200], commit=False)
+                call.db.flush()
+            except lead_status.InvalidTransition as exc:
+                # A refused move is the backend doing its job, so it is audited
+                # as a refusal and the caller is told why -- not a 500.
+                audit(call, "set_lead_status", target_type="lead",
+                      target_id=lead_uuid, outcome="refused", detail=str(exc))
+                raise ToolError(str(exc)) from None
+            except HTTPException as exc:
+                raise refused(call, "set_lead_status", exc, target_type="lead",
+                              target_id=lead_uuid) from None
+            audit(call, "set_lead_status", target_type="lead",
+                  target_id=lead_uuid,
+                  outcome="moved" if moved else "unchanged",
+                  detail=f"{previous.value}->{target.value} reason={reason[:100]}")
+        return {
+            "summary": (f"Lead {lead_uuid} moved from {previous.value} to "
+                        f"{target.value}." if moved else
+                        f"Lead {lead_uuid} is already {target.value}; nothing changed."),
+            "lead_id": str(lead_uuid),
+            "previous_status": previous.value,
+            "status": target.value,
+            "moved": moved,
         }
