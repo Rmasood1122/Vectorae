@@ -129,6 +129,15 @@ adding protection.
 ## Section E — Pricing & billing
 
 ### E1. The price list (exact pricing was not specified)
+
+> **SUPERSEDED 2026-11-18 (DECISIONS PRICE-COST / PRICE-PPM).** The table and the
+> reasoning below are the ORIGINAL 2026-11-09 design and are kept for history only.
+> They were replaced once on 2026-11-10 (fixed founder prices, no cost model) and
+> again on 2026-11-18 by cost-based prices: **Leads Only $259, Starter $279, Growth
+> $549, Scale $1,599, and $109 per booked meeting**, each derived from the measured
+> cost of serving one account. The live price list is `app/core/billing_catalog.py`;
+> the derivation is `docs/features/cost-based-pricing.md`. Pay per meeting, closed
+> to new accounts on 2026-11-09, is open again.
 Chosen for the ICP in CLAUDE.md (boutique agency owners, 3–30 staff) and
 anchored on what the code already enforces per plan.
 

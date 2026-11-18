@@ -1,6 +1,16 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-18** by the worker-memory + connector-lead-status PR: GAP-LV-07 is
+**Last updated: 2026-11-18** by the cost-based pricing PR (DECISIONS PRICE-COST / PRICE-PPM):
+every plan price is re-derived from the measured cost of serving one account — **Leads Only $259,
+Starter $279, Growth $549, Scale $1,599** — replacing the 2026-11-10 numbers, which had no cost
+model behind them and were wrong by up to three orders of magnitude (Scale was **$547,520/month**).
+**Pay per meeting is sold again at $109 per booked meeting** (~$30 delivery cost + ~$3.46 Stripe +
+PKR 20,947 net at USD/PKR 277.3), closing GAP-PRICE-01. Every `max_ai_spend_usd_per_day` on a sold
+tier is now bound by `cap × 30 ≤ price`, so a runaway account cannot cost more in model spend than
+it pays; Starter's old $25/day allowed **$750/month against a $279 price**. Three new gaps filed:
+GAP-PRICE-02 (free-tier monthly hole), GAP-PRICE-03 (no per-account data quota),
+GAP-PRICE-04 (the per-meeting price rests on an unmeasured conversion rate). Previous rollup:
+2026-11-18 by the worker-memory + connector-lead-status PR: GAP-LV-07 is
 **fixed at zero cost** (beat moved into the API container, `worker_max_memory_per_child`,
 `CELERY_CONCURRENCY=1`) — measured flat at 227-235 MiB of 512 MiB with no `server_failed` event
 since the 06:08Z deploy, where it had been 508 MiB and 11 OOM kills in 20 h. The same PR adds the
@@ -74,6 +84,10 @@ register needs updating (reported, not changed by this PR).
 | GAP-LV-09 | P1 | open | **Filed 2026-11-18**: `cancel_pre_auth` succeeded and `get_pre_auth` reads `active: false`, yet the next day `get_send_approval_state` read **approved on all four channels** from a `decided_at` of 2026-11-12 valid to 2026-12-12. `decline_send` covers today only, so the daily gate reverted to the long-dated record. Nothing sent — but only because no lead reached `verified`, not because the stop held | Rehan / Ahmad | |
 | GAP-LV-10 | P3 | open | **Filed 2026-11-18, gate PR (R-G1)**: `safe_merge.py:194-200` requires **every** run per required check to be `success`. A draft PR's `skipped` runs stay on the head SHA, so a PR marked ready with no later commit can never merge — it refuses with five "concluded skipped" problems that read like CI failures. Hit on #270. Fix: take the latest run per name, still refusing on `failure`/`cancelled`/`timed_out`. Deliberately not fixed by the PR that found it | founders | |
 | GAP-LV-11 | P3 | open | **Filed 2026-11-18**: `LeadStatus.PROPOSAL_SENT` has **no entry** in `ALLOWED_TRANSITIONS`, and the lookup is `.get(current, set())`, so a lead there cannot be moved anywhere — not `dropped`, not `closed_won` — by the kanban, the CRM grid or `set_lead_status`. Found by `tests/test_lead_status_service.py` on its first run; that test pins the gap in both directions. Which moves it may make is a product rule, so reported not invented (R-C1) | founders | |
+| GAP-PRICE-01 | P1 | closed-pending-merge | **Fixed 2026-11-18 (this PR).** Was: every price set with no cost model — Scale at **$547,520/month** — and pay per meeting closed to new accounts. Now cost-based: Leads Only $259, Starter $279, Growth $549, Scale $1,599, **$109 per booked meeting**, pay per meeting re-opened. Vendor rates re-verified from the vendors' own pages 2026-11-18; derivation in `docs/features/cost-based-pricing.md`; DECISIONS PRICE-COST / PRICE-PPM | founders | |
+| GAP-PRICE-02 | P2 | open | **Filed 2026-11-18**: only a DAILY model-spend cap exists, so a free account can still run up **$249/month** (8.3 × 30) against $0 revenue. The cap cannot be cut further — one full Flow-2 strategy costs ~$8.29, the thing a free account is offered. Needs a monthly or lifetime free-tier budget, or a card before any model call; both are product decisions (R-C1). Sign-up is open by default (M-1), so this is reachable without a sale | Rehan / Ahmad | |
+| GAP-PRICE-03 | P2 | open | **Filed 2026-11-18**: the new cap rule bounds AI spend per account but **lead data — the largest cost line in every tier** ($567 of Scale's ~$1,040) — is bounded per *strategy*, not per account per month. A heavy account can obey every cap and still exceed its cost to serve. Needs a per-account monthly lead/credit quota | Rehan / Ahmad | |
+| GAP-PRICE-04 | P2 | open | **Filed 2026-11-18**: the $109 per-meeting price assumes **4 meetings per 1,000 leads**, taken from published benchmarks that disagree — **no meeting has ever been booked through this system** (the one strategy is `paused_manual`, 542 leads, zero outcomes). At 2 per 1,000 the delivery cost roughly doubles and the net falls under the PKR 20,000 target. Re-derive from the F08 ledger once real meetings exist; fixing GAP-LV-01 lowers it | Rehan / Ahmad | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
