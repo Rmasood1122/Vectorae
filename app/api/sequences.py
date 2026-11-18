@@ -755,3 +755,30 @@ def sequence_completion_metrics(
 
     _owned_sequence(db, sequence_id, current_user)
     return sequence_completion.sequence_metrics(db, sequence_id)
+
+
+@router.delete("/sequences/{sequence_id}", status_code=204)
+def delete_sequence(
+    sequence_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> None:
+    """Delete a sequence and its steps, enrollments, queued messages and
+    reviews (GAP-LV-06).
+
+    Refused with 409 `sequence_has_sent_mail` when the sequence has already
+    sent: those message rows are the record of what was mailed, to whom and
+    when, and an unsubscribe complaint is answered from them. Pause it
+    instead. Deleting also clears the sequence from Autopilot's per-channel
+    map, so the next sweep builds a fresh one rather than resolving a dead id.
+    """
+    from app.services import sequence_admin  # noqa: PLC0415
+
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    try:
+        sequence_admin.delete_sequence(db, sequence)
+    except sequence_admin.SequenceHasSentMail as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_has_sent_mail",
+            "message": str(exc),
+            "sent": exc.sent}) from None

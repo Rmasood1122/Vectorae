@@ -222,6 +222,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     # ---- hard gates (checked at SEND time, always) -------------------------
     if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
         return "campaign_paused"
+    # GAP-LV-08: a paused sequence must not send. Like campaign_paused this
+    # LEAVES the message scheduled rather than cancelling it -- pausing is
+    # meant to be reversible, so resuming the sequence must let the queued
+    # mail go, not silently have destroyed it.
+    sequence = session.get(Sequence, message.sequence_id)
+    if sequence is not None and engine.sequence_is_stopped(sequence):
+        return f"sequence_{sequence.status.value}"
     if enrollment is None or (enrollment.status is EnrollmentStatus.STOPPED
                               and not reply_copilot.answers_the_stop(session, message, enrollment)
                               and not reengagement_memory.answers_the_stop(

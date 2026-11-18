@@ -44,11 +44,12 @@ from app.mcp import scopes
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
-from app.services import crm_service, lead_status, sequence_engine
+from app.services import crm_service, lead_status, sequence_admin, sequence_engine
 from mcp.server.mcpserver.exceptions import ToolError
 
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence", "unenroll_lead",
-                          "update_step_brief", "set_lead_status"})
+                          "update_step_brief", "set_lead_status",
+                          "delete_sequence"})
 
 
 def _owned_sequence(db, sequence_id, user) -> Sequence:
@@ -66,7 +67,8 @@ def register(server) -> None:
         title="List sequences",
         description=(
             "Lists the sequences for a strategy (email/LinkedIn/WhatsApp channels, "
-            "step count, enrolment count, status). Use strategy_id from list_strategies."),
+            "step count, enrolment count, status, created_at), NEWEST FIRST. "
+            "Use strategy_id from list_strategies."),
         annotations=read_only("List sequences"),
     )
     def list_sequences(
@@ -79,6 +81,7 @@ def register(server) -> None:
             crm_service.owned_strategy(call.db, strategy_uuid, call.user)
             rows = call.db.execute(
                 select(Sequence).where(Sequence.strategy_id == strategy_uuid)
+                .order_by(Sequence.created_at.desc(), Sequence.id)
                 .offset(offset).limit(limit)
             ).scalars().all()
             total = call.db.query(Sequence).filter(
@@ -86,6 +89,7 @@ def register(server) -> None:
             items = [
                 {"id": str(s.id), "channel": s.channel.value, "name": s.name,
                  "status": s.status.value,
+                 "created_at": s.created_at.isoformat() if s.created_at else None,
                  "step_count": len(s.steps),
                  "steps": [{"step_no": st.step_no, "id": str(st.id)}
                             for st in s.steps]}
@@ -205,6 +209,54 @@ def register(server) -> None:
             "summary": f"Stopped {stopped} enrollment(s) for lead {lead_uuid}.",
             "lead_id": str(lead_uuid),
             "stopped": stopped,
+        }
+
+    @server.tool(
+        name="delete_sequence",
+        title="Delete sequence",
+        description=(
+            "Permanently deletes one sequence and its steps, enrolments, queued "
+            "messages and reviews. Use it to remove a duplicate or abandoned "
+            "cadence; `list_sequences` returns newest first with created_at so "
+            "you can tell them apart. REFUSED if the sequence has already sent "
+            "anything: those message rows are the record of what was mailed and "
+            "an unsubscribe complaint is answered from them, so pause it instead. "
+            "Deleting also clears the sequence from Autopilot's per-channel map, "
+            "so Autopilot builds a fresh one rather than reusing a dead id. "
+            "This cannot be undone. Requires leadpilot:write scope."),
+        annotations=destructive("Delete sequence", idempotent=False),
+    )
+    def delete_sequence(
+        sequence_id: Annotated[str, Field(
+            description="Sequence UUID from list_sequences")],
+    ) -> dict[str, Any]:
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                summary = sequence_admin.delete_sequence(call.db, sequence,
+                                                         commit=False)
+                call.db.flush()
+            except sequence_admin.SequenceHasSentMail as exc:
+                # Refusing is the guard doing its job, so it is audited as a
+                # refusal and the caller is told why -- not a 500.
+                audit(call, "delete_sequence", target_type="sequence",
+                      target_id=sequence_uuid, outcome="refused", detail=str(exc))
+                raise ToolError(str(exc)) from None
+            except HTTPException as exc:
+                raise refused(call, "delete_sequence", exc, target_type="sequence",
+                              target_id=sequence_uuid) from None
+            audit(call, "delete_sequence", target_type="sequence",
+                  target_id=sequence_uuid, outcome="deleted",
+                  detail=(f"{summary['name']} ({summary['channel']}, "
+                          f"{summary['status']}) steps={summary['steps_deleted']} "
+                          f"enrollments={summary['enrollments_deleted']} "
+                          f"messages={summary['messages_deleted']}"))
+        return {
+            "summary": (f"Deleted sequence {summary['name']} "
+                        f"({summary['channel']}) and "
+                        f"{summary['messages_deleted']} queued message(s)."),
+            **summary,
         }
 
     @server.tool(

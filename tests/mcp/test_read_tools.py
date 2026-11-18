@@ -45,6 +45,10 @@ WRITE_TOOLS = {
     # read-only assertions below skip it; its own hints are asserted in
     # tests/mcp/test_write_tools.py.
     "set_lead_status",
+    # GAP-LV-06: delete_sequence removes a duplicate cadence for good. Listed
+    # here so the read-only assertions skip it; its own behaviour is asserted
+    # in tests/mcp/test_write_tools.py.
+    "delete_sequence",
 }
 
 

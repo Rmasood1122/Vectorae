@@ -11,6 +11,7 @@ import * as strategies from "./strategies";
 import * as leads from "./leads";
 import * as campaigns from "./campaigns";
 import * as integrations from "./integrations";
+import * as outreach from "./outreach";
 import type { LeadStatus } from "./types";
 
 export function useStrategy(id: string, enabled = true) {
@@ -97,6 +98,17 @@ export function useSequences(strategyId: string) {
     queryKey: ["sequences", strategyId],
     queryFn: () => campaigns.listSequences(strategyId),
     enabled: !!strategyId,
+  });
+}
+
+/** Permanently delete one sequence (GAP-LV-06). Refetches the strategy's
+ *  sequence list so the removed cadence disappears without a page reload. */
+export function useDeleteSequence(strategyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sequenceId: string) => outreach.deleteSequence(sequenceId),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["sequences", strategyId] }),
   });
 }
 

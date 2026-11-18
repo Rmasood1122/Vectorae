@@ -63,6 +63,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `agent_failed` | 502 | `detail` | yes, once | "Agent failed, try again" | agent run | AI | `app/api/agents.py:66` |
 | `access_denied` | redirect | OAuth 2.1 (RFC 6749 §4.1.2.1) | no | consent screen | oauth | connector | `app/services/oauth_server.py:399` |
 | `insufficient_scope` | 403 | MCP step-up (RFC 6750 §3.1) | after step-up | connector UI | mcp | connector | `app/mcp/stepup.py:121` |
+| `sequence_has_sent_mail` | 409 | `detail={error,message,sent}` | no | `message` (names the count, says to pause instead) | none | backend | `app/api/sequences.py:781` (delete_sequence) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
 (`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
