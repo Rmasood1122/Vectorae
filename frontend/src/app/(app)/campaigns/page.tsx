@@ -15,6 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { StrategyCalls } from "@/components/calls/CallHistory";
+import { DeleteSequenceDialog } from "@/components/campaigns/DeleteSequenceDialog";
 import { FunnelHeatmap } from "@/components/campaigns/FunnelHeatmap";
 import { ReengagementPanel } from "@/components/campaigns/ReengagementPanel";
 import { SendTimePanel } from "@/components/campaigns/SendTimePanel";
@@ -180,10 +181,22 @@ function FollowupSettings({
 
 function SequencesPanel({ strategyId }: { strategyId: string }) {
   const { data, isLoading, error } = useSequences(strategyId);
+  // GAP-LV-06: a strategy can end up with several identically-named cadences
+  // and no way to remove one. Deleting is permanent, so it is confirmed.
+  const [deleting, setDeleting] = useState<SequenceOut | null>(null);
   return (
     <AsyncState isLoading={isLoading} error={error}
                 empty={!data?.length} emptyLabel="No sequences configured.">
       <div className="space-y-2">
+        {deleting && (
+          <DeleteSequenceDialog
+            strategyId={strategyId}
+            sequenceId={deleting.id}
+            sequenceName={deleting.name}
+            open
+            onClose={() => setDeleting(null)}
+          />
+        )}
         {data?.map((seq: SequenceOut) => (
           <Card key={seq.id}>
             <CardHeader className="flex-row items-center justify-between">
@@ -191,6 +204,14 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
               <div className="flex items-center gap-2">
                 <Badge>{seq.channel}</Badge>
                 <Badge tone={statusTone(seq.status)}>{seq.status}</Badge>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDeleting(seq)}
+                  aria-label={`Delete sequence ${seq.name}`}
+                >
+                  Delete
+                </Button>
               </div>
             </CardHeader>
             <CardContent>

@@ -17,7 +17,8 @@ from sqlalchemy import select
 from app.db import models as m
 from tests.mcp.conftest import call_tool, data, error_text, list_tools, mcp_token
 
-WRITE_TOOLS = {"create_strategy", "pause_campaign", "resume_campaign", "set_lead_status"}
+WRITE_TOOLS = {"create_strategy", "pause_campaign", "resume_campaign",
+               "set_lead_status", "delete_sequence"}
 WRITE = "leadpilot:read leadpilot:write"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream",
                "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25"}
@@ -258,6 +259,7 @@ def test_suspended_account_is_refused(world, db_session, pipelines, tool):
     args = {"create_strategy": {"product_id": str(world.mine.product.id)},
             "set_lead_status": {"lead_id": str(world.mine.leads[0].id),
                                 "status": "dropped"},
+            "delete_sequence": {"sequence_id": str(world.mine.sequence.id)},
             }.get(tool, {"strategy_id": str(world.mine.strategy.id)})
     assert "account suspended" in error_text(call_tool(world.me, tool, args, scope=WRITE))
     db_session.expire_all()
@@ -381,3 +383,102 @@ def test_another_accounts_lead_is_not_found_and_untouched(world, db_session):
     assert "lead not found" in text, "R-C4: another tenant's id is a 404"
     db_session.expire_all()
     assert db_session.get(m.Lead, theirs.id).status is m.LeadStatus.VERIFIED
+
+
+# ---------------------------------------------------------------------------
+# delete_sequence (GAP-LV-06). The #270 review's Major 2 was that a new write
+# tool shipped with no test of its own; these exist so that does not repeat.
+# ---------------------------------------------------------------------------
+
+
+def _sent_message(db, sequence, lead):
+    from datetime import datetime, timezone
+
+    row = m.Message(sequence_id=sequence.id, lead_id=lead.id,
+                    channel=m.ChannelType.EMAIL, step_no=1, template="brief",
+                    subject="Hi", body="body", status=m.MessageStatus.SENT,
+                    sent_at=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_delete_sequence_removes_it_and_is_audited(world, db_session):
+    sequence_id = world.mine.sequence.id
+    # the fixture's messages are SENT, which the guard refuses -- this case is
+    # about an ordinary removable cadence, so give it one of its own.
+    fresh = m.Sequence(strategy_id=world.mine.strategy.id,
+                       channel=m.ChannelType.EMAIL, name="Duplicate Outreach",
+                       status=m.SequenceStatus.ACTIVE)
+    db_session.add(fresh)
+    db_session.commit()
+
+    out = data(call_tool(world.me, "delete_sequence",
+                         {"sequence_id": str(fresh.id)}, scope=WRITE))
+
+    assert out["name"] == "Duplicate Outreach"
+    db_session.expunge_all()
+    left = db_session.execute(
+        select(m.Sequence.id).where(m.Sequence.id == fresh.id)).all()
+    assert left == [], (
+        "the tool depends on audit() committing; if it stops, this fails")
+    assert db_session.get(m.Sequence, sequence_id) is not None, "only one went"
+    assert _audit_rows(db_session, "mcp.delete_sequence")[-1].details_json["outcome"] \
+        == "deleted"
+
+
+def test_a_sequence_that_has_sent_is_refused_and_audited(world, db_session):
+    """The guard that protects the record of what was mailed."""
+    sequence = world.mine.sequence
+    _sent_message(db_session, sequence, world.mine.leads[0])
+
+    text = error_text(call_tool(world.me, "delete_sequence",
+                                {"sequence_id": str(sequence.id)}, scope=WRITE))
+
+    assert "already sent" in text and "Pause it instead" in text
+    db_session.expire_all()
+    assert db_session.get(m.Sequence, sequence.id) is not None
+    assert _audit_rows(db_session, "mcp.delete_sequence")[-1].details_json["outcome"] \
+        == "refused", "CONN-AUDIT: a refusal must be visible, not silent"
+
+
+def test_another_accounts_sequence_is_not_found_and_untouched(world, db_session):
+    theirs = world.theirs.sequence
+    text = error_text(call_tool(world.me, "delete_sequence",
+                                {"sequence_id": str(theirs.id)}, scope=WRITE))
+    # _owned_sequence resolves the sequence, then its STRATEGY against the
+    # caller, so the refusal names the strategy. Either way it is a not-found
+    # that leaks nothing and changes nothing (R-C4).
+    assert "not found" in text, "R-C4: another tenant's id must be a 404"
+    db_session.expire_all()
+    assert db_session.get(m.Sequence, theirs.id) is not None
+
+
+def test_a_malformed_id_is_rejected(world):
+    text = error_text(call_tool(world.me, "delete_sequence",
+                                {"sequence_id": "nope"}, scope=WRITE))
+    assert "sequence_id" in text
+
+
+def test_list_sequences_returns_newest_first_with_created_at(world, db_session):
+    """Without an order_by the rows came back in arbitrary order, so "delete
+    the older duplicates, keep the newest" was not answerable from the API."""
+    from datetime import datetime, timezone
+
+    for n, when in ((1, datetime(2026, 11, 1, tzinfo=timezone.utc)),
+                    (2, datetime(2026, 11, 20, tzinfo=timezone.utc))):
+        row = m.Sequence(strategy_id=world.mine.strategy.id,
+                         channel=m.ChannelType.EMAIL, name=f"Outreach {n}",
+                         status=m.SequenceStatus.ACTIVE)
+        db_session.add(row)
+        db_session.commit()
+        db_session.query(m.Sequence).filter(m.Sequence.id == row.id).update(
+            {"created_at": when}, synchronize_session=False)
+        db_session.commit()
+
+    out = data(call_tool(world.me, "list_sequences",
+                         {"strategy_id": str(world.mine.strategy.id)}))
+
+    names = [i["name"] for i in out["items"]]
+    assert names.index("Outreach 2") < names.index("Outreach 1"), "newest first"
+    assert all(i["created_at"] for i in out["items"])

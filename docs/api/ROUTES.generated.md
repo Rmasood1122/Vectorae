@@ -477,6 +477,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/send-reviews/{review_id}` | user | `app.api.send_reviews` | `get_send_review` |
 | POST | `/send-reviews/{review_id}/approve` | user | `app.api.send_reviews` | `approve_send_review` |
 | POST | `/send-reviews/{review_id}/reject` | user | `app.api.send_reviews` | `reject_send_review` |
+| DELETE | `/sequences/{sequence_id}` | user | `app.api.sequences` | `delete_sequence` |
 | GET | `/sequences/{sequence_id}` | user | `app.api.sequences` | `get_sequence` |
 | POST | `/sequences/{sequence_id}/approve` | user | `app.api.sequences` | `approve_sequence` |
 | GET | `/sequences/{sequence_id}/completion` | user | `app.api.sequences` | `sequence_completion_metrics` |

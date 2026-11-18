@@ -39,6 +39,7 @@ from app.db.models import (
     OutcomeEvent,
     Sequence,
     SequenceEnrollment,
+    SequenceStatus,
     SequenceStep,
     Strategy,
     SuppressionEntry,
@@ -88,6 +89,34 @@ def status_stop_reason(status: LeadStatus) -> str:
 #:   sourced / enriched / email_found -- not verified yet.
 #: Enforced here and at the API (app/api/sequences.EnrollRequest).
 ENROLLABLE_STATUSES: frozenset[LeadStatus] = frozenset({LeadStatus.VERIFIED})
+
+#: The sequence statuses that STOP a sequence: it takes no new enrollment and
+#: sends nothing. Before GAP-LV-08 this set did not exist and `Sequence.status`
+#: gated NOTHING -- no reader on the dispatch path, and `enroll_leads` never
+#: looked at it -- so pausing a sequence in the UI did exactly nothing while
+#: reading like a switch.
+#:
+#: DRAFT and PENDING_APPROVAL are deliberately NOT here. They are pre-launch,
+#: not stopped: Autopilot creates a DRAFT sequence, enrolls into it, and only
+#: then marks it ACTIVE (`app/services/autopilot.py:1083`). Refusing them would
+#: break every Autopilot launch. COMPLETED is here because a finished sequence
+#: must not silently take new people.
+STOPPED_SEQUENCE_STATUSES: frozenset[SequenceStatus] = frozenset({
+    SequenceStatus.PAUSED, SequenceStatus.COMPLETED})
+
+
+class SequenceStopped(ValueError):
+    """Raised when a paused or completed sequence is asked to enroll."""
+
+    def __init__(self, sequence: Sequence) -> None:
+        self.status = sequence.status
+        super().__init__(
+            f"sequence is {sequence.status.value}; resume it before enrolling leads")
+
+
+def sequence_is_stopped(sequence: Sequence) -> bool:
+    """True when `sequence` must neither enroll nor send (GAP-LV-08)."""
+    return sequence.status in STOPPED_SEQUENCE_STATUSES
 
 
 def _now() -> datetime:
@@ -306,6 +335,10 @@ def enroll_leads(
     if not_enrollable:
         raise ValueError(f"lead status(es) {', '.join(not_enrollable)} cannot be enrolled; "
                          f"allowed: {', '.join(sorted(s.value for s in ENROLLABLE_STATUSES))}")
+    if sequence_is_stopped(sequence):
+        # GAP-LV-08: a paused sequence used to enroll perfectly happily, so
+        # "pause" was a label, not a control. Checked before any work.
+        raise SequenceStopped(sequence)
     steps = sorted(sequence.steps, key=lambda s: s.step_no)
     if not steps:
         raise ValueError("sequence has no steps")

@@ -15,7 +15,7 @@ under `untrusted_content` in every result.
 | `list_strategies` | `limit`, `offset` | strategies: id, product, flow_type, status, campaign_state |
 | `get_strategy` | `strategy_id` | status, campaign_state (+ pause reason), budget_usd, spent_usd, planned_steps, documents ready |
 | `get_pipeline_status` | `strategy_id` | steps done per pipeline and phase, verification passes, error |
-| `list_sequences` | `strategy_id`, `limit`, `offset` | sequences: id, channel, name, status, step_count, steps (step_no, id) |
+| `list_sequences` | `strategy_id`, `limit`, `offset` | sequences **newest first**: id, channel, name, status, created_at, step_count, steps (step_no, id) |
 | `list_messages` | `status?` (scheduled, sending, sent, failed, cancelled, bounced, skipped, needs_template, awaiting_review), `channel?` (email, whatsapp, linkedin, phone), `strategy_id?`, `lead_id?`, `limit`, `offset` | messages without text: id, lead_id, channel, step_no, status, scheduled_at, sent_at, opens |
 | `get_message` | `message_id` | the message with subject and body (untrusted_content) |
 | `get_attribution_summary` | `strategy_id?`, `recent_limit` 0–20 | totals by step, channel, method; certain count; median hours to outcome; recent outcomes |
@@ -38,6 +38,7 @@ under `untrusted_content` in every result.
 | `update_spend_cap` | `monthly_cap_usd` (USD, >0–10 000), `strategy_id?` | updates the account's monthly AI spend cap; optionally clears the autopilot retry_after lock on a strategy |
 | `enroll_leads_in_sequence` | `sequence_id` | enrolls all verified leads into a sequence, scheduling their first step; idempotent — already-enrolled leads are skipped |
 | `unenroll_lead` | `lead_id`, `reason?` | stops all active enrollments for a lead and cancels pending messages ("stop contacting"); idempotent. Does NOT stop a lead that was never enrolled — for that use `set_lead_status` |
+| `delete_sequence` | `sequence_id` | permanently deletes one sequence with its steps, enrolments, queued messages and reviews — use it to remove a duplicate or abandoned cadence. **Refused** if the sequence has already sent anything (those rows are the record of what was mailed); pause it instead. Also clears the sequence from Autopilot's per-channel map so Autopilot builds a fresh one. Cannot be undone |
 | `set_lead_status` | `lead_id`, `status`, `reason?` | moves a lead between pipeline statuses under the same transition table the web app uses. `dropped` stops live enrollments AND makes the send path refuse the lead, so it is the way to retire a wrong or non-compliant lead for good. `reason` is recorded in the audit trail only, never on the lead. Setting the current status is a no-op; a disallowed move is refused and changes nothing. A connected CRM catches up on the next 15-minute sync |
 | `update_step_brief` | `sequence_id`, `step_no`, `brief` (10–4 000 chars) | replaces the AI messaging brief on one sequence step; affects every future message on that step |
 | `approve_message` | `review_id`, `subject?`, `body?`, `note?` | approves a pending review-queue message, releasing it to the next send burst; optional edits are hashed and verified at send time |
