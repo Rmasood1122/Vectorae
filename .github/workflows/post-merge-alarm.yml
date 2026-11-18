@@ -15,6 +15,12 @@ on:
 permissions:
   issues: write
   contents: read
+  # Sealed change, 2026-11-18: the close path below calls
+  # actions.listWorkflowRunsForRepo, which needs actions:read. Without it every
+  # GREEN master run 403'd ("Resource not accessible by integration") while a
+  # master-broken issue was open, so the alarm went red on healthy commits and
+  # the issue could never close itself. Read-only; grants no write to Actions.
+  actions: read
 
 jobs:
   master-alarm:
