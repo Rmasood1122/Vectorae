@@ -1037,16 +1037,28 @@ def start_lead_chain(batch_id: str):
 AUTO_DISCOVERY_LEADS_PER_RUN = 50
 
 
+def _auto_discovery_now() -> datetime:
+    """Seam so the deadlock tests can pin the two-hour rule's clock."""
+    return datetime.now(timezone.utc)
+
+
 def auto_discover_leads_impl(session: Session) -> dict:
     """Launch a sourcing batch for every active strategy that is not already
     running one, targeting AUTO_DISCOVERY_LEADS_PER_RUN leads.
 
     Safe to run daily: each strategy gets at most one new batch per call.
-    Strategies whose pipeline is already running (stage not FINALIZED) are
-    skipped so we never double-source.
+    A strategy whose batch is genuinely mid-run is skipped so we never
+    double-source -- "mid-run" per `autopilot.batch_finished`, the one
+    predicate Autopilot itself uses.
+
+    GAP-LV-12: this used to ask `stage != FINALIZED`, which counts the
+    TERMINAL `FAILED` stage as still running. Nothing in the codebase clears
+    a batch's stage, so a single dead batch made this job skip its strategy
+    on every future run -- measured in production as
+    `{'started': 0, 'skipped': 2}` while no lead had been sourced for a week.
     """
     from app.db.models import BatchStage, Product, Strategy  # noqa: PLC0415
-    from app.services import sequence_engine  # noqa: PLC0415
+    from app.services import autopilot, sequence_engine  # noqa: PLC0415
 
     active_strategies = session.execute(
         select(Strategy)
@@ -1054,16 +1066,19 @@ def auto_discover_leads_impl(session: Session) -> dict:
         .where(Strategy.campaign_state == sequence_engine.CAMPAIGN_ACTIVE)
     ).scalars().all()
 
+    now = _auto_discovery_now()
     started = skipped = 0
     for strategy in active_strategies:
-        # Skip if a non-finalized batch is already in-flight for this strategy.
-        running = session.execute(
-            select(LeadBatch.id)
+        # Skip only while a batch is really in flight. FINALIZED is excluded
+        # in SQL because it is the common case; every other stage still has
+        # to pass batch_finished, which also retires FAILED and a batch that
+        # has carried an error untouched for two hours.
+        candidates = session.execute(
+            select(LeadBatch)
             .where(LeadBatch.strategy_id == strategy.id,
                    LeadBatch.stage != BatchStage.FINALIZED)
-            .limit(1)
-        ).scalar_one_or_none()
-        if running is not None:
+        ).scalars().all()
+        if any(not autopilot.batch_finished(b, now) for b in candidates):
             skipped += 1
             continue
 

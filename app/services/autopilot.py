@@ -515,13 +515,23 @@ def _stalled(db: Session, row: AutopilotLaunch, batch: LeadBatch, now: datetime)
     return has_leads is None and now - _aware(row.chain_published_at) > CHAIN_STALL
 
 
-def _batch_done(batch: LeadBatch, now: datetime) -> bool:
+def batch_finished(batch: LeadBatch, now: datetime) -> bool:
     """Finalized, failed, or stopped with an error for over two hours (its
-    retries are spent) -- then Autopilot works with what it has."""
+    retries are spent) -- then Autopilot works with what it has.
+
+    Public because the daily sourcing job needs the SAME answer: it decides
+    whether a strategy already has a batch in flight, and it used to ask
+    `stage != FINALIZED`, which counts the terminal FAILED stage as running.
+    Nothing clears a batch's stage, so one dead batch deadlocked that job for
+    the strategy permanently (GAP-LV-12). One predicate, two callers.
+    """
     if batch.stage in (BatchStage.FINALIZED, BatchStage.FAILED):
         return True
     updated = _aware(getattr(batch, "updated_at", None))
     return bool(batch.error) and updated is not None and now - updated > timedelta(hours=2)
+
+
+_batch_done = batch_finished        # pre-GAP-LV-12 name, kept for callers
 
 
 def _dataset_batch_ids(db: Session, batch_ids: list[uuid.UUID]) -> set[uuid.UUID]:
