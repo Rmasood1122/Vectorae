@@ -1,10 +1,13 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-17** by the LeadValets pipeline audit (GAP-LV-01..07): a read-only
-connector audit of the one active strategy, plus a read-only Render audit that found the worker
-OOM-crashlooping (GAP-LV-07) and corrected the ~$7/mo D2 recommendation, which was wrong.
-No code behaviour changed; register, rollup and one comment block only.
-Previous rollup: 2026-11-15 by the route/job usage-evidence PR (GAP-RT-01..10), against `master`
+**Last updated: 2026-11-18** by the worker-memory + connector-lead-status PR: GAP-LV-07 is
+**fixed at zero cost** (beat moved into the API container, `worker_max_memory_per_child`,
+`CELERY_CONCURRENCY=1`) — measured flat at 227-235 MiB of 512 MiB with no `server_failed` event
+since the 06:08Z deploy, where it had been 508 MiB and 11 OOM kills in 20 h. The same PR adds the
+`set_lead_status` connector tool (GAP-LV-04 containment) and files GAP-LV-08..11, three of which it
+found while building it. Previous rollup: 2026-11-17 by the LeadValets pipeline audit
+(GAP-LV-01..07): a read-only connector audit of the one active strategy plus a read-only Render
+audit. Earlier: 2026-11-15 by the route/job usage-evidence PR (GAP-RT-01..10), against `master`
 @ `a21caae`. Earlier: 2026-11-15 by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`;
 2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
 **Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
@@ -15,15 +18,16 @@ cases grade `verification_mode="legacy"`, which production does not run, so the 
 does not cover the shipped verification path. That includes T30 pass 4, the legal and compliance
 check this file calls the ship-blocker.
 P0 legal/brand gaps are closed or contained; open
-items are founder-side (legal address, Google verification, privacy text, worker hosting) and engineering
-debt that makes failures silent (sleeping worker, fail-open rate limits, uncoded errors, no live AI eval).
+items are founder-side (legal address, Google verification, privacy text) and engineering
+debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval). Worker hosting
+is no longer one of them: GAP-LV-07 was fixed at $0 by config, not by a plan upgrade.
 
 Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
 `evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,
 `docs/program/status.json` (phases). Update this file in the same PR that moves any item (doc-sync skill).
 ETA is blank until a founder sets one; agents do not invent dates.
 
-## 1. Gap register (all 36 rows of `gap_register.csv`)
+## 1. Gap register (all 40 rows of `gap_register.csv`)
 
 "Verified" = what the item's own check showed on 2026-11-13. Where it disagrees with the register, the
 register needs updating (reported, not changed by this PR).
@@ -65,7 +69,11 @@ register needs updating (reported, not changed by this PR).
 | GAP-LV-04 | P1 | open | **Open, filed 2026-11-17, stop-gate for sending**: domain matching accepted `jandmelectrical.co.uk` for a Dallas-county contractor and minted an email on it; lead is at `email_found` and enrollable. Wrong company, and outside the strategy's own US-only Wave 1 scope with no GDPR basis recorded. Row carries `country=null`, so no geography check was possible | founders + lawyer | |
 | GAP-LV-05 | P2 | open | **Open, filed 2026-11-17**: company-news enrichment keyed on `lead.company` alone returned PyPI package listings (`gges 0.0.12`, "Geography and Environmental Science") as a prospect's news. Feeds Timing scoring and personalization. **Not** an injection breach — `prompt_safety.block` wraps it (`app/services/fpta_scoring.py:377`), so R-L5 holds; this is precision only | founders | |
 | GAP-LV-06 | P1 | open | **Open, filed 2026-11-17, stop-gate for sending**: three `active` email sequences on one strategy, all named "Outreach", enroll the same lead — proven by three step-1 messages at an identical `2026-11-16T18:14:00+00:00` (all cancelled). Send approval is pre-authorized to **2026-12-12** across all four channels, so no human approval intervenes. Contradicts the strategy's own 2-per-area contact cap | Rehan / Ahmad | |
-| GAP-LV-07 | P1 | open | **Open, filed 2026-11-17, live production outage**: `leadpilot-worker` is **OOM-killed in a crashloop** at the free tier's 512 MiB — **11 `server_failed` events** with `oomKilled.memoryLimit: 512Mi`, memory at **508.0 MiB of 512.0 MiB (99.2%)** while CPU sat at 0.027 of a 0.15 limit. `/health` reports `celery: degraded, no heartbeat key found`. Every beat job (sends, follow-ups, reply polling, sourcing) has been dying partway for 20+ hours — this is AD-3/D2 actually happening. **Not** M-23: the worker is awake, not asleep. Five Python processes in one container (`scripts/render_worker_entrypoint.sh:82` (CELERY_CONCURRENCY)). **Corrected the ~$7 fix figure**: Starter keeps the same 512 MB | Rehan / Ahmad | |
+| GAP-LV-07 | P1 | closed-pending-verification | **Fixed at zero cost 2026-11-18.** Was: 508.0 MiB of 512.0 MiB (99.2%) and **11 `server_failed` events** with `oomKilled.memoryLimit: 512Mi` in 20 h, while CPU sat at 0.027 of a 0.15 limit — every beat job dying partway. Now: beat runs in the API container (M-37), `worker_max_memory_per_child=120_000` recycles a bloated child instead of the container dying, and `CELERY_CONCURRENCY=1`. Render API read 2026-11-18: memory **flat at 227-235 MiB (44-46%)**, **zero** `server_failed` events since the 06:08Z deploy. The intermediate state (beat moved + child cap, concurrency 2) oscillated 225-392 MiB and still took ~1 kill per 2h10m — the **variance** was the killer, and the second fork was the variance. **Starter ($7) would have changed nothing**: same 512 MiB. Open until `/health` reads `celery: ok` and 24 h pass clean | Rehan / Ahmad | |
+| GAP-LV-08 | P2 | open | **Filed 2026-11-18**: `Sequence.status` gates nothing. Every reader in `app/`: the only non-bookkeeping one is `app/services/send_time.py:818`, which decides send-time *placement*. `sequence_engine.enroll_leads` never checks it, so a `draft` or `paused` sequence still enrolls, and `app/services/autopilot.py:1083-1084` **writes** `ACTIVE` after enrolling — status is an output, not a gate. What gates sending is `Strategy.campaign_state` (5 checks in `app/workers/outreach_tasks.py`). This is why a `pause_sequence` connector tool was deliberately NOT built for GAP-LV-06 | founders | |
+| GAP-LV-09 | P1 | open | **Filed 2026-11-18**: `cancel_pre_auth` succeeded and `get_pre_auth` reads `active: false`, yet the next day `get_send_approval_state` read **approved on all four channels** from a `decided_at` of 2026-11-12 valid to 2026-12-12. `decline_send` covers today only, so the daily gate reverted to the long-dated record. Nothing sent — but only because no lead reached `verified`, not because the stop held | Rehan / Ahmad | |
+| GAP-LV-10 | P3 | open | **Filed 2026-11-18, gate PR (R-G1)**: `safe_merge.py:194-200` requires **every** run per required check to be `success`. A draft PR's `skipped` runs stay on the head SHA, so a PR marked ready with no later commit can never merge — it refuses with five "concluded skipped" problems that read like CI failures. Hit on #270. Fix: take the latest run per name, still refusing on `failure`/`cancelled`/`timed_out`. Deliberately not fixed by the PR that found it | founders | |
+| GAP-LV-11 | P3 | open | **Filed 2026-11-18**: `LeadStatus.PROPOSAL_SENT` has **no entry** in `ALLOWED_TRANSITIONS`, and the lookup is `.get(current, set())`, so a lead there cannot be moved anywhere — not `dropped`, not `closed_won` — by the kanban, the CRM grid or `set_lead_status`. Found by `tests/test_lead_status_service.py` on its first run; that test pins the gap in both directions. Which moves it may make is a product rule, so reported not invented (R-C1) | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -75,7 +83,7 @@ register needs updating (reported, not changed by this PR).
 | F-DB-04 | IN PROGRESS (step 1 of 3) | Drop `playbook_scores.score` via expand/contract; steps 2–3 after each deploy. |
 | F-QA-02 | OPEN | 121 `TODO: verify` markers in `app/`, `frontend/src`, `sdk`; no live vendor contract confirmed. |
 | GAP-007 | OPEN (CLAUDE.md) | `calendarharvest.com` SPF/DKIM verification in Resend unconfirmed. |
-| D2 | DEFERRED (DECISIONS) | Worker hosting: free Render web service sleeps; BASELINE §6 recommends a paid background worker. |
+| D2 | **ADDRESSED at $0 2026-11-18** | The live fault was OOM, not sleep (M-38). Config-only fix held: 227-235 MiB flat, no OOM kills. BASELINE §6's paid-worker recommendation was corrected — Starter is the same 512 MB. A paid plan is now headroom, not a fix. |
 
 ## 3. New findings from the 2026-11-13 discovery (reported, not fixed; evidence in the named file)
 
@@ -83,7 +91,7 @@ register needs updating (reported, not changed by this PR).
 |---|---|---|---|
 | MASTER-RED | **RESOLVED** | All four failing tests fixed by PRs #252–#256 (see §4). `test_ai_evals` 1182 passed; `test_connector_skill` 6 passed on `b50ccb7`. | local repro on `b50ccb7`; original evidence: CI run 43404692579, issue #231 |
 | AI-EVAL-PATH | **P1 → GAP-EVAL-01** | Promoted to the gap register: the AI gate grades `verification_mode="legacy"`, not production's `"single"`. Measured by replaying all 1,128 cases under both settings: **66 cases** (T30 34/35, T31 32/32) prove nothing about shipped behaviour, T30's legal pass among them. T01 and `research_mode` were suspected on 2026-11-15 and cleared by the same measurement | `tests/conftest.py:863`; `app/config.py:453`; `evals/ai/sandbox.py` |
-| AD-3 / D2 | High | Sends, follow-ups and reply handling stop silently while the free worker sleeps | ARCHITECTURE §9, BASELINE §6 |
+| AD-3 / D2 | **Medium (was High)** | The silent-stop risk is real but its measured cause was OOM, not spin-down (M-38), and that is fixed at $0. What remains is that nothing **alarms** when the worker is degraded: `/health` reports it and no one watches | ARCHITECTURE §9, BASELINE §6 |
 | ERR-D5 | Medium | Rate limits fail open when Redis errors | `app/core/rate_limiting.py:166` |
 | AD-2 | Medium | `/docs`, `/openapi.json` public in production; full admin route map disclosed | `app/main.py:189-191` |
 | AI-LIVE | High (for an AI product) | No live AI eval baseline: all 34 touchpoints' recorded outputs are synthetic; model quality unmeasured | `evals/ai/baseline.json` `live: {}`; `tests/ai-golden-cases/MANIFEST.md` |
@@ -118,7 +126,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
 | GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
 | GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |
-| D2 worker hosting | founders (budget). **The ~$7/mo figure was wrong** — Render Starter is 0.5 CPU / 512 MB, the same limit now OOM-killing the worker (GAP-LV-07). Standard, 1 CPU / 2 GB, is ~$25/mo; the free config-only mitigations are BASELINE §6 option D | reliable sending and beat jobs |
+| ~~D2 worker hosting~~ | **No longer blocked on budget.** GAP-LV-07 was fixed at **$0** by config (beat moved to the API container, `worker_max_memory_per_child`, `CELERY_CONCURRENCY=1`): 227-235 MiB flat, no OOM kills. The ~$7/mo figure was wrong anyway — Starter is 0.5 CPU / 512 MB, the same limit. Standard (1 CPU / 2 GB, ~$25/mo) is now a headroom choice, not a fix | — |
 | AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
 | F-AI-04 model id | live key | correct model in production |
 | GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |

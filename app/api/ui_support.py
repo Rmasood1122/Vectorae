@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_admin
 from app.config import settings
 from app.db.base import get_db
-from app.services import strategy_read
+from app.services import lead_status, strategy_read
 from app.db.models import (
     GmailAccount,
     Lead,
@@ -46,26 +46,11 @@ router = APIRouter(tags=["ui-support"])
 # Same transition map the frontend mirrors (src/lib/api/leads.ts). The
 # BACKEND is authoritative: a drag the UI shouldn't have offered still
 # gets a 422 here.
-_ALLOWED_TRANSITIONS: dict[LeadStatus, set[LeadStatus]] = {
-    LeadStatus.SOURCED: {LeadStatus.DROPPED},
-    LeadStatus.ENRICHED: {LeadStatus.DROPPED},
-    LeadStatus.EMAIL_FOUND: {LeadStatus.DROPPED},
-    LeadStatus.VERIFIED: {LeadStatus.FLAGGED, LeadStatus.DROPPED},
-    LeadStatus.FLAGGED: {LeadStatus.VERIFIED, LeadStatus.DROPPED},
-    LeadStatus.DROPPED: set(),
-    LeadStatus.CONTACTED: {LeadStatus.REPLIED},
-    LeadStatus.REPLIED: {LeadStatus.MEETING_BOOKED},
-    # Feature Group 7. The post-meeting stages are normally written by "Log
-    # Meeting Outcome", which also drafts the follow-up and creates the deal;
-    # dragging a card only moves the status, so the kanban offers the moves
-    # that do not need either (an opportunity that went quiet, a reopened one).
-    LeadStatus.MEETING_BOOKED: {LeadStatus.OPPORTUNITY, LeadStatus.DISQUALIFIED},
-    LeadStatus.OPPORTUNITY: {LeadStatus.CLOSED_WON, LeadStatus.CLOSED_LOST,
-                             LeadStatus.DISQUALIFIED},
-    LeadStatus.CLOSED_WON: set(),
-    LeadStatus.CLOSED_LOST: {LeadStatus.OPPORTUNITY},
-    LeadStatus.DISQUALIFIED: set(),
-}
+# The table itself moved to app/services/lead_status.py so the MCP connector
+# can apply the same rules (CONN-SERVICES, M-5). This alias stays because
+# app/api/crm.py imports `_ALLOWED_TRANSITIONS` from this module by name for
+# its own two endpoints; re-pointing those is a separate change (R-C1).
+_ALLOWED_TRANSITIONS = lead_status.ALLOWED_TRANSITIONS
 
 
 def _owned_strategy(db: Session, strategy_id: uuid.UUID, current_user: User) -> Strategy:
@@ -123,24 +108,15 @@ def patch_lead(
     current_user: User = Depends(get_current_user),
 ) -> dict:
     lead = _owned_lead(db, lead_id, current_user)
-    if body.status is not lead.status and body.status not in \
-            _ALLOWED_TRANSITIONS.get(lead.status, set()):
-        raise HTTPException(
-            status_code=422,
-            detail=f"cannot move a lead from {lead.status.value} to "
-                   f"{body.status.value}",
-        )
-    moved = body.status is not lead.status
-    lead.status = body.status
-    if moved:
-        # "Remove" (DROPPED) and the closed statuses end the lead's sequences
-        # NOW -- every live enrollment is stopped (pending messages
-        # cancelled), in the same transaction as the status. One rule for
-        # every status writer (sequence_engine.stop_for_status); the send
-        # chokepoint also refuses a dropped or closed lead.
-        from app.services import sequence_engine  # noqa: PLC0415
-
-        sequence_engine.stop_for_status(db, lead, commit=False)
+    # The transition check and the stop-the-enrollments rule both live in
+    # lead_status.set_status now, so this route and the MCP connector cannot
+    # drift apart on either. "Remove" (DROPPED) and the closed statuses end
+    # the lead's sequences in the SAME transaction as the status; the send
+    # chokepoint also refuses a dropped or closed lead.
+    try:
+        lead_status.set_status(db, lead, body.status, commit=False)
+    except lead_status.InvalidTransition as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     db.commit()
     # Feature Group 4: mirror a manual move to the connected CRM now (the
     # 15-minute sweep would catch it too, just later).
