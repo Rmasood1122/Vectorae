@@ -19,7 +19,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # Runner (sealed change, 2026-11-18): GitHub's hosted runner unless the
+    # repository variable GATE_RUNNER names a self-hosted runner label. Unset or
+    # empty means ubuntu-latest, exactly as before this line changed. The job
+    # needs only git, bash and network access to PyPI and GitHub; setup-python
+    # installs Python. A label no online runner carries leaves the job queued
+    # and blocks every merge: delete the variable to go back.
+    runs-on: ${{ vars.GATE_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
