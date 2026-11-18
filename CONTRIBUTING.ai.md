@@ -42,6 +42,7 @@ show the plan in the PR description. A human may always say "plan first".
 | PR size | ≤ 800 changed lines, "Why one PR" above 400 (R-C2) | `/pr-review` reports it |
 | PR description | Evidence package (`CLAUDE.md`), linked gap/finding ids, out-of-scope discoveries | `reviewer` rejects without it |
 | Draft → ready | only after `scripts/gate/full_gate.sh` exits 0 (R-G3) | — |
+| Pushes to a PR | Push when the change set is complete and `scripts/gate/quick_gate.sh` passes: one push to open the PR, then one per review round. Do not push each commit as you make it; batch small fixes and doc corrections into one PR. A PR that took more than three pushes says why in its description. A draft PR is not free: `eval-gate` runs on drafts too | convention, not enforced; CI is billed on this private repo, about 29 runner minutes per push and again on `master` at merge (`MEMORY.md` M-51) |
 
 ## 4. Review gates (in order; each must pass before the next)
 
