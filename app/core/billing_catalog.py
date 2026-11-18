@@ -19,7 +19,7 @@ OPTION 1b — ANNUAL SUBSCRIPTION (flag `annual_billing_enabled`, default off)
   yearly until cancelled; see docs/features/annual-billing.md for the
   disclosure, consent, notices and cancel path the auto-renewal laws need.
 
-OPTION 2 — PAY PER MEETING BOOKED (existing accounts only since 2026-11-09)
+OPTION 2 — PAY PER MEETING BOOKED (open to new accounts again, 2026-11-18)
   No monthly fee. One charge per prospect who books a meeting through the
   platform, held for a cancellation grace period first and charged once per
   prospect. Metered by app/services/usage_meter.py::record_meeting_usage.
@@ -79,18 +79,30 @@ LONG_TRIAL_DAYS = 31
 # Bump BOTH when the disclosure wording changes.
 DISCLOSURE_VERSION = "2026-11-10.1"
 
-# FOUNDER PRICING DECISION (2026-11-10): each monthly price is set by the
-# founders directly, replacing the 2026-11-09 "running cost + 25%" formula.
-# Only the prices changed: every tier's limits in app/core/plans.py are as
-# before. Leads Only is its estimated full-use running cost ($641: hosting
-# $122, Hunter Scale $299, Claude research and scoring for 10,000 leads ~$220)
-# plus $270. Change a price here and the pricing page, checkout, Stripe
-# price_data and the renewal notices all follow.
+# FOUNDER PRICING DECISION (2026-11-18, supersedes 2026-11-10): every price is
+# COST-BASED -- the measured cost of serving ONE account for a month at
+# realistic use, plus a stated margin. The 2026-11-10 numbers were set without
+# a cost model and were wrong by one to three orders of magnitude (Scale was
+# $547,520/mo). The full derivation, every vendor rate and its source, and the
+# arithmetic per tier are in docs/features/cost-based-pricing.md -- change a
+# number here only together with that document.
+#
+# Cost/mo at realistic use (that doc, 2026-11-18) -> price -> gross margin:
+#   leads_only  ~$150 -> $259  (+$109; its $8.30/day cap is a product
+#                              floor, see plans.py, and 30 x it is $249)
+#   starter     ~$130 -> $279  (+$149)
+#   growth      ~$334 -> $549  (+$215)
+#   scale     ~$1,040 -> $1,599 (+$559)
+# Each tier's max_ai_spend_usd_per_day in app/core/plans.py is set so that a
+# runaway account's WORST-CASE month (cap x 30) still does not exceed its
+# price. Raising a cap without raising the price here reopens that hole.
+# Change a price here and the pricing page, checkout, Stripe price_data and
+# the renewal notices all follow.
 TIER_PRICE_CENTS: dict[str, int] = {
-    "starter": 211_500,        # $2,115
-    "growth": 438_000,         # $4,380
-    "scale": 54_752_000,       # $547,520
-    "leads_only": 91_100,      # $911
+    "starter": 27_900,         # $279
+    "growth": 54_900,          # $549
+    "scale": 159_900,          # $1,599
+    "leads_only": 25_900,      # $259
 }
 
 
@@ -140,17 +152,27 @@ LEGACY_TIERS: list[dict[str, Any]] = [
     },
 ]
 
-# Pay per meeting is closed to new accounts (2026-11-09). An account that
-# already has a pay-per-meeting subscription row keeps it -- metering,
-# credits and re-activation all still work -- but a new checkout is refused
-# and the pricing page no longer shows it.
-PAY_PER_MEETING_FOR_NEW_ACCOUNTS = False
+# FOUNDER DECISION (2026-11-18): pay per meeting is OPEN to new accounts
+# again. It was closed on 2026-11-09 because its $179 price had no cost model
+# behind it; it is re-opened at a price derived from the measured cost of
+# producing one booked meeting (docs/features/cost-based-pricing.md).
+PAY_PER_MEETING_FOR_NEW_ACCOUNTS = True
 
 PAY_PER_MEETING_PLAN: dict[str, Any] = {
     "id": PAY_PER_MEETING,
     "name": "Pay per meeting",
     "monthly_fee_cents": 0,
-    "price_per_meeting_cents": 17_900,
+    # FOUNDER PRICING DECISION (2026-11-18): $109 per booked meeting.
+    #   -$30.00  delivery cost of one meeting (250 leads researched, verified
+    #            and sequenced; docs/features/cost-based-pricing.md section 4)
+    #   -$3.46   Stripe (2.9% + $0.30 on $109)
+    #   =$75.54  net, which is PKR 20,947 at USD/PKR 277.3 (2026-11-18).
+    # The founder's target is PKR 20,000 net per meeting; this price holds
+    # that target down to USD/PKR 264.7. It also sits below the $150-$300 a
+    # outsourced appointment setter charges per qualified meeting.
+    # Re-check the FX assumption before changing it: the target is in PKR and
+    # Stripe charges in USD, so a stronger rupee erodes the margin.
+    "price_per_meeting_cents": 10_900,
     # A booking cancelled inside this window is never charged. 48h covers the
     # common "booked, then cancelled the next morning" case without holding
     # revenue for long.

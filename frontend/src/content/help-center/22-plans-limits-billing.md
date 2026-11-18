@@ -47,12 +47,12 @@ These are the limits the product checks today:
 
 | Plan | Strategies | Leads per strategy | Sequence steps | Channels | Daily AI limit (USD) |
 |---|---|---|---|---|---|
-| free | 3 | 100 | 5 | gmail | 10.0 |
-| starter | 10 | 500 | 10 | gmail, whatsapp | 25.0 |
-| growth | 25 | 2500 | 15 | gmail, whatsapp, linkedin | 60.0 |
-| scale | Unlimited | 10000 | 20 | gmail, whatsapp, linkedin, phone | 150.0 |
-| leads_only | 10 | 1000 | 0 | none | 25.0 |
-| pay_per_meeting | 10 | 1000 | 10 | gmail, whatsapp, linkedin | 60.0 |
+| free | 3 | 100 | 5 | gmail | 8.3 |
+| starter | 10 | 500 | 10 | gmail, whatsapp | 9.0 |
+| growth | 25 | 2500 | 15 | gmail, whatsapp, linkedin | 18.0 |
+| scale | Unlimited | 10000 | 20 | gmail, whatsapp, linkedin, phone | 53.0 |
+| leads_only | 10 | 1000 | 0 | none | 8.3 |
+| pay_per_meeting | 10 | 1000 | 10 | gmail, whatsapp, linkedin | 12.0 |
 | pro | Unlimited | Unlimited | 20 | gmail, whatsapp, linkedin, phone | 150.0 |
 | enterprise | Unlimited | Unlimited | 20 | gmail, whatsapp, linkedin, phone | 400.0 |
 
@@ -60,7 +60,7 @@ No sequence can have more than 20 steps on any plan. The sequence form in the we
 
 In the app these plans are shown as Free, Starter, Growth, Scale, Leads Only, Pay per meeting, Pro and Enterprise. "gmail" means email sent through your connected Gmail account. The Pricing page calls strategies "campaigns".
 
-Pro, Enterprise and Pay per meeting are no longer sold to new accounts. Accounts already on them keep exactly what they have.
+Pro and Enterprise are no longer sold to new accounts. Accounts already on them keep exactly what they have. Pay per meeting is sold again from 18 November 2026.
 
 The AI phone channel ("phone") is also switched off for the whole deployment by default. An administrator has to turn it on before any plan can use it.
 
@@ -70,10 +70,10 @@ Prices are in US dollars. Each plan has a fixed monthly price.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $2,115 per month
-- Growth: $4,380 per month
-- Scale: $547,520 per month
-- Leads Only: $911 per month
+- Starter: $279 per month
+- Growth: $549 per month
+- Scale: $1,599 per month
+- Leads Only: $259 per month
 
 Leads Only gives you researched, scored leads without outreach: it includes no sending channels and no sequences, so every send is refused and you run the outreach yourself.
 
@@ -83,10 +83,10 @@ There is no free trial: a monthly plan is charged when you subscribe.
 
 **Annual subscription** (only where your deployment offers it; it is switched off by default): the same four tiers, paid once a year at the price of 10 months, so two months are free:
 
-- Starter: $21,150 per year
-- Growth: $43,800 per year
-- Scale: $5,475,200 per year
-- Leads Only: $9,110 per year
+- Starter: $2,790 per year
+- Growth: $5,490 per year
+- Scale: $15,990 per year
+- Leads Only: $2,590 per year
 
 An annual plan has exactly the same limits as the monthly plan of the same tier, and is charged when you subscribe, like a monthly plan. It renews automatically every year at the same price until you cancel.
 
@@ -94,7 +94,7 @@ Monthly and annual plans both renew automatically, so before you go to payment t
 
 **Running a 30-day pilot?** If your account has a pilot running when you start a monthly or annual plan, the plan starts with a free trial that lasts until the pilot's verdict, so nothing is charged during the pilot.
 
-**Pay per meeting** is no longer offered to new accounts. An account that already pays per meeting keeps it: no monthly fee ($0) and $179 for each prospect who books a meeting through Vectorae.
+**Pay per meeting** is offered again from 18 November 2026: no monthly fee ($0) and $109 for each prospect who books a meeting through Vectorae. You are charged once per prospect, and only after a 48-hour grace period — a meeting cancelled inside that window is never charged.
 
 The Free plan has no price. On a production deployment a Free account cannot use the app at all: it is sent to the Pricing page until it chooses a plan. The Free column describes the limits a deployment applies only if its operator has turned that rule off.
 

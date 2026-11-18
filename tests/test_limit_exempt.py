@@ -22,7 +22,12 @@ from app.services import system_settings, usage_meter
 from tests.conftest import auth_headers
 from tests.test_strategy_budget import _strategy
 
-FREE_CAP = 10_000_000
+# Derived from the source of truth, never re-pinned here: the free daily cap is
+# a founder pricing decision (2026-11-18 moved it from $10.00 to $8.30 so that
+# no free account is allowed more model spend than a paying one --
+# docs/features/cost-based-pricing.md). This file tests EXEMPTION from the cap,
+# not its value; the value is pinned by tests/test_founder_pricing.py.
+FREE_CAP = int(plans.PLANS["free"]["max_ai_spend_usd_per_day"] * 1_000_000)
 
 
 def _spend(db, user_id, micros, purpose="pipeline"):

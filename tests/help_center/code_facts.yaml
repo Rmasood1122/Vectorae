@@ -103,35 +103,39 @@ facts:
   phrase: cannot cover even 2 steps per phase
   expr: app.pipeline.budget_plan.MIN_STEPS_PER_PHASE
 - article: '04'
-  phrase: '| Free | $10 |'
+  phrase: '| Free | $8.30 |'
   expr: app.core.plans.PLANS['free']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: '| Starter | $25 |'
+  phrase: '| Leads Only | $8.30 |'
+  expr: app.core.plans.PLANS['leads_only']['max_ai_spend_usd_per_day']
+  shows: ${v:.2f} |
+- article: '04'
+  phrase: '| Starter | $9.00 |'
   expr: app.core.plans.PLANS['starter']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: '| Growth | $60 |'
+  phrase: '| Growth | $18.00 |'
   expr: app.core.plans.PLANS['growth']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: '| Pay per meeting | $60 |'
+  phrase: '| Pay per meeting | $12.00 |'
   expr: app.core.plans.PLANS['pay_per_meeting']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: '| Scale | $150 |'
+  phrase: '| Scale | $53.00 |'
   expr: app.core.plans.PLANS['scale']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: '| Pro | $150 |'
+  phrase: '| Pro | $150.00 |'
   expr: app.core.plans.PLANS['pro']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: '| Enterprise | $400 |'
+  phrase: '| Enterprise | $400.00 |'
   expr: app.core.plans.PLANS['enterprise']['max_ai_spend_usd_per_day']
-  shows: ${v:.0f} |
+  shows: ${v:.2f} |
 - article: '04'
-  phrase: daily AI limit ($10.00) is used up
+  phrase: daily AI limit ($8.30) is used up
   expr: app.core.plans.PLANS['free']['max_ai_spend_usd_per_day']
   shows: ${v:.2f}
 - article: '05'
@@ -567,50 +571,50 @@ facts:
   phrase: more than 20 steps on any plan
   expr: app.core.plans.SEQUENCE_STEP_CAP
 - article: '22'
-  phrase: 'Starter: $2,115 per month'
+  phrase: 'Starter: $279 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''starter''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Growth: $4,380 per month'
+  phrase: 'Growth: $549 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''growth''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Scale: $547,520 per month'
+  phrase: 'Scale: $1,599 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''scale''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Leads Only: $911 per month'
+  phrase: 'Leads Only: $259 per month'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.MONTHLY_TIERS if t[''id''] == ''leads_only''][0][''price_cents''])'
 - article: '22'
-  phrase: 'Starter: $21,150 per year'
+  phrase: 'Starter: $2,790 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Growth: $43,800 per year'
+  phrase: 'Growth: $5,490 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Scale: $5,475,200 per year'
+  phrase: 'Scale: $15,990 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''annual_price_cents''])'
 - article: '22'
-  phrase: 'Leads Only: $9,110 per year'
+  phrase: 'Leads Only: $2,590 per year'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''leads_only''][0][''annual_price_cents''])'
 - article: '40'
-  phrase: '| Starter | $4,230 |'
+  phrase: '| Starter | $558 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''starter''][0][''savings_cents''])'
 - article: '40'
-  phrase: '| Growth | $8,760 |'
+  phrase: '| Growth | $1,098 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''growth''][0][''savings_cents''])'
 - article: '40'
-  phrase: '| Scale | $1,095,040 |'
+  phrase: '| Scale | $3,198 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''scale''][0][''savings_cents''])'
 - article: '40'
-  phrase: '| Leads Only | $1,822 |'
+  phrase: '| Leads Only | $518 |'
   expr: 'app.services.billing._money([t for t in app.core.billing_catalog.annual_tiers() if t[''id''] == ''leads_only''][0][''savings_cents''])'
 - article: '22'
   phrase: at the price of 10 months
   expr: app.core.billing_catalog.ANNUAL_MONTHS_CHARGED
 - article: '22'
-  phrase: no monthly fee ($0) and $179
+  phrase: no monthly fee ($0) and $109
   expr: app.core.billing_catalog.PAY_PER_MEETING_PLAN['monthly_fee_cents'] // 100
   shows: (${v})
 - article: '22'
-  phrase: no monthly fee ($0) and $179
+  phrase: no monthly fee ($0) and $109
   expr: app.core.billing_catalog.PAY_PER_MEETING_PLAN['price_per_meeting_cents'] // 100
   shows: and ${v}
 - article: '22'

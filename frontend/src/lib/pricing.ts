@@ -34,8 +34,9 @@ export interface PayPerMeetingPlan {
   grace_hours: number;
   tagline: string;
   recommended: boolean;
-  /** False once the plan is closed to new accounts (2026-11-09): the page
-   *  hides it and the backend refuses a new checkout. Absent = offered. */
+  /** False while the plan is closed to new accounts (it was, 2026-11-09 to
+   *  2026-11-18; it is open now): the page hides it and the backend refuses
+   *  a new checkout. Absent = offered. */
   offered?: boolean;
   limits: PlanLimits;
 }
@@ -123,8 +124,10 @@ export function featureList(limits: PlanLimits): string[] {
   return out;
 }
 
-/** Whether the page should show pay per meeting (closed to new accounts
- *  since 2026-11-09; an older catalog without the flag still shows it). */
+/** Whether the page should show pay per meeting. Closed to new accounts on
+ *  2026-11-09 and OPEN again since 2026-11-18 (DECISIONS PRICE-PPM), so the
+ *  flag is live rather than permanently false; an older catalog without the
+ *  flag still shows it. */
 export function payPerMeetingOffered(plan: Pick<PayPerMeetingPlan, "offered"> | undefined): boolean {
   return !!plan && plan.offered !== false;
 }

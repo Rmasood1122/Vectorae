@@ -32,10 +32,14 @@ import uuid
 import pytest
 from sqlalchemy import select
 
+from app.core import plans
 from app.db import models as m
 from app.services import usage_meter
 
-FREE_CAP = 10_000_000  # $10.00, app/core/plans.py "free"
+# Derived, never re-pinned: the free daily cap is a founder pricing decision
+# (2026-11-18, docs/features/cost-based-pricing.md). Pinned by
+# tests/test_founder_pricing.py.
+FREE_CAP = int(plans.PLANS["free"]["max_ai_spend_usd_per_day"] * 1_000_000)
 
 
 @pytest.fixture()
