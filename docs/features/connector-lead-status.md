@@ -3,7 +3,7 @@
 **Tool** `set_lead_status` (MCP, `leadpilot:write`) ·
 **Service** `app/services/lead_status.py` ·
 **Tool code** `app/mcp/tools/sequence_ops.py` ·
-**Tests** `tests/test_lead_status_service.py`, `tests/mcp/test_write_tools.py` ·
+**Tests** `tests/test_lead_status_service.py` (service) + `tests/mcp/test_write_tools.py` (tool) ·
 **Gap** GAP-LV-04 · **Rules** CONN-SERVICES (M-5), CONN-AUDIT, R-C4
 
 ## Why it exists
@@ -55,7 +55,20 @@ those two call sites is a separate change (R-C1).
 - **Scope:** `leadpilot:write`. Annotated `destructive`, `idempotent`.
 - **Audit (CONN-AUDIT):** every call writes `mcp.set_lead_status` to
   `security_audit_events` with the previous and target status, including
-  refusals, so a declined move is visible rather than silent.
+  refusals, so a declined move is visible rather than silent. The caller's
+  `reason` is recorded **here and only here**.
+- **Stop reason (#270 review, Major 1):** what lands on the stopped
+  enrollments is derived from the target status —
+  `f"{sequence_engine.status_stop_reason(target)}_mcp"` — never the caller's
+  text. `sequence_completion.categorize()` reports anything outside its
+  vocabulary as an **unauthorised drop**, so passing `"mcp_set_lead_status"`
+  (the original default) or model free text through to `stop_for_status`
+  made a deliberate connector removal categorise as `other` while the
+  identical kanban move categorised as `lead_removed` — the two surfaces
+  disagreeing, which is the one thing this shared service exists to prevent.
+  `categorize()` matches on prefix, so the `_mcp` suffix still records the
+  channel. It also keeps model free text, which can carry lead PII, out of a
+  column that completion reports read.
 
 ## Deliberately not included
 

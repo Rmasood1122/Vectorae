@@ -517,7 +517,16 @@ def _stalled(db: Session, row: AutopilotLaunch, batch: LeadBatch, now: datetime)
 
 def _batch_done(batch: LeadBatch, now: datetime) -> bool:
     """Finalized, failed, or stopped with an error for over two hours (its
-    retries are spent) -- then Autopilot works with what it has."""
+    retries are spent) -- then Autopilot works with what it has.
+
+    NOT the right question for the daily sourcing job, which asks something
+    different: "would starting another batch now double-spend on this ICP?"
+    The two-hour rule answers "can I proceed with the leads I have", and
+    `pipeline_task_timeout_seconds` is itself 7200 s, so a batch can be
+    legitimately mid-run at the moment this returns True. The daily job
+    therefore counts only the terminal stages -- see
+    lead_tasks.auto_discover_leads_impl (GAP-LV-12).
+    """
     if batch.stage in (BatchStage.FINALIZED, BatchStage.FAILED):
         return True
     updated = _aware(getattr(batch, "updated_at", None))
