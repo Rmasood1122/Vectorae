@@ -55,7 +55,13 @@ def test_a_suppressed_email_is_dropped_and_never_checked(
     db_session.add(m.SuppressionEntry(email="optedout@shop1.com", reason="unsubscribed"))
     db_session.commit()
     _import(db_session, test_user, verified_strategy,
-            [{"email": "optedout@shop1.com"}, {"email": "ok@shop2.com"}])
+            [{"email": "optedout@shop1.com"},
+             # The positive control carries a title because an automatic
+             # VERIFIED requires a named role to address
+             # (docs/features/verified-requires-named-role.md). Without one
+             # this lead would hold at FLAGGED and the control would stop
+             # proving that a contactable lead gets through.
+             {"email": "ok@shop2.com", "title": "Owner"}])
     lead_tasks.verify_emails_impl(db_session, uuid.UUID(published[0]), fake_verifier)
 
     gone = _lead(db_session, verified_strategy, "optedout@shop1.com")
