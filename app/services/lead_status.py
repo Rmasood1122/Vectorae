@@ -56,6 +56,43 @@ ALLOWED_TRANSITIONS: dict[LeadStatus, set[LeadStatus]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Automatic promotion to VERIFIED (docs/features/verified-requires-named-role.md)
+# ---------------------------------------------------------------------------
+
+#: VERIFIED is the send gate, not a label: `ENROLLABLE_STATUSES` in
+#: app/services/sequence_engine.py is exactly {VERIFIED}, so promoting a row
+#: to it is the decision to allow outreach. The email verifier's verdict alone
+#: used to decide, which made a generic company inbox with no human attached
+#: fully mailable (McCarthy Building Companies: title null, deliverable, 100).
+#: A title is the cheapest evidence that there is a person to address, and
+#: without one no personalisation is possible and the ICP cannot be applied.
+
+
+def has_named_role(lead: Lead) -> bool:
+    """Whether `lead` records a role to address. Whitespace is not a title."""
+    return bool((lead.title or "").strip())
+
+
+def gate_automatic_verification(status: LeadStatus, lead: Lead) -> LeadStatus:
+    """Hold an automatic VERIFIED at FLAGGED when the lead has no named role.
+
+    Applied by EVERY path that promotes a lead without a person looking --
+    the legacy verify stage, the F01 waterfall verify stage and the champion
+    tracker -- so that turning `waterfall_enrichment_enabled` on cannot
+    bypass it.
+
+    Only ever narrows: VERIFIED may become FLAGGED, and every other status is
+    returned unchanged. It never rescues a DROPPED lead and never promotes
+    anything. The MANUAL flagged -> verified move in ALLOWED_TRANSITIONS is
+    deliberately NOT gated: a person deciding to contact a lead is the
+    intended escape hatch.
+    """
+    if status is LeadStatus.VERIFIED and not has_named_role(lead):
+        return LeadStatus.FLAGGED
+    return status
+
+
 class InvalidTransition(ValueError):
     """`target` is not reachable from the lead's current status.
 

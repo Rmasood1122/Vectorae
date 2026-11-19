@@ -987,7 +987,12 @@ def _find_new_email(db: Session, owner, new: Lead, old: Lead, person: Person, ve
             return EXCLUDED, f"the address found at the new company is excluded ({match.reason})"
         new.email = result.email
         wf.store_chain_result(new, result, now)
-        new.status = wf.LEAD_STATUS_FOR[result.verdict]
+        # Same named-role gate the verify stages apply
+        # (docs/features/verified-requires-named-role.md).
+        from app.services import lead_status as _lead_status  # noqa: PLC0415
+
+        new.status = _lead_status.gate_automatic_verification(
+            wf.LEAD_STATUS_FOR[result.verdict], new)
         provenance.record_email_verification(
             db, new, wf.PROVENANCE_STATUS_FOR[result.verdict],
             result.verified.score if result.verified else None, commit=False)

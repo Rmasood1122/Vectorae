@@ -623,7 +623,12 @@ def verify_emails_impl(
                 return counts
             continue
         failures_in_a_row = 0
-        lead.status = result.lead_status
+        # An automatic VERIFIED needs a named role to address
+        # (docs/features/verified-requires-named-role.md).
+        from app.services import lead_status as _lead_status  # noqa: PLC0415
+
+        lead.status = _lead_status.gate_automatic_verification(
+            result.lead_status, lead)
         lead.enrichment_json = {
             **(lead.enrichment_json or {}),
             "verification": {"status": result.status.value, "score": result.score},
@@ -756,7 +761,12 @@ def _verify_emails_waterfall(session: Session, batch: LeadBatch,
                 legacy_status=verified.legacy_status, checked_at=verified.checked_at)
 
         verdict = record["verdict"]
-        lead.status = wf.LEAD_STATUS_FOR[verdict]
+        # Same named-role gate as the legacy stage, so turning the waterfall
+        # on cannot bypass it (docs/features/verified-requires-named-role.md).
+        from app.services import lead_status as _lead_status  # noqa: PLC0415
+
+        lead.status = _lead_status.gate_automatic_verification(
+            wf.LEAD_STATUS_FOR[verdict], lead)
         lead.enrichment_json = {
             **(lead.enrichment_json or {}),
             # The legacy key, still read by older consumers.
