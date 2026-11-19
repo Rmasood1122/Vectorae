@@ -98,6 +98,10 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # Feature Group 6 -- calling
     "phone_calling_enabled": (False, "Allow the AI phone channel. Calls cost "
                               "real money per minute, and AI-voice calls are "
+                              "off by default."),
+    "email_only_autopilot": (False, "When enabled, autopilot sends through "
+                             "email sequences only (no LinkedIn, WhatsApp, "
+                             "phone, or other channels)")
                               "regulated (US TCPA). Vectorae does NOT check "
                               "national Do-Not-Call registries -- do that "
                               "before enabling."),

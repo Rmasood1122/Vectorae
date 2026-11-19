@@ -104,7 +104,18 @@ EVENT = "autopilot_update"
 
 #: Channels Autopilot may launch, in its default order. Never AI phone calls:
 #: a call needs recorded consent and an admin switch -- a person decides.
+#: When email_only_autopilot is enabled, only "email" is used.
 CHANNELS: tuple[str, ...] = ("email", "linkedin", "whatsapp")
+
+
+def get_channels(db: Session | None = None) -> tuple[str, ...]:
+    """Get available channels for Autopilot. Returns email-only if the system
+    setting email_only_autopilot is enabled."""
+    if db is not None:
+        from app.services import system_settings  # noqa: PLC0415
+        if system_settings.get(db, "email_only_autopilot"):
+            return ("email",)
+    return CHANNELS
 
 OFF = "off"
 WAITING_FOR_RESEARCH = "waiting_for_research"
@@ -300,8 +311,18 @@ def _set_state(row: AutopilotLaunch, state: str, reason: str | None) -> None:
     row.state_reason = reason
 
 
-def _channels(row: AutopilotLaunch) -> dict:
-    return dict(row.channels_json or {})
+def _channels(row: AutopilotLaunch, db: Session | None = None) -> dict:
+    """Get active channels for Autopilot. If email_only_autopilot is enabled,
+    return only email channel."""
+    channels = dict(row.channels_json or {})
+
+    if db is not None:
+        from app.services import system_settings  # noqa: PLC0415
+        if system_settings.get(db, "email_only_autopilot"):
+            # Filter to email channel only
+            return {ch: channels[ch] for ch in channels if ch == "email"}
+
+    return channels
 
 
 def _save_channels(row: AutopilotLaunch, channels: dict) -> None:
@@ -988,10 +1009,11 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     db.commit()
 
     # ---- 2.-4. per channel ------------------------------------------------
-    channels = _channels(row)
+    channels = _channels(row, db)
     sequences = dict(row.sequences_json or {})
     planned = planned_channels(db, strategy)
-    order = [c for c in CHANNELS if c in planned] + [c for c in CHANNELS if c not in planned]
+    available_channels = get_channels(db)
+    order = [c for c in available_channels if c in planned] + [c for c in available_channels if c not in planned]
     from app.services import guardrails  # noqa: PLC0415
 
     guard_owner = guardrails.active_owner(db, strategy.id)
