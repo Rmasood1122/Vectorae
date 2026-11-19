@@ -66,7 +66,8 @@ def validate_opt_in(db: Session, request: Request, body: AutopilotOptIn | None) 
         raise HTTPException(status_code=403, detail=SDR_REFUSED)
     try:
         autopilot.check_opt_in(db, enabled=True, confirmed=body.lawful_basis_confirmed,
-                               text_version=body.lawful_basis_text_version)
+                               text_version=body.lawful_basis_text_version,
+                               channel_mode=body.channel_mode)
     except autopilot.AutopilotError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
@@ -77,6 +78,7 @@ def record_opt_in(db: Session, request: Request, strategy: Strategy, owner: User
         autopilot.set_opt_in(db, strategy, enabled=body.enabled,
                              confirmed=body.lawful_basis_confirmed,
                              text_version=body.lawful_basis_text_version,
+                             channel_mode=body.channel_mode,
                              actor_id=_actor_id(request, owner), owner_id=owner.id,
                              request=request)
     except autopilot.AutopilotError as exc:

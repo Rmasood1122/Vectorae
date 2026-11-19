@@ -34,6 +34,15 @@ schedules is sent on a day the owner did not approve. So opting in is refused
 PAUSES Autopilot (and notifies) if that changes; and send_hold() -- called by
 the send path -- holds a message of an Autopilot sequence while it is not true.
 
+EMAIL ONLY (founder request 2026-11-19). Each row has a channel_mode: "all"
+(email, LinkedIn, WhatsApp as each becomes ready -- every row from before
+migration 0115 reads this) or "email". In email mode Autopilot builds, launches
+and reports on email alone, needs daily send approval on email alone, and the
+person confirms a lawful-basis text that names email only. Messages it already
+queued on another channel (from an earlier "all") are HELD by send_hold() while
+the mode is email -- never sent, never cancelled -- and released if the person
+confirms "all" again.
+
 WAITS, NEVER BYPASSES. A strategy in needs_human_review (or failed /
 budget_exhausted) is not launched; Autopilot waits, says why, and notifies the
 owner once. A channel whose prerequisite is missing (no Gmail, no LinkedIn
@@ -97,6 +106,21 @@ LAWFUL_BASIS_TEXT = (
     "every message still passes Vectorae's compliance checks."
 )
 
+#: Email-only Autopilot: its own text and version, so the confirmation stored
+#: on the row and in compliance_audit_log names exactly the channel it covers.
+LAWFUL_BASIS_VERSION_EMAIL = "autopilot-lawful-basis-email-2026-11-19"
+LAWFUL_BASIS_TEXT_EMAIL = (
+    "I confirm that I have a lawful basis to contact, by email (CAN-SPAM, GDPR, CASL, "
+    "PDPA as they apply), the people Autopilot itself finds for this strategy through "
+    "its own lead search, although I will not see that list before it is built. "
+    "Autopilot contacts them by email only. It never contacts leads added or verified "
+    "by hand, or people found through job-change tracking; those go through the normal "
+    "launch. I can review and remove leads, pause the campaign or turn Autopilot off at "
+    "any time. Autopilot only runs while daily send approval is on for email: nothing "
+    "it schedules is sent on a day I have not approved automatic sending, and every "
+    "message still passes Vectorae's compliance checks."
+)
+
 AUDIT_CHANNEL = "autopilot"
 AUDIT_OPT_IN = "autopilot_opt_in"
 AUDIT_OPT_OUT = "autopilot_opt_out"
@@ -105,6 +129,20 @@ EVENT = "autopilot_update"
 #: Channels Autopilot may launch, in its default order. Never AI phone calls:
 #: a call needs recorded consent and an admin switch -- a person decides.
 CHANNELS: tuple[str, ...] = ("email", "linkedin", "whatsapp")
+
+#: channel_mode -> the channels Autopilot may use, and the text that covers them.
+MODE_ALL, MODE_EMAIL = "all", "email"
+CHANNEL_MODES: dict[str, tuple[str, ...]] = {MODE_ALL: CHANNELS, MODE_EMAIL: ("email",)}
+_TEXTS: dict[str, tuple[str, str]] = {
+    MODE_ALL: (LAWFUL_BASIS_VERSION, LAWFUL_BASIS_TEXT),
+    MODE_EMAIL: (LAWFUL_BASIS_VERSION_EMAIL, LAWFUL_BASIS_TEXT_EMAIL),
+}
+
+
+def channels_for(mode: str | None) -> tuple[str, ...]:
+    """The channels a row's channel_mode allows. An unknown value allows
+    email only -- the narrowest -- never more than the person confirmed."""
+    return CHANNEL_MODES.get(mode or MODE_ALL, CHANNEL_MODES[MODE_EMAIL])
 
 OFF = "off"
 WAITING_FOR_RESEARCH = "waiting_for_research"
@@ -199,8 +237,12 @@ def row_for(db: Session, strategy_id) -> AutopilotLaunch | None:
 
 
 def lawful_basis() -> dict:
+    """The all-channels text at the top level (unchanged for existing
+    clients) and every mode's text under `modes`."""
     return {"version": LAWFUL_BASIS_VERSION, "text": LAWFUL_BASIS_TEXT,
-            "label": OPT_IN_LABEL}
+            "label": OPT_IN_LABEL,
+            "modes": {mode: {"version": version, "text": text, "label": OPT_IN_LABEL}
+                      for mode, (version, text) in _TEXTS.items()}}
 
 
 # --------------------------------------------------------------------------
@@ -209,7 +251,7 @@ def lawful_basis() -> dict:
 
 
 def check_opt_in(db: Session, *, enabled: bool, confirmed: bool,
-                 text_version: str | None) -> None:
+                 text_version: str | None, channel_mode: str = MODE_ALL) -> None:
     """Raise AutopilotError when turning Autopilot ON is not allowed. Called
     before anything is created (strategy creation validates first)."""
     if not enabled:
@@ -220,15 +262,19 @@ def check_opt_in(db: Session, *, enabled: bool, confirmed: bool,
         raise AutopilotError("Turning on Autopilot needs your confirmation that you have a "
                              "lawful basis to contact the people it finds "
                              "(lawful_basis_confirmed must be true).")
-    if text_version != LAWFUL_BASIS_VERSION:
+    if channel_mode not in CHANNEL_MODES:
+        raise AutopilotError(f"Unknown channel_mode {channel_mode!r}; use one of "
+                             f"{', '.join(CHANNEL_MODES)}.")
+    version = _TEXTS[channel_mode][0]
+    if text_version != version:
         raise AutopilotError(f"The confirmation text has changed; read and confirm the current "
-                             f"version ({LAWFUL_BASIS_VERSION}).")
-    gap = approval_gap(db)
+                             f"version for this mode ({version}).")
+    gap = approval_gap(db, channel_mode)
     if gap:
         raise AutopilotError(gap, 409)
 
 
-def approval_gap(db: Session) -> str | None:
+def approval_gap(db: Session, channel_mode: str = MODE_ALL) -> str | None:
     """Why the confirmed text's promise ("nothing it schedules is sent on a day
     I have not approved") would not hold right now, or None."""
     from app.services import daily_send_approval as dsa  # noqa: PLC0415
@@ -236,7 +282,7 @@ def approval_gap(db: Session) -> str | None:
     if not dsa.enabled(db):
         return ("Autopilot needs daily send approval, which is switched off on this "
                 "deployment (daily_send_approval_enabled). An admin must turn it on first.")
-    missing = [c for c in CHANNELS if c not in dsa.gated_channels(db)]
+    missing = [c for c in channels_for(channel_mode) if c not in dsa.gated_channels(db)]
     if missing:
         return ("Autopilot needs daily send approval on every channel it uses; it is off "
                 f"for {', '.join(missing)} (daily_send_approval_channels).")
@@ -245,14 +291,15 @@ def approval_gap(db: Session) -> str | None:
 
 def set_opt_in(db: Session, strategy: Strategy, *, enabled: bool, confirmed: bool = False,
                text_version: str | None = None, actor_id, owner_id, request=None,
-               now: datetime | None = None) -> AutopilotLaunch:
+               now: datetime | None = None, channel_mode: str = MODE_ALL) -> AutopilotLaunch:
     """Turn Autopilot on or off for `strategy` (already ownership-checked).
     Records the decision in compliance_audit_log (kept on erasure) and in
     security_audit_events, in the same commit. Raises AutopilotError."""
     from app.services import security_audit  # noqa: PLC0415
 
     now = _aware(now or _now())
-    check_opt_in(db, enabled=enabled, confirmed=confirmed, text_version=text_version)
+    check_opt_in(db, enabled=enabled, confirmed=confirmed, text_version=text_version,
+                 channel_mode=channel_mode)
     row = row_for(db, strategy.id)
     if row is None:
         row = AutopilotLaunch(strategy_id=strategy.id, enabled=False, state=OFF,
@@ -261,11 +308,13 @@ def set_opt_in(db: Session, strategy: Strategy, *, enabled: bool, confirmed: boo
         db.flush()
     was = bool(row.enabled)
     row.enabled = bool(enabled)
+    version, text = _TEXTS.get(channel_mode, _TEXTS[MODE_ALL])
     if enabled:
         row.confirmed_by_user_id = actor_id
         row.confirmed_at = now
-        row.text_version = LAWFUL_BASIS_VERSION
-        row.confirmed_text = LAWFUL_BASIS_TEXT
+        row.channel_mode = channel_mode
+        row.text_version = version
+        row.confirmed_text = text
         row.state = WAITING_FOR_RESEARCH if row.state == OFF else row.state
         row.state_reason = "Waiting for research and verification to finish."
     else:
@@ -275,8 +324,8 @@ def set_opt_in(db: Session, strategy: Strategy, *, enabled: bool, confirmed: boo
     checks = {"strategy_id": str(strategy.id), "actor_user_id": str(actor_id),
               "at": now.isoformat(), "was_enabled": was}
     if enabled:
-        checks.update({"text_version": LAWFUL_BASIS_VERSION, "text": LAWFUL_BASIS_TEXT,
-                       "label": OPT_IN_LABEL})
+        checks.update({"text_version": version, "text": text,
+                       "label": OPT_IN_LABEL, "channel_mode": channel_mode})
     db.add(ComplianceAuditLog(user_id=owner_id, lead_id=None, message_id=None,
                               channel=AUDIT_CHANNEL, region=None, regime=None,
                               decision=decision, checks_json=checks))
@@ -284,7 +333,8 @@ def set_opt_in(db: Session, strategy: Strategy, *, enabled: bool, confirmed: boo
                                       else security_audit.AUTOPILOT_OPT_OUT),
                           request=request, user_id=actor_id, owner_user_id=owner_id,
                           target_type="strategy", target_id=strategy.id,
-                          details={"text_version": LAWFUL_BASIS_VERSION} if enabled else None)
+                          details=({"text_version": version, "channel_mode": channel_mode}
+                                   if enabled else None))
     db.commit()
     db.refresh(row)
     return row
@@ -898,15 +948,17 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     row.last_checked_at = now
 
     # ---- the confirmed text must still be true -----------------------------
-    if row.text_version != LAWFUL_BASIS_VERSION:
+    # (the CURRENT text of the row's own mode; an unknown mode never matches)
+    expected = _TEXTS.get(row.channel_mode, (None, None))[0]
+    if expected is None or row.text_version != expected:
         reason = ("The Autopilot confirmation text has changed. Turn Autopilot off and on "
                   "again to confirm the current text; until then it does nothing.")
         _set_state(row, PAUSED, reason)
         db.commit()
-        _notify(db, row, owner_id, f"text:{LAWFUL_BASIS_VERSION}", "paused", reason,
-                strategy, now)
+        _notify(db, row, owner_id, f"text:{expected or LAWFUL_BASIS_VERSION}", "paused",
+                reason, strategy, now)
         return row.state
-    gap = approval_gap(db)
+    gap = approval_gap(db, row.channel_mode)
     if gap:
         reason = f"Paused: {gap} Messages it already scheduled wait; nothing else happens."
         _set_state(row, PAUSED, reason)
@@ -999,8 +1051,13 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     # ---- 2.-4. per channel ------------------------------------------------
     channels = _channels(row)
     sequences = dict(row.sequences_json or {})
-    planned = planned_channels(db, strategy)
-    order = [c for c in CHANNELS if c in planned] + [c for c in CHANNELS if c not in planned]
+    allowed = channels_for(row.channel_mode)
+    # A channel outside the mode is neither built, launched nor reported on.
+    for gone in [c for c in channels if c not in allowed]:
+        channels.pop(gone)
+    planned = [c for c in planned_channels(db, strategy) if c in allowed]
+    order = ([c for c in allowed if c in planned]
+             + [c for c in allowed if c not in planned])
     from app.services import guardrails  # noqa: PLC0415
 
     guard_owner = guardrails.active_owner(db, strategy.id)
@@ -1190,15 +1247,25 @@ def send_hold(db: Session, message, strategy: Strategy,
     from app.services import daily_send_approval as dsa  # noqa: PLC0415
 
     channel = getattr(message.channel, "value", message.channel)
-    if dsa.enabled(db) and channel in dsa.gated_channels(db):
+    approved = dsa.enabled(db) and channel in dsa.gated_channels(db)
+    if approved and channel == "email":
+        return None          # every mode allows email: no query on the common path
+    found = db.execute(select(AutopilotLaunch.sequences_json, AutopilotLaunch.channel_mode)
+                       .where(AutopilotLaunch.strategy_id == strategy.id)).one_or_none()
+    if found is None:
         return None
-    row = db.execute(select(AutopilotLaunch.sequences_json).where(
-        AutopilotLaunch.strategy_id == strategy.id)).scalar_one_or_none()
-    if not row or str(message.sequence_id) not in {str(v) for v in row.values()}:
+    sequences, mode = found
+    if not sequences or str(message.sequence_id) not in {str(v) for v in sequences.values()}:
+        return None
+    now = _aware(now or _now())
+    if channel not in channels_for(mode):
+        return (now + HOLD_RETRY,
+                (f"{HOLD_PREFIX}held -- Autopilot runs on email only for this strategy, so "
+                 f"its {channel} messages wait until all channels are confirmed again"))
+    if approved:
         return None
     if not dsa.is_automatic(db, message):
         return None
-    now = _aware(now or _now())
     return (now + HOLD_RETRY,
             f"{HOLD_PREFIX}waiting -- daily send approval does not cover {channel}, and "
             "Autopilot only sends under it")
@@ -1256,8 +1323,11 @@ def view(db: Session, strategy: Strategy) -> dict:
     channels = dict((row.channels_json or {}) if row else {})
     return {
         "available": available(db),
-        "approval_gap": approval_gap(db),
+        "approval_gap": approval_gap(db, row.channel_mode if row else MODE_ALL),
         "enabled": bool(row and row.enabled),
+        "channel_mode": row.channel_mode if row else MODE_ALL,
+        # What turning it on in each mode would be refused for (None = allowed).
+        "approval_gaps": {mode: approval_gap(db, mode) for mode in CHANNEL_MODES},
         "state": row.state if row else OFF,
         "state_reason": row.state_reason if row else None,
         "channels": channels,

@@ -7,7 +7,7 @@ Covers:
   * Beat task integration path
   * API endpoints: POST, GET, DELETE /send-approval/pre-authorize
   * Expiry: expired pre-auth is not returned, not approved
-  * Migration head advances to 0114_send_approval_pre_auth
+  * Migration head advances to 0114_send_approval_pre_auth (since moved on by 0115)
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def test_migration_head_is_0114():
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
     head = revisions - parents
-    assert head == {"0114_send_approval_pre_auth"}, f"unexpected head: {head}"
+    assert head == {"0115_autopilot_channel_mode"}, f"unexpected head: {head}"
 
 
 # ---------------------------------------------------------------------------
