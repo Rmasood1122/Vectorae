@@ -14,6 +14,8 @@ Offline and deterministic (R-G6): FakeVerifier, no network, no model.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.db import models as m
@@ -107,3 +109,102 @@ class TestTheLiveVerifyStage:
         lead = db_session.query(m.Lead).filter(
             m.Lead.external_id == "T3").one()
         assert lead.status not in ENROLLABLE_STATUSES
+
+class TestEveryAutomaticPathIsGated:
+    """The claim "turning the waterfall on cannot bypass it" has to be tested,
+    not asserted. Three paths promote a lead without a person looking, and a
+    per-site unit test cannot catch a FOURTH one added later -- so this scans
+    the source for any status assignment derived from a verifier verdict and
+    requires it to go through the gate.
+    """
+
+    MARKERS = ("LEAD_STATUS_FOR", ".lead_status")
+
+    def _verdict_assignments(self):
+        """(file, source) for every `<x>.status = <expr>` whose expr comes from
+        a verifier verdict, found with ast so a multi-line call still matches."""
+        import ast
+
+        found = []
+        for path in sorted(Path("app").rglob("*.py")):
+            tree = ast.parse(text := path.read_text())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Assign):
+                    continue
+                targets = [t for t in node.targets
+                           if isinstance(t, ast.Attribute) and t.attr == "status"]
+                if not targets:
+                    continue
+                value = ast.get_source_segment(text, node.value) or ""
+                if any(marker in value for marker in self.MARKERS):
+                    found.append((str(path), value))
+        return found
+
+    def test_the_scan_finds_the_known_sites(self):
+        """Guard the guard: if this finds nothing, the test below is vacuous."""
+        found = self._verdict_assignments()
+        assert len(found) >= 3, (
+            f"expected at least the 3 known automatic promotion sites, found {found}"
+        )
+
+    def test_every_verdict_derived_status_goes_through_the_gate(self):
+        ungated = [(path, value) for path, value in self._verdict_assignments()
+                   if "gate_automatic_verification" not in value]
+        assert not ungated, (
+            "a verifier verdict is written straight to Lead.status without the "
+            "named-role gate, so an untitled lead becomes VERIFIED and therefore "
+            f"enrollable: {ungated}"
+        )
+
+
+class TestTheWaterfallVerifyStage:
+    """F01 waterfall, the path that is live once
+    `waterfall_enrichment_enabled` is switched on."""
+
+    def _waterfall_lead(self, db_session, strategy, batch, *, title, ext, email):
+        from app.services import waterfall_enrichment as wf
+
+        lead = _lead(db_session, strategy, batch, title=title, ext=ext, email=email)
+        wf.store_verdict(lead, verdict=wf.VALID, email=email, provider="apollo",
+                         verifier="hunter", score=95, legacy_status="deliverable")
+        db_session.commit()
+        return lead
+
+    @pytest.fixture()
+    def waterfall_on(self, db_session):
+        from app.services import system_settings
+
+        system_settings.set(db_session, "waterfall_enrichment_enabled", True)
+        db_session.commit()
+
+    def test_a_titled_lead_still_reaches_verified(
+            self, db_session, verified_strategy, lead_batch, fake_verifier,
+            waterfall_on):
+        self._waterfall_lead(db_session, verified_strategy, lead_batch,
+                             title="Owner", ext="W1", email="owner@blaze.test")
+
+        counts = lead_tasks.verify_emails_impl(
+            db_session, lead_batch.id, verifier=fake_verifier)
+
+        lead = db_session.query(m.Lead).filter(m.Lead.external_id == "W1").one()
+        assert lead.status is LeadStatus.VERIFIED
+        assert counts["verified"] == 1
+
+    def test_an_untitled_valid_lead_holds_at_flagged(
+            self, db_session, verified_strategy, lead_batch, fake_verifier,
+            waterfall_on):
+        """A VALID verdict with no named role must not become mailable just
+        because the waterfall flag is on."""
+        self._waterfall_lead(db_session, verified_strategy, lead_batch,
+                             title=None, ext="W2", email="info@blaze.test")
+
+        counts = lead_tasks.verify_emails_impl(
+            db_session, lead_batch.id, verifier=fake_verifier)
+
+        lead = db_session.query(m.Lead).filter(m.Lead.external_id == "W2").one()
+        assert lead.status is LeadStatus.FLAGGED, (
+            "the waterfall path promoted an untitled lead to VERIFIED -- the "
+            "named-role gate is bypassed when the flag is on"
+        )
+        assert counts["verified"] == 0
+        assert counts["flagged"] == 1

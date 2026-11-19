@@ -100,6 +100,22 @@ verdict is applied, not retroactively.
 
 ## Tests
 
-`tests/test_verified_requires_named_role.py` — the gate's own table, and the
-live verify stage proving a titled lead reaches `verified` while an untitled
-one with the same deliverable verdict holds at `flagged`.
+`tests/test_verified_requires_named_role.py`:
+
+- the gate's own table, including that it never rescues a `dropped` lead;
+- the **legacy** verify stage (the live path): a titled lead reaches
+  `verified`, an untitled one with the same `deliverable` verdict holds at
+  `flagged` and is not in `ENROLLABLE_STATUSES`;
+- the **F01 waterfall** verify stage with the flag switched on: the same split
+  on a `VALID` verdict, so "turning the waterfall on cannot bypass it" is
+  tested rather than asserted;
+- an **all-paths source guard**: every `<x>.status = <expr>` in `app/` whose
+  expression derives from a verifier verdict (`LEAD_STATUS_FOR`,
+  `.lead_status`) must route through `gate_automatic_verification`. Found with
+  `ast`, so a multi-line call still matches, and a guard-the-guard test fails
+  if the scan stops finding the known sites.
+
+That last one is what covers `champion_tracker`, which has no integration test
+here, and it is the only check that catches a FOURTH promotion site added
+later. Each was proven to fire by reverting a gate site and watching the
+matching test fail.
