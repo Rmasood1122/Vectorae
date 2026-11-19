@@ -101,10 +101,7 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                               "off by default."),
     "email_only_autopilot": (False, "When enabled, autopilot sends through "
                              "email sequences only (no LinkedIn, WhatsApp, "
-                             "phone, or other channels)")
-                              "regulated (US TCPA). Vectorae does NOT check "
-                              "national Do-Not-Call registries -- do that "
-                              "before enabling."),
+                             "phone, or other channels)."),
     "phone_require_consent": (True, "Only AI-call leads with recorded phone "
                               "consent. Turning this off is a legal decision "
                               "for your jurisdiction, not a product one."),
