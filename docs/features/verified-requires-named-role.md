@@ -61,6 +61,23 @@ A whitespace-only title counts as absent. The gate only ever moves a status
 from `verified` to `flagged`; it never rescues a `dropped` lead and never
 promotes anything.
 
+### Why it was held
+
+`flagged` routes a lead to a person, so that person has to be able to tell
+"no named role" apart from a risky or unknown verdict. When the gate holds a
+lead, `enrichment_json["status_hold"]` is set to `"no_named_role"`, and it is
+cleared again if the lead later verifies cleanly (a title was added), so no
+stale hold lingers.
+
+That is a **separate key** from `enrichment_json["verification"]`, which keeps
+recording what the provider actually said — `deliverable`, score 100, which
+remains true. The provider's verdict and our decision not to act on it are
+two different facts and are stored as two different things.
+
+Known limitation: the CRM verdict split (`app/services/crm_service.py:383`)
+counts these leads as `flagged` without surfacing the reason. Showing the hold
+there is a follow-up, not part of this change.
+
 ## Where it applies
 
 Every path that promotes a lead automatically, so turning a setting on

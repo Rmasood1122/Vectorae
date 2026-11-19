@@ -112,49 +112,106 @@ class TestTheLiveVerifyStage:
 
 class TestEveryAutomaticPathIsGated:
     """The claim "turning the waterfall on cannot bypass it" has to be tested,
-    not asserted. Three paths promote a lead without a person looking, and a
-    per-site unit test cannot catch a FOURTH one added later -- so this scans
-    the source for any status assignment derived from a verifier verdict and
-    requires it to go through the gate.
+    not asserted. Three functions promote a lead from a verifier verdict, and
+    a per-site unit test cannot catch a FOURTH added later -- so this scans
+    the source and requires every function that reads a verdict mapping to
+    also call the gate.
+
+    The rule is function-scoped rather than matched on the assignment's
+    right-hand side: hoisting the verdict into a local (`raw_status = ...`)
+    is a legitimate refactor that an expression-level check would miss, and
+    did miss -- an earlier version of this guard went blind when exactly that
+    refactor was made, which is why `test_the_scan_finds_the_known_sites`
+    exists.
     """
 
-    MARKERS = ("LEAD_STATUS_FOR", ".lead_status")
+    #: Reading one of these means the function turns a verifier verdict into a
+    #: lead status. Regexes, because plain substrings over-matched: the
+    #: mapping's own definition (`LEAD_STATUS_FOR = {`), the property
+    #: definition in app/integrations/base.py, `consent.lead_status(...)` and
+    #: `body.lead_statuses` are all NOT verdict reads.
+    MARKERS = (
+        r"LEAD_STATUS_FOR\[",            # indexing the waterfall mapping
+        r"\.lead_status(?![\w(])",        # VerificationResult.lead_status
+    )
+    GATE = "gate_automatic_verification"
 
-    def _verdict_assignments(self):
-        """(file, source) for every `<x>.status = <expr>` whose expr comes from
-        a verifier verdict, found with ast so a multi-line call still matches."""
+    def _verdict_functions(self):
+        """(file, function, source) for every function that reads a verdict."""
         import ast
+        import re
 
         found = []
         for path in sorted(Path("app").rglob("*.py")):
-            tree = ast.parse(text := path.read_text())
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Assign):
+            text = path.read_text()
+            for node in ast.walk(ast.parse(text)):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
-                targets = [t for t in node.targets
-                           if isinstance(t, ast.Attribute) and t.attr == "status"]
-                if not targets:
-                    continue
-                value = ast.get_source_segment(text, node.value) or ""
-                if any(marker in value for marker in self.MARKERS):
-                    found.append((str(path), value))
+                body = ast.get_source_segment(text, node) or ""
+                if any(re.search(marker, body) for marker in self.MARKERS):
+                    found.append((str(path), node.name, body))
         return found
 
     def test_the_scan_finds_the_known_sites(self):
         """Guard the guard: if this finds nothing, the test below is vacuous."""
-        found = self._verdict_assignments()
+        found = [(f, fn) for f, fn, _ in self._verdict_functions()]
         assert len(found) >= 3, (
-            f"expected at least the 3 known automatic promotion sites, found {found}"
+            "expected at least the 3 known automatic promotion functions "
+            f"(legacy verify, waterfall verify, champion tracker), found {found}"
         )
 
-    def test_every_verdict_derived_status_goes_through_the_gate(self):
-        ungated = [(path, value) for path, value in self._verdict_assignments()
-                   if "gate_automatic_verification" not in value]
+    def test_every_function_that_reads_a_verdict_calls_the_gate(self):
+        ungated = [(f, fn) for f, fn, body in self._verdict_functions()
+                   if self.GATE not in body]
         assert not ungated, (
-            "a verifier verdict is written straight to Lead.status without the "
-            "named-role gate, so an untitled lead becomes VERIFIED and therefore "
-            f"enrollable: {ungated}"
+            "this function turns a verifier verdict into a lead status without "
+            "calling the named-role gate, so an untitled lead can become "
+            f"VERIFIED and therefore enrollable: {ungated}"
         )
+
+
+class TestTheHoldReasonIsRecorded:
+    """FLAGGED routes a lead to a person. That person must be able to tell
+    "no named role" apart from a risky or unknown verdict -- the provider's
+    own dict still says deliverable/100, which is true and stays."""
+
+    def test_an_untitled_lead_records_why_it_was_held(
+            self, db_session, verified_strategy, lead_batch, fake_verifier):
+        _lead(db_session, verified_strategy, lead_batch,
+              title=None, ext="H1", email="info@blaze.test")
+
+        lead_tasks.verify_emails_impl(
+            db_session, lead_batch.id, verifier=fake_verifier)
+
+        lead = db_session.query(m.Lead).filter(m.Lead.external_id == "H1").one()
+        assert lead.status is LeadStatus.FLAGGED
+        assert lead.enrichment_json[lead_status.STATUS_HOLD] == (
+            lead_status.NO_NAMED_ROLE), (
+            "the lead was held but nothing records why, so it is "
+            "indistinguishable from a risky or unknown verdict"
+        )
+        # The provider's verdict is untouched: it really did say deliverable.
+        assert lead.enrichment_json["verification"]["status"] == "deliverable"
+
+    def test_a_titled_lead_records_no_hold(
+            self, db_session, verified_strategy, lead_batch, fake_verifier):
+        _lead(db_session, verified_strategy, lead_batch,
+              title="Owner", ext="H2", email="owner@blaze.test")
+
+        lead_tasks.verify_emails_impl(
+            db_session, lead_batch.id, verifier=fake_verifier)
+
+        lead = db_session.query(m.Lead).filter(m.Lead.external_id == "H2").one()
+        assert lead.status is LeadStatus.VERIFIED
+        assert lead_status.STATUS_HOLD not in (lead.enrichment_json or {})
+
+    def test_a_stale_hold_is_cleared(self):
+        """A lead that gains a title and re-verifies must not keep the hold."""
+        held = lead_status.with_hold({}, LeadStatus.VERIFIED, LeadStatus.FLAGGED)
+        assert held[lead_status.STATUS_HOLD] == lead_status.NO_NAMED_ROLE
+        cleared = lead_status.with_hold(
+            held, LeadStatus.VERIFIED, LeadStatus.VERIFIED)
+        assert lead_status.STATUS_HOLD not in cleared
 
 
 class TestTheWaterfallVerifyStage:

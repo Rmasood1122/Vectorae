@@ -74,6 +74,36 @@ def has_named_role(lead: Lead) -> bool:
     return bool((lead.title or "").strip())
 
 
+#: Why the gate held a lead, recorded on the lead so the person it is routed
+#: to can tell "no named role" apart from a risky or unknown verdict. It is a
+#: SEPARATE key from "verification": that dict records what the provider
+#: actually said (deliverable, score 100 -- which stays true), while this
+#: records our own decision not to act on it.
+STATUS_HOLD = "status_hold"
+NO_NAMED_ROLE = "no_named_role"
+
+
+def hold_reason(raw: LeadStatus, gated: LeadStatus) -> str | None:
+    """Why `gated` differs from the verifier's `raw` verdict, or None."""
+    return NO_NAMED_ROLE if gated is not raw else None
+
+
+def with_hold(enrichment: dict | None, raw: LeadStatus,
+              gated: LeadStatus) -> dict:
+    """`enrichment` with STATUS_HOLD set when the gate held this lead.
+
+    Cleared when it did not, so a lead that later gains a title and
+    re-verifies does not keep a stale hold.
+    """
+    data = {**(enrichment or {})}
+    reason = hold_reason(raw, gated)
+    if reason is None:
+        data.pop(STATUS_HOLD, None)
+    else:
+        data[STATUS_HOLD] = reason
+    return data
+
+
 def gate_automatic_verification(status: LeadStatus, lead: Lead) -> LeadStatus:
     """Hold an automatic VERIFIED at FLAGGED when the lead has no named role.
 
