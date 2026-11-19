@@ -4,11 +4,18 @@
 import chains both reach it through `finalize_lead_batch_impl`, which logs
 nothing at all when it returns 0 (`app/workers/lead_tasks.py:803`).
 
-score_batch returns 0 for four very different reasons -- scoring switched off,
-no batch or strategy, no scorable lead, or a genuine exception. Today all four
-are silent or near-silent, so a provider outage that stops every lead being
-scored is indistinguishable from a batch that simply had nothing to do. These
-tests pin the distinction: a real failure is an ERROR, a benign zero is not.
+score_batch returns 0 for several very different reasons -- scoring switched
+off, no batch or strategy, nothing eligible, every eligible lead an imported
+customer, or a genuine exception -- and all of them used to be silent or
+near-silent. So a fault that scored nothing was indistinguishable from a batch
+that simply had nothing to do. These tests pin the distinction: a real failure
+is an ERROR, a benign zero is not.
+
+Note what the ERROR path does NOT cover. A model or provider outage is caught
+inside score_leads (`app/services/lead_scoring.py:272-276`) and every lead
+falls back to its heuristic score, so an outage still returns a non-zero count
+and logs its own WARNING. The exception path here is for faults OUTSIDE that
+call: the database, stored_icp, playbook_rate or loom_video.
 
 Offline and deterministic (R-G6): no network, no model, no clock dependency.
 """
@@ -82,4 +89,26 @@ class TestScoringFailureIsDistinguishableFromNothingToScore:
         warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert warned, (
             "1 lead was eligible and 0 were scored, and nothing was logged"
+        )
+
+    def test_a_batch_of_only_imported_customers_is_not_a_failure(
+            self, db_session, verified_strategy, lead_batch, caplog):
+        """Local business mode: score_leads drops imported customers and then
+        returns 0 by design (`app/services/lead_scoring.py:258`). That zero
+        must not raise the same WARNING a real fault does, or every customer
+        import looks like a scoring failure."""
+        from app.services.local_business import CUSTOMER_SOURCE
+
+        _scorable_lead(db_session, verified_strategy, lead_batch, ext="CUST1")
+        lead = db_session.query(m.Lead).filter(
+            m.Lead.batch_id == lead_batch.id).one()
+        lead.source = CUSTOMER_SOURCE
+        db_session.commit()
+
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            assert lead_scoring.score_batch(db_session, lead_batch.id) == 0
+
+        warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not warned, (
+            f"an all-customers batch was reported as a scoring failure: {warned}"
         )

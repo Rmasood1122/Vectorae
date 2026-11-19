@@ -799,9 +799,9 @@ def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
 
     strategy = session.get(_Strategy, batch.strategy_id) if batch else None
     with usage_meter.owner_scope(session, strategy, "lead_scoring"):
-        scored = lead_scoring.score_batch(session, batch_id, only_unscored=resume)
-    if scored:
-        logger.info("batch %s: scored %d leads", batch_id, scored)
+        lead_scoring.score_batch(session, batch_id, only_unscored=resume)
+    # score_batch logs its own outcome, with the eligible count and the reason
+    # for a zero (app/services/lead_scoring.py score_batch).
     if not resume:
         _emit_lead_sourced(session, batch)
     return batch.summary_json

@@ -343,17 +343,27 @@ def score_batch(session: Session, batch_id, now: datetime | None = None, *,
             # suggest_for_leads over an empty list is a no-op, so nothing is skipped.
             logger.info("batch=%s scored=0 eligible=0 reason=nothing_to_score", batch_id)
             return 0
-        scored = score_leads(session, strategy, list(leads), now=now)
+        # Local business mode: score_leads drops imported customers and then
+        # returns 0 (:258). That is by design, not a fault, so count the
+        # leads it can actually score before judging a zero.
+        from app.services.local_business import is_customer  # noqa: PLC0415
+
+        scorable = [lead for lead in leads if not is_customer(lead)]
+        if not scorable:
+            logger.info("batch=%s scored=0 eligible=%d reason=all_eligible_are_customers",
+                        batch_id, len(leads))
+            return 0
+        scored = score_leads(session, strategy, scorable, now=now)
         # Feature Group 2: leads above loom_score_threshold get a personal
         # video script and the owner ONE notification for the batch.
         from app.services import loom_video  # noqa: PLC0415
 
         loom_video.suggest_for_leads(session, list(leads))
         if scored:
-            logger.info("batch=%s scored=%d eligible=%d", batch_id, scored, len(leads))
+            logger.info("batch=%s scored=%d eligible=%d", batch_id, scored, len(scorable))
         else:
             logger.warning("batch=%s scored=0 eligible=%d reason=all_eligible_unscored",
-                           batch_id, len(leads))
+                           batch_id, len(scorable))
         return scored
     except Exception as exc:  # noqa: BLE001
         session.rollback()
