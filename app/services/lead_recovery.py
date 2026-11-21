@@ -55,8 +55,20 @@ TERMINAL: dict[str, str] = {
     "opted_out_at_data_provider": "the person objected at the provider (HTTP 451)",
     "duplicate_email": "another lead in this strategy already holds the address",
     "below_qualification_score": "the ICP score refused it; re-score instead",
-    "gdpr_deleted": "the row is a tombstone",
 }
+
+#: A GDPR-erased lead is a TOMBSTONE, not a drop with a reason: the erasure
+#: REPLACES enrichment_json with {"gdpr_deleted": True}, so there is no
+#: `dropped_reason` left to classify and it would read as "unknown". Keyed on
+#: the flag itself so the protection does not depend on a reason string that
+#: no longer exists. (An earlier version listed "gdpr_deleted" in TERMINAL,
+#: which was never written anywhere and so protected nothing.)
+ERASED_FLAG = "gdpr_deleted"
+
+
+def is_erased(lead: Lead) -> bool:
+    """Has this lead been GDPR-erased? Such a row is never recovered."""
+    return bool((lead.enrichment_json or {}).get(ERASED_FLAG))
 
 #: Where the previous drop reason is kept once a lead is recovered.
 RECOVERED_FROM = "recovered_from"
@@ -103,7 +115,11 @@ def survey(db: Session, strategy: Strategy) -> dict:
                            Lead.status == LeadStatus.DROPPED)
     ).scalars().all()
     counts: dict[str, dict[str, int]] = {"recoverable": {}, "terminal": {}, "unknown": {}}
+    erased = 0
     for lead in rows:
+        if is_erased(lead):
+            erased += 1
+            continue
         reason = (lead.enrichment_json or {}).get("dropped_reason")
         bucket = counts[classify(reason)]
         key = str(reason)
@@ -111,6 +127,7 @@ def survey(db: Session, strategy: Strategy) -> dict:
     return {
         "dropped_total": len(rows),
         "recoverable_total": sum(counts["recoverable"].values()),
+        "erased": erased,
         "by_reason": counts,
     }
 
@@ -135,25 +152,56 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
             raise ValueError(f"not recoverable drop reason(s): {', '.join(unknown)}")
     wanted = set(reasons) if reasons else set(RECOVERABLE)
 
+    # Bounded on purpose: a strategy with tens of thousands of drops must not
+    # load them all to pick `limit` of them. The reason lives in a JSON column
+    # so it cannot be filtered in SQL portably (SQLite in tests, Postgres in
+    # production), but the row count can be, and a generous multiple of
+    # `limit` is enough to fill it while staying bounded.
     leads = db.execute(
         select(Lead).where(Lead.strategy_id == strategy.id,
                            Lead.status == LeadStatus.DROPPED)
         .order_by(Lead.created_at)
+        .limit(max(limit * 10, 1000))
     ).scalars().all()
 
-    picked: list[Lead] = []
-    by_reason: dict[str, int] = {}
+    candidates: list[Lead] = []
     for lead in leads:
-        if len(picked) >= limit:
+        if len(candidates) >= limit:
             break
+        if is_erased(lead):
+            continue
         reason = (lead.enrichment_json or {}).get("dropped_reason")
         if reason not in wanted or classify(reason) != "recoverable":
             continue
-        picked.append(lead)
-        by_reason[str(reason)] = by_reason.get(str(reason), 0) + 1
+        candidates.append(lead)
+
+    # DECIDE THE BATCHES FIRST, THEN MOVE THE LEADS. The other order strands
+    # them: a lead flipped DROPPED -> ENRICHED whose batch is then skipped as
+    # still running is committed ENRICHED with no chain dispatched, and
+    # survey()/recover() only look at DROPPED, so nothing can ever see it
+    # again. A lead with no batch at all has the same problem -- there is
+    # nothing to re-run for it.
+    runnable: set = set()
+    skipped_running: list[str] = []
+    for batch_id in {lead.batch_id for lead in candidates if lead.batch_id}:
+        batch = db.get(LeadBatch, batch_id)
+        if batch is None or batch.strategy_id != strategy.id:
+            continue
+        heartbeat = _aware(batch.updated_at)
+        if (batch.stage in _RUNNING_STAGES and heartbeat is not None
+                and now - heartbeat < _active_window()):
+            skipped_running.append(str(batch.id))
+            continue
+        runnable.add(batch_id)
+
+    picked = [lead for lead in candidates if lead.batch_id in runnable]
+    held = [lead for lead in candidates if lead.batch_id not in runnable]
+    by_reason: dict[str, int] = {}
+    for lead in picked:
+        reason = str((lead.enrichment_json or {}).get("dropped_reason"))
+        by_reason[reason] = by_reason.get(reason, 0) + 1
 
     batches: list[str] = []
-    skipped_running: list[str] = []
     if not dry_run:
         for lead in picked:
             stored = dict(lead.enrichment_json or {})
@@ -165,15 +213,8 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
             stored.pop("domain_lookup", None)
             lead.enrichment_json = stored
             lead.status = LeadStatus.ENRICHED
-        for batch_id in {lead.batch_id for lead in picked if lead.batch_id}:
+        for batch_id in runnable:
             batch = db.get(LeadBatch, batch_id)
-            if batch is None or batch.strategy_id != strategy.id:
-                continue
-            heartbeat = _aware(batch.updated_at)
-            if (batch.stage in _RUNNING_STAGES and heartbeat is not None
-                    and now - heartbeat < _active_window()):
-                skipped_running.append(str(batch.id))
-                continue
             batch.stage = BatchStage.QUALIFYING   # next step is find_emails
             batch.error = None
             batches.append(str(batch.id))
@@ -183,8 +224,12 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
 
     result = {"strategy_id": str(strategy.id), "dry_run": dry_run,
               "recovered": len(picked), "by_reason": by_reason,
-              "batches": batches, "skipped_running": skipped_running}
-    logger.info("lead_recovery strategy=%s dry_run=%s recovered=%d by_reason=%s "
+              "batches": batches, "skipped_running": skipped_running,
+              # Left DROPPED on purpose: their batch is still running, or
+              # they have no batch to re-run. Reported so they are visible
+              # rather than silently absent from `recovered`.
+              "held": len(held)}
+    logger.info("lead_recovery strategy=%s dry_run=%s recovered=%d held=%d by_reason=%s "
                 "batches=%d skipped_running=%d", strategy.id, dry_run, len(picked),
-                by_reason, len(batches), len(skipped_running))
+                len(held), by_reason, len(batches), len(skipped_running))
     return result

@@ -40,12 +40,37 @@ from app.services import (
     strategy_read,
     strategy_write,
 )
+from app.services import usage_meter
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign",
                          "update_icp", "run_outbound", "update_spend_cap",
                          "rescore_leads", "recover_leads"})
+
+
+def _metered_ai(call: ToolCall, limit_key: str) -> None:
+    """Rate-limit and daily-cap a connector tool that spends on AI/providers.
+
+    The REST routes wrap this work in `enforce_rate_limit(...)` plus
+    `metered(...)`; the worker uses `usage_meter.owner_scope`. A connector
+    tool that calls the same service must apply the same two, or it is a way
+    around both -- `tool_call` opens neither. Refusals come back as HTTP
+    errors from shared code, so they are translated to ToolError here rather
+    than escaping as a 429 the connector cannot render.
+    """
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from app.api.metering import refuse_if_daily_limit_reached  # noqa: PLC0415
+    from app.core.rate_limiting import enforce_rate_limit  # noqa: PLC0415
+
+    try:
+        enforce_rate_limit(str(call.user.id), limit_key, "RATE_LIMIT_AI_ACTION")
+        refuse_if_daily_limit_reached(call.db, call.user.id)
+    except HTTPException as exc:
+        detail = exc.detail
+        message = detail.get("message") if isinstance(detail, dict) else str(detail)
+        raise ToolError(message or "this account has reached its limit") from None
 
 
 def destructive(title: str, *, idempotent: bool) -> ToolAnnotations:
@@ -354,7 +379,14 @@ def register(server) -> None:
                 where.append(Lead.fpta_scored_at.is_(None))
             leads = call.db.execute(
                 select(Lead).where(*where).limit(max_leads)).scalars().all()
-            scored = fpta_scoring.score_leads(call.db, strategy, list(leads))
+            # SAME GUARDS AS THE REST TWIN. score_leads makes model calls, and
+            # neither score_leads nor tool_call opens a usage scope, so
+            # without these the account's daily AI cap (M-49) is never armed
+            # and the connector is an unmetered way to spend. Sign-up is open
+            # (M-1), so that is reachable without a sale.
+            _metered_ai(call, "fpta_rescore")
+            with usage_meter.user_scope(call.db, call.user.id, "lead_scoring"):
+                scored = fpta_scoring.score_leads(call.db, strategy, list(leads))
             audit(call, "rescore_leads", target_type="strategy",
                   target_id=strategy_uuid, outcome="scored",
                   detail=f"scored={scored} only_unscored={only_unscored}")
@@ -412,6 +444,11 @@ def register(server) -> None:
             from app.services import lead_recovery  # noqa: PLC0415
 
             survey = lead_recovery.survey(call.db, strategy)
+            if not dry_run:
+                # Applying re-enqueues find-emails -> verify for every batch,
+                # which is paid provider work. A dry run spends nothing and is
+                # deliberately not limited, exactly as in the REST handler.
+                _metered_ai(call, "lead_recovery")
             try:
                 out = lead_recovery.recover(call.db, strategy, reasons=wanted,
                                             limit=max_leads, dry_run=dry_run)

@@ -54,6 +54,16 @@ both write this shape. `only_unscored=true` is the default and never
 overwrites a score someone has already read; pass `false` after the ICP or
 the scoring rules change — which is exactly what this branch did to them.
 
+## Cost control
+
+`score_leads` makes model calls, and neither it nor the connector's
+`tool_call` opens a usage scope. The `rescore_leads` tool therefore applies
+the same two guards as the REST route — `enforce_rate_limit(...,
+"fpta_rescore", ...)` and `usage_meter.user_scope(..., "lead_scoring")` —
+before scoring. Without them the connector is a way around the account's
+daily AI cap (M-49), and sign-up is open (M-1), so that is reachable without
+a sale.
+
 ## Tests
 
 `tests/test_fpta_both_ways.py` (9 cases): without the model, the heuristic

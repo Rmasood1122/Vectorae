@@ -71,6 +71,37 @@ lead.enrichment_json = {
 }
 ```
 
+## Order of operations: batches first, then leads
+
+A lead is moved out of `DROPPED` **only** once its batch is known to be
+dispatchable. The other order strands it: a lead flipped to `enriched` whose
+batch is then skipped as still-running is committed with no chain behind it,
+and `survey`/`recover` only look at `DROPPED`, so nothing can ever see it
+again. The same applies to a lead with no batch at all — there is nothing to
+re-run for it.
+
+Those leads are reported as `held` and stay `DROPPED`, so the next call
+picks them up once the batch is free.
+
+```python
+{"recovered": 12, "held": 3, "batches": ["..."], "skipped_running": ["..."],
+ "by_reason": {"domain_lookup_error": 12}}
+```
+
+## A GDPR-erased lead is never recovered
+
+The erasure replaces `enrichment_json` with `{"gdpr_deleted": True}`, so
+there is no `dropped_reason` left to classify. The guard keys on the flag
+itself (`is_erased`), not on a reason string that no longer exists, and
+`survey` reports those rows separately as `erased`.
+
+## Cost control
+
+Applying a recovery re-enqueues find-emails → verify for every batch, which
+is paid provider work. Both the route and the `recover_leads` tool therefore
+apply the account's rate limit and daily AI cap before writing. **A dry run
+spends nothing and is deliberately not limited.**
+
 ## Safety properties, each a test
 
 - **Dry run is the default** on both the route and the connector tool.

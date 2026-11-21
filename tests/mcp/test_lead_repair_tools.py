@@ -209,3 +209,57 @@ class TestRecoverLeads:
 
         rows = _audit_rows(db_session, "mcp.recover_leads")
         assert rows and rows[0].details_json["actor_channel"] == "mcp"
+
+
+class TestTheyCannotBypassTheAccountCaps:
+    """The advisory reviewer's Blocker on #291: both tools call services that
+    spend (model calls for rescore, provider calls for an applied recovery),
+    and neither `score_leads` nor `tool_call` opens a usage scope. Without the
+    REST route's two guards the connector was a way around the daily AI cap
+    (M-49) and the rate limit, while the tool description claimed otherwise.
+    Sign-up is open (M-1), so that was reachable without a sale."""
+
+    @pytest.fixture()
+    def capped(self, monkeypatch):
+        """An account that has already spent its daily AI limit."""
+        from fastapi import HTTPException
+
+        from app.api import metering
+
+        def _refuse(db, user_id):
+            raise HTTPException(status_code=429, detail={
+                "error": "daily_ai_limit_reached",
+                "message": "this account has used its whole daily AI limit"})
+
+        monkeypatch.setattr(metering, "refuse_if_daily_limit_reached", _refuse)
+
+    def test_rescore_is_refused_when_the_daily_cap_is_spent(self, world, capped):
+        text = error_text(call_tool(world.me, "rescore_leads",
+                                    {"strategy_id": str(world.mine.strategy.id)},
+                                    scope=WRITE))
+
+        assert "daily AI limit" in text
+
+    def test_an_applied_recovery_is_refused_when_the_cap_is_spent(
+            self, world, db_session, capped, _no_chain):
+        _dropped(db_session, world.mine.strategy, reason="no_domain", ext="MC1")
+
+        text = error_text(call_tool(world.me, "recover_leads",
+                                    {"strategy_id": str(world.mine.strategy.id),
+                                     "dry_run": False}, scope=WRITE))
+
+        assert "daily AI limit" in text
+        assert _no_chain == [], "a refused recovery must dispatch nothing"
+
+    def test_a_dry_run_is_not_capped(self, world, db_session, capped, _no_chain):
+        """It spends nothing, so it stays available even at the cap -- the
+        same choice the REST handler makes."""
+        lead = _dropped(db_session, world.mine.strategy, reason="no_domain", ext="MC2")
+
+        out = data(call_tool(world.me, "recover_leads",
+                             {"strategy_id": str(world.mine.strategy.id)},
+                             scope=WRITE))
+
+        assert out["dry_run"] is True
+        db_session.expire_all()
+        assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.DROPPED

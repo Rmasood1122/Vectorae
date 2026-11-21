@@ -168,11 +168,78 @@ class TestApply:
         lead.status = LeadStatus.DROPPED
         lead.enrichment_json = {**lead.enrichment_json, "dropped_reason": "no_email_found"}
         db_session.commit()
+        # The first recovery left the batch at QUALIFYING with a fresh
+        # heartbeat, which IS "still running" -- recovering it again right
+        # away is correctly refused, or two chains would run over one batch
+        # and pay the email finder twice. So the second pass is a later one.
+        later = NOW + timedelta(days=1)
         lead_recovery.recover(db_session, verified_strategy, dry_run=False,
-                              now=NOW, start_chain=Chain())
+                              now=later, start_chain=Chain())
 
         db_session.refresh(lead)
         assert lead.enrichment_json[lead_recovery.RECOVERY_COUNT] == 2
+
+    def test_recovering_again_immediately_is_refused_not_stranded(
+            self, db_session, verified_strategy):
+        """The bug the advisory reviewer found: a lead must never be moved
+        out of DROPPED when its batch will not be dispatched, or nothing can
+        ever see it again (survey/recover only look at DROPPED)."""
+        batch = _batch(db_session, verified_strategy,
+                       stage=m.BatchStage.VERIFYING,
+                       updated=NOW - timedelta(seconds=30))
+        lead = _dropped(db_session, verified_strategy, batch,
+                        reason="no_domain", ext="A7")
+        chain = Chain()
+
+        out = lead_recovery.recover(db_session, verified_strategy, dry_run=False,
+                                    now=NOW, start_chain=chain)
+
+        db_session.refresh(lead)
+        assert lead.status is LeadStatus.DROPPED, "stranded in enriched"
+        assert lead.enrichment_json["dropped_reason"] == "no_domain"
+        assert out["recovered"] == 0
+        assert out["held"] == 1
+        assert out["skipped_running"] == [str(batch.id)]
+        assert chain.started == []
+
+    def test_a_lead_with_no_batch_is_held_not_stranded(
+            self, db_session, verified_strategy):
+        """There is nothing to re-run for it, so moving it out of DROPPED
+        would strand it exactly the same way."""
+        lead = m.Lead(strategy_id=verified_strategy.id, batch_id=None,
+                      source="dataset", external_id="A8", full_name="X",
+                      status=LeadStatus.DROPPED,
+                      enrichment_json={"dropped_reason": "no_domain"})
+        db_session.add(lead)
+        db_session.commit()
+
+        out = lead_recovery.recover(db_session, verified_strategy, dry_run=False,
+                                    now=NOW, start_chain=Chain())
+
+        db_session.refresh(lead)
+        assert lead.status is LeadStatus.DROPPED
+        assert out["recovered"] == 0 and out["held"] == 1
+
+    def test_a_gdpr_erased_lead_is_never_recovered(
+            self, db_session, verified_strategy):
+        """The erasure replaces enrichment_json with {"gdpr_deleted": True},
+        so there is no dropped_reason left -- the guard keys on the flag."""
+        batch = _batch(db_session, verified_strategy)
+        lead = m.Lead(strategy_id=verified_strategy.id, batch_id=batch.id,
+                      source="dataset", external_id="A9", full_name=None,
+                      status=LeadStatus.DROPPED,
+                      enrichment_json={"gdpr_deleted": True})
+        db_session.add(lead)
+        db_session.commit()
+
+        out = lead_recovery.recover(db_session, verified_strategy, dry_run=False,
+                                    now=NOW, start_chain=Chain())
+        survey = lead_recovery.survey(db_session, verified_strategy)
+
+        db_session.refresh(lead)
+        assert lead.status is LeadStatus.DROPPED
+        assert out["recovered"] == 0
+        assert survey["erased"] == 1
 
     def test_a_terminal_lead_is_untouched(self, db_session, verified_strategy):
         """The guarantee that matters: a suppressed person is not re-opened."""
