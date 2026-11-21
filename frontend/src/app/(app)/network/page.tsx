@@ -331,7 +331,7 @@ function LinkedInNetworkTab() {
                           aria-label="Strategy" className="mt-1 w-full rounded border px-2 py-1">
                     <option value="">Choose a strategy…</option>
                     {strategies.data?.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                      <option key={s.id} value={s.id}>{s.status}</option>
                     ))}
                   </select>
                 </label>
