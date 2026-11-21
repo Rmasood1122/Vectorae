@@ -62,6 +62,9 @@ class ParsedConnection:
     profile_url: str | None
     connected_on: date | None
     dedupe_key: str
+    # PRIVACY: Email field exists but is ALWAYS None. Email addresses are
+    # discarded at parse time per published policy (help-center/11-linkedin.md:104).
+    email: str | None = None
 
 
 @dataclass
@@ -320,7 +323,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
         select(LinkedInConnection.dedupe_key).where(LinkedInConnection.user_id == user.id)
     ).scalars())
     added = duplicates = 0
-    # Email addresses are always discarded for privacy (never stored)
+    # Email addresses are always discarded for privacy (never stored, always NULL)
     for row in parsed.rows:
         if row.dedupe_key in existing:
             duplicates += 1
@@ -329,7 +332,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
         db.add(LinkedInConnection(
             user_id=user.id, dedupe_key=row.dedupe_key, full_name=row.full_name,
             company=row.company, position=row.position, profile_url=row.profile_url,
-            connected_on=row.connected_on))
+            connected_on=row.connected_on, email=None))  # Always NULL (privacy constraint)
         added += 1
     db.add(LinkedInImport(user_id=user.id, rows_in_file=parsed.rows_in_file,
                           added=added, skipped=parsed.skipped))
