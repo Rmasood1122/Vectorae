@@ -306,14 +306,41 @@ class TestWhyThereWasNoDomain:
         assert _reason(db_session, lead) == "domain_lookup_error"
         assert counts["dropped_by_reason"] == {"domain_lookup_error": 1}
 
-    def test_an_unplaceable_lead_says_geography_unknown(
+    def test_an_unplaceable_lead_is_no_longer_refused_on_geography(
             self, db_session, verified_strategy):
+        """REQUIREMENT CHANGED by founder decision 2026-11-21 ("work
+        according to Strategy", trust it fully): a lead with no country, on a
+        strategy that declares no locations, is now GIVEN the domain. So it
+        is not dropped on geography at all -- the domain is accepted, the
+        email finder runs, and this fake finder has no address for it, which
+        is an honest `no_email_found`.
+
+        `geography_mismatch` still has its own reason: see the sibling test
+        below, which is the case that still refuses."""
         lead, _ = self._run(
             db_session, verified_strategy,
             Finder(domains={self.COMPANY: ("coolair.com", "Cool Air Inc.")}),
             state=None)
 
-        assert _reason(db_session, lead) == "geography_unknown"
+        db_session.refresh(lead)
+        assert lead.enrichment_json["company_domain"] == "coolair.com"
+        assert _reason(db_session, lead) == "no_email_found"
+
+    def test_a_strategy_declared_country_still_refuses_a_foreign_domain(
+            self, db_session, verified_strategy):
+        """The authority order in one test: the lead cannot place itself, the
+        batch ICP can, and the refusal still names itself on the lead."""
+        batch = _batch(db_session, verified_strategy)
+        batch.icp_criteria_json = {"locations": ["Dallas TX"]}
+        db_session.commit()
+        lead = _lead(db_session, verified_strategy, batch, ext="W8", state=None)
+        lead.company = self.COMPANY
+        db_session.commit()
+        finder = Finder(domains={self.COMPANY: ("coolair.co.uk", "Cool Air Inc.")})
+
+        lead_tasks.find_missing_emails_impl(db_session, batch.id, finder)
+
+        assert _reason(db_session, lead) == "geography_mismatch"
 
     def test_a_foreign_domain_says_geography_mismatch(
             self, db_session, verified_strategy):
