@@ -12,10 +12,13 @@
 # logging an error. tests/test_worker_topology.py guards that.
 #
 # WHY THIS EXISTS
-# Render's free plan has no background-worker service type. Only Web Services
-# are free, and a Web Service must bind $PORT and answer HTTP or Render marks
-# the deploy failed. So the Celery processes ride along inside what Render
-# believes is a web service. app/worker_health.py is that HTTP surface; it
+# Historical: Render's FREE plan has no background-worker service type. Only
+# Web Services were free, and a Web Service must bind $PORT and answer HTTP or
+# Render marks the deploy failed. So the Celery processes ride along inside
+# what Render believes is a web service. `type: worker` is available now that
+# the plan is starter (GAP-OPS-02) and is deliberately not taken -- changing a
+# service's type recreates it, and app/worker_health.py does real work: it
+# reports 503 when the Celery children die. app/worker_health.py is that HTTP surface; it
 # serves one route and no application traffic.
 #
 # ============================================================================
