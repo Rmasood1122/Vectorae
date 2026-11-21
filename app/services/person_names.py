@@ -45,14 +45,24 @@ def _words(text: str | None) -> list[str]:
 def _is_legal_form(part: str) -> bool:
     """Is this comma-separated part made of nothing but legal forms?
 
-    'LLC' and 'L.L.C.' yes; 'JOHN A' no. Single letters are ignored so that
-    'L.L.C.' (-> l, l, c) is not read as an initial-only person.
+    'LLC', 'L.L.C.' and 'CO LTD' yes; 'JOHN A' and 'J. C.' no.
+
+    Punctuation is dropped and the words joined before the lookup, so
+    'L.L.C.' reads as 'llc'. An earlier version ignored single letters
+    instead, which made the initials-only part of 'SMITH, J. C.' collapse to
+    {c} and read as a legal form -- so a real person with two initials was
+    not reordered. A part is also a legal form when EVERY word in it is one
+    ('CO LTD'), which is why the single-letter count is compared: it stops
+    'JOHN A' being judged on 'john' alone.
     """
-    words = [w for w in _words(part) if len(w) > 1 or w in {"l", "c"}]
-    meaningful = [w for w in words if len(w) > 1]
-    if not meaningful:
-        return bool(words) and all(w in {"l", "c"} for w in words)
-    return all(w in _LEGAL_FORMS for w in meaningful)
+    words = _words(part)
+    if not words:
+        return False
+    if "".join(words) in _LEGAL_FORMS:
+        return True
+    multi = [w for w in words if len(w) > 1]
+    return (bool(multi) and len(multi) == len(words)
+            and all(w in _LEGAL_FORMS for w in multi))
 
 
 def looks_like_company(name: str | None) -> bool:

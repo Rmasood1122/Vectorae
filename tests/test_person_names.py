@@ -73,6 +73,28 @@ class TestPersonNameOnCompanies:
     def test_a_bare_legal_form_is_not_a_name(self):
         assert pn.person_name("LLC") == "LLC"   # no other part to attach it to
 
+    @pytest.mark.parametrize("raw,expected", [
+        ("SMITH, J. C.", "J. C. Smith"),
+        ("SMITH, J C", "J C Smith"),
+        ("OKONKWO, C", "C Okonkwo"),
+    ])
+    def test_a_first_name_of_initials_is_still_a_person(self, raw, expected):
+        """Caught in review, not by luck: an earlier rule ignored single
+        letters, so 'J. C.' collapsed to {c} and read as a legal form -- and
+        a real person with two initials was left unswapped. Registry owner
+        names really are written this way."""
+        assert pn.person_name(raw) == expected
+
+    @pytest.mark.parametrize("raw,expected", [
+        ("ACME, CO LTD", "Acme CO LTD"),
+        ("ACME, CO. LTD.", "Acme CO. LTD."),
+    ])
+    def test_a_multi_word_legal_form_is_still_a_legal_form(self, raw, expected):
+        """The counterpart: every word a legal form means the whole part is
+        one, which is what keeps 'CO LTD' from being read as a surname."""
+        assert pn.person_name(raw) == expected
+        assert pn.greeting_name(pn.person_name(raw)) == ""
+
     def test_three_unrelated_parts_are_joined_not_guessed(self):
         """No rule says which of three comma parts is the surname."""
         assert pn.person_name("ALPHA, BETA, GAMMA") == "Alpha Beta Gamma"
