@@ -15,6 +15,7 @@ import { OutreachPanel } from "@/components/strategy/OutreachPanel";
 import { BulkImportPanel } from "@/components/strategy/BulkImportPanel";
 import { PipelineHealthCard } from "@/components/strategy/PipelineHealthCard";
 import { AutopilotCard } from "@/components/strategy/AutopilotCard";
+import { LeadRecoveryCard } from "@/components/strategy/LeadRecoveryCard";
 import { BestTimeCard } from "@/components/strategy/BestTimeCard";
 import { SendDiagnosticsPanel } from "@/components/strategy/SendDiagnosticsPanel";
 import { AsyncState } from "@/components/ui/skeleton";
@@ -144,6 +145,11 @@ export default function StrategyDetailPage() {
                 queryClient.invalidateQueries({ queryKey: ["strategy", id] });
               }}
             />
+            {/* GAP-UI-01: both recovery routes had no button, so a stalled
+                lead pipeline could not be restarted from the product. NOT
+                gated on strategy status -- a pipeline stalls exactly when the
+                strategy is not in a tidy state. */}
+            <LeadRecoveryCard strategyId={id} />
             {(data.status === "verified" || data.status === "executing") && (
               <>
                 <BestTimeCard strategyId={id} />
