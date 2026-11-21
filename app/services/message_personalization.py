@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Lead, PipelineKind, ResearchStep, SequenceStep, Strategy
-from app.services import grounding, prompt_safety
+from app.services import grounding, person_names, prompt_safety
 from app.services.anthropic_client import get_client
 
 logger = logging.getLogger(__name__)
@@ -381,7 +381,13 @@ WHATSAPP_VARIABLES_SCHEMA = {
 # Deterministic 'lead.<field>' sources — no model call needed for these.
 _LEAD_FIELDS = {
     "lead.full_name": lambda lead: lead.full_name,
-    "lead.first_name": lambda lead: (lead.full_name or "").split(" ")[0],
+    # NOT full_name.split(" ")[0]: `leads` has no first_name column, so this
+    # token is derived from full_name -- and a registry row's full_name is
+    # often a COMPANY ("Mccarthy Building Companies Inc." -> "Hi Mccarthy",
+    # "Llc Texadia Home Technologies" -> "Hi Llc"). greeting_name returns ""
+    # for a company, which degrades to a model brief just below rather than
+    # rendering an empty variable (GAP-LV-03).
+    "lead.first_name": lambda lead: person_names.greeting_name(lead.full_name),
     "lead.title": lambda lead: lead.title,
     "lead.company": lambda lead: lead.company,
     "lead.email": lambda lead: lead.email,

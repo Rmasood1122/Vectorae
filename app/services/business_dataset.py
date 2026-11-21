@@ -54,6 +54,8 @@ from app.db.models import BusinessDataset, BusinessRecord, Lead
 logger = logging.getLogger(__name__)
 
 SOURCE = "dataset"           # Lead.source / lead source registry key
+#: business_records.title and Lead.title are both String(200).
+TITLE_LIMIT = 200
 CHUNK_SIZE = 1000            # rows per commit during an import
 # 2,000 rows a page. Socrata allows 50,000, but parsed in Python a 50,000-row
 # page is several hundred MB, and the worker has 512 MB: the first TDLR import
@@ -74,6 +76,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                       "organization_name", "dba", "dba_name", "legal_name", "business"),
     "contact_name": ("owner_name", "contact_name", "name", "full_name", "licensee_name",
                      "principal", "owner"),
+    # The contact's role. Registry exports rarely carry one, but our own TDLR
+    # converter writes "Owner" (scripts/tdlr_to_vectorae.py) and a hand-built
+    # CSV usually has a column for it. Never guessed when absent.
+    "title": ("title", "job_title", "contact_title", "owner_title", "position"),
     "industry": ("license_type", "licence_type", "industry", "category", "naics_description",
                  "sic_description", "business_type", "sector", "license_subtype"),
     "city_state_zip": ("business_address_city_state_zip", "business_city_state_zip",
@@ -158,6 +164,68 @@ def _clean(value, limit: int) -> str | None:
     return text[:limit] or None
 
 
+def title_from_raw(raw_json: dict | None) -> str | None:
+    """The contact's title from a record's stored source row, or None.
+
+    `normalise` keeps every non-empty source column in `raw_json`, so a title
+    imported BEFORE business_records had a title column is still recoverable
+    without re-importing. Used by
+    scripts/backfill_business_record_title.py. Matching is by the same
+    aliases and the same cleaning as a live import, so a backfilled value is
+    identical to a re-imported one.
+    """
+    if not isinstance(raw_json, dict):
+        return None
+    by_key = {}
+    for column, value in raw_json.items():
+        by_key.setdefault(_key(column), value)
+    for alias in COLUMN_ALIASES["title"]:
+        if alias in by_key:
+            cleaned = _clean(by_key[alias], TITLE_LIMIT)
+            if cleaned:
+                return cleaned
+    return None
+
+
+def backfill_titles(session: Session, *, dry_run: bool = True,
+                    batch_size: int = 500, progress=None) -> int:
+    """Fill `business_records.title` from each row's stored source payload.
+
+    For rows imported before the title column existed. Only ever fills a
+    title that is currently empty, and only from a title the source really
+    gave (`title_from_raw`); it never guesses one and never overwrites one.
+    Returns how many rows were changed, or would be changed on a dry run.
+
+    Batched and committed per batch so a large dataset neither holds every
+    row in memory nor loses the work done if it is interrupted.
+    """
+    changed = 0
+    last_id = None
+    while True:
+        query = select(BusinessRecord).where(BusinessRecord.title.is_(None))
+        if last_id is not None:
+            query = query.where(BusinessRecord.id > last_id)
+        rows = session.execute(
+            query.order_by(BusinessRecord.id).limit(batch_size)).scalars().all()
+        if not rows:
+            break
+        last_id = rows[-1].id
+        for record in rows:
+            title = title_from_raw(record.raw_json)
+            if not title:
+                continue
+            changed += 1
+            if not dry_run:
+                record.title = title
+        if dry_run:
+            session.rollback()
+        else:
+            session.commit()
+        if progress is not None:
+            progress(f"  ... {changed} so far")
+    return changed
+
+
 def normalise_state(value: str | None) -> str | None:
     if not value:
         return None
@@ -222,6 +290,7 @@ def normalise(row: dict, mapping: dict[str, str]) -> dict | None:
 
     business = get("business_name", 300)
     contact = get("contact_name", 200)
+    title = get("title", TITLE_LIMIT)
     if not business and not contact:
         return None
     city, state, postal = get("city", 120), normalise_state(get("state", 60)), get("postal_code", 20)
@@ -241,6 +310,7 @@ def normalise(row: dict, mapping: dict[str, str]) -> dict | None:
         "external_key": key,
         "business_name": business,
         "contact_name": contact,
+        "title": title,
         "industry": industry.lower() if industry else None,
         "city": city.lower() if city else None,
         "state": state,
@@ -527,7 +597,10 @@ def filter_clauses(criteria: dict, *, require_business: bool = True) -> list:
 
     industries / keywords: substring match on the record's industry or
     business name (any term). locations: any location (see _location_clause).
-    titles and company sizes are not in registry data and are not used."""
+    An ICP's titles and company sizes are NOT used as filters: company size is
+    not in registry data at all, and a record's own title (where the source
+    gives one) is too coarse to filter an ICP on. It is still carried onto the
+    lead, where the send gate and F-P-T-A Fit read it."""
     clauses = [BusinessDataset.active.is_(True), BusinessDataset.status == "ready"]
     if require_business:
         clauses.append(BusinessRecord.business_name.isnot(None))

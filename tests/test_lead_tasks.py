@@ -126,7 +126,13 @@ class TestEmailFindingAndVerification:
         self._through_enrichment(db_session, lead_batch, fake_source)
 
         counts = find_missing_emails_impl(db_session, lead_batch.id, verifier=fake_verifier)
-        assert counts == {"found": 1, "already_had": 1, "dropped": 1}
+        # GAP-LV-01 added a diagnostic breakdown to this stage's return
+        # value. Still fully specified -- the new keys are asserted, not
+        # excused -- because "nothing else is returned" is worth keeping.
+        assert counts == {"found": 1, "already_had": 1, "dropped": 1,
+                          "dropped_by_reason": {"no_email_found": 1},
+                          "domains": {"looked_up": 0, "found": 0,
+                                      "rejected": 0, "errors": 0}}
         leads = {l.external_id: l for l in batch_leads(db_session, lead_batch)}
         assert leads["p1"].status is m.LeadStatus.EMAIL_FOUND
         assert leads["p2"].status is m.LeadStatus.EMAIL_FOUND

@@ -453,7 +453,10 @@ def find_missing_emails_impl(
     # BOTH paths below can search for an email. Never sets an email itself.
     from app.services import domain_lookup  # noqa: PLC0415
 
-    domain_lookup.resolve_domains(session, batch, verifier)
+    # The counts matter: `errors` in here is the difference between a
+    # provider outage and a clean run of negatives, and this return value
+    # used to be thrown away (GAP-LV-01).
+    domain_counts = domain_lookup.resolve_domains(session, batch, verifier)
 
     # F01: with the waterfall on, this stage walks the provider chain instead
     # (find AND verify, stop at the first verified address). Off = the code
@@ -461,7 +464,9 @@ def find_missing_emails_impl(
     from app.services import waterfall_enrichment  # noqa: PLC0415
 
     if waterfall_enrichment.enabled(session):
-        return _find_emails_waterfall(session, batch, verifier)
+        counts = _find_emails_waterfall(session, batch, verifier)
+        counts.setdefault("domains", domain_counts)
+        return counts
 
     leads = session.execute(
         select(Lead).where(Lead.batch_id == batch_id, Lead.status == LeadStatus.ENRICHED)
@@ -472,6 +477,21 @@ def find_missing_emails_impl(
     guard_owner = guardrails.active_owner(session, batch.strategy_id)
 
     found = already_had = dropped = 0
+    #: Why each dropped lead was dropped. Three different events used to
+    #: write the single string "no_email_found", one of them without making
+    #: a provider call at all, so 83% of a batch dying was unreadable
+    #: (GAP-LV-01).
+    by_reason: dict[str, int] = {}
+
+    def _drop(lead: Lead, reason: str, **extra) -> None:
+        nonlocal dropped
+        lead.status = LeadStatus.DROPPED
+        lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                "dropped_reason": reason, **extra}
+        session.commit()
+        dropped += 1
+        by_reason[reason] = by_reason.get(reason, 0) + 1
+
     for lead in leads:
         if lead.email:
             lead.status = LeadStatus.EMAIL_FOUND
@@ -480,32 +500,35 @@ def find_missing_emails_impl(
             continue
 
         domain = (lead.enrichment_json or {}).get("company_domain")
+        if not domain:
+            # No domain, so nothing was asked of the email finder. WHY there
+            # is no domain is the part that was missing: a provider fault
+            # and a clean negative are not the same thing (GAP-LV-01).
+            _drop(lead, _no_domain_reason(lead))
+            continue
+        if not (lead.full_name or "").strip():
+            # A domain but nobody to look for. The provider's own guard
+            # returns None without a call (app/integrations/hunter.py
+            # find_email), which is why this drop was silent.
+            _drop(lead, "no_person_name")
+            continue
         try:
-            email = verifier.find_email(lead.full_name or "", domain or "") if domain else None
+            email = verifier.find_email(lead.full_name or "", domain)
         except DataSubjectOptedOut:
             _opted_out_at_provider(session, lead)
             dropped += 1
+            by_reason["opted_out"] = by_reason.get("opted_out", 0) + 1
             continue
 
         if not email or is_suppressed(session, email=email):
-            lead.status = LeadStatus.DROPPED
-            lead.enrichment_json = {
-                **(lead.enrichment_json or {}),
-                "dropped_reason": "no_email_found" if not email else "suppressed",
-            }
-            session.commit()
-            dropped += 1
+            # A real search. "no_email_found" now means only this.
+            _drop(lead, "no_email_found" if not email else "suppressed")
             continue
         excluded = None if guard_owner is None else guardrails.find_match(
             session, guard_owner, email=email)
         if excluded is not None:
             # F05: the found address is on this account's exclusion list.
-            lead.status = LeadStatus.DROPPED
-            lead.enrichment_json = {**(lead.enrichment_json or {}),
-                                    "dropped_reason": "excluded",
-                                    "excluded_by": str(excluded.id)}
-            session.commit()
-            dropped += 1
+            _drop(lead, "excluded", excluded_by=str(excluded.id))
             continue
 
         lead.email = email
@@ -524,12 +547,62 @@ def find_missing_emails_impl(
         except IntegrityError:  # duplicate email within the strategy
             session.rollback()
             lead.email = None
-            lead.status = LeadStatus.DROPPED
-            lead.enrichment_json = {**(lead.enrichment_json or {}), "dropped_reason": "duplicate_email"}
-            session.commit()
-            dropped += 1
+            _drop(lead, "duplicate_email")
 
-    return {"found": found, "already_had": already_had, "dropped": dropped}
+    counts = {"found": found, "already_had": already_had, "dropped": dropped,
+              "dropped_by_reason": by_reason, "domains": domain_counts}
+    _log_email_stage(batch_id, len(leads), counts)
+    return counts
+
+
+#: domain_lookup's own verdict for a lead -> the drop reason it earns. Each
+#: is a different operational problem: a dead provider key, a lead with no
+#: geography on file, a domain that was found but was not this business.
+#: domain_lookup's verdict for a FAILED lookup. Kept as a named constant and
+#: NOT inlined as a dict key: scripts/agent/check_agent_config.py reads any
+#: literal {"error": "<code>"} as an API error envelope and would demand that
+#: `domain_lookup_error` be registered in ERRORS.md, which it is not -- it is
+#: a lead drop reason, and putting it there would mislead the next reader.
+_LOOKUP_FAILED = "error"
+
+_DOMAIN_DROP_REASONS = {
+    _LOOKUP_FAILED: "domain_lookup_error",
+    "geography_unknown": "geography_unknown",
+    "geography_mismatch": "geography_mismatch",
+    "rejected": "domain_rejected",
+}
+
+
+def _no_domain_reason(lead: Lead) -> str:
+    """Why this lead has no domain to search, as specifically as we know."""
+    record = (lead.enrichment_json or {}).get("domain_lookup")
+    result = (record or {}).get("result") if isinstance(record, dict) else None
+    return _DOMAIN_DROP_REASONS.get(result, "no_domain")
+
+
+def _log_email_stage(batch_id, considered: int, counts: dict) -> None:
+    """Say what the stage did, at a level that matches how bad it was.
+
+    The point of GAP-LV-01 is that 451 of 542 leads dying produced no signal
+    anyone could act on, and a provider outage read exactly like a run of
+    clean negatives. So: a domain-lookup provider error is an ERROR, a batch
+    that found NO email at all is a WARNING, and an ordinary run -- including
+    an empty one -- is INFO (#280's lesson: nothing to do must not look like
+    a fault).
+    """
+    domains = counts.get("domains") or {}
+    summary = (f"batch {batch_id} find_emails: found={counts['found']} "
+               f"already_had={counts['already_had']} dropped={counts['dropped']} "
+               f"of {considered} considered; reasons={counts['dropped_by_reason']}; "
+               f"domains={domains}")
+    if domains.get("errors"):
+        logger.error("%s -- the domain-lookup provider FAILED for %d lead(s); a "
+                     "provider fault and a clean negative are not the same thing",
+                     summary, domains["errors"])
+    elif counts["found"] == 0 and counts["already_had"] == 0 and counts["dropped"]:
+        logger.warning("%s -- NO lead in this batch got an email", summary)
+    else:
+        logger.info("%s", summary)
 
 
 class StageIncomplete(Exception):

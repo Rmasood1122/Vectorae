@@ -62,6 +62,14 @@ MAX_SIGNALS = 5
 #: middle, so "we know nothing" never reads as "this is fine".
 NEUTRAL = 0.4
 
+#: The exact signal each dimension emits when it had NOTHING to go on. One
+#: string, defined once, written by the signal function and read by
+#: has_evidence -- so "was this a measurement or a floor?" cannot drift.
+NO_FIT_EVIDENCE = "No title, industry or headcount on file: the ICP cannot be applied"
+NO_PROBLEM_EVIDENCE = "No visible problem signal"
+NO_TIMING_EVIDENCE = "No recent activity on file"
+NO_ACCESS_EVIDENCE = "No email address"
+
 RECENT_DAYS = 90
 FUNDING_DAYS = 548
 
@@ -168,6 +176,22 @@ def _clamp(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+_NO_EVIDENCE_SIGNAL = {FIT: NO_FIT_EVIDENCE, PROBLEM: NO_PROBLEM_EVIDENCE,
+                       TIMING: NO_TIMING_EVIDENCE, ACCESS: NO_ACCESS_EVIDENCE}
+
+
+def has_evidence(dimension: str, signals: list[str] | None) -> bool:
+    """Did this dimension rest on anything, or on its floor?
+
+    GAP-LV-02: Problem and Timing are 0.50 of WEIGHTS between them, and for
+    a registry lead both sat on their no-evidence floors (25 and 30) -- so
+    half the score was a constant and the ICP could not be falsified by it.
+    Nothing recorded which was which, so the number read like a finding.
+    """
+    sentinel = _NO_EVIDENCE_SIGNAL[dimension]
+    return any(signal != sentinel for signal in signals or [])
+
+
 def _pct(value: float) -> int:
     return max(0, min(100, int(round(_clamp(value) * 100))))
 
@@ -208,6 +232,16 @@ def fit_signals(lead: Lead, icp: dict) -> tuple[float, list[str]]:
         signals.append(f"Headcount {size} (no ICP range set)")
 
     score = 0.40 * seniority + 0.40 * industry + 0.20 * size_score
+    if not (lead.title or "").strip() and not org.get("industry") and size is None:
+        # Nothing firmographic on file, so every signal above is a statement
+        # about absent data -- including "Industry is outside the ICP", which
+        # is really about the company NAME. Say what is true instead.
+        #
+        # The score is deliberately left alone (that is a product decision,
+        # R-C1), but note what it is: lead_scoring.seniority returns 0.4 for
+        # an UNKNOWN title and 0.3 for a known junior one, so a lead with no
+        # title scores HIGHER on seniority than one known to be junior.
+        return _clamp(score), [NO_FIT_EVIDENCE]
     return _clamp(score), signals
 
 
@@ -234,7 +268,7 @@ def problem_signals(lead: Lead, icp: dict) -> tuple[float, list[str]]:
             break
 
     if not signals:
-        signals.append("No visible problem signal")
+        signals.append(NO_PROBLEM_EVIDENCE)
         score = 0.25
     return _clamp(score), signals[:MAX_SIGNALS]
 
@@ -276,7 +310,7 @@ def timing_signals(lead: Lead, icp: dict, now: datetime) -> tuple[float, list[st
             break
 
     if not signals:
-        signals.append("No recent activity on file")
+        signals.append(NO_TIMING_EVIDENCE)
         score = 0.30
     return _clamp(score), signals[:MAX_SIGNALS]
 
@@ -296,7 +330,7 @@ def access_signals(lead: Lead) -> tuple[float, list[str]]:
         score += 0.20
         signals.append("Email address, not verified")
     else:
-        signals.append("No email address")
+        signals.append(NO_ACCESS_EVIDENCE)
 
     if lead.linkedin_connection_status == "connected":
         score += 0.30
@@ -331,7 +365,8 @@ def baselines(lead: Lead, icp: dict, now: datetime | None = None) -> dict:
     access, access_why = access_signals(lead)
     pairs = {FIT: (fit, fit_why), PROBLEM: (problem, problem_why),
              TIMING: (timing, timing_why), ACCESS: (access, access_why)}
-    return {name: {"baseline": _pct(value), "signals": why}
+    return {name: {"baseline": _pct(value), "signals": why,
+                   "evidence": has_evidence(name, why)}
             for name, (value, why) in pairs.items()}
 
 
@@ -347,7 +382,14 @@ def heuristic_reason(dimension: str, entry: dict) -> str:
     signals = entry.get("signals") or []
     lead_in = {FIT: "Fit", PROBLEM: "Problem evidence", TIMING: "Timing",
                ACCESS: "Reachability"}[dimension]
-    return f"{lead_in}: {'; '.join(signals[:3])}." if signals else f"{lead_in}: nothing on file."
+    if not signals:
+        return f"{lead_in}: nothing on file."
+    if not has_evidence(dimension, signals):
+        # "Problem evidence: No visible problem signal." reads like a
+        # finding. It is the default floor, and says so now.
+        return (f"{lead_in}: {signals[0]} — scored on no evidence, so this is "
+                f"the default floor, not a measurement.")
+    return f"{lead_in}: {'; '.join(signals[:3])}."
 
 
 # --------------------------------------------------------------------------
@@ -429,6 +471,10 @@ def score_leads(session: Session, strategy: Strategy, leads: list[Lead],
     brief = f"{product.name} — {product.description}" if product else "(unknown)"
 
     scored = 0
+    #: Leads with no evidence at all on Fit, Problem AND Timing: 0.80 of
+    #: WEIGHTS resting on floors, so the ICP cannot be falsified by the score
+    #: (GAP-LV-02). Counted across the whole call, reported once at the end.
+    unfalsifiable = 0
     for start in range(0, len(leads), BATCH_SIZE):
         batch = [(lead, baselines(lead, icp, now)) for lead in leads[start:start + BATCH_SIZE]]
         model: dict[str, dict] = {}
@@ -448,7 +494,11 @@ def score_leads(session: Session, strategy: Strategy, leads: list[Lead],
                 scores[dimension] = value
                 reasons[dimension] = {"score": value, "reason": reason,
                                       "signals": base[dimension]["signals"],
-                                      "baseline": base[dimension]["baseline"]}
+                                      "baseline": base[dimension]["baseline"],
+                                      # Whether this number rests on evidence
+                                      # or on the dimension's floor
+                                      # (GAP-LV-02).
+                                      "evidence": base[dimension]["evidence"]}
                 methods.add(method)
             lead.fpta_fit = scores[FIT]
             lead.fpta_problem = scores[PROBLEM]
@@ -460,8 +510,29 @@ def score_leads(session: Session, strategy: Strategy, leads: list[Lead],
                 "heuristic" if methods == {"heuristic"} else "mixed")
             lead.fpta_scored_at = now
             scored += 1
+            if not any(base[d]["evidence"] for d in (FIT, PROBLEM, TIMING)):
+                unfalsifiable += 1
         session.commit()
+    _log_evidence(strategy, scored, unfalsifiable)
     return scored
+
+
+def _log_evidence(strategy, scored: int, unfalsifiable: int) -> None:
+    """Report a run whose scores rest on floors rather than on evidence.
+
+    GAP-LV-02's real failure was not the number, it was that 541 of 542
+    leads carried nothing scoreable and the only output was a score that
+    looked plausible. A score nobody can falsify must at least be loud.
+    """
+    if not scored or not unfalsifiable:
+        return
+    message = ("F-P-T-A scored %d of %d lead(s) for strategy %s with NO evidence on "
+               "fit, problem or timing -- those scores are the dimension floors, not "
+               "measurements, and an ICP cannot be falsified by them")
+    if unfalsifiable * 2 >= scored:
+        logger.warning(message, unfalsifiable, scored, strategy.id)
+    else:
+        logger.info(message, unfalsifiable, scored, strategy.id)
 
 
 def score_lead(session: Session, lead: Lead, now: datetime | None = None,
