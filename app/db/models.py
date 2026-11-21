@@ -5255,6 +5255,8 @@ class LinkedInConnection(TimestampMixin, Base):
     position: Mapped[str | None] = mapped_column(String(300), nullable=True)
     profile_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     connected_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Optional: email address (from enriched imports using Hunter, Apollo, etc)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
 
 
 class LinkedInConnectionMatch(TimestampMixin, Base):

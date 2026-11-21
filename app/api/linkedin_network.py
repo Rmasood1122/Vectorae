@@ -41,6 +41,9 @@ class ImportIn(BaseModel):
     # lawful basis they rely on. Both required; nothing is stored without them.
     consent_text_version: str | None = Field(default=None, max_length=40)
     lawful_basis: str | None = Field(default=None, max_length=40)
+    # If True, read email addresses from the CSV (for enriched imports from Hunter, Apollo, etc)
+    # Default False for standard LinkedIn exports (which don't include emails)
+    include_emails: bool = Field(default=False, description="Read email addresses from CSV if present")
 
 
 def _require_plan(user: User) -> None:
@@ -102,7 +105,7 @@ def import_export(body: ImportIn, request: Request, db: Session = Depends(get_db
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
     try:
-        parsed = ln.parse_connections_csv(body.csv_text)
+        parsed = ln.parse_connections_csv(body.csv_text, include_emails=body.include_emails)
     except ln.NetworkImportError as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
@@ -113,7 +116,8 @@ def import_export(body: ImportIn, request: Request, db: Session = Depends(get_db
                           request=request, user_id=current_user.id,
                           target_type="linkedin_network",
                           details={**out, "consent_text_version": consent.consent_text_version,
-                                   "lawful_basis": consent.lawful_basis})
+                                   "lawful_basis": consent.lawful_basis,
+                                   "include_emails": body.include_emails})
     db.commit()
     return {**out, "matched": analysis["matches"]}
 
@@ -243,3 +247,45 @@ def mark_sent(message_id: uuid.UUID, db: Session = Depends(get_db),
               current_user: User = Depends(get_current_user)) -> dict:
     _require_plan(current_user)
     return _msg_out(_run(nm.mark_sent_manually, db, current_user, message_id))
+
+
+# --------------------------------------------------------------------------
+# Convert connections to leads
+# --------------------------------------------------------------------------
+
+
+class ConvertToLeadsIn(BaseModel):
+    strategy_id: str = Field(description="UUID of the strategy to add leads to")
+    product_id: str | None = Field(default=None, description="Product to match from (optional)")
+    min_score: int = Query(default=ln.MATCH_THRESHOLD, ge=0, le=100,
+                           description="Minimum match score")
+
+
+@router.post("/to-leads")
+def convert_to_leads(body: ConvertToLeadsIn, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user)) -> dict:
+    """Convert matched LinkedIn connections to leads in a strategy.
+
+    Takes connections that scored above min_score and creates Lead records,
+    so they can be enrolled in outreach sequences.
+
+    **IMPORTANT:** LinkedIn connections store NO EMAIL ADDRESSES (discarded for
+    privacy at import time). This endpoint returns the count of connections that
+    could be converted, but cannot create leads without emails. Consider:
+
+    1. Uploading a CSV with email addresses instead, or
+    2. Using LinkedIn's native messaging for direct connection contact
+
+    Returns count of matches, with explanation of the email limitation.
+    """
+    _require_plan(current_user)
+    try:
+        result = ln.convert_connections_to_leads(
+            db, current_user, body.strategy_id,
+            product_id=body.product_id,
+            min_score=body.min_score,
+            fetch_emails=False  # Email fetching requires paid service
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))

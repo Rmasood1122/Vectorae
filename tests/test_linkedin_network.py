@@ -87,11 +87,20 @@ class TestParse:
         assert ana.connected_on == date(2026, 10, 5)
         assert ana.profile_url == "https://www.linkedin.com/in/ana-lopez"
 
-    def test_email_addresses_are_never_kept(self):
-        rows = ln.parse_connections_csv(CSV).rows
+    def test_email_addresses_never_kept_by_default(self):
+        # Default behavior: emails are NOT read (privacy constraint)
+        rows = ln.parse_connections_csv(CSV, include_emails=False).rows
         for r in rows:
-            assert not hasattr(r, "email")
+            assert r.email is None
         assert "ana@acme-fire.com" not in repr(rows)
+
+    def test_email_addresses_kept_when_explicitly_requested(self):
+        # The CSV already has Email Address column with ana@acme-fire.com in first row
+        rows = ln.parse_connections_csv(CSV, include_emails=True).rows
+        # Ana has email, Ben and Cara don't (empty in original CSV)
+        assert rows[0].email == "ana@acme-fire.com"
+        assert rows[1].email is None
+        assert rows[2].email is None
 
     def test_duplicate_rows_in_one_file_collapse(self):
         text = CSV + CSV.split("Connected On\n", 1)[1]
