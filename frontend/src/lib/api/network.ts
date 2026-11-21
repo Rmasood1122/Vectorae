@@ -30,6 +30,7 @@ export interface NetworkConsent {
 export interface ImportAttestation {
   version: string;
   lawfulBasis: string;
+  includeEmails?: boolean;
 }
 
 export interface NetworkMatch {
@@ -69,6 +70,7 @@ export const importConnections = (csvText: string, attestation: ImportAttestatio
       csv_text: csvText,
       consent_text_version: attestation.version,
       lawful_basis: attestation.lawfulBasis,
+      include_emails: attestation.includeEmails ?? false,
     },
   });
 export const eraseNetwork = () =>
@@ -96,3 +98,24 @@ export const saveMessage = (id: string, text: string) =>
   api<NetworkMessage>(`/linkedin-network/messages/${id}`, { method: "PUT", body: { text } });
 export const markMessageSent = (id: string) =>
   api<NetworkMessage>(`/linkedin-network/messages/${id}/mark-sent`, { body: {} });
+
+export interface ConvertToLeadsResult {
+  created: number;
+  skipped_no_email: number;
+  skipped_duplicates: number;
+  total_matched: number;
+  strategy_id: string;
+}
+
+export const convertConnectionsToLeads = (
+  strategyId: string,
+  productId?: string,
+  minScore?: number,
+) =>
+  api<ConvertToLeadsResult>("/linkedin-network/to-leads", {
+    body: {
+      strategy_id: strategyId,
+      product_id: productId,
+      min_score: minScore ?? 30,
+    },
+  });

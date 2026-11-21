@@ -9,10 +9,11 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api/client";
 import {
-  draftMessage, eraseNetwork, getNetworkStatus, getRecommendations,
+  convertConnectionsToLeads, draftMessage, eraseNetwork, getNetworkStatus, getRecommendations,
   importConnections, listMessages, saveMessage,
   type NetworkMatch, type NetworkMessage,
 } from "@/lib/api/network";
+import { listStrategies } from "@/lib/api/strategies";
 import {
   MESSAGE_MAX, checkExportFile, importErrorMessage, importSummary,
   isReadyToSend, isSavable, messageErrorMessage, safeProfileUrl, scoreLabel, statusLabel,
@@ -150,18 +151,24 @@ function LinkedInNetworkTab() {
     queryKey: ["network-msgs"], queryFn: listMessages,
     enabled: eligible && (status.data?.connection_count ?? 0) > 0,
   });
+  const strategies = useQuery({
+    queryKey: ["strategies"], queryFn: listStrategies,
+    enabled: eligible && (status.data?.connection_count ?? 0) > 0,
+  });
   const byConn = new Map((msgs.data?.messages ?? []).map((m) => [m.connection_id, m]));
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["network-status"] });
     qc.invalidateQueries({ queryKey: ["network-recs"] });
     qc.invalidateQueries({ queryKey: ["network-msgs"] });
+    qc.invalidateQueries({ queryKey: ["strategies"] });
   };
 
   const [basis, setBasis] = useState<string>("");
   const [attested, setAttested] = useState(false);
+  const [includeEmails, setIncludeEmails] = useState(false);
   const upload = useMutation({
     mutationFn: (csv: string) =>
-      importConnections(csv, { version: status.data?.consent?.version ?? "", lawfulBasis: basis }),
+      importConnections(csv, { version: status.data?.consent?.version ?? "", lawfulBasis: basis, includeEmails }),
     onSuccess: (r) => { setError(null); setMessage(importSummary(r)); refresh(); },
     onError: (e) => { setMessage(null); setError(importErrorMessage(e)); },
   });
@@ -169,6 +176,25 @@ function LinkedInNetworkTab() {
     mutationFn: eraseNetwork,
     onSuccess: () => { setError(null); setMessage("Your uploaded connections were deleted."); refresh(); },
     onError: (e) => setError(e instanceof ApiError ? e.message : "Delete failed."),
+  });
+
+  const [selectedStrategy, setSelectedStrategy] = useState("");
+  const [selectedProduct, setSelectedProduct] = useState("");
+  const [minScore, setMinScore] = useState("30");
+  const convertToLeads = useMutation({
+    mutationFn: () =>
+      convertConnectionsToLeads(selectedStrategy, selectedProduct || undefined, parseInt(minScore)),
+    onSuccess: (r) => {
+      setError(null);
+      setMessage(
+        `Converted ${r.created} connections to leads. ` +
+        (r.skipped_no_email ? `${r.skipped_no_email} skipped (no email). ` : "") +
+        (r.skipped_duplicates ? `${r.skipped_duplicates} skipped (duplicates).` : "")
+      );
+      refresh();
+      setSelectedStrategy("");
+    },
+    onError: (e) => { setMessage(null); setError(e instanceof ApiError ? e.message : "Conversion failed."); },
   });
 
   async function onFile(file: File | undefined) {
@@ -245,6 +271,11 @@ function LinkedInNetworkTab() {
                        onChange={(e) => setAttested(e.target.checked)} />
                 <span>I have read this and I have that lawful basis for these people&apos;s data.</span>
               </label>
+              <label className="flex items-start gap-2">
+                <input type="checkbox" checked={includeEmails}
+                       onChange={(e) => setIncludeEmails(e.target.checked)} />
+                <span>Include email addresses (if present in the CSV from enrichment services like Hunter or Apollo)</span>
+              </label>
             </section>
             <input ref={fileRef} type="file" accept=".csv,text/csv"
                    aria-label="Connections.csv" disabled={!s.consent || !basis || !attested}
@@ -280,6 +311,45 @@ function LinkedInNetworkTab() {
 
       {message && <p role="status" className="text-sm">{message}</p>}
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+
+      {eligible && (s.connection_count ?? 0) > 0 && (
+        <Card>
+          <CardHeader><CardTitle>Convert to leads</CardTitle></CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              Connections with email addresses (from enrichment) can be converted to leads and added to a strategy.
+            </p>
+            {strategies.isLoading ? (
+              <p>Loading strategies…</p>
+            ) : strategies.data?.length === 0 ? (
+              <p className="text-muted-foreground">Create a strategy first to add leads to it.</p>
+            ) : (
+              <div className="space-y-3">
+                <label className="block">
+                  <span className="text-muted-foreground">Strategy:</span>
+                  <select value={selectedStrategy} onChange={(e) => setSelectedStrategy(e.target.value)}
+                          aria-label="Strategy" className="mt-1 w-full rounded border px-2 py-1">
+                    <option value="">Choose a strategy…</option>
+                    {strategies.data?.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-muted-foreground">Min score ({minScore}):</span>
+                  <input type="range" min="0" max="100" value={minScore}
+                         onChange={(e) => setMinScore(e.target.value)}
+                         aria-label="Minimum match score" className="mt-1 w-full" />
+                </label>
+                <Button disabled={convertToLeads.isPending || !selectedStrategy}
+                        onClick={() => convertToLeads.mutate()}>
+                  Convert connections to leads
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {eligible && recs.data?.products.map((p) => (
         <Card key={p.product_id}>
