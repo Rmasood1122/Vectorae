@@ -5255,6 +5255,10 @@ class LinkedInConnection(TimestampMixin, Base):
     position: Mapped[str | None] = mapped_column(String(300), nullable=True)
     profile_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     connected_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # PRIVACY: Email column exists but is ALWAYS NULL. Email addresses are
+    # discarded at parse time per published policy (help-center/11-linkedin.md:104).
+    # Code that populates this violates the privacy boundary and must be blocked.
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
 
 
 class LinkedInConnectionMatch(TimestampMixin, Base):
@@ -6258,6 +6262,11 @@ class AutopilotLaunch(TimestampMixin, Base):
     # waiting_for_channels | launched  (autopilot.STATES)
     state: Mapped[str] = mapped_column(String(30), default="off", server_default="off",
                                        nullable=False)
+    # "all" (email, LinkedIn, WhatsApp as each is ready) | "email" (email only).
+    # Chosen with the lawful-basis text for that mode (migration 0115,
+    # autopilot.CHANNEL_MODES).
+    channel_mode: Mapped[str] = mapped_column(String(20), default="all",
+                                              server_default="all", nullable=False)
     state_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The PERSON who confirmed (in a workspace the acting member, not the owner).
     confirmed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(

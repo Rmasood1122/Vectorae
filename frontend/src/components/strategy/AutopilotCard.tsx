@@ -8,12 +8,14 @@ import { getAutopilot, setAutopilot, setAutopilotTemplate } from "@/lib/api/auto
 import { listTemplates } from "@/lib/api/campaigns";
 import { ApiError } from "@/lib/api/client";
 import {
-  approvedTemplates, canEnable, optInBody, stateLabel, stateTone, unreachableNote,
+  approvedTemplates, basisFor, canEnable, CHANNEL_MODE_LABELS, optInBody, stateLabel,
+  stateTone, unreachableNote, type ChannelMode,
 } from "@/lib/autopilot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ChannelModeChoice } from "@/components/strategy/ChannelModeChoice";
 
 const CHANNEL_NAMES: Record<string, string> = {
   email: "Email", linkedin: "LinkedIn", whatsapp: "WhatsApp",
@@ -25,6 +27,8 @@ const CHANNEL_NAMES: Record<string, string> = {
 export function AutopilotCard({ strategyId }: { strategyId: string }) {
   const queryClient = useQueryClient();
   const [confirmed, setConfirmed] = useState(false);
+  // Email only is the default choice: it needs nothing but a connected mailbox.
+  const [mode, setMode] = useState<ChannelMode>("email");
   const { data } = useQuery({
     queryKey: ["autopilot", strategyId],
     queryFn: () => getAutopilot(strategyId),
@@ -33,7 +37,7 @@ export function AutopilotCard({ strategyId }: { strategyId: string }) {
 
   const change = useMutation({
     mutationFn: (enabled: boolean) =>
-      setAutopilot(strategyId, optInBody(enabled, confirmed, data?.lawful_basis)),
+      setAutopilot(strategyId, optInBody(enabled, confirmed, data?.lawful_basis, mode)),
     onSuccess: (view) => {
       setConfirmed(false);
       queryClient.setQueryData(["autopilot", strategyId], view);
@@ -66,6 +70,10 @@ export function AutopilotCard({ strategyId }: { strategyId: string }) {
 
   if (!data || (!data.available && !data.enabled)) return null;
   const channels = Object.entries(data.channels ?? {});
+  const chosenText = basisFor(data.lawful_basis, mode);
+  // On: the gap of the mode it runs in. Off: the gap of the mode being chosen.
+  const gap = data.enabled ? data.approval_gap
+    : (data.approval_gaps?.[mode] ?? (mode === "all" ? data.approval_gap : null));
   const unreachable = unreachableNote(data.unreachable);
 
   return (
@@ -79,14 +87,17 @@ export function AutopilotCard({ strategyId }: { strategyId: string }) {
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <p className="text-muted-foreground">{data.lawful_basis.label}.</p>
-          {data.approval_gap && (
+          {gap && (
             <p role="alert" className="text-destructive">
-              {data.approval_gap}{" "}
+              {gap}{" "}
               <Link className="underline" href="/send-approval">Set up daily send approval</Link>
             </p>
           )}
           {data.enabled ? (
             <>
+              <p className="text-xs">
+                Channels: {CHANNEL_MODE_LABELS[data.channel_mode ?? "all"]}
+              </p>
               {data.state_reason && <p role="status">{data.state_reason}</p>}
               {unreachable && <p className="text-xs text-muted-foreground">{unreachable}</p>}
               {channels.length > 0 && (
@@ -142,13 +153,22 @@ export function AutopilotCard({ strategyId }: { strategyId: string }) {
             </p>
           ) : (
             <>
-              <label className="flex items-start gap-2">
-                <Checkbox checked={confirmed} onCheckedChange={setConfirmed}
-                          aria-label="Confirm I have a lawful basis to contact the people Autopilot finds" />
-                <span>{data.lawful_basis.text}</span>
-              </label>
+              <ChannelModeChoice name={`autopilot-mode-${strategyId}`} value={mode}
+                                 disabled={change.isPending}
+                                 onChange={(m) => { setMode(m); setConfirmed(false); }} />
+              {chosenText ? (
+                <label className="flex items-start gap-2">
+                  <Checkbox checked={confirmed} onCheckedChange={setConfirmed}
+                            aria-label="Confirm I have a lawful basis to contact the people Autopilot finds" />
+                  <span>{chosenText.text}</span>
+                </label>
+              ) : (
+                <p className="text-muted-foreground">
+                  This server does not offer that choice yet.
+                </p>
+              )}
               <Button size="sm"
-                      disabled={!canEnable(confirmed, data.lawful_basis) || change.isPending}
+                      disabled={!canEnable(confirmed, chosenText) || !!gap || change.isPending}
                       onClick={() => change.mutate(true)}>
                 Turn on Autopilot
               </Button>

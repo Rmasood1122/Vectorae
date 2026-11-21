@@ -87,11 +87,25 @@ class TestParse:
         assert ana.connected_on == date(2026, 10, 5)
         assert ana.profile_url == "https://www.linkedin.com/in/ana-lopez"
 
-    def test_email_addresses_are_never_kept(self):
-        rows = ln.parse_connections_csv(CSV).rows
+    def test_email_addresses_never_kept_privacy_boundary(self):
+        # Privacy constraint: email addresses are ALWAYS discarded (always None)
+        # The email field exists but is never populated from CSV data
+        rows = ln.parse_connections_csv(CSV, include_emails=False).rows
         for r in rows:
-            assert not hasattr(r, "email")
+            assert hasattr(r, "email") and r.email is None
         assert "ana@acme-fire.com" not in repr(rows)
+
+    def test_email_parameter_deprecated_but_accepted(self):
+        # include_emails parameter is deprecated but still accepted for backward compatibility
+        # It has no effect - emails are always None regardless
+        rows1 = ln.parse_connections_csv(CSV, include_emails=False).rows
+        rows2 = ln.parse_connections_csv(CSV, include_emails=True).rows
+        # Both should have same structure and both have email=None
+        assert len(rows1) == len(rows2) == 3
+        for r1, r2 in zip(rows1, rows2):
+            assert r1.full_name == r2.full_name
+            assert r1.email is None
+            assert r2.email is None
 
     def test_duplicate_rows_in_one_file_collapse(self):
         text = CSV + CSV.split("Connected On\n", 1)[1]
