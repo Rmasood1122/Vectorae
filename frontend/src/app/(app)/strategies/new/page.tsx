@@ -4,7 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { getLawfulBasis } from "@/lib/api/autopilot";
-import { intakeCanLaunch, optInBody } from "@/lib/autopilot";
+import { basisFor, intakeCanLaunch, optInBody, type ChannelMode } from "@/lib/autopilot";
+import { ChannelModeChoice } from "@/components/strategy/ChannelModeChoice";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   canAdvance,
@@ -45,6 +46,7 @@ export default function IntakeWizard() {
   // Autopilot launch: both boxes start UNTICKED (never pre-ticked).
   const [autopilot, setAutopilot] = useState(false);
   const [lawful, setLawful] = useState(false);
+  const [mode, setMode] = useState<ChannelMode>("email");
   const basis = useQuery({ queryKey: ["autopilot-lawful-basis"], queryFn: getLawfulBasis });
 
   async function launch() {
@@ -58,7 +60,7 @@ export default function IntakeWizard() {
         await addPastClients(product.id, state.clients);
       }
       const strategy = await createStrategy(
-        product.id, !!state.hasPastClients, optInBody(autopilot, lawful, basis.data),
+        product.id, !!state.hasPastClients, optInBody(autopilot, lawful, basis.data, mode),
         strategyLocalBody(state.local));
       toast("Strategy created — research pipeline started", "success");
       router.push(`/strategies/detail?id=${strategy.id}`);
@@ -267,11 +269,21 @@ export default function IntakeWizard() {
                   </span>
                 </label>
                 {autopilot && (
-                  <label className="flex items-start gap-2">
-                    <Checkbox checked={lawful} onCheckedChange={setLawful}
-                              aria-label="Confirm I have a lawful basis to contact the people Autopilot finds" />
-                    <span>{basis.data.text}</span>
-                  </label>
+                  <>
+                    <ChannelModeChoice name="intake-autopilot-mode" value={mode}
+                                       onChange={(m) => { setMode(m); setLawful(false); }} />
+                    {basisFor(basis.data, mode) ? (
+                      <label className="flex items-start gap-2">
+                        <Checkbox checked={lawful} onCheckedChange={setLawful}
+                                  aria-label="Confirm I have a lawful basis to contact the people Autopilot finds" />
+                        <span>{basisFor(basis.data, mode)!.text}</span>
+                      </label>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        This server does not offer that choice yet.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             )}

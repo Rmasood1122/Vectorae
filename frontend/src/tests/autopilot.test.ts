@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  approvedTemplates, bestTimeSavedMessage, blockingCount, canEnable, diagnosticsHeadline,
+  approvedTemplates, basisFor, bestTimeSavedMessage, blockingCount, canEnable, diagnosticsHeadline,
   intakeCanLaunch, optInBody, overrideError, stateLabel, stateTone, timezoneNote,
   timezoneSources, unreachableNote, type Diagnostics, type LawfulBasis,
 } from "@/lib/autopilot";
@@ -31,6 +31,49 @@ describe("opt-in", () => {
       enabled: true, lawful_basis_confirmed: true,
       lawful_basis_text_version: "autopilot-lawful-basis-2026-10-11",
     });
+  });
+
+  // Email-only Autopilot (founder request 2026-11-19).
+  const MODES: LawfulBasis = {
+    ...BASIS,
+    modes: {
+      all: { version: BASIS.version, text: BASIS.text, label: BASIS.label },
+      email: { version: "autopilot-lawful-basis-email-2026-11-19",
+               text: "I confirm ... by email ...", label: BASIS.label },
+    },
+  };
+
+  it("email only confirms and sends the email text, and says so", () => {
+    expect(basisFor(MODES, "email")?.text).toBe("I confirm ... by email ...");
+    expect(optInBody(true, true, MODES, "email")).toEqual({
+      enabled: true, lawful_basis_confirmed: true,
+      lawful_basis_text_version: "autopilot-lawful-basis-email-2026-11-19",
+      channel_mode: "email",
+    });
+    expect(optInBody(true, true, MODES, "all")).toEqual({
+      enabled: true, lawful_basis_confirmed: true,
+      lawful_basis_text_version: BASIS.version, channel_mode: "all",
+    });
+  });
+
+  it("never sends email only under the all-channels text", () => {
+    // A server without `modes` has no email-only text: nothing is turned on.
+    expect(basisFor(BASIS, "email")).toBeNull();
+    expect(optInBody(true, true, BASIS, "email")).toEqual({
+      enabled: false, lawful_basis_confirmed: false, lawful_basis_text_version: null,
+    });
+    // "all" still works against it.
+    expect(basisFor(BASIS, "all")?.version).toBe(BASIS.version);
+  });
+
+  it("turning off sends no mode", () => {
+    expect(optInBody(false, true, MODES, "email")).toEqual({
+      enabled: false, lawful_basis_confirmed: false, lawful_basis_text_version: null,
+    });
+  });
+
+  it("keeps the availability of the server's answer", () => {
+    expect(canEnable(true, basisFor({ ...MODES, available: false }, "email"))).toBe(false);
   });
 
   it("the wizard can launch with Autopilot off, or on and confirmed", () => {

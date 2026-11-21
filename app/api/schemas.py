@@ -70,6 +70,10 @@ class AutopilotOptIn(BaseModel):
     enabled: bool = False
     lawful_basis_confirmed: bool = False
     lawful_basis_text_version: str | None = Field(default=None, max_length=60)
+    # "all" (default: email, LinkedIn, WhatsApp) or "email" (email only). Each
+    # mode has its own lawful-basis text version (GET /autopilot/lawful-basis
+    # -> modes). An unknown mode is a 422, like a stale text version.
+    channel_mode: str = Field(default="all", max_length=20)
 
 
 class StrategyCreate(BaseModel):

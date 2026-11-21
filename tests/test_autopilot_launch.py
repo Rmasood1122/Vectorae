@@ -359,10 +359,11 @@ class TestEndToEnd:
 # --------------------------------------------------------------------------
 
 
-def _own_batch(db, strategy, user, specs):
-    """Opt in, and give Autopilot a FINISHED batch of its own with these
-    (email, linkedin) leads, all VERIFIED."""
-    row = _opt_in(db, strategy, user)
+def _own_batch(db, strategy, user, specs, opt_in=None):
+    """Opt in (all channels unless `opt_in` says otherwise), and give
+    Autopilot a FINISHED batch of its own with these (email, linkedin)
+    leads, all VERIFIED."""
+    row = (opt_in or _opt_in)(db, strategy, user)
     batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=len(specs),
                         icp_criteria_json={}, source_provider="fakesource",
                         verifier_provider="fakeverifier", stage=m.BatchStage.FINALIZED)
@@ -743,3 +744,128 @@ class TestTenancyAndLifecycle:
         from app.services import event_bus
 
         assert autopilot.EVENT in event_bus.EVENTS
+
+
+# --------------------------------------------------------------------------
+# Email-only Autopilot (docs/features/autopilot-launch.md, "Email-only Autopilot")
+# --------------------------------------------------------------------------
+
+def _opt_in_email(db, strategy, user):
+    return autopilot.set_opt_in(db, strategy, enabled=True, confirmed=True,
+                                text_version=autopilot.LAWFUL_BASIS_VERSION_EMAIL,
+                                channel_mode="email", actor_id=user.id, owner_id=user.id,
+                                now=NOW)
+
+
+class TestEmailOnly:
+    """Founder request 2026-11-19: Autopilot must work on email alone, with no
+    WhatsApp, LinkedIn or anything else set up."""
+
+    def _approve_email_only(self, db):
+        system_settings.set(db, "daily_send_approval_channels", "email")
+
+    def _put(self, client, strategy, **body):
+        return client.put(f"/strategies/{strategy.id}/autopilot", json=body)
+
+    def test_email_only_opt_in_needs_daily_approval_on_email_alone(
+            self, client, db_session, test_user, strategy):
+        self._approve_email_only(db_session)
+        # All channels still needs approval on LinkedIn and WhatsApp too.
+        r = self._put(client, strategy, enabled=True, lawful_basis_confirmed=True,
+                      lawful_basis_text_version=autopilot.LAWFUL_BASIS_VERSION)
+        assert r.status_code == 409, r.text
+        assert "linkedin" in r.json()["detail"] and "whatsapp" in r.json()["detail"]
+        # Email only does not.
+        r = self._put(client, strategy, enabled=True, lawful_basis_confirmed=True,
+                      lawful_basis_text_version=autopilot.LAWFUL_BASIS_VERSION_EMAIL,
+                      channel_mode="email")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["enabled"] is True and body["channel_mode"] == "email"
+        assert body["approval_gap"] is None
+        row = autopilot.row_for(db_session, strategy.id)
+        assert row.channel_mode == "email"
+        assert row.text_version == autopilot.LAWFUL_BASIS_VERSION_EMAIL
+        assert row.confirmed_text == autopilot.LAWFUL_BASIS_TEXT_EMAIL
+        audit = db_session.query(m.ComplianceAuditLog).filter_by(channel="autopilot").one()
+        assert audit.checks_json["channel_mode"] == "email"
+        assert audit.checks_json["text"] == autopilot.LAWFUL_BASIS_TEXT_EMAIL
+
+    def test_the_email_only_text_says_email_and_nothing_else(self):
+        text = autopilot.LAWFUL_BASIS_TEXT_EMAIL
+        assert "by email" in text
+        assert "WhatsApp" not in text and "LinkedIn" not in text
+        assert autopilot.LAWFUL_BASIS_VERSION_EMAIL != autopilot.LAWFUL_BASIS_VERSION
+
+    @pytest.mark.parametrize("mode, version", [
+        ("email", "autopilot-lawful-basis-2026-10-12"),      # the all-channels text
+        ("all", "autopilot-lawful-basis-email-2026-11-19"),  # the email text
+        ("sms", "autopilot-lawful-basis-email-2026-11-19"),  # no such mode
+    ])
+    def test_the_confirmed_text_must_be_the_one_for_the_mode(self, client, db_session,
+                                                             strategy, mode, version):
+        r = self._put(client, strategy, enabled=True, lawful_basis_confirmed=True,
+                      lawful_basis_text_version=version, channel_mode=mode)
+        assert r.status_code == 422, r.text
+        assert autopilot.row_for(db_session, strategy.id) is None
+
+    def test_email_only_launches_email_and_never_builds_or_waits_on_others(
+            self, db_session, test_user, strategy, chain, queued_jobs):
+        # The strategy's own research names LinkedIn (DOC), and one lead has
+        # only a LinkedIn profile: email only must still ignore LinkedIn.
+        self._approve_email_only(db_session)
+        entitle_owner(db_session, strategy, "growth")
+        _own_batch(db_session, strategy, test_user,
+                   [("a@a.com", None), ("b@b.com", None),
+                    (None, "https://www.linkedin.com/in/c")], opt_in=_opt_in_email)
+        db_session.add(m.GmailAccount(user_id=test_user.id, email_address="s@x.dev",
+                                      token_ciphertext="x", scopes="send"))
+        db_session.commit()
+
+        state = autopilot.advance(db_session, strategy.id, now=NOW, start_chain=chain)
+        row = autopilot.row_for(db_session, strategy.id)
+        assert state == autopilot.LAUNCHED
+        assert set(row.sequences_json) == {"email"}
+        assert set(row.channels_json) == {"email"}
+        assert row.channels_json["email"]["enrolled"] == 2
+        assert "linkedin" not in row.state_reason.lower()
+        assert "whatsapp" not in row.state_reason.lower()
+        sequences = db_session.query(m.Sequence).filter_by(strategy_id=strategy.id).all()
+        assert [s.channel for s in sequences] == [m.ChannelType.EMAIL]
+        # No "linkedin is waiting" / "whatsapp is waiting" notification.
+        titles = [e[2]["title"] for e in _events(queued_jobs)]
+        assert not any("linkedin" in t or "whatsapp" in t for t in titles), titles
+
+    def test_switching_to_email_only_holds_the_other_channels_messages(
+            self, db_session, test_user, strategy, chain):
+        # All channels first: LinkedIn launches (no Gmail yet).
+        entitle_owner(db_session, strategy, "growth")
+        _own_batch(db_session, strategy, test_user,
+                   [(None, "https://www.linkedin.com/in/c")])
+        autopilot.advance(db_session, strategy.id, now=NOW, start_chain=chain)
+        li = [x for x in _messages(db_session) if x.channel is m.ChannelType.LINKEDIN]
+        assert li, "LinkedIn launched under all channels"
+        assert autopilot.send_hold(db_session, li[0], strategy, now=NOW) is None
+
+        # Switch to email only: the queued LinkedIn message is held, not sent
+        # and not cancelled; switching back releases it.
+        _opt_in_email(db_session, strategy, test_user)
+        held = autopilot.send_hold(db_session, li[0], strategy, now=NOW)
+        assert held is not None
+        until, why = held
+        assert until > NOW and why.startswith(autopilot.HOLD_PREFIX)
+        assert "email only" in why
+        _opt_in(db_session, strategy, test_user)
+        assert autopilot.send_hold(db_session, li[0], strategy, now=NOW) is None
+
+    def test_an_existing_row_reads_all_channels(self, db_session, test_user, strategy):
+        row = _opt_in(db_session, strategy, test_user)
+        assert row.channel_mode == "all"
+        assert autopilot.view(db_session, strategy)["channel_mode"] == "all"
+
+    def test_lawful_basis_endpoint_offers_both_texts(self, client):
+        body = client.get("/autopilot/lawful-basis").json()
+        assert body["modes"]["email"] == {
+            "version": autopilot.LAWFUL_BASIS_VERSION_EMAIL,
+            "text": autopilot.LAWFUL_BASIS_TEXT_EMAIL, "label": autopilot.OPT_IN_LABEL}
+        assert body["modes"]["all"]["version"] == autopilot.LAWFUL_BASIS_VERSION
