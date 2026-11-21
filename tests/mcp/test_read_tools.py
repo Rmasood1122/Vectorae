@@ -49,6 +49,12 @@ WRITE_TOOLS = {
     # here so the read-only assertions skip it; its own behaviour is asserted
     # in tests/mcp/test_write_tools.py.
     "delete_sequence",
+    # Both wrap a REST route that had no connector tool and no web-app button,
+    # so the only two recovery paths for a stalled lead pipeline could not be
+    # reached from the product. Both SPEND money (verifier credits, model
+    # calls). Listed here so the read-only assertions skip them; their own
+    # behaviour is asserted in tests/mcp/test_lead_ops_tools.py.
+    "resume_lead_verification", "rescore_leads_fpta",
 }
 
 

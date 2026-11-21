@@ -45,6 +45,7 @@ from app.mcp.tools import (
     campaigns,
     chatgpt,
     insights,
+    lead_ops,
     leads,
     messages,
     pre_auth,
@@ -97,7 +98,7 @@ def build_server() -> MCPServer:
         ),
     )
     for module in (leads, strategies, messages, insights, chatgpt, campaigns,
-                   pre_auth, send_approval, review_queue, sequence_ops):
+                   pre_auth, send_approval, review_queue, sequence_ops, lead_ops):
         module.register(server)
     return server
 
@@ -157,7 +158,8 @@ async def running() -> AsyncIterator[None]:
     server = build_server()
     # Write tools without leadpilot:write get the MCP scope challenge (403).
     all_write_tools = (campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
-                       | review_queue.WRITE_TOOLS | sequence_ops.WRITE_TOOLS)
+                       | review_queue.WRITE_TOOLS | sequence_ops.WRITE_TOOLS
+                       | lead_ops.WRITE_TOOLS)
     endpoint.http_app = ScopeChallenge(build_http_app(server), all_write_tools)
     try:
         async with server.session_manager.run():

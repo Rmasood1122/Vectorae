@@ -44,10 +44,6 @@ def test_it_is_the_only_head_and_the_activation_script_targets_it():
                 revisions.add(rev.group(1))
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
- claude/compassionate-tesla-nytoi2
-    assert revisions - parents == {"0115_autopilot_channel_mode"}
-    assert TARGET_REVISION == "0115_autopilot_channel_mode"
-
     # Exactly one head, and the activation script targets it. The head
     # itself is NOT spelled out: it moves with every new migration (0115
     # made the literal "0114_send_approval_pre_auth" false), and what this
@@ -58,7 +54,6 @@ def test_it_is_the_only_head_and_the_activation_script_targets_it():
     assert len(head) == 1, f"expected exactly one head, got {head}"
     assert head == {TARGET_REVISION}
     assert "0113_custom_smtp_accounts" in parents
- master
 
 
 # ---------------------------------------------------------------------------

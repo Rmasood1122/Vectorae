@@ -1,6 +1,5 @@
 # STATUS.md — Vectorae production readiness
 
- claude/dreamy-cray-zy6oyg
 **Last updated: 2026-11-21** by the lead-pipeline repair branch
 (`claude/dreamy-cray-zy6oyg`, five commits): the system could mail **nothing at all** from its
 only live lead source, and five faults along one chain are fixed or made visible.
@@ -17,61 +16,40 @@ re-run of 451 dropped leads, and what an unscoreable lead *should* score stay fo
 **No score was changed and the send gate was not weakened.** Two operational consequences to note:
 datasets imported through the TDLR converter need a **re-import** for geography (the state is not
 recoverable from `raw_json`), and the geography gate deliberately finds **fewer** domains.
-Previous rollup: 2026-11-18 by the cost-based pricing PR (DECISIONS PRICE-COST / PRICE-PPM):
-**Last updated: 2026-11-21** by the lead-scoring/named-role batch (#280, #281, #282) and a
-read-only Render audit. **PRODUCTION IS DOWN: GAP-OPS-02.** All three Render services
-(`leadpilot-api`, `leadpilot-worker`, `leadpilot-workers`) are `plan: free` and `suspended`
-with `suspenders: ["billing"]` (plus `user` on `leadpilot-workers`, which the founder had
-already suspended — M-35); `GET https://api.calendarharvest.com/health` returns **503**.
-Render grants **750 free instance hours per workspace per calendar month**, pooled, and
-suspends every free web service when they run out — three always-on services burn ~72 h/day
-and exhaust that in ~10–11 days. Nothing sources, scores, verifies or sends until two services
-are moved off free, and **GAP-LV-12's parked batch cannot be resumed** because the resume is an
-HTTP POST to the suspended API whose chain needs the suspended worker. Merged in the same batch:
-**#280** makes a scoring failure distinguishable from "nothing to score" (it was silent, the same
-shape as GAP-LV-01); **#281** (gate PR, R-G1) gives the sealed suppression test's positive control
-a title; **#282** requires a **named role** before an automatic `VERIFIED`, closing the path by
-which a generic company inbox with no human attached (`title: null`, `deliverable`, score 100)
-became enrollable — containment for GAP-LV-04 and the "Hi Llc" merge class of GAP-LV-03. Six more
-gaps filed from the work itself: **GAP-GATE-01..04** (the release tooling produces false failures
-and a green `quick_gate` does not imply `eval-gate` passes), **GAP-ORG-01** (the named co-founder
-has no repository access, so MERGE-B and CONTRIBUTING §5 rest on a false premise) and
-**GAP-QA-03**. Previous rollup:
-2026-11-18 by the cost-based pricing PR (DECISIONS PRICE-COST / PRICE-PPM):
-master
-every plan price is re-derived from the measured cost of serving one account — **Leads Only $259,
-Starter $279, Growth $549, Scale $1,599** — replacing the 2026-11-10 numbers, which had no cost
-model behind them and were wrong by up to three orders of magnitude (Scale was **$547,520/month**).
-**Pay per meeting is sold again at $109 per booked meeting** (~$30 delivery cost + ~$3.46 Stripe +
-PKR 20,947 net at USD/PKR 277.3), closing GAP-PRICE-01. Every `max_ai_spend_usd_per_day` on a sold
-tier is now bound by `cap × 30 ≤ price`, so a runaway account cannot cost more in model spend than
-it pays; Starter's old $25/day allowed **$750/month against a $279 price**. Three new gaps filed:
-GAP-PRICE-02 (free-tier monthly hole), GAP-PRICE-03 (no per-account data quota),
-GAP-PRICE-04 (the per-meeting price rests on an unmeasured conversion rate). Previous rollup:
-2026-11-18 by the worker-memory + connector-lead-status PR: GAP-LV-07 is
-**fixed at zero cost** (beat moved into the API container, `worker_max_memory_per_child`,
-`CELERY_CONCURRENCY=1`) — measured flat at 227-235 MiB of 512 MiB with no `server_failed` event
-since the 06:08Z deploy, where it had been 508 MiB and 11 OOM kills in 20 h. The same PR adds the
-`set_lead_status` connector tool (GAP-LV-04 containment) and files GAP-LV-08..11, three of which it
-found while building it. A follow-up commit adds **GAP-LV-12**: one dead lead batch had
-permanently stopped all automatic sourcing for the active strategy (production returned
-`{'started': 0, 'skipped': 2}` daily while the newest lead was a week old) — the daily job is
-fixed; Autopilot's own one-batch-ever dead end is reported, not fixed. Previous rollup: 2026-11-17 by the LeadValets pipeline audit
-(GAP-LV-01..07): a read-only connector audit of the one active strategy plus a read-only Render
-audit. Earlier: 2026-11-15 by the route/job usage-evidence PR (GAP-RT-01..10), against `master`
-@ `a21caae`. Earlier: 2026-11-15 by the GAP-EVAL-01 PR (#258), against `master` @ `cc94bbd`;
-2026-11-15 against `master` @ `b50ccb7` by the docs-freshen PR (#257). Owner: co-founders.
-**Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
-it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
-`b50ccb7` confirms `tests/test_ai_evals.py` (1182 passed) and `tests/test_connector_skill.py`
-(6 passed) are both green. **GAP-EVAL-01** (filed 2026-11-15) qualifies it: 66 of the 1,128 AI eval
-cases grade `verification_mode="legacy"`, which production does not run, so the AI gate's pass result
-does not cover the shipped verification path. That includes T30 pass 4, the legal and compliance
-check this file calls the ship-blocker.
-P0 legal/brand gaps are closed or contained; open
-items are founder-side (legal address, Google verification, privacy text) and engineering
-debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval). Worker hosting
-is no longer one of them: GAP-LV-07 was fixed at $0 by config, not by a plan upgrade.
+**Verdict: in production, NOT production-ready, and `master` is RED** (see the last paragraph).
+Open items are founder-side (legal address, Google verification, privacy text) plus engineering
+debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval); the P0
+legal/brand gaps are closed or contained.
+
+**PRODUCTION IS DOWN: GAP-OPS-02 (P0).** All three Render services are `plan: free` and
+`suspended` with `suspenders: ["billing"]`; `GET https://api.calendarharvest.com/health` → **503**.
+Render pools **750 free instance hours per workspace per month** and suspends every free web
+service when they run out; three always-on services exhaust that in ~10-11 days. `render.yaml` asks
+for `plan: starter` on the API and the worker (#285) — the fix lands on the next Blueprint sync.
+Until then nothing sources, scores, verifies or sends, and GAP-LV-12's parked batch cannot be
+resumed. Row in §1, billing decision in §5.
+
+**GAP-EVAL-01 narrows what the AI gate proves**: 66 of the 1,128 AI eval cases grade
+`verification_mode="legacy"`, which production does not run — T30 pass 4, the legal and compliance
+check this file calls the ship-blocker, among them. A green `eval-gate` does not cover the shipped
+verification path.
+
+Previous rollups, newest first; the detail lives in the register, `MEMORY.md` and `DECISIONS.md`.
+**2026-11-21**, lead-scoring/named-role batch (#280-#282): a scoring failure is distinguishable
+from "nothing to score"; an automatic `VERIFIED` now requires a **named role**. Filed
+GAP-GATE-01..04 (the release tooling produces false failures, and a green `quick_gate` does not
+imply `eval-gate` passes), GAP-ORG-01 (the named co-founder has no repository access, so MERGE-B
+and CONTRIBUTING §5 rest on a false premise), GAP-QA-03 and GAP-UI-01.
+**2026-11-18**, cost-based pricing (PRICE-COST / PRICE-PPM, M-48/M-49): Leads Only $259, Starter
+$279, Growth $549, Scale $1,599, $109 per booked meeting, replacing numbers wrong by up to three
+orders of magnitude; every sold tier's daily AI cap bound by `cap × 30 ≤ price`.
+**2026-11-18**, worker memory (M-37/M-38): GAP-LV-07 fixed at **$0** by config, 227-235 MiB flat.
+**2026-11-17** LeadValets pipeline audit (GAP-LV-01..07); **2026-11-15** route/job usage evidence
+(GAP-RT-01..10) and the GAP-EVAL-01 PR (#258). Owner: co-founders.
+
+**`master` is RED (2026-11-21).** #287 merged a half-removed merge conflict — three stray
+branch-name lines in this file and two phantom rows in `gap_register.csv` — which fails
+`tests/test_agent_config.py` on both `status` and `budgets`. Repaired on the branch that found it.
 
 Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
 `evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,
@@ -133,7 +111,6 @@ register needs updating (reported, not changed by this PR).
 | GAP-PRICE-04 | P2 | open | **Filed 2026-11-18**: the $109 per-meeting price assumes **4 meetings per 1,000 leads**, taken from published benchmarks that disagree — **no meeting has ever been booked through this system** (the one strategy is `paused_manual`, 542 leads, zero outcomes). At 2 per 1,000 the delivery cost roughly doubles and the net falls under the PKR 20,000 target. Re-derive from the F08 ledger once real meetings exist; fixing GAP-LV-01 lowers it | Rehan / Ahmad | |
 | GAP-LV-14 | P2 | closed-pending-merge | **Filed and fixed 2026-11-18.** Nothing in the product could delete a sequence — no DELETE route (`app/api/sequences.py` had 5 POST / 3 GET), no connector tool, no script — so a duplicate cadence could only be contained by pausing the whole campaign. Also: `list_sequences` had **no `order_by`**, so "keep the newest" was unanswerable. Now `sequence_admin.delete_sequence` + `DELETE /sequences/{id}` + the `delete_sequence` tool + a confirming UI dialog; `list_sequences` orders newest-first with `created_at`. Two guards: a sequence that has **sent** is refused (`sent_at`, not status), and the id is cleared from `AutopilotLaunch.sequences_json` so the next sweep cannot resolve a dead id and crash | founders | |
 | GAP-LV-15 | P3 | open | **Filed 2026-11-18, found by grepping for a writer instead of assuming one.** A sequence **cannot be paused by anyone**: nothing in `app/`, `scripts/` or `frontend/src` assigns `SequenceStatus.PAUSED` or `COMPLETED`. The only statuses any code sets are `ACTIVE`, `PENDING_APPROVAL` and `DRAFT`. Production agrees — three `active` + two `draft` sequences, no paused row. So GAP-LV-08's gate is honoured but unreachable, and its PR overstated what it delivered. Note `EnrollmentStatus.PAUSED` **is** written (`app/services/sequence_engine.py:491`) and is a different enum (per-enrollment out-of-office), easy to mistake for this | Rehan / Ahmad | |
- claude/dreamy-cray-zy6oyg
 | GAP-LV-16 | P1 | closed-pending-merge | **Filed and fixed 2026-11-21 (this branch); this is why the pipeline could mail nothing at all.** `#282` made a non-empty `Lead.title` a precondition of an automatic `VERIFIED`, and `ENROLLABLE_STATUSES` is exactly `{VERIFIED}` -- while the dataset path was structurally incapable of carrying a title: `scripts/tdlr_to_vectorae.py` **writes** `title="Owner"`, `COLUMN_ALIASES` had no `title` field, `business_records` had no `title` column, and `record_to_raw` hard-coded `title=None`. So the evidence the gate asked for was generated upstream and discarded two layers later, every dataset lead held at `FLAGGED` for ever, and the only way out was a manual per-lead kanban move. Fixed end to end (migration `0115_business_record_title`); the gate is **not** relaxed, and a row that genuinely has no title still holds at `FLAGGED`. `scripts/backfill_business_record_title.py` recovers a title from `raw_json` for rows imported earlier (dry run by default) and does **not** touch the `leads` table | founders | |
 
 | GAP-OPS-02 | **P0** | open | **Filed 2026-11-21. PRODUCTION IS DOWN.** All three Render services `plan: free` and `suspended`, `suspenders: ["billing"]` — plus `user` on `leadpilot-workers` (API read 2026-11-21); `/health` → **503**. Free instance hours are **750 per workspace per month, pooled**, and Render suspends every free web service when they run out; three always-on services exhaust that in ~10–11 days. Fix: move `leadpilot-api` **and** `leadpilot-worker` off free — both, because the API container also runs beat (M-37) and upgrading only one leaves the other drawing ~744 h from a 750 h pool. Starter (0.5 CPU / 512 MB) is sized on measured use (227–235 MiB of 512, CPU 0.027 of 0.15 — GAP-LV-07); Standard is headroom, not a fix (M-38), and is the upgrade **if** `oomKilled` returns. `leadpilot-workers` is a duplicate not in `render.yaml` (M-35) — never pay for it. **Trap:** `render.yaml` hardcodes `plan: free` (lines 40, 159) and both services are Blueprint-managed, so a sync can revert a dashboard upgrade and bring the outage back — a follow-up `render.yaml` PR (§5 deploy path) must set `plan: starter` too | Rehan | |
@@ -143,7 +120,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-GATE-04 | P2 | open | Filed 2026-11-21, **cost a CI cycle on #282**: a green `quick_gate` does **not** imply `eval-gate` passes, and no agent-facing doc says so. `quick_gate` ran the 2,755-test diff-affected subset and passed 8/8; `eval-gate` then BLOCKED on `full_suite_pass_rate` 0.999892 vs 1.0 — one failure in 9,286 (`test_doc_citations.py`), unreachable by any local check made. Fix: one line in `CONTRIBUTING.ai.md` §4 and the CLAUDE.md commands block | founders | |
 | GAP-ORG-01 | P2 | open | Filed 2026-11-21: **`Ahmad317-Engineer` is not a collaborator on this repository.** GitHub refused a review request on #281 ("Reviews may only be requested from collaborators"); `list_repository_collaborators(all)` returns `Rmasood1122` alone. So DECISIONS FOUNDERS, M-2/MERGE-B ("co-founder review follows the merge"), CONTRIBUTING §5 (named human reviewer **approving**) and DECISIONS AUTHOR all rest on an identity with no access. #281 and #282 recorded **Rehan Masood** as the §5 reviewer instead. Founder decision: grant access, or supersede all four records | Rehan / Ahmad | |
 | GAP-QA-03 | P3 | open | Filed 2026-11-21: `tests/integration/test_compliance.py:143` interpolates an undefined `campaigns` in an assertion's **failure message** (ruff F821). It runs only when the assertion fails, so a real bounce-rate compliance regression would die with `NameError` instead of reporting itself. `quick_gate`'s ruff set does not scan `tests/integration/` | founders | |
- master
+| GAP-UI-01 | P2 | closed-pending-merge | **Filed and fixed 2026-11-21.** Neither recovery route could be reached by anyone: `grep -rn 'verify/resume' frontend/src` found **no caller**, `frontend/src/lib/api/fpta.ts:14` defined a rescore client function **no `.tsx` ever called**, and `app/mcp/` had no tool for either. That is why 21 leads sat unscored for ten days while the scorer itself was healthy (`tests/test_fpta_scoring.py` 54 passed) — nothing was broken, the controls did not exist, the same shape as GAP-LV-15 (a gate nothing can reach). Fixed both halves: the `resume_lead_verification` and `rescore_leads_fpta` connector tools, and a `LeadRecoveryCard` on the strategy page with both buttons, the count waiting at `email_found`, an explicit "both cost money" line and the server's own 409 `nothing_to_resume` text on refusal | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -198,7 +175,6 @@ register needs updating (reported, not changed by this PR).
 | GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
 | GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
 | GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |
-| ~~D2 worker hosting~~ | **No longer blocked on budget.** GAP-LV-07 was fixed at **$0** by config (beat moved to the API container, `worker_max_memory_per_child`, `CELERY_CONCURRENCY=1`): 227-235 MiB flat, no OOM kills. The ~$7/mo figure was wrong anyway — Starter is 0.5 CPU / 512 MB, the same limit. Standard (1 CPU / 2 GB, ~$25/mo) is now a headroom choice, not a fix | — |
 | AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
 | F-AI-04 model id | live key | correct model in production |
 | GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |

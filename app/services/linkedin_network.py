@@ -422,8 +422,16 @@ def convert_connections_to_leads(
     try:
         strategy = own_strategy(db, user, UUID(strategy_id))
     except Exception as exc:
-        # own_strategy raises MessageError with 404, convert to ValueError for consistency
-        raise ValueError(str(exc)) from exc
+        # own_strategy raises MessageError(404) when the strategy is not this
+        # caller's. Do NOT carry the caught exception's text into the new
+        # error: app/api/linkedin_network.py:285 puts str(exc) straight into
+        # an HTTPException detail, so whatever text arrives here is returned
+        # to the caller, and text from a caught exception is not known to be
+        # user-safe (ERRORS.md section 5; guarded by
+        # tests/test_gaps_sweep_2.py::TestProviderTextNeverPassesThrough).
+        # A fixed string is also the right answer for a tenant miss: it must
+        # not reveal whether the id exists on another account (R-C4).
+        raise ValueError("strategy not found") from exc
 
     # Get all matched connections above the min_score for this strategy
     matches = db.execute(

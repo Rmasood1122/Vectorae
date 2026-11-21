@@ -7,12 +7,8 @@ Covers:
   * Beat task integration path
   * API endpoints: POST, GET, DELETE /send-approval/pre-authorize
   * Expiry: expired pre-auth is not returned, not approved
- claude/compassionate-tesla-nytoi2
-  * Migration head advances to 0114_send_approval_pre_auth (since moved on by 0115)
-
   * Migration 0114_send_approval_pre_auth joins the chain as a single head
-    (it was the head until 0115_business_record_title landed)
- master
+    (it was the head until the three 0115 revisions landed)
 """
 
 from __future__ import annotations
@@ -75,15 +71,11 @@ def test_migration_head_is_0114():
     # head when 0115 landed, so what is asserted is that 0114 is still IN
     # the chain and that nothing has branched -- not that it is last.
     head = revisions - parents
- claude/compassionate-tesla-nytoi2
-    assert head == {"0115_autopilot_channel_mode"}, f"unexpected head: {head}"
-
     assert len(head) == 1, f"expected exactly one head, got {head}"
     assert head == {TARGET_REVISION}
     assert "0114_send_approval_pre_auth" in revisions
     assert "0114_send_approval_pre_auth" in parents or head == {
         "0114_send_approval_pre_auth"}
- master
 
 
 # ---------------------------------------------------------------------------

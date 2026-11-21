@@ -31,6 +31,9 @@ vi.mock("@/components/strategy/OutreachPanel", () => ({ OutreachPanel: () => nul
 vi.mock("@/components/strategy/PipelineHealthCard", () => ({ PipelineHealthCard: () => null }));
 // Autopilot launch cards fetch their own data; tested in autopilot.test.ts.
 vi.mock("@/components/strategy/AutopilotCard", () => ({ AutopilotCard: () => null }));
+// The page now renders LeadRecoveryCard (GAP-UI-01). Like every other
+// child card here it is stubbed, so these tests stay about the PAGE.
+vi.mock("@/components/strategy/LeadRecoveryCard", () => ({ LeadRecoveryCard: () => null }));
 vi.mock("@/components/strategy/BestTimeCard", () => ({ BestTimeCard: () => null }));
 vi.mock("@/components/strategy/SendDiagnosticsPanel", () => ({ SendDiagnosticsPanel: () => null }));
 vi.mock("@/components/strategy/BulkImportPanel", () => ({ BulkImportPanel: () => null }));
