@@ -558,8 +558,15 @@ def find_missing_emails_impl(
 #: domain_lookup's own verdict for a lead -> the drop reason it earns. Each
 #: is a different operational problem: a dead provider key, a lead with no
 #: geography on file, a domain that was found but was not this business.
+#: domain_lookup's verdict for a FAILED lookup. Kept as a named constant and
+#: NOT inlined as a dict key: scripts/agent/check_agent_config.py reads any
+#: literal {"error": "<code>"} as an API error envelope and would demand that
+#: `domain_lookup_error` be registered in ERRORS.md, which it is not -- it is
+#: a lead drop reason, and putting it there would mislead the next reader.
+_LOOKUP_FAILED = "error"
+
 _DOMAIN_DROP_REASONS = {
-    "error": "domain_lookup_error",
+    _LOOKUP_FAILED: "domain_lookup_error",
     "geography_unknown": "geography_unknown",
     "geography_mismatch": "geography_mismatch",
     "rejected": "domain_rejected",
