@@ -161,16 +161,76 @@ class TestGeographyAllows:
         code and .uk is the TLD, so the two spellings must agree."""
         assert dl.geography_allows(_lead(country=country), "example.co.uk") == (True, None)
 
-    def test_an_unknown_country_is_refused_not_assumed(self):
-        """GAP-LV-04's row carried country=null. With no country there is no
-        GDPR basis to record, so the domain is refused rather than guessed
-        to be local."""
-        ok, reason = dl.geography_allows(_lead(), "jandmelectrical.co.uk")
-        assert (ok, reason) == (False, "geography_unknown")
+    def test_nothing_declared_anywhere_is_allowed(self):
+        """REQUIREMENT CHANGED by founder decision 2026-11-21 ("work
+        according to Strategy", trust it fully). This used to refuse with
+        `geography_unknown`. It now allows, because a registry row's missing
+        state would otherwise cost the lead outright -- and the basis
+        actually used is recorded on the lead instead (see TestTheStage)."""
+        assert dl.geography_allows(_lead(), "jandmelectrical.co.uk") == (True, None)
 
-    def test_an_unknown_country_is_refused_even_for_a_com(self):
-        ok, reason = dl.geography_allows(_lead(), "jandmelectrical.com")
-        assert (ok, reason) == (False, "geography_unknown")
+    def test_nothing_declared_anywhere_is_allowed_for_a_com_too(self):
+        assert dl.geography_allows(_lead(), "jandmelectrical.com") == (True, None)
+
+    def test_the_strategy_decides_when_the_lead_cannot(self):
+        """The whole point of the change: a US-only strategy still refuses a
+        .co.uk for a lead with no country of its own."""
+        ok, reason = dl.geography_allows(_lead(), "example.co.uk", {"us"})
+        assert (ok, reason) == (False, "geography_mismatch")
+        assert dl.geography_allows(_lead(), "example.com", {"us"}) == (True, None)
+
+    def test_a_multi_country_strategy_allows_each_of_them(self):
+        assert dl.geography_allows(_lead(), "example.co.uk", {"us", "gb"}) == (True, None)
+        assert dl.geography_allows(_lead(), "example.com", {"us", "gb"}) == (True, None)
+        ok, reason = dl.geography_allows(_lead(), "example.de", {"us", "gb"})
+        assert (ok, reason) == (False, "geography_mismatch")
+
+    def test_the_lead_outranks_the_strategy(self):
+        """A lead that knows where it is is not overridden by the ICP."""
+        ok, reason = dl.geography_allows(_lead(state="tx"), "example.co.uk", {"gb"})
+        assert (ok, reason) == (False, "geography_mismatch")
+
+
+class TestStrategyCountries:
+    """Reading countries out of free-text ICP locations."""
+
+    @pytest.mark.parametrize("locations,expected", [
+        (["Dallas TX"], {"us"}),
+        (["Houston", "Dallas TX"], {"us"}),
+        (["Texas"], {"us"}),
+        (["New Mexico"], {"us"}),
+        (["United Kingdom"], {"gb"}),
+        (["GB"], {"gb"}),
+        (["Dallas TX", "United Kingdom"], {"us", "gb"}),
+        ([], set()),
+        (None, set()),
+        (["Mars"], set()),
+        ([""], set()),
+    ])
+    def test_it_reads_what_a_person_typed(self, locations, expected):
+        assert dl.strategy_countries({"locations": locations}) == expected
+
+    def test_no_icp_at_all(self):
+        assert dl.strategy_countries(None) == set()
+        assert dl.strategy_countries({}) == set()
+
+
+class TestGeographyBasis:
+    """The audit trail: WHICH authority decided."""
+
+    def test_the_lead_itself(self):
+        assert dl.geography_basis(_lead(state="tx"), {"gb"}) == {
+            "basis": "lead", "country": "us"}
+
+    def test_the_strategy(self):
+        assert dl.geography_basis(_lead(), {"us", "gb"}) == {
+            "basis": "strategy", "countries": ["gb", "us"]}
+
+    def test_nothing_which_is_the_case_that_must_be_auditable(self):
+        """"none" means no geography was checked at all. That is the founder
+        decision working as chosen, and it has to be visible on the row
+        rather than inferred from an absence."""
+        assert dl.geography_basis(_lead(), set()) == {"basis": "none", "country": None}
 
 
 # --------------------------------------------------------------------------
@@ -227,8 +287,12 @@ class TestTheStage:
         assert lead.enrichment_json["company_domain"] == "jandmelectrical.com"
         assert counts["found"] == 1
 
-    def test_an_unplaceable_lead_is_rejected_with_its_own_reason(
+    def test_an_unplaceable_lead_is_now_accepted_and_the_basis_recorded(
             self, db_session, verified_strategy):
+        """REQUIREMENT CHANGED (founder decision 2026-11-21): this used to be
+        refused as `geography_unknown`. The strategy here declares no
+        locations either, so nothing was checked -- which is exactly why
+        `geography.basis == "none"` is written to the row."""
         batch, lead = _batch_with(db_session, verified_strategy, raw={})
         finder = FakeFinder({"J & M Electrical Services LLC":
                              ("jandmelectrical.com", "J and M Electrical")})
@@ -236,9 +300,44 @@ class TestTheStage:
         counts = dl.resolve_domains(db_session, batch, finder)
 
         db_session.refresh(lead)
+        assert lead.enrichment_json["company_domain"] == "jandmelectrical.com"
+        assert lead.enrichment_json["domain_lookup"]["geography"] == {
+            "basis": "none", "country": None}
+        assert counts["found"] == 1
+
+    def test_the_batch_icp_refuses_a_foreign_domain_for_an_unplaceable_lead(
+            self, db_session, verified_strategy):
+        """"Work according to Strategy": the lead has no country, the batch's
+        own ICP says Texas, so a .co.uk is still refused."""
+        batch, lead = _batch_with(db_session, verified_strategy, raw={})
+        batch.icp_criteria_json = {"locations": ["Dallas TX"]}
+        db_session.commit()
+        finder = FakeFinder({"J & M Electrical Services LLC":
+                             ("jandmelectrical.co.uk", "J and M Electrical")})
+
+        counts = dl.resolve_domains(db_session, batch, finder)
+
+        db_session.refresh(lead)
         assert "company_domain" not in (lead.enrichment_json or {})
-        assert lead.enrichment_json["domain_lookup"]["result"] == "geography_unknown"
+        assert lead.enrichment_json["domain_lookup"]["result"] == "geography_mismatch"
+        assert lead.enrichment_json["domain_lookup"]["geography"]["basis"] == "strategy"
         assert counts["rejected"] == 1
+
+    def test_the_batch_icp_accepts_a_local_domain_for_an_unplaceable_lead(
+            self, db_session, verified_strategy):
+        batch, lead = _batch_with(db_session, verified_strategy, raw={})
+        batch.icp_criteria_json = {"locations": ["Dallas TX"]}
+        db_session.commit()
+        finder = FakeFinder({"J & M Electrical Services LLC":
+                             ("jandmelectrical.com", "J and M Electrical")})
+
+        counts = dl.resolve_domains(db_session, batch, finder)
+
+        db_session.refresh(lead)
+        assert lead.enrichment_json["company_domain"] == "jandmelectrical.com"
+        assert lead.enrichment_json["domain_lookup"]["geography"] == {
+            "basis": "strategy", "countries": ["us"]}
+        assert counts["found"] == 1
 
     def test_a_name_mismatch_still_reads_as_a_name_mismatch(
             self, db_session, verified_strategy):

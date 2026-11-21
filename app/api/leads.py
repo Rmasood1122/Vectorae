@@ -27,7 +27,7 @@ from app.db.models import (
     DisplacementAlert, Lead, LeadBatch, LeadStatus, Product, Strategy,
     StrategyStatus, SuppressionEntry, User,
 )
-from app.services import business_dataset, fpta_scoring
+from app.services import business_dataset, fpta_scoring, lead_recovery
 from app.services import local_business
 from app.services.icp_extraction import ensure_pattern_key, extract_icp_criteria
 from app.workers import lead_tasks
@@ -270,6 +270,22 @@ def get_lead(
     return _owned_lead(db, lead_id, current_user)
 
 
+@router.get("/strategies/{strategy_id}/leads/recovery")
+def survey_lead_recovery(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """What could be recovered from this strategy's dropped leads, by reason.
+
+    Reads only: no writes, no provider call, no spend. This is the question
+    that was previously answerable only by querying the database by hand --
+    which is why 451 of 542 leads (83%) sat dropped for a week unnoticed
+    (GAP-LV-01)."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return {"strategy_id": str(strategy_id), **lead_recovery.survey(db, strategy)}
+
+
 @router.get("/strategies/{strategy_id}/leads/{lead_id}", response_model=LeadDetailOut)
 def get_strategy_lead(
     strategy_id: uuid.UUID,
@@ -372,6 +388,47 @@ def rescore_strategy_fpta(
         scored = fpta_scoring.score_leads(db, strategy, list(leads))
         return {"strategy_id": str(strategy_id), "scored": scored,
                 "only_unscored": only_unscored}
+
+
+@router.post("/strategies/{strategy_id}/leads/recovery")
+def recover_dropped_leads(
+    strategy_id: uuid.UUID,
+    dry_run: bool = Query(default=True),
+    limit: int = Query(default=1000, ge=1, le=5000),
+    reasons: str | None = Query(default=None,
+                                description="Comma-separated drop reasons to narrow to"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Give this strategy's recoverable dropped leads another pass.
+
+    `dry_run=true` (the default) reports what it would do and writes nothing.
+    Applying it returns the leads to `enriched` and re-runs
+    find_emails -> verify -> finalize for their batches, which costs provider
+    calls -- so it is rate limited and metered like the other paid lead
+    actions. Leads dropped by a DECISION (suppression, an exclusion list, a
+    data-subject objection, a duplicate) are never recovered.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    wanted = None
+    if reasons:
+        wanted = {part.strip() for part in reasons.split(",") if part.strip()}
+    if dry_run:
+        # A dry run spends nothing, so it is neither rate limited nor metered.
+        try:
+            return lead_recovery.recover(db, strategy, reasons=wanted, limit=limit,
+                                         dry_run=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={
+                "error": "lead_recovery_reason_not_recoverable", "message": str(exc)}) from exc
+    enforce_rate_limit(str(current_user.id), "lead_recovery", "RATE_LIMIT_AI_ACTION")
+    with metered(db, current_user, "lead_recovery", refuse_after=False):
+        try:
+            return lead_recovery.recover(db, strategy, reasons=wanted, limit=limit,
+                                         dry_run=False)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={
+                "error": "lead_recovery_reason_not_recoverable", "message": str(exc)}) from exc
 
 
 @router.delete("/leads/{lead_id}", status_code=204)

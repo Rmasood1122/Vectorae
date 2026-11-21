@@ -129,26 +129,89 @@ def _suffix_country(domain: str | None) -> str | None:
     return None
 
 
-def geography_allows(lead: Lead, domain: str | None) -> tuple[bool, str | None]:
+def strategy_countries(icp: dict | None) -> set[str]:
+    """The countries a strategy's ICP declares, as lower-case codes.
+
+    Read from `locations`, which is free text a person typed ("Dallas TX",
+    "Houston", "United Kingdom"), so a US state name or code anywhere in an
+    entry means the US. A strategy that spans countries yields all of them:
+    inheriting only the first would refuse the others' own domains.
+    """
+    from app.services import business_dataset, countries  # noqa: PLC0415
+
+    found: set[str] = set()
+    by_name = {name.lower(): code.lower() for code, name in countries.COUNTRIES.items()}
+    for entry in (icp or {}).get("locations") or []:
+        text = re.sub(r"\s+", " ", str(entry)).strip().lower()
+        if not text:
+            continue
+        if text in by_name:
+            found.add(by_name[text])
+            continue
+        code = countries.normalize_country(text)
+        if code:
+            found.add(code.lower())
+            continue
+        words = re.findall(r"[a-z]+", text)
+        if any(w in business_dataset._STATE_CODES for w in words) or \
+                any(" ".join(words[i:j]) in business_dataset._US_STATES
+                    for i in range(len(words)) for j in range(i + 1, len(words) + 1)):
+            found.add("us")
+    return found
+
+
+def geography_allows(lead: Lead, domain: str | None,
+                     allowed: set[str] | None = None) -> tuple[bool, str | None]:
     """May this lead be given this domain? (allowed, refusal reason).
 
     The name matcher compares NAMES; nothing compared PLACES, so a Dallas
     contractor was matched to `jandmelectrical.co.uk` and an address was
     minted on it (GAP-LV-04). Wrong company, and outside the strategy's
-    US-only scope with no GDPR basis recorded.
+    US-only scope.
 
-    A lead with no country is REFUSED rather than assumed to be local: with
-    no geography on file there is no basis to record, and the cost of the
-    refusal is one lead while the cost of being wrong is mail to a stranger
-    in another jurisdiction.
+    The order of authority is the lead's own geography, then the STRATEGY's
+    declared locations, then nothing:
+
+      lead country known      -> the suffix must be that country's
+      else strategy declares  -> the suffix must be one of those countries'
+      else                    -> ALLOWED
+
+    That last line is a founder decision of 2026-11-21 ("work according to
+    Strategy", trust it fully): it replaces an outright refusal, so a lead
+    with no geography ANYWHERE can now be given a domain. It recovers the
+    leads a registry row's missing state would otherwise cost, and it is the
+    weaker compliance position of the two -- which is why the basis actually
+    used is recorded on the lead (see resolve_domains) rather than left
+    implicit. A generic suffix (.com, .plumbing) contradicts nothing and is
+    always allowed.
+    """
+    suffix = _suffix_country(domain)
+    if suffix is None:
+        return True, None
+    country = lead_country(lead)
+    if country is not None:
+        if suffix != _CCTLD_FOR.get(country, country):
+            return False, "geography_mismatch"
+        return True, None
+    if allowed:
+        if suffix not in {_CCTLD_FOR.get(c, c) for c in allowed}:
+            return False, "geography_mismatch"
+        return True, None
+    return True, None
+
+
+def geography_basis(lead: Lead, allowed: set[str] | None) -> dict:
+    """Which authority decided this lead's geography, for the audit trail.
+
+    "none" is the case the founder decision allows through: no country on the
+    lead and none declared by the strategy, so nothing was checked.
     """
     country = lead_country(lead)
-    if country is None:
-        return False, "geography_unknown"
-    suffix = _suffix_country(domain)
-    if suffix is not None and suffix != _CCTLD_FOR.get(country, country):
-        return False, "geography_mismatch"
-    return True, None
+    if country is not None:
+        return {"basis": "lead", "country": country}
+    if allowed:
+        return {"basis": "strategy", "countries": sorted(allowed)}
+    return {"basis": "none", "country": None}
 
 
 #: Re-exported so this module's existing callers (dataset_lead_source,
@@ -157,6 +220,23 @@ def geography_allows(lead: Lead, domain: str | None) -> tuple[bool, str | None]:
 #: needs the same judgement and must not import a dataset module (the M-31
 #: shim pattern -- do NOT "fix" these imports to point elsewhere).
 person_name = person_names.person_name
+
+
+def _allowed_countries(session: Session, batch: LeadBatch) -> set[str]:
+    """The countries this batch's strategy declares. The batch's own ICP
+    snapshot wins over the strategy's current one: it is what this batch was
+    sourced against."""
+    from app.db.models import Strategy  # noqa: PLC0415
+
+    countries_found = strategy_countries(batch.icp_criteria_json)
+    if countries_found:
+        return countries_found
+    strategy = session.get(Strategy, batch.strategy_id) if batch.strategy_id else None
+    if strategy is None:
+        return set()
+    from app.services.icp_extraction import stored_icp  # noqa: PLC0415
+
+    return strategy_countries(stored_icp(strategy))
 
 
 def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
@@ -174,6 +254,7 @@ def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
         return counts
     from app.services import provenance  # noqa: PLC0415
 
+    allowed = _allowed_countries(session, batch)
     leads = session.execute(
         select(Lead).where(Lead.batch_id == batch.id, Lead.source == SOURCE,
                            Lead.status == LeadStatus.ENRICHED, Lead.email.is_(None))
@@ -197,11 +278,16 @@ def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
         if accepted:
             # The name matched. It must also be the right COUNTRY: see
             # geography_allows (GAP-LV-04).
-            accepted, geo_reason = geography_allows(lead, domain)
+            accepted, geo_reason = geography_allows(lead, domain, allowed)
         result = "accepted" if accepted else ("not_found" if not domain else
                                               (geo_reason or "rejected"))
         stored["domain_lookup"] = {"result": result, "domain": domain,
-                                   "organization": organization}
+                                   "organization": organization,
+                                   # WHICH authority decided the geography.
+                                   # Recorded because "none" means nothing was
+                                   # checked, and that must be auditable
+                                   # rather than inferred from an absence.
+                                   "geography": geography_basis(lead, allowed)}
         if accepted:
             stored["company_domain"] = domain
             counts["found"] += 1

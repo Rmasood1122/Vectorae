@@ -427,6 +427,38 @@ def _model_pass(batch: list[tuple[Lead, dict]], brief: str, icp: dict) -> dict[s
     return out
 
 
+def dimension_record(dimension: str, entry: dict, row: dict | None) -> dict:
+    """One dimension's stored record: BOTH scores, and which one was used.
+
+    The heuristic is computed every time, even when the model answers.
+    Before this, a model row overwrote the heuristic's reason outright, so
+    once the model had spoken there was no way to see what the deterministic
+    evidence said on its own -- which is what makes a model regression
+    visible at all.
+
+    `score`, `reason`, `signals`, `baseline` and `evidence` keep their
+    meanings: app/api/schemas.py, app/mcp/tools/leads.py, roleplay,
+    meeting_prep and frontend/src/lib/api/types.ts all read them.
+    """
+    baseline = int(entry["baseline"])
+    heuristic = {"score": baseline, "reason": heuristic_reason(dimension, entry)}
+    score, reason, method = _resolve(dimension, entry, row)
+    # What is stored under `model` is the CLAMPED value actually used
+    # (MAX_ADJUSTMENT), not the raw proposal: `score == model["score"]` then
+    # always holds, and nothing has to re-derive the clamp to read it.
+    model = {"score": score, "reason": reason} if method == "model" else None
+    return {
+        "score": score,
+        "reason": reason,
+        "signals": entry["signals"],
+        "baseline": baseline,
+        "evidence": entry["evidence"],
+        "heuristic": heuristic,
+        "model": model,
+        "used": method,
+    }
+
+
 def _resolve(dimension: str, entry: dict, row: dict | None) -> tuple[int, str, str]:
     """Baseline + the model's opinion -> (score, reason, method), clamped."""
     baseline = int(entry["baseline"])
@@ -490,16 +522,10 @@ def score_leads(session: Session, strategy: Strategy, leads: list[Lead],
             reasons: dict[str, dict] = {}
             methods: set[str] = set()
             for dimension in DIMENSIONS:
-                value, reason, method = _resolve(dimension, base[dimension], row)
-                scores[dimension] = value
-                reasons[dimension] = {"score": value, "reason": reason,
-                                      "signals": base[dimension]["signals"],
-                                      "baseline": base[dimension]["baseline"],
-                                      # Whether this number rests on evidence
-                                      # or on the dimension's floor
-                                      # (GAP-LV-02).
-                                      "evidence": base[dimension]["evidence"]}
-                methods.add(method)
+                record = dimension_record(dimension, base[dimension], row)
+                scores[dimension] = record["score"]
+                reasons[dimension] = record
+                methods.add(record["used"])
             lead.fpta_fit = scores[FIT]
             lead.fpta_problem = scores[PROBLEM]
             lead.fpta_timing = scores[TIMING]

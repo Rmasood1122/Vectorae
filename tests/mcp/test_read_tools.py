@@ -49,6 +49,11 @@ WRITE_TOOLS = {
     # here so the read-only assertions skip it; its own behaviour is asserted
     # in tests/mcp/test_write_tools.py.
     "delete_sequence",
+    # GAP-LV-01 / GAP-LV-02: rescore_leads re-runs F-P-T-A, recover_leads
+    # gives failure-dropped leads another pass instead of paying to source
+    # them again. Listed here so the read-only assertions skip them; their
+    # behaviour is asserted in tests/mcp/test_lead_repair_tools.py.
+    "rescore_leads", "recover_leads",
 }
 
 

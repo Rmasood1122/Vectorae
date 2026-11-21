@@ -1,0 +1,190 @@
+"""Give a strategy's recoverable dropped leads another pass.
+
+Spec: docs/features/lead-recovery.md.
+
+WHY. A lead dropped at the email stage is terminal: nothing automatic ever
+looks at it again. On the one live strategy that was 451 of 542 leads (83%),
+and most of them were dropped for reasons a RE-RUN can genuinely change --
+a domain-lookup provider that was failing, a geography rule that has since
+been corrected, a name the parser mangled. Re-sourcing instead would pay a
+provider again for leads already bought (GAP-LV-01).
+
+WHAT IT DOES. Moves those leads back to ENRICHED, records where they came
+from, and re-runs find_emails -> verify -> finalize for their batches. Every
+limit that applied the first time applies again (Spend Guard, suppression,
+Guardrails exclusions, the named-role gate): recovery re-opens the question,
+it does not answer it.
+
+WHAT IT NEVER DOES. A lead dropped because of a PERSON'S decision or an
+operator's is left alone -- suppression, an exclusion list, a data-subject
+objection, a duplicate. Those are not failures to retry.
+
+The caller passes a strategy it has ALREADY ownership-checked (R-C4).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.core.logging import get_logger
+from app.db.models import BatchStage, Lead, LeadBatch, LeadStatus, Strategy
+
+logger = get_logger(__name__)
+
+#: Drop reasons a re-run can change. Each is a FAILURE of ours or of a
+#: provider, not a decision about the person.
+RECOVERABLE: frozenset[str] = frozenset({
+    "no_domain",            # no domain was found to search
+    "domain_lookup_error",  # the provider failed (GAP-LV-01's real fault)
+    "domain_rejected",      # a domain was found but did not match the name
+    "geography_unknown",    # no geography on file -- the rule has since changed
+    "geography_mismatch",   # refused on country; the ICP may have changed since
+    "no_person_name",       # the name was absent or mangled (GAP-LV-03)
+    "no_email_found",       # the finder searched and found nothing
+})
+
+#: Never recovered, and the reason each one is final. Spelled out so that a
+#: new drop reason has to be classified deliberately rather than inherited.
+TERMINAL: dict[str, str] = {
+    "suppressed": "the person is on the suppression list",
+    "excluded": "the account's own exclusion list matched",
+    "opted_out_at_data_provider": "the person objected at the provider (HTTP 451)",
+    "duplicate_email": "another lead in this strategy already holds the address",
+    "below_qualification_score": "the ICP score refused it; re-score instead",
+    "gdpr_deleted": "the row is a tombstone",
+}
+
+#: Where the previous drop reason is kept once a lead is recovered.
+RECOVERED_FROM = "recovered_from"
+RECOVERY_COUNT = "recovery_count"
+
+_RUNNING_STAGES = (BatchStage.SOURCING, BatchStage.ENRICHING, BatchStage.QUALIFYING,
+                   BatchStage.FINDING_EMAILS, BatchStage.VERIFYING)
+
+
+def _active_window() -> timedelta:
+    # Same rule as lead_batch_resume: twice the hard step limit, so a batch
+    # that is merely slow is not re-run alongside itself.
+    return timedelta(seconds=2 * (settings.pipeline_step_timeout_seconds + 60))
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def classify(reason: str | None) -> str:
+    """"recoverable" | "terminal" | "unknown" for one drop reason.
+
+    An unrecognised reason is NOT recovered: a reason nobody has classified
+    might be a person's decision, and guessing wrong mails someone who asked
+    not to be mailed.
+    """
+    if reason in RECOVERABLE:
+        return "recoverable"
+    if reason in TERMINAL:
+        return "terminal"
+    return "unknown"
+
+
+def survey(db: Session, strategy: Strategy) -> dict:
+    """What could be recovered, by reason. Reads only -- no writes, no spend.
+
+    This is what makes the operation answerable before it is run: the 83%
+    figure was only ever visible by querying production by hand.
+    """
+    rows = db.execute(
+        select(Lead).where(Lead.strategy_id == strategy.id,
+                           Lead.status == LeadStatus.DROPPED)
+    ).scalars().all()
+    counts: dict[str, dict[str, int]] = {"recoverable": {}, "terminal": {}, "unknown": {}}
+    for lead in rows:
+        reason = (lead.enrichment_json or {}).get("dropped_reason")
+        bucket = counts[classify(reason)]
+        key = str(reason)
+        bucket[key] = bucket.get(key, 0) + 1
+    return {
+        "dropped_total": len(rows),
+        "recoverable_total": sum(counts["recoverable"].values()),
+        "by_reason": counts,
+    }
+
+
+def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
+            limit: int = 1000, dry_run: bool = True, now: datetime | None = None,
+            start_chain=None) -> dict:
+    """Return recoverable dropped leads to ENRICHED and re-run their batches.
+
+    `reasons` narrows to specific drop reasons (each must be in RECOVERABLE;
+    an unknown one raises rather than silently recovering nothing).
+    `dry_run=True` (the default) reports what it would do and writes nothing.
+    Commits once, then dispatches one chain per batch.
+    """
+    from app.workers import lead_tasks  # noqa: PLC0415
+
+    now = now or datetime.now(timezone.utc)
+    start_chain = start_chain or lead_tasks.start_recovery_chain
+    if reasons is not None:
+        unknown = sorted(set(reasons) - RECOVERABLE)
+        if unknown:
+            raise ValueError(f"not recoverable drop reason(s): {', '.join(unknown)}")
+    wanted = set(reasons) if reasons else set(RECOVERABLE)
+
+    leads = db.execute(
+        select(Lead).where(Lead.strategy_id == strategy.id,
+                           Lead.status == LeadStatus.DROPPED)
+        .order_by(Lead.created_at)
+    ).scalars().all()
+
+    picked: list[Lead] = []
+    by_reason: dict[str, int] = {}
+    for lead in leads:
+        if len(picked) >= limit:
+            break
+        reason = (lead.enrichment_json or {}).get("dropped_reason")
+        if reason not in wanted or classify(reason) != "recoverable":
+            continue
+        picked.append(lead)
+        by_reason[str(reason)] = by_reason.get(str(reason), 0) + 1
+
+    batches: list[str] = []
+    skipped_running: list[str] = []
+    if not dry_run:
+        for lead in picked:
+            stored = dict(lead.enrichment_json or {})
+            previous = stored.pop("dropped_reason", None)
+            stored[RECOVERED_FROM] = previous
+            stored[RECOVERY_COUNT] = int(stored.get(RECOVERY_COUNT) or 0) + 1
+            # The domain verdict is re-decided by the next pass; leaving the
+            # old one would make _no_domain_reason report a stale failure.
+            stored.pop("domain_lookup", None)
+            lead.enrichment_json = stored
+            lead.status = LeadStatus.ENRICHED
+        for batch_id in {lead.batch_id for lead in picked if lead.batch_id}:
+            batch = db.get(LeadBatch, batch_id)
+            if batch is None or batch.strategy_id != strategy.id:
+                continue
+            heartbeat = _aware(batch.updated_at)
+            if (batch.stage in _RUNNING_STAGES and heartbeat is not None
+                    and now - heartbeat < _active_window()):
+                skipped_running.append(str(batch.id))
+                continue
+            batch.stage = BatchStage.QUALIFYING   # next step is find_emails
+            batch.error = None
+            batches.append(str(batch.id))
+        db.commit()
+        for batch_id in batches:
+            start_chain(batch_id)
+
+    result = {"strategy_id": str(strategy.id), "dry_run": dry_run,
+              "recovered": len(picked), "by_reason": by_reason,
+              "batches": batches, "skipped_running": skipped_running}
+    logger.info("lead_recovery strategy=%s dry_run=%s recovered=%d by_reason=%s "
+                "batches=%d skipped_running=%d", strategy.id, dry_run, len(picked),
+                by_reason, len(batches), len(skipped_running))
+    return result

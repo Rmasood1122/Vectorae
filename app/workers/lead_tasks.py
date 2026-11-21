@@ -1095,6 +1095,21 @@ def start_resume_chain(batch_id: str):
     ).apply_async()
 
 
+def start_recovery_chain(batch_id: str):
+    """Enqueue find_emails -> verify -> finalize for a batch whose dropped
+    leads were returned to ENRICHED (app/services/lead_recovery.py).
+
+    It starts at find_emails, not at sourcing: the leads are already bought,
+    and re-sourcing would pay a provider again for them (GAP-LV-01).
+    Finalize runs in resume mode so it scores only unscored leads and does
+    not re-fire the lead_sourced webhook."""
+    return chain(
+        find_missing_emails.s(batch_id=batch_id),
+        verify_emails.s(batch_id=batch_id),
+        finalize_lead_batch.s(batch_id=batch_id, resume=True),
+    ).apply_async()
+
+
 def start_lead_chain(batch_id: str):
     """Enqueue the full sourcing chain for a batch."""
     return chain(
