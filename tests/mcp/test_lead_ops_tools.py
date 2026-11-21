@@ -19,6 +19,8 @@ Offline and deterministic (R-G6): no Celery, no network, no real model.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 from sqlalchemy import select
 
@@ -154,3 +156,124 @@ class TestRescoreLeadsFpta:
         rows = _audit_rows(db_session, "rescore_leads_fpta")
         assert rows, "no mcp.rescore_leads_fpta audit row (CONN-AUDIT)"
         assert rows[-1].details_json["actor_channel"] == "mcp"
+
+
+class TestBothCallersShareOnePath:
+    """CONN-SERVICES (M-5): the REST route and the connector tool must pick the
+    SAME leads.
+
+    Raised as a Major by the advisory review on #290, and it was right: the
+    eligibility query and the `metered` block were copied into the tool rather
+    than shared, so a later filter added to the route alone -- a suppression
+    check, a plan gate -- would have left the connector scoring leads it should
+    not, with nothing failing. Both now call
+    `fpta_scoring.rescore_strategy`, and this test is what keeps them there:
+    it asserts the two callers agree on a fixture built to be discriminating.
+    """
+
+    def _mixed_pool(self, db, strategy):
+        """One lead of every kind the eligibility rules must separate."""
+        from app.services import local_business
+
+        rows = {}
+        # eligible: email_found, no score, a real source
+        rows["unscored"] = m.Lead(
+            strategy_id=strategy.id, source="apollo", external_id="MIX1",
+            full_name="Unscored One", title="Owner", company="Acme",
+            email="mix1@acme.example", status=m.LeadStatus.EMAIL_FOUND)
+        # NOT eligible under only_unscored: already carries a score
+        rows["scored"] = m.Lead(
+            strategy_id=strategy.id, source="apollo", external_id="MIX2",
+            full_name="Scored One", title="Owner", company="Acme",
+            email="mix2@acme.example", status=m.LeadStatus.EMAIL_FOUND,
+            fpta_overall=61,
+            fpta_scored_at=datetime(2026, 11, 1, tzinfo=timezone.utc))
+        # never eligible: an imported customer is a consumer (local business)
+        rows["customer"] = m.Lead(
+            strategy_id=strategy.id, source=local_business.CUSTOMER_SOURCE,
+            external_id="MIX3", full_name="Customer One", title="Owner",
+            company="Acme", email="mix3@acme.example",
+            status=m.LeadStatus.EMAIL_FOUND)
+        # never eligible: a dropped lead is not in SCORABLE
+        rows["dropped"] = m.Lead(
+            strategy_id=strategy.id, source="apollo", external_id="MIX4",
+            full_name="Dropped One", title="Owner", company="Acme",
+            email="mix4@acme.example", status=m.LeadStatus.DROPPED)
+        for lead in rows.values():
+            db.add(lead)
+        db.commit()
+        return rows
+
+    def _eligible_ids(self, db, strategy, *, only_unscored):
+        """The lead set `rescore_strategy` would act on, without scoring."""
+        from sqlalchemy import select as sa_select
+
+        from app.services import fpta_scoring, local_business
+
+        where = [m.Lead.strategy_id == strategy.id,
+                 m.Lead.status.in_(fpta_scoring.SCORABLE),
+                 m.Lead.source != local_business.CUSTOMER_SOURCE]
+        if only_unscored:
+            where.append(m.Lead.fpta_scored_at.is_(None))
+        return {str(r.id) for r in
+                db.execute(sa_select(m.Lead).where(*where)).scalars().all()}
+
+    @pytest.mark.parametrize("only_unscored", [True, False])
+    def test_the_route_and_the_tool_select_the_same_leads(
+            self, db_session, world, only_unscored):
+        import inspect
+
+        from app.api import leads as leads_api
+        from app.mcp.tools import lead_ops
+        from app.services import fpta_scoring
+
+        rows = self._mixed_pool(db_session, world.mine.strategy)
+        expected = self._eligible_ids(db_session, world.mine.strategy,
+                                      only_unscored=only_unscored)
+
+        # The customer and the dropped lead are excluded either way: if this
+        # ever stops holding, the fixture has stopped being discriminating.
+        assert str(rows["customer"].id) not in expected
+        assert str(rows["dropped"].id) not in expected
+        assert str(rows["unscored"].id) in expected
+        # And only_unscored must genuinely change the set, or the parametrize
+        # proves nothing. (An earlier draft of this fixture left
+        # fpta_scored_at None on the "scored" row, which made both cases
+        # identical and the parametrize decorative.)
+        assert (str(rows["scored"].id) in expected) is (not only_unscored)
+
+        # Both callers reach the ONE service function...
+        route_src = inspect.getsource(leads_api.rescore_strategy_fpta)
+        tool_src = inspect.getsource(lead_ops.register)
+        assert "fpta_scoring.rescore_strategy(" in route_src, (
+            "the REST route no longer calls the shared service (CONN-SERVICES)")
+        assert "fpta_scoring.rescore_strategy(" in tool_src, (
+            "the connector tool no longer calls the shared service (CONN-SERVICES)")
+        # ...and neither reimplements the eligibility query beside it.
+        for name, src in (("route", route_src), ("tool", tool_src)):
+            assert "fpta_scoring.SCORABLE" not in src, (
+                f"the {name} filters on SCORABLE itself again; that is the "
+                "duplication CONN-SERVICES forbids")
+            assert "CUSTOMER_SOURCE" not in src, (
+                f"the {name} re-applies the customer exclusion itself; it "
+                "belongs in fpta_scoring.rescore_strategy alone")
+
+        # And the service really does act on exactly that set.
+        captured: list[list] = []
+        real = fpta_scoring.score_leads
+
+        def spy(session, strategy, leads, *a, **kw):
+            captured.append(list(leads))
+            return real(session, strategy, leads, *a, **kw)
+
+        import app.services.fpta_scoring as mod
+        mod.score_leads, old = spy, mod.score_leads
+        try:
+            fpta_scoring.rescore_strategy(
+                db_session, world.mine.strategy, world.me,
+                only_unscored=only_unscored, limit=1000)
+        finally:
+            mod.score_leads = old
+
+        assert captured, "rescore_strategy never called score_leads"
+        assert {str(lead.id) for lead in captured[0]} == expected

@@ -51,16 +51,13 @@ from typing import Annotated, Any
 from fastapi import HTTPException
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
-from sqlalchemy import select
 
-from app.api.metering import metered
 from app.core.rate_limiting import enforce_rate_limit
-from app.db.models import Lead
 from app.mcp import scopes
 from app.mcp.context import tool_call
 from app.mcp.tools import parse_id
 from app.mcp.tools.campaigns import audit, destructive, refused
-from app.services import crm_service, fpta_scoring, lead_batch_resume, local_business
+from app.services import crm_service, fpta_scoring, lead_batch_resume
 
 WRITE_TOOLS = frozenset({"resume_lead_verification", "rescore_leads_fpta"})
 
@@ -85,7 +82,11 @@ def register(server) -> None:
             "batch that is still running is left alone. SPENDS MONEY: one email "
             "verifier credit per lead checked. Refused when no batch has leads "
             "waiting. Requires leadpilot:write scope."),
-        annotations=destructive("Resume lead verification", idempotent=True),
+        # NOT idempotent: a repeat call is a no-op only while the running-batch
+        # heartbeat still holds. Past that window it re-enqueues verification
+        # and spends verifier credits again on leads that still have no
+        # verdict (advisory review on #290, Minor 6).
+        annotations=destructive("Resume lead verification", idempotent=False),
     )
     def resume_lead_verification(
         strategy_id: Annotated[str, Field(
@@ -109,8 +110,13 @@ def register(server) -> None:
                 raise ToolError(
                     "No lead batch of this strategy has leads waiting for email "
                     "verification.")
+            # "resumed" only when a batch was actually rewritten. Reaching
+            # here with resumed == [] means every candidate batch is still
+            # running, which is a different fact and belongs in the audit row
+            # as one (advisory review on #290, Minor 5).
             audit(call, "resume_lead_verification", target_type="strategy",
-                  target_id=strategy_uuid, outcome="resumed",
+                  target_id=strategy_uuid,
+                  outcome="resumed" if result["resumed"] else "still_running",
                   detail=(f"batches={len(result['resumed'])} "
                           f"still_running={len(result['skipped_running'])} "
                           f"leads_to_verify={result['leads_to_verify']}"))
@@ -162,17 +168,12 @@ def register(server) -> None:
                 enforce_rate_limit(str(call.user.id), "fpta_rescore",
                                    "RATE_LIMIT_AI_ACTION")
                 strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
-                where = [Lead.strategy_id == strategy_uuid,
-                         Lead.status.in_(fpta_scoring.SCORABLE),
-                         # Imported customers are consumers: never scored.
-                         Lead.source != local_business.CUSTOMER_SOURCE]
-                if only_unscored:
-                    where.append(Lead.fpta_scored_at.is_(None))
-                leads = call.db.execute(
-                    select(Lead).where(*where).limit(max_leads)).scalars().all()
-                eligible = len(leads)
-                with metered(call.db, call.user, "lead_scoring", refuse_after=False):
-                    scored = fpta_scoring.score_leads(call.db, strategy, list(leads))
+                # Same service call the REST route makes, so the eligibility
+                # rules cannot diverge between the two (CONN-SERVICES, M-5).
+                result = fpta_scoring.rescore_strategy(
+                    call.db, strategy, call.user,
+                    only_unscored=only_unscored, limit=max_leads)
+                eligible, scored = result["eligible"], result["scored"]
             except HTTPException as exc:
                 raise refused(call, "rescore_leads_fpta", exc,
                               target_type="strategy", target_id=strategy_uuid) from None
