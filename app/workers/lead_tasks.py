@@ -584,6 +584,8 @@ def verify_emails_impl(
     more_after_chunk = len(leads) > VERIFY_CHUNK
     leads = leads[:VERIFY_CHUNK]
 
+    from app.services import lead_status as _lead_status  # noqa: PLC0415
+
     deadline = _clock() + settings.pipeline_step_timeout_seconds * VERIFY_TIME_SHARE
     counts = {"verified": 0, "flagged": 0, "dropped": 0}
     failures_in_a_row = 0
@@ -623,9 +625,13 @@ def verify_emails_impl(
                 return counts
             continue
         failures_in_a_row = 0
-        lead.status = result.lead_status
+        # An automatic VERIFIED needs a named role to address
+        # (docs/features/verified-requires-named-role.md). `raw` is kept so the
+        # hold reason can be recorded when the gate narrows the verdict.
+        raw_status = result.lead_status
+        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
         lead.enrichment_json = {
-            **(lead.enrichment_json or {}),
+            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
             "verification": {"status": result.status.value, "score": result.score},
         }
         # Part 1 Feature 10: the verifier's three verdicts are three different
@@ -730,6 +736,8 @@ def _verify_emails_waterfall(session: Session, batch: LeadBatch,
         select(Lead).where(Lead.batch_id == batch.id, Lead.status == LeadStatus.EMAIL_FOUND)
     ).scalars().all()
 
+    from app.services import lead_status as _lead_status  # noqa: PLC0415
+
     counts = {"verified": 0, "flagged": 0, "dropped": 0}
     for lead in leads:
         record = wf.verdict_for(lead)
@@ -756,9 +764,12 @@ def _verify_emails_waterfall(session: Session, batch: LeadBatch,
                 legacy_status=verified.legacy_status, checked_at=verified.checked_at)
 
         verdict = record["verdict"]
-        lead.status = wf.LEAD_STATUS_FOR[verdict]
+        # Same named-role gate as the legacy stage, so turning the waterfall
+        # on cannot bypass it (docs/features/verified-requires-named-role.md).
+        raw_status = wf.LEAD_STATUS_FOR[verdict]
+        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
         lead.enrichment_json = {
-            **(lead.enrichment_json or {}),
+            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
             # The legacy key, still read by older consumers.
             "verification": {"status": record.get("legacy_status") or verdict,
                              "score": record.get("score")},
@@ -799,9 +810,9 @@ def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
 
     strategy = session.get(_Strategy, batch.strategy_id) if batch else None
     with usage_meter.owner_scope(session, strategy, "lead_scoring"):
-        scored = lead_scoring.score_batch(session, batch_id, only_unscored=resume)
-    if scored:
-        logger.info("batch %s: scored %d leads", batch_id, scored)
+        lead_scoring.score_batch(session, batch_id, only_unscored=resume)
+    # score_batch logs its own outcome, with the eligible count and the reason
+    # for a zero (app/services/lead_scoring.py score_batch).
     if not resume:
         _emit_lead_sourced(session, batch)
     return batch.summary_json

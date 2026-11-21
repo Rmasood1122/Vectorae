@@ -56,6 +56,73 @@ ALLOWED_TRANSITIONS: dict[LeadStatus, set[LeadStatus]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Automatic promotion to VERIFIED (docs/features/verified-requires-named-role.md)
+# ---------------------------------------------------------------------------
+
+#: VERIFIED is the send gate, not a label: `ENROLLABLE_STATUSES` in
+#: app/services/sequence_engine.py is exactly {VERIFIED}, so promoting a row
+#: to it is the decision to allow outreach. The email verifier's verdict alone
+#: used to decide, which made a generic company inbox with no human attached
+#: fully mailable (McCarthy Building Companies: title null, deliverable, 100).
+#: A title is the cheapest evidence that there is a person to address, and
+#: without one no personalisation is possible and the ICP cannot be applied.
+
+
+def has_named_role(lead: Lead) -> bool:
+    """Whether `lead` records a role to address. Whitespace is not a title."""
+    return bool((lead.title or "").strip())
+
+
+#: Why the gate held a lead, recorded on the lead so the person it is routed
+#: to can tell "no named role" apart from a risky or unknown verdict. It is a
+#: SEPARATE key from "verification": that dict records what the provider
+#: actually said (deliverable, score 100 -- which stays true), while this
+#: records our own decision not to act on it.
+STATUS_HOLD = "status_hold"
+NO_NAMED_ROLE = "no_named_role"
+
+
+def hold_reason(raw: LeadStatus, gated: LeadStatus) -> str | None:
+    """Why `gated` differs from the verifier's `raw` verdict, or None."""
+    return NO_NAMED_ROLE if gated is not raw else None
+
+
+def with_hold(enrichment: dict | None, raw: LeadStatus,
+              gated: LeadStatus) -> dict:
+    """`enrichment` with STATUS_HOLD set when the gate held this lead.
+
+    Cleared when it did not, so a lead that later gains a title and
+    re-verifies does not keep a stale hold.
+    """
+    data = {**(enrichment or {})}
+    reason = hold_reason(raw, gated)
+    if reason is None:
+        data.pop(STATUS_HOLD, None)
+    else:
+        data[STATUS_HOLD] = reason
+    return data
+
+
+def gate_automatic_verification(status: LeadStatus, lead: Lead) -> LeadStatus:
+    """Hold an automatic VERIFIED at FLAGGED when the lead has no named role.
+
+    Applied by EVERY path that promotes a lead without a person looking --
+    the legacy verify stage, the F01 waterfall verify stage and the champion
+    tracker -- so that turning `waterfall_enrichment_enabled` on cannot
+    bypass it.
+
+    Only ever narrows: VERIFIED may become FLAGGED, and every other status is
+    returned unchanged. It never rescues a DROPPED lead and never promotes
+    anything. The MANUAL flagged -> verified move in ALLOWED_TRANSITIONS is
+    deliberately NOT gated: a person deciding to contact a lead is the
+    intended escape hatch.
+    """
+    if status is LeadStatus.VERIFIED and not has_named_role(lead):
+        return LeadStatus.FLAGGED
+    return status
+
+
 class InvalidTransition(ValueError):
     """`target` is not reachable from the lead's current status.
 

@@ -316,29 +316,57 @@ def score_batch(session: Session, batch_id, now: datetime | None = None, *,
     """Hook for the sourcing chain: score the batch's surviving leads.
     `only_unscored` (a resumed batch) skips leads already scored by an earlier
     run, so a resume never pays the model again for them.
-    Never raises -- sourcing has already succeeded by the time this runs."""
+    Never raises -- sourcing has already succeeded by the time this runs.
+
+    Returns the number of leads scored. A bare 0 is ambiguous -- scoring off,
+    no batch, nothing eligible, or a real fault all produce it -- and the only
+    caller (`finalize_lead_batch_impl`) logs nothing when it is 0. So every
+    route to a zero says which one it was: a fault at ERROR with its
+    traceback, eligible-but-none-scored at WARNING, a benign zero at INFO."""
     from app.db.models import LeadBatch  # noqa: PLC0415
     from app.services import system_settings  # noqa: PLC0415
 
     try:
         if not system_settings.get(session, "lead_scoring_enabled"):
+            logger.info("batch=%s scored=0 reason=lead_scoring_enabled_off", batch_id)
             return 0
         batch = session.get(LeadBatch, batch_id)
         strategy = session.get(Strategy, batch.strategy_id) if batch else None
         if strategy is None:
+            logger.warning("batch=%s scored=0 reason=no_batch_or_strategy", batch_id)
             return 0
         query = select(Lead).where(Lead.batch_id == batch_id, Lead.status.in_(SCORABLE))
         if only_unscored:
             query = query.where(Lead.ai_scored_at.is_(None))
         leads = session.execute(query).scalars().all()
-        scored = score_leads(session, strategy, list(leads), now=now)
+        if not leads:
+            # suggest_for_leads over an empty list is a no-op, so nothing is skipped.
+            logger.info("batch=%s scored=0 eligible=0 reason=nothing_to_score", batch_id)
+            return 0
+        # Local business mode: score_leads drops imported customers and then
+        # returns 0 (:258). That is by design, not a fault, so count the
+        # leads it can actually score before judging a zero.
+        from app.services.local_business import is_customer  # noqa: PLC0415
+
+        scorable = [lead for lead in leads if not is_customer(lead)]
+        if not scorable:
+            logger.info("batch=%s scored=0 eligible=%d reason=all_eligible_are_customers",
+                        batch_id, len(leads))
+            return 0
+        scored = score_leads(session, strategy, scorable, now=now)
         # Feature Group 2: leads above loom_score_threshold get a personal
         # video script and the owner ONE notification for the batch.
         from app.services import loom_video  # noqa: PLC0415
 
         loom_video.suggest_for_leads(session, list(leads))
+        if scored:
+            logger.info("batch=%s scored=%d eligible=%d", batch_id, scored, len(scorable))
+        else:
+            logger.warning("batch=%s scored=0 eligible=%d reason=all_eligible_unscored",
+                           batch_id, len(scorable))
         return scored
     except Exception as exc:  # noqa: BLE001
         session.rollback()
-        logger.warning("lead scoring for batch %s failed: %s", batch_id, exc)
+        logger.exception("batch=%s scored=0 reason=exception error=%s",
+                         batch_id, type(exc).__name__)
         return 0
