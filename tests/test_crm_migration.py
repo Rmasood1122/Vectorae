@@ -191,7 +191,7 @@ class TestRevisionChain:
         assert migration.down_revision == "0018_tutorial_catalogue"
 
     def test_the_revision_chain_stays_linear(self):
-        """There must be exactly one head, and a fork must be joined.
+        """The chain must be LINEAR: one head, and no fork at all.
 
         This started life as "0019 is a leaf, nothing may point at it", which
         was true right up until 0020_followup_delay was written on top of it --
@@ -226,29 +226,34 @@ class TestRevisionChain:
             ) else ([revision.down_revision] if revision.down_revision else []):
                 parents.append(down)
 
-        # A FORK IS NOT THE FAULT; AN UNJOINED FORK IS. This used to assert
-        # that no revision is ever claimed as a parent twice, which is
-        # stricter than R-C5 ("MUST keep exactly one head") and forbade the
-        # only legal repair for a fork that has already merged.
+        # NO FORK, NOT EVEN A JOINED ONE -- and now the reason is written
+        # down. A merge revision would give exactly one head and still fail
+        # this repo, because .github/workflows/verify.yml runs
+        #     alembic upgrade head
+        #     alembic downgrade -1
+        #     alembic upgrade head
+        # and `downgrade -1` from a merge point is structurally ambiguous:
+        # alembic cannot know which parent to step back to and exits with
+        # "Ambiguous walk". So in THIS repo the chain must be linear, and a
+        # fork must be repaired by re-pointing, not by merging.
         #
-        # It happened: #283, #287 and #288 each added a 0115 revision on
-        # 0114_send_approval_pre_auth and all three merged, so the fork was
-        # on master and none of the three could be edited (R-C5 also forbids
-        # editing a merged migration). The fix is a merge revision --
-        # 0116_merge_0115_heads -- which this clause called the bug.
-        #
-        # `alembic upgrade head` is ambiguous when there are several HEADS,
-        # not when the graph forks and rejoins, so the head assertion below
-        # is the property that matters and it already catches an unjoined
-        # fork: a fork nothing joins always leaves more than one head. What
-        # is kept from the old clause is its diagnostic -- naming the forked
-        # revision makes the failure readable instead of a bare count.
+        # It happened on 2026-11-21: #283, #287 and #288 each added a 0115
+        # revision on 0114_send_approval_pre_auth and all three merged. The
+        # API entrypoint runs `alembic upgrade head` on boot, so production
+        # crash-looped. A merge revision was tried first and hit the walk
+        # above; the repair was to linearise (GAP-OPS-03, founder decision).
         forked = sorted({rev for rev, count in Counter(parents).items() if count > 1})
+        assert not forked, (
+            f"these revisions are claimed as a parent by more than one "
+            f"migration, which forks the chain: {forked}. Re-point one onto "
+            f"the other -- a merge revision cannot be used here, because "
+            f"verify.yml runs `alembic downgrade -1` and that is an "
+            f"Ambiguous walk from a merge point"
+        )
         heads = script.get_heads()
         assert len(heads) == 1, (
             f"the chain has {len(heads)} heads ({sorted(heads)}); "
             f"`alembic upgrade head` is ambiguous with more than one"
-            + (f" -- forked at {forked}, which needs a merge revision" if forked else "")
         )
 
     def test_0019_is_still_in_the_chain(self):
