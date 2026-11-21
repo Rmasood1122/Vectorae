@@ -140,7 +140,14 @@ cases:
     slice: edge
     synthetic: true
     input: {scorer: fpta, icp: *icp, leads: [*manager]}
-    expect: {label: "Problem evidence: No visible problem signal.", label_field: lead.reasons.problem}
+    # The fallback text for an EVIDENCE-FREE dimension changed on purpose
+    # (GAP-LV-02, docs/features/fpta-evidence.md): "Problem evidence: No
+    # visible problem signal." reads like a finding when it is the default
+    # floor. The case's point is unchanged -- a blank model reason falls back
+    # to the evidence -- and the new text still carries that evidence.
+    expect:
+      label: "Problem evidence: No visible problem signal — scored on no evidence, so this is the default floor, not a measurement."
+      label_field: lead.reasons.problem
     recorded:
       prospects:
         - lead_id: 00000000-0000-0000-0000-0000000000a1
