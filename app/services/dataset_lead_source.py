@@ -42,7 +42,10 @@ def record_to_raw(record: BusinessRecord) -> RawLead:
         full_name=name,
         first_name=first,
         last_name=last,
-        title=None,  # registries do not record job titles; never guessed
+        # The source's title where it gives one, never guessed. An empty
+        # title holds the lead at FLAGGED for a person to judge (#282), so
+        # dropping one the source DID give made every dataset lead unmailable.
+        title=record.title or None,
         company=record.business_name or name,
         company_domain=record.domain,
         email=record.email,

@@ -44,8 +44,16 @@ def test_it_is_the_only_head_and_the_activation_script_targets_it():
                 revisions.add(rev.group(1))
             if down:
                 parents.update(re.findall(r'"([^"]+)"', down.group(1)))
-    assert revisions - parents == {"0114_send_approval_pre_auth"}
-    assert TARGET_REVISION == "0114_send_approval_pre_auth"
+    # Exactly one head, and the activation script targets it. The head
+    # itself is NOT spelled out: it moves with every new migration (0115
+    # made the literal "0114_send_approval_pre_auth" false), and what this
+    # test exists to catch is a SECOND head or an activation script left
+    # behind -- the same correction tests/test_business_dataset_migration.py
+    # made when 0109 stopped being the head.
+    head = revisions - parents
+    assert len(head) == 1, f"expected exactly one head, got {head}"
+    assert head == {TARGET_REVISION}
+    assert "0113_custom_smtp_accounts" in parents
 
 
 # ---------------------------------------------------------------------------
