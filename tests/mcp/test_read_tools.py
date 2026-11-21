@@ -49,12 +49,20 @@ WRITE_TOOLS = {
     # here so the read-only assertions skip it; its own behaviour is asserted
     # in tests/mcp/test_write_tools.py.
     "delete_sequence",
+ claude/dreamy-cray-zy6oyg
+    # GAP-LV-01 / GAP-LV-02: rescore_leads re-runs F-P-T-A, recover_leads
+    # gives failure-dropped leads another pass instead of paying to source
+    # them again. Listed here so the read-only assertions skip them; their
+    # behaviour is asserted in tests/mcp/test_lead_repair_tools.py.
+    "rescore_leads", "recover_leads",
+
     # Both wrap a REST route that had no connector tool and no web-app button,
     # so the only two recovery paths for a stalled lead pipeline could not be
     # reached from the product. Both SPEND money (verifier credits, model
     # calls). Listed here so the read-only assertions skip them; their own
     # behaviour is asserted in tests/mcp/test_lead_ops_tools.py.
     "resume_lead_verification", "rescore_leads_fpta",
+ master
 }
 
 

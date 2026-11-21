@@ -8,7 +8,11 @@ Covers:
   * API endpoints: POST, GET, DELETE /send-approval/pre-authorize
   * Expiry: expired pre-auth is not returned, not approved
   * Migration 0114_send_approval_pre_auth joins the chain as a single head
+ claude/dreamy-cray-zy6oyg
+    (three 0115 revisions and the 0116 merge have since moved it on)
+
     (it was the head until the three 0115 revisions landed)
+ master
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ def test_migration_head_is_0114():
         if name.endswith(".py"):
             source = open(os.path.join(versions, name), encoding="utf-8").read()
             rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
-            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
+            down = re.search(r'^down_revision\s*=\s*(\([^)]*\)|[^\n]+)', source, re.M)
             if rev:
                 revisions.add(rev.group(1))
             if down:

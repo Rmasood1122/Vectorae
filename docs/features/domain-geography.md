@@ -43,13 +43,42 @@ converted row as `geography_unknown`: correct, and useless.
 | `us` | `.io`, `.ai`, `.co`, `.me` | accepted — ccTLDs sold as generic |
 | `us` | `.co.uk`, `.uk`, `.com.au`, `.de`, `.ca` | `geography_mismatch` |
 | `gb` / `uk` | `.co.uk` | accepted — same country |
-| none | anything | `geography_unknown` |
+| none, but the **strategy** declares locations | one of those countries' | accepted |
+| none, but the **strategy** declares locations | another country's | `geography_mismatch` |
+| none, and the strategy declares none either | anything | accepted — see below |
 
 - The **last label** names the country, so `example.uk` and `example.co.uk`
   are judged the same way.
 - New gTLDs are allowed on purpose: contractors really do use `.plumbing`.
 - `GB` (ISO 3166) and `.uk` (the TLD) are treated as the same country.
 - The rule is "same country", not "must be American".
+- The order of authority is **the lead, then the strategy, then nothing**. A
+  lead that knows where it is is never overridden by the ICP.
+- A strategy spanning several countries allows each of them: inheriting only
+  the first would refuse the others' own domains. Locations are free text a
+  person typed, so a US state name or code anywhere in an entry ("Dallas TX",
+  "Texas") means the US.
+
+## Founder decision, 2026-11-21: trust the Strategy
+
+A lead with no country on file and no strategy locations either is now
+**allowed**, where it was previously refused as `geography_unknown`. That
+recovers the leads a registry row's missing state would otherwise cost
+outright, and it is the weaker of the two compliance positions: such a lead
+can be mailed with no geography established anywhere.
+
+Because of that, the basis actually used is **recorded on the lead** rather
+than left implicit:
+
+```python
+enrichment_json["domain_lookup"]["geography"] = {"basis": "lead", "country": "us"}
+# or {"basis": "strategy", "countries": ["us"]}
+# or {"basis": "none", "country": None}   <- nothing was checked
+```
+
+`basis: "none"` is the case this decision allows through. It is written so
+that an audit can find those leads, rather than having to infer them from an
+absence.
 
 The refusal reason is written to
 `enrichment_json["domain_lookup"]["result"]`, so `geography_mismatch`,

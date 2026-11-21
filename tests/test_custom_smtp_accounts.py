@@ -39,7 +39,7 @@ def test_it_is_the_only_head_and_the_activation_script_targets_it():
         if name.endswith(".py"):
             source = open(os.path.join(versions, name), encoding="utf-8").read()
             rev = re.search(r'^revision\s*=\s*"([^"]+)"', source, re.M)
-            down = re.search(r'^down_revision\s*=\s*(.+)$', source, re.M)
+            down = re.search(r'^down_revision\s*=\s*(\([^)]*\)|[^\n]+)', source, re.M)
             if rev:
                 revisions.add(rev.group(1))
             if down:

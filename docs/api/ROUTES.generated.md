@@ -541,6 +541,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/leads` | user | `app.api.leads` | `list_leads` |
 | POST | `/strategies/{strategy_id}/leads/dataset-preview` | user | `app.api.business_datasets` | `dataset_preview` |
 | POST | `/strategies/{strategy_id}/leads/fpta/rescore` | user | `app.api.leads` | `rescore_strategy_fpta` |
+| GET | `/strategies/{strategy_id}/leads/recovery` | user | `app.api.leads` | `survey_lead_recovery` |
+| POST | `/strategies/{strategy_id}/leads/recovery` | user | `app.api.leads` | `recover_dropped_leads` |
 | POST | `/strategies/{strategy_id}/leads/rescore` | user | `app.api.ai_intelligence` | `rescore_strategy_leads` |
 | POST | `/strategies/{strategy_id}/leads/source` | user | `app.api.leads` | `source_leads_for_strategy` |
 | POST | `/strategies/{strategy_id}/leads/verify/resume` | user | `app.api.leads` | `resume_lead_verification` |

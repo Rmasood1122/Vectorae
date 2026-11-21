@@ -40,10 +40,37 @@ from app.services import (
     strategy_read,
     strategy_write,
 )
+from app.services import usage_meter
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign",
-                         "update_icp", "run_outbound", "update_spend_cap"})
+                         "update_icp", "run_outbound", "update_spend_cap",
+                         "rescore_leads", "recover_leads"})
+
+
+def _metered_ai(call: ToolCall, limit_key: str) -> None:
+    """Rate-limit and daily-cap a connector tool that spends on AI/providers.
+
+    The REST routes wrap this work in `enforce_rate_limit(...)` plus
+    `metered(...)`; the worker uses `usage_meter.owner_scope`. A connector
+    tool that calls the same service must apply the same two, or it is a way
+    around both -- `tool_call` opens neither. Refusals come back as HTTP
+    errors from shared code, so they are translated to ToolError here rather
+    than escaping as a 429 the connector cannot render.
+    """
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from app.api.metering import refuse_if_daily_limit_reached  # noqa: PLC0415
+    from app.core.rate_limiting import enforce_rate_limit  # noqa: PLC0415
+
+    try:
+        enforce_rate_limit(str(call.user.id), limit_key, "RATE_LIMIT_AI_ACTION")
+        refuse_if_daily_limit_reached(call.db, call.user.id)
+    except HTTPException as exc:
+        detail = exc.detail
+        message = detail.get("message") if isinstance(detail, dict) else str(detail)
+        raise ToolError(message or "this account has reached its limit") from None
 
 
 def destructive(title: str, *, idempotent: bool) -> ToolAnnotations:
@@ -304,6 +331,146 @@ def register(server) -> None:
             "strategy_id": str(strategy_uuid),
             "advance_queued": True,
             "messages_dispatched_now": len(dispatched),
+        }
+
+    @server.tool(
+        name="rescore_leads",
+        title="Rescore leads",
+        description=(
+            "Re-runs F-P-T-A scoring across a strategy's prospects. Every dimension "
+            "records BOTH scores -- the deterministic heuristic and the model's "
+            "adjustment -- side by side with which one was used, plus whether it "
+            "rested on real evidence or on the dimension's no-evidence floor. "
+            "`only_unscored=true` (the default) is the safe one: it never overwrites "
+            "a score someone has already read and acted on. Pass false to rescore "
+            "every prospect, which is what to do after the ICP or the scoring rules "
+            "change. Costs model calls, so it is metered and rate limited. A model "
+            "failure is not an error: the heuristic baselines are written and the "
+            "score is still usable. Requires leadpilot:write scope."),
+        annotations=destructive("Rescore leads", idempotent=True),
+    )
+    def rescore_leads(
+        strategy_id: str,
+        only_unscored: bool = True,
+        max_leads: int = 1000,
+    ) -> dict[str, Any]:
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        # NOT called `limit`: every MCP tool property named `limit` must cap
+        # at 50 (tests/mcp/test_read_tools.py), because there it means a PAGE
+        # size. This caps how much WORK is done, not how much is returned.
+        if not 1 <= max_leads <= 5000:
+            raise ToolError("max_leads must be between 1 and 5000")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "rescore_leads", exc, target_type="strategy",
+                              target_id=strategy_uuid) from None
+            from sqlalchemy import select  # noqa: PLC0415
+
+            from app.db.models import Lead  # noqa: PLC0415
+            from app.services import fpta_scoring, local_business  # noqa: PLC0415
+
+            where = [Lead.strategy_id == strategy_uuid,
+                     Lead.status.in_(fpta_scoring.SCORABLE),
+                     # Imported customers are consumers: never scored.
+                     Lead.source != local_business.CUSTOMER_SOURCE]
+            if only_unscored:
+                where.append(Lead.fpta_scored_at.is_(None))
+            leads = call.db.execute(
+                select(Lead).where(*where).limit(max_leads)).scalars().all()
+            # SAME GUARDS AS THE REST TWIN. score_leads makes model calls, and
+            # neither score_leads nor tool_call opens a usage scope, so
+            # without these the account's daily AI cap (M-49) is never armed
+            # and the connector is an unmetered way to spend. Sign-up is open
+            # (M-1), so that is reachable without a sale.
+            _metered_ai(call, "fpta_rescore")
+            with usage_meter.user_scope(call.db, call.user.id, "lead_scoring"):
+                scored = fpta_scoring.score_leads(call.db, strategy, list(leads))
+            audit(call, "rescore_leads", target_type="strategy",
+                  target_id=strategy_uuid, outcome="scored",
+                  detail=f"scored={scored} only_unscored={only_unscored}")
+        return {
+            "summary": (f"Rescored {scored} prospect(s) on strategy {strategy_uuid}"
+                        + (" (unscored only)." if only_unscored else " (all)."))
+                       if scored else
+                       ("No prospect needed scoring. With only_unscored=true that "
+                        "means every scorable prospect already has a score; pass "
+                        "false to rescore them anyway."),
+            "strategy_id": str(strategy_uuid),
+            "scored": scored,
+            "only_unscored": only_unscored,
+        }
+
+    @server.tool(
+        name="recover_leads",
+        title="Recover dropped leads",
+        description=(
+            "Gives a strategy's recoverable DROPPED leads another pass, instead of "
+            "re-sourcing and paying a provider again for leads already bought. "
+            "Recovers only leads dropped by a FAILURE -- no domain found, the "
+            "domain-lookup provider erred, a domain that did not match the company, "
+            "a geography refusal, a missing or mangled contact name, or an email "
+            "search that found nothing. It NEVER touches a lead dropped by a "
+            "decision: suppression, this account's exclusion list, a data-subject "
+            "objection at the provider, or a duplicate address. An unrecognised "
+            "drop reason is left alone too. "
+            "`dry_run=true` (the DEFAULT) writes nothing and reports what it would "
+            "do, broken down by reason -- call it that way first. Applying it "
+            "returns those leads to 'enriched' and re-runs find-emails, verify and "
+            "finalize for their batches, so it costs provider calls and every "
+            "original limit applies again (spend guard, suppression, exclusions, "
+            "and the rule that an automatic 'verified' needs a named role). "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Recover dropped leads", idempotent=False),
+    )
+    def recover_leads(
+        strategy_id: str,
+        dry_run: bool = True,
+        reasons: str = "",
+        max_leads: int = 1000,
+    ) -> dict[str, Any]:
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        # See rescore_leads: `limit` is reserved for page size in MCP tools.
+        if not 1 <= max_leads <= 5000:
+            raise ToolError("max_leads must be between 1 and 5000")
+        wanted = {part.strip() for part in reasons.split(",") if part.strip()} or None
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "recover_leads", exc, target_type="strategy",
+                              target_id=strategy_uuid) from None
+            from app.services import lead_recovery  # noqa: PLC0415
+
+            survey = lead_recovery.survey(call.db, strategy)
+            if not dry_run:
+                # Applying re-enqueues find-emails -> verify for every batch,
+                # which is paid provider work. A dry run spends nothing and is
+                # deliberately not limited, exactly as in the REST handler.
+                _metered_ai(call, "lead_recovery")
+            try:
+                out = lead_recovery.recover(call.db, strategy, reasons=wanted,
+                                            limit=max_leads, dry_run=dry_run)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+            if not dry_run:
+                audit(call, "recover_leads", target_type="strategy",
+                      target_id=strategy_uuid, outcome="recovered",
+                      detail=f"recovered={out['recovered']} by_reason={out['by_reason']}")
+        verb = "Would recover" if dry_run else "Recovered"
+        return {
+            "summary": (
+                f"{verb} {out['recovered']} of {survey['dropped_total']} dropped "
+                f"lead(s) on strategy {strategy_uuid}. "
+                f"By reason: {out['by_reason'] or 'none'}. "
+                + ("Nothing was written -- call again with dry_run=false to apply."
+                   if dry_run else
+                   f"Re-running the pipeline for {len(out['batches'])} batch(es).")),
+            **out,
+            "dropped_total": survey["dropped_total"],
+            "not_recoverable": survey["by_reason"]["terminal"],
+            "unclassified": survey["by_reason"]["unknown"],
         }
 
     @server.tool(

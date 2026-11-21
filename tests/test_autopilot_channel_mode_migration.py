@@ -57,10 +57,24 @@ def before(tmp_path):
     engine.dispose()
 
 
-def test_the_revision_follows_0114():
+def test_the_revision_is_the_head_of_a_linear_chain():
+    """RENAMED from test_the_revision_follows_0114, and the parent changed.
+
+    This migration was written on 0114_send_approval_pre_auth -- so were
+    0115_linkedin_connection_email (#283) and 0115_business_record_title
+    (#287), and all three merged. Three heads meant the API entrypoint's
+    `alembic upgrade head` refused the chain and production crash-looped.
+    The repair was to linearise rather than add a merge revision, because
+    verify.yml runs `alembic downgrade -1` and that is an "Ambiguous walk"
+    from a merge point (GAP-OPS-03, founder decision 2026-11-21).
+
+    What this migration DOES is untouched; only its position moved. The
+    property worth asserting is the one that broke: it sits on a single
+    linear chain, which tests/test_crm_migration.py checks repo-wide.
+    """
     module = _load(MIGRATION)
     assert module.revision == "0115_autopilot_channel_mode"
-    assert module.down_revision == "0114_send_approval_pre_auth"
+    assert module.down_revision == "0115_business_record_title"
 
 
 def test_upgrade_adds_the_column_like_the_model_and_existing_rows_read_all(before, tmp_path):
