@@ -37,7 +37,13 @@ from pathlib import Path
 
 #: Vectorae's import columns, in order. `email` is the one the import requires.
 IMPORT_COLUMNS = ["client_name", "email", "company", "title", "phone"]
-EXTRA_COLUMNS = ["license_type", "license_number", "license_expires", "city", "county",
+EXTRA_COLUMNS = ["license_type", "license_number", "license_expires", "city",
+                 # The city field VERBATIM. city_of() strips the state and zip
+                 # out of it for the --city filter, and the registry has no
+                 # separate state column, so without this the state was lost
+                 # at conversion -- and business_dataset infers country="US"
+                 # only from a recognised state code (GAP-LV-04).
+                 "city_state_zip", "county",
                  "source"]
 SOURCE = "Texas TDLR license data"
 
@@ -207,6 +213,7 @@ def convert(rows, cols: dict[str, str | None], *, license_types: list[str],
             "license_number": get(row, "license_number"),
             "license_expires": expires.isoformat() if expires else "",
             "city": city,
+            "city_state_zip": tidy(get(row, "city")),
             "county": county,
             "source": SOURCE,
         })

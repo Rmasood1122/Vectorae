@@ -77,6 +77,80 @@ def names_match(business: str | None, organization: str | None,
     return label in spellings
 
 
+#: Two-letter suffixes that are country codes on paper but are sold and used
+#: as generic ones. Refusing these would refuse ordinary US businesses, and
+#: a Texas contractor on a .co is not evidence of anything.
+_GENERIC_CCTLDS = frozenset({"io", "ai", "co", "me", "tv", "fm", "ly", "sh", "gg", "cc"})
+
+#: Where a country's ISO code and its ccTLD differ. The United Kingdom is
+#: GB in ISO 3166 and .uk on the wire; comparing the two raw would refuse a
+#: British lead a British domain.
+_CCTLD_FOR = {"gb": "uk"}
+
+#: Country names a source may write instead of a code (business_dataset keeps
+#: its own copy for normalisation; this one answers "is this the US").
+_US_WORDS = frozenset({"us", "usa", "united states", "united states of america"})
+
+
+def lead_country(lead: Lead) -> str | None:
+    """The lead's country as a lower-case two-letter code, or None.
+
+    Read from the record's own stored source row: an explicit country first,
+    then a recognised US state code, which is the only place most registry
+    rows carry geography at all. None means UNPLACEABLE, not "probably local".
+    """
+    from app.services import business_dataset  # noqa: PLC0415
+
+    raw = (lead.enrichment_json or {}).get("raw")
+    raw = raw if isinstance(raw, dict) else {}
+    country = str(raw.get("country") or "").strip().lower()
+    if country:
+        if country in _US_WORDS:
+            return "us"
+        return country[:2] if len(country) == 2 else None
+    state = str(raw.get("state") or "").strip().lower()
+    if state and state in business_dataset._STATE_CODES:
+        return "us"
+    return None
+
+
+def _suffix_country(domain: str | None) -> str | None:
+    """The country a domain's suffix belongs to, or None for a generic one.
+
+    Covers both 'example.uk' and 'example.co.uk' -- the last label is what
+    names the country in either shape.
+    """
+    labels = [p for p in (domain or "").lower().split(".") if p]
+    if len(labels) < 2:
+        return None
+    last = labels[-1]
+    if len(last) == 2 and last not in _GENERIC_CCTLDS:
+        return last
+    return None
+
+
+def geography_allows(lead: Lead, domain: str | None) -> tuple[bool, str | None]:
+    """May this lead be given this domain? (allowed, refusal reason).
+
+    The name matcher compares NAMES; nothing compared PLACES, so a Dallas
+    contractor was matched to `jandmelectrical.co.uk` and an address was
+    minted on it (GAP-LV-04). Wrong company, and outside the strategy's
+    US-only scope with no GDPR basis recorded.
+
+    A lead with no country is REFUSED rather than assumed to be local: with
+    no geography on file there is no basis to record, and the cost of the
+    refusal is one lead while the cost of being wrong is mail to a stranger
+    in another jurisdiction.
+    """
+    country = lead_country(lead)
+    if country is None:
+        return False, "geography_unknown"
+    suffix = _suffix_country(domain)
+    if suffix is not None and suffix != _CCTLD_FOR.get(country, country):
+        return False, "geography_mismatch"
+    return True, None
+
+
 #: Re-exported so this module's existing callers (dataset_lead_source,
 #: scripts/tdlr_to_vectorae.py) and tests keep working. The parsing itself
 #: lives in app/services/person_names.py because message personalization
@@ -119,9 +193,15 @@ def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
             session.commit()
             continue
         accepted = bool(domain) and names_match(lead.company, organization, domain)
-        stored["domain_lookup"] = {"result": "accepted" if accepted else
-                                   ("rejected" if domain else "not_found"),
-                                   "domain": domain, "organization": organization}
+        geo_reason = None
+        if accepted:
+            # The name matched. It must also be the right COUNTRY: see
+            # geography_allows (GAP-LV-04).
+            accepted, geo_reason = geography_allows(lead, domain)
+        result = "accepted" if accepted else ("not_found" if not domain else
+                                              (geo_reason or "rejected"))
+        stored["domain_lookup"] = {"result": result, "domain": domain,
+                                   "organization": organization}
         if accepted:
             stored["company_domain"] = domain
             counts["found"] += 1
