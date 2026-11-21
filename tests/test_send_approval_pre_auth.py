@@ -8,11 +8,9 @@ Covers:
   * API endpoints: POST, GET, DELETE /send-approval/pre-authorize
   * Expiry: expired pre-auth is not returned, not approved
   * Migration 0114_send_approval_pre_auth joins the chain as a single head
- claude/dreamy-cray-zy6oyg
     (three 0115 revisions and the 0116 merge have since moved it on)
 
     (it was the head until the three 0115 revisions landed)
- master
 """
 
 from __future__ import annotations

@@ -422,7 +422,6 @@ def convert_connections_to_leads(
     try:
         strategy = own_strategy(db, user, UUID(strategy_id))
     except Exception as exc:
- claude/dreamy-cray-zy6oyg
         # Fixed text, not str(exc): ERRORS.md §5 and the AST guard in
         # tests/test_gaps_sweep_2.py forbid building an error out of a
         # caught exception's text in app/services. A strategy that is not
@@ -439,7 +438,6 @@ def convert_connections_to_leads(
         # tests/test_gaps_sweep_2.py::TestProviderTextNeverPassesThrough).
         # A fixed string is also the right answer for a tenant miss: it must
         # not reveal whether the id exists on another account (R-C4).
- master
         raise ValueError("strategy not found") from exc
 
     # Get all matched connections above the min_score for this strategy
