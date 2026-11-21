@@ -10,8 +10,8 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision = '0115_linkedin_connection_email'
-down_revision = '0114_send_approval_pre_auth'
+revision = "0115_linkedin_connection_email"
+down_revision = "0114_send_approval_pre_auth"
 branch_labels = None
 depends_on = None
 
