@@ -1,6 +1,5 @@
 # STATUS.md — Vectorae production readiness
 
- claude/dreamy-cray-zy6oyg
 **Last updated: 2026-11-21.** **`master` IS RED — GAP-OPS-03 (P0):** three Python files on
 master do not parse and `alembic heads` reports three heads, so the next deploy's migration step
 fails. PR #287 was merged 32 s before its gate finished red. Fixed on
@@ -106,7 +105,6 @@ orders of magnitude; every sold tier's daily AI cap bound by `cap × 30 ≤ pric
 **`master` is RED (2026-11-21).** #287 merged a half-removed merge conflict — three stray
 branch-name lines in this file and two phantom rows in `gap_register.csv` — which fails
 `tests/test_agent_config.py` on both `status` and `budgets`. Repaired on the branch that found it.
- master
 
 Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
 `evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,
@@ -179,10 +177,8 @@ register needs updating (reported, not changed by this PR).
 | GAP-GATE-04 | P2 | open | Filed 2026-11-21, **cost a CI cycle on #282**: a green `quick_gate` does **not** imply `eval-gate` passes, and no agent-facing doc says so. `quick_gate` ran the 2,755-test diff-affected subset and passed 8/8; `eval-gate` then BLOCKED on `full_suite_pass_rate` 0.999892 vs 1.0 — one failure in 9,286 (`test_doc_citations.py`), unreachable by any local check made. Fix: one line in `CONTRIBUTING.ai.md` §4 and the CLAUDE.md commands block | founders | |
 | GAP-ORG-01 | P2 | open | Filed 2026-11-21: **`Ahmad317-Engineer` is not a collaborator on this repository.** GitHub refused a review request on #281 ("Reviews may only be requested from collaborators"); `list_repository_collaborators(all)` returns `Rmasood1122` alone. So DECISIONS FOUNDERS, M-2/MERGE-B ("co-founder review follows the merge"), CONTRIBUTING §5 (named human reviewer **approving**) and DECISIONS AUTHOR all rest on an identity with no access. #281 and #282 recorded **Rehan Masood** as the §5 reviewer instead. Founder decision: grant access, or supersede all four records | Rehan / Ahmad | |
 | GAP-QA-03 | P3 | open | Filed 2026-11-21: `tests/integration/test_compliance.py:143` interpolates an undefined `campaigns` in an assertion's **failure message** (ruff F821). It runs only when the assertion fails, so a real bounce-rate compliance regression would die with `NameError` instead of reporting itself. `quick_gate`'s ruff set does not scan `tests/integration/` | founders | |
- claude/dreamy-cray-zy6oyg
 
 | GAP-UI-01 | P2 | closed-pending-merge | **Filed and fixed 2026-11-21.** Neither recovery route could be reached by anyone: `grep -rn 'verify/resume' frontend/src` found **no caller**, `frontend/src/lib/api/fpta.ts:14` defined a rescore client function **no `.tsx` ever called**, and `app/mcp/` had no tool for either. That is why 21 leads sat unscored for ten days while the scorer itself was healthy (`tests/test_fpta_scoring.py` 54 passed) — nothing was broken, the controls did not exist, the same shape as GAP-LV-15 (a gate nothing can reach). Fixed both halves: the `resume_lead_verification` and `rescore_leads_fpta` connector tools, and a `LeadRecoveryCard` on the strategy page with both buttons, the count waiting at `email_found`, an explicit "both cost money" line and the server's own 409 `nothing_to_resume` text on refusal | founders | |
- master
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
