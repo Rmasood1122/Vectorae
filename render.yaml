@@ -12,11 +12,17 @@
 #   Frontend           Vercel        (external, free)
 #
 # WHY THE WORKER IS A "WEB SERVICE" AND NOT A WORKER
-# Render's free plan has no free `worker` service type — `type: worker` is a
-# paid-only feature. A free Web Service must bind $PORT and answer HTTP, so the
-# Celery worker runs behind a one-route health server; beat runs in the API
-# service (GAP-LV-07 — the worker container was OOM-killed at 512 MiB)
-# (app/worker_health.py) purely to qualify. See scripts/render_worker_entrypoint.sh.
+# Historical: Render's FREE plan has no free `worker` service type, so the
+# Celery worker was made a Web Service bound to $PORT behind a one-route health
+# server (app/worker_health.py) purely to qualify. Beat runs in the API service
+# (GAP-LV-07 — the worker container was OOM-killed at 512 MiB). See
+# scripts/render_worker_entrypoint.sh.
+#
+# `type: worker` became available when the plan moved to starter (GAP-OPS-02),
+# and it is deliberately NOT taken here: changing a service's type recreates it,
+# losing its id, URL and env-var values. The health server is also doing real
+# work now — it reports 503 when the Celery children die, which a plain worker
+# has no equivalent of. Revisit only with a reason beyond tidiness.
 #
 #   >>> Both free services SLEEP after ~15 minutes without an inbound HTTP
 #   >>> request, and a sleeping service runs NO processes. For the worker that
@@ -37,7 +43,22 @@ services:
   - type: web
     name: leadpilot-api
     runtime: docker
-    plan: free
+    # starter, NOT free (GAP-OPS-02). Free instance hours are 750 per WORKSPACE
+    # per calendar month, pooled across every free service, and Render suspends
+    # all of them when they run out. Three always-on services burn ~72 h/day and
+    # exhausted that in ~10-11 days; one always-on service is already ~744 h of
+    # the 750, so the free tier cannot run this stack at all. On 2026-11-21 all
+    # three services sat suspended with suspenders: ["billing"] and /health
+    # answered 503.
+    #
+    # BOTH this and leadpilot-worker must be paid. Paying for only one leaves
+    # the other drawing ~744 h from the pool and it suspends again.
+    #
+    # Sized on measured use, not guesswork: after the GAP-LV-07 fix the worker
+    # runs flat at 227-235 MiB of 512 MiB with CPU at 0.027 of a 0.15 limit.
+    # Standard (1c-2g) is headroom, not a fix (M-38) -- move to it only if
+    # oomKilled server_failed events come back.
+    plan: starter
     region: oregon
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -58,9 +79,12 @@ services:
     # it gives is a single operator-free command. All shell logic therefore
     # lives in the script.
     #
-    # Migrations run there rather than in preDeployCommand, because pre-deploy
-    # is "available for PAID web services" only — on plan: free that is both a
-    # validation error and a paid-feature reference. The race pre-deploy would
+    # Migrations run there rather than in preDeployCommand. That was forced on
+    # plan: free, where pre-deploy ("available for PAID web services" only) was
+    # both a validation error and a paid-feature reference; on starter it IS
+    # available, and is still not used — the entrypoint already does this and
+    # moving it would be an untested change to the deploy path. The race
+    # pre-deploy would
     # have avoided is handled by the advisory lock in app/db/migrate.py, which
     # only actually works when MIGRATION_DATABASE_URL points at Neon's DIRECT
     # endpoint (session update 17 — the lock does NOT serialise through the
@@ -149,14 +173,14 @@ services:
         sync: false
 
   # ---------------------------------------------------------------------------
-  # Worker — Celery worker + health server in one free service. Beat is NOT
+  # Worker — Celery worker + health server in one starter service. Beat is NOT
   # here: it moved to leadpilot-api under scripts/beat_supervisor.sh
   # (GAP-LV-07). Exactly one container may run beat.
   # ---------------------------------------------------------------------------
   - type: web
     name: leadpilot-worker
     runtime: docker
-    plan: free
+    plan: starter  # see leadpilot-api above (GAP-OPS-02): both must be paid
     region: oregon
     dockerfilePath: ./Dockerfile
     dockerContext: .
