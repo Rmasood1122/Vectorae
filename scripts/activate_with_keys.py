@@ -58,10 +58,14 @@ EXIT_ABORTED = 2
 # The alembic head. tests/test_activation_script.py asserts this IS the
 # head, so adding a migration without moving this line fails there rather
 # than in production against a database missing the new tables.
+ claude/compassionate-tesla-nytoi2
+TARGET_REVISION = "0115_autopilot_channel_mode"
+
  feature/linkedin-connections-leads
 TARGET_REVISION = "0115_linkedin_connection_email"
 
 TARGET_REVISION = "0115_business_record_title"
+ master
  master
 SENDING_DOMAIN = "calendarharvest.com"
 ADVERSARIAL_MIN_PASS = 28

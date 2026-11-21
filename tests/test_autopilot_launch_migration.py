@@ -16,6 +16,9 @@ from app.db import models as m  # noqa: F401
 from app.db.base import Base
 
 MIGRATION = "0087_autopilot_launch.py"
+#: Later migrations that change this table, applied after 0087 so the result
+#: is compared with the CURRENT model (0115 adds channel_mode).
+LATER = ("0115_autopilot_channel_mode.py",)
 TABLE = "autopilot_launches"
 NEW_COLUMNS = ("send_time_plan_json", "send_time_override_json")
 #: The bounded best-time learning query's index (review M7).
@@ -78,6 +81,8 @@ def migrated(tmp_path):
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
     _build_prereqs(engine)
     _run(engine, _load(MIGRATION).upgrade)
+    for name in LATER:
+        _run(engine, _load(name).upgrade)
     yield engine
     engine.dispose()
 

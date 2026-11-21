@@ -3,11 +3,25 @@
  *  src/tests/autopilot.test.ts. The server enforces every rule; these only
  *  decide what the page shows and when a button is enabled. */
 
-export interface LawfulBasis {
+/** "email": Autopilot runs on email only, never LinkedIn or WhatsApp.
+ *  "all": email, LinkedIn and WhatsApp as each becomes ready. */
+export type ChannelMode = "all" | "email";
+
+export const CHANNEL_MODE_LABELS: Record<ChannelMode, string> = {
+  email: "Email only",
+  all: "Email, LinkedIn and WhatsApp",
+};
+
+export interface LawfulBasisText {
   version: string;
   text: string;
   label: string;
+}
+
+export interface LawfulBasis extends LawfulBasisText {
   available?: boolean;
+  /** Each mode's own text: the confirmation names exactly the channels it covers. */
+  modes?: Partial<Record<ChannelMode, LawfulBasisText>>;
 }
 
 export interface AutopilotChannel {
@@ -24,6 +38,10 @@ export interface AutopilotView {
    *  not cover a channel it uses. null when approval covers every channel. */
   approval_gap?: string | null;
   enabled: boolean;
+  /** The channels the person confirmed ("all" for every row before 2026-11-19). */
+  channel_mode?: ChannelMode;
+  /** Per mode: why turning Autopilot on in it would be refused, or null. */
+  approval_gaps?: Partial<Record<ChannelMode, string | null>>;
   state: string;
   state_reason: string | null;
   channels: Record<string, AutopilotChannel>;
@@ -43,6 +61,7 @@ export interface AutopilotOptIn {
   enabled: boolean;
   lawful_basis_confirmed: boolean;
   lawful_basis_text_version: string | null;
+  channel_mode?: ChannelMode;
 }
 
 export interface SendTimeChannel {
@@ -118,6 +137,17 @@ export function stateTone(state: string): "success" | "warning" | "destructive" 
   return "default";
 }
 
+/** The text a person confirms for `mode`. "all" falls back to the top-level
+ *  text (a server from before email-only has no `modes`); "email" never does,
+ *  so an email-only opt-in can never be sent with the all-channels text. */
+export function basisFor(
+  basis: LawfulBasis | null | undefined, mode: ChannelMode,
+): LawfulBasis | null {
+  if (!basis) return null;
+  const text = basis.modes?.[mode] ?? (mode === "all" ? basis : undefined);
+  return text ? { ...text, available: basis.available } : null;
+}
+
 /** Turning Autopilot ON needs the confirmation ticked for the CURRENT text. */
 export function canEnable(confirmed: boolean, basis: LawfulBasis | null | undefined): boolean {
   return confirmed && !!basis?.version && basis.available !== false;
@@ -127,12 +157,15 @@ export function canEnable(confirmed: boolean, basis: LawfulBasis | null | undefi
  *  Never sends `enabled: true` without the confirmation. */
 export function optInBody(
   enabled: boolean, confirmed: boolean, basis: LawfulBasis | null | undefined,
+  mode?: ChannelMode,
 ): AutopilotOptIn {
-  const on = enabled && canEnable(confirmed, basis);
+  const text = mode ? basisFor(basis, mode) : basis;
+  const on = enabled && canEnable(confirmed, text);
   return {
     enabled: on,
     lawful_basis_confirmed: on,
-    lawful_basis_text_version: on ? basis!.version : null,
+    lawful_basis_text_version: on ? text!.version : null,
+    ...(mode && on ? { channel_mode: mode } : {}),
   };
 }
 

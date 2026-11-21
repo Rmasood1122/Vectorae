@@ -539,6 +539,68 @@ at send time. `tests/test_best_time_window_guard.py` pins that. Measured with
 the reviewer's plugin forcing best-time ON over the 47 send-path test files:
 1,523 pass and 5 fail, every one a test that pins the exact window start.
 
+### 3.7 Email-only Autopilot (2026-11-19)
+
+Founder request (verbatim): "make Autopilot work without Whatsapp or other
+things it can work on Mail only Build it".
+
+**Before:** Autopilot already launched email on its own when LinkedIn or
+WhatsApp were not ready, but three things stopped an email-only setup from
+working: (1) turning it on was refused (409) unless daily send approval
+covered email, LinkedIn **and** WhatsApp, even for a user who never sends on
+the last two; (2) the text the person confirms names "email, LinkedIn and
+WhatsApp"; (3) a strategy whose research mentions LinkedIn or WhatsApp kept
+those channels "waiting" and notified the owner to connect them.
+
+**Now:** each `autopilot_launches` row has a `channel_mode`, chosen when the
+person turns Autopilot on:
+
+| Mode | Channels | Daily approval needed on | Text confirmed |
+|---|---|---|---|
+| `email` (UI default) | email only | email | `autopilot-lawful-basis-email-2026-11-19`, names email only |
+| `all` (every row before migration 0115) | email, LinkedIn, WhatsApp as each is ready | all three | `autopilot-lawful-basis-2026-10-12`, unchanged |
+
+* `check_opt_in` refuses (422) a version that is not the chosen mode's own
+  text and an unknown mode; `approval_gap(db, mode)` checks only that mode's
+  channels. The row and `compliance_audit_log` record the mode with the text.
+* `_advance` builds, launches and reports on the mode's channels only. A
+  channel outside the mode gets no sequence, no "waiting" entry and no
+  notification; stale entries from an earlier `all` are dropped from
+  `channels_json`. The "confirmed text must still be true" pause compares
+  with the CURRENT text of the row's own mode.
+* **Switching a running Autopilot from `all` to `email`:** messages it had
+  already queued on LinkedIn or WhatsApp are HELD by `send_hold` (deferred an
+  hour at a time with `autopilot: held -- ... email only ...`), never sent and
+  never cancelled; confirming `all` again releases them. Sequences are not
+  paused for this: nothing in the product sets a stopped sequence status
+  (GAP-LV-15), and a hold is reversible without inventing that control.
+* `send_hold` still answers an approved **email** message with no query (every
+  mode allows email); a LinkedIn or WhatsApp message now reads the row once.
+* Changing the mode is a new opt-in: it always needs the confirmation of the
+  new mode's text. Turning Autopilot off is unchanged.
+
+Migration `0115_autopilot_channel_mode`: one `VARCHAR(20) NOT NULL DEFAULT
+'all'` column, additive; downgrade drops it. An unknown stored value allows
+email only (`channels_for`), never more than was confirmed.
+
+API (additive): `PUT /strategies/{id}/autopilot` and the create-strategy
+`autopilot` object take an optional `channel_mode` (`"all"` when omitted, so
+existing clients are unchanged). `GET /strategies/{id}/autopilot` adds
+`channel_mode` and `approval_gaps` (`{mode: reason | null}`, so the card can
+warn for the mode being chosen before it is on). `GET /autopilot/lawful-basis`
+keeps its top-level all-channels text and adds `modes`. No new error code.
+
+UI: the Autopilot card and the new-strategy wizard show a **Channels
+Autopilot uses** choice, Email only selected; the text shown and confirmed is
+the chosen mode's; changing the mode clears the confirmation tick; a running
+Autopilot says "Channels: Email only". A server without `modes` cannot be sent
+an email-only opt-in (the UI says the choice is not offered yet).
+
+Tests: `tests/test_autopilot_launch.py::TestEmailOnly` (9),
+`tests/test_autopilot_channel_mode_migration.py` (3),
+`frontend/src/tests/autopilot.test.ts` (4 new) and
+`frontend/src/tests/autopilotCard.test.tsx` (4).
+
 ## 4. Non-goals
 
 * No new send path, no bypass of any gate (daily approval stays ON by founder
@@ -582,9 +644,9 @@ Account export: `autopilot_launches` → `["strategy_id", "product_id",
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/autopilot/lawful-basis` | the confirmation text, version and label (for the new-strategy wizard) |
+| GET | `/autopilot/lawful-basis` | the confirmation text, version and label (for the new-strategy wizard); `modes` holds each channel mode's own text (3.7) |
 | GET | `/strategies/{id}/autopilot` | state, channels, opt-in record, the lawful-basis text + version, `available` (flag) |
-| PUT | `/strategies/{id}/autopilot` | `{enabled, lawful_basis_confirmed, lawful_basis_text_version}`; 422 without confirmation, 409 flag off or daily send approval not covering every channel, 403 SDR / API key |
+| PUT | `/strategies/{id}/autopilot` | `{enabled, lawful_basis_confirmed, lawful_basis_text_version, channel_mode?}`; 422 without confirmation or with another mode's text, 409 flag off or daily send approval not covering every channel of the mode, 403 SDR / API key |
 | PUT | `/strategies/{id}/autopilot/whatsapp-template` | `{whatsapp_template_id}` (or null); 422 unless APPROVED with an opt-out; 403 SDR / API key |
 | POST | `/products/{id}/strategies` | optional `autopilot` object, same rules, validated before anything is created |
 | GET | `/strategies/{id}/best-time` | per channel: windows, source, reason, timezone note, override |
