@@ -33,6 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Lead, LeadBatch, LeadStatus
+from app.services import person_names
 
 logger = logging.getLogger(__name__)
 
@@ -76,22 +77,12 @@ def names_match(business: str | None, organization: str | None,
     return label in spellings
 
 
-def person_name(raw: str | None) -> str | None:
-    """'SMITH, JOHN A' -> 'John A Smith'; 'jane doe' -> 'Jane Doe'. Registry
-    names are 'LAST, FIRST' in capitals; a message says 'Hi John'."""
-    if not raw or not raw.strip():
-        return None
-    text = re.sub(r"\s+", " ", raw).strip()
-    if "," in text:
-        last, first = (part.strip() for part in text.split(",", 1))
-        text = f"{first} {last}".strip()
-
-    def cap(word: str) -> str:
-        if word.isupper() or word.islower():
-            return "-".join(p[:1].upper() + p[1:].lower() for p in word.split("-"))
-        return word  # already mixed case ("McDonald"): keep it
-
-    return " ".join(cap(w) for w in text.split(" ") if w) or None
+#: Re-exported so this module's existing callers (dataset_lead_source,
+#: scripts/tdlr_to_vectorae.py) and tests keep working. The parsing itself
+#: lives in app/services/person_names.py because message personalization
+#: needs the same judgement and must not import a dataset module (the M-31
+#: shim pattern -- do NOT "fix" these imports to point elsewhere).
+person_name = person_names.person_name
 
 
 def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
