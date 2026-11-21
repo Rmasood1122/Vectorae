@@ -18,7 +18,7 @@ became enrollable — containment for GAP-LV-04 and the "Hi Llc" merge class of 
 gaps filed from the work itself: **GAP-GATE-01..04** (the release tooling produces false failures
 and a green `quick_gate` does not imply `eval-gate` passes), **GAP-ORG-01** (the named co-founder
 has no repository access, so MERGE-B and CONTRIBUTING §5 rest on a false premise) and
-**GAP-QA-03**. Previous rollup:
+**GAP-QA-03** and **GAP-UI-01** (neither lead-recovery route was reachable). Previous rollup:
 2026-11-18 by the cost-based pricing PR (DECISIONS PRICE-COST / PRICE-PPM):
 every plan price is re-derived from the measured cost of serving one account — **Leads Only $259,
 Starter $279, Growth $549, Scale $1,599** — replacing the 2026-11-10 numbers, which had no cost
@@ -121,6 +121,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-GATE-04 | P2 | open | Filed 2026-11-21, **cost a CI cycle on #282**: a green `quick_gate` does **not** imply `eval-gate` passes, and no agent-facing doc says so. `quick_gate` ran the 2,755-test diff-affected subset and passed 8/8; `eval-gate` then BLOCKED on `full_suite_pass_rate` 0.999892 vs 1.0 — one failure in 9,286 (`test_doc_citations.py`), unreachable by any local check made. Fix: one line in `CONTRIBUTING.ai.md` §4 and the CLAUDE.md commands block | founders | |
 | GAP-ORG-01 | P2 | open | Filed 2026-11-21: **`Ahmad317-Engineer` is not a collaborator on this repository.** GitHub refused a review request on #281 ("Reviews may only be requested from collaborators"); `list_repository_collaborators(all)` returns `Rmasood1122` alone. So DECISIONS FOUNDERS, M-2/MERGE-B ("co-founder review follows the merge"), CONTRIBUTING §5 (named human reviewer **approving**) and DECISIONS AUTHOR all rest on an identity with no access. #281 and #282 recorded **Rehan Masood** as the §5 reviewer instead. Founder decision: grant access, or supersede all four records | Rehan / Ahmad | |
 | GAP-QA-03 | P3 | open | Filed 2026-11-21: `tests/integration/test_compliance.py:143` interpolates an undefined `campaigns` in an assertion's **failure message** (ruff F821). It runs only when the assertion fails, so a real bounce-rate compliance regression would die with `NameError` instead of reporting itself. `quick_gate`'s ruff set does not scan `tests/integration/` | founders | |
+| GAP-UI-01 | P2 | closed-pending-merge | **Filed and fixed 2026-11-21.** Neither recovery route could be reached by anyone: `grep -rn 'verify/resume' frontend/src` found **no caller**, `frontend/src/lib/api/fpta.ts:14` defined a rescore client function **no `.tsx` ever called**, and `app/mcp/` had no tool for either. That is why 21 leads sat unscored for ten days while the scorer itself was healthy (`tests/test_fpta_scoring.py` 54 passed) — nothing was broken, the controls did not exist, the same shape as GAP-LV-15 (a gate nothing can reach). Fixed both halves: the `resume_lead_verification` and `rescore_leads_fpta` connector tools, and a `LeadRecoveryCard` on the strategy page with both buttons, the count waiting at `email_found`, an explicit "both cost money" line and the server's own 409 `nothing_to_resume` text on refusal | founders | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -175,7 +176,6 @@ register needs updating (reported, not changed by this PR).
 | GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
 | GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
 | GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |
-| ~~D2 worker hosting~~ | **No longer blocked on budget.** GAP-LV-07 was fixed at **$0** by config (beat moved to the API container, `worker_max_memory_per_child`, `CELERY_CONCURRENCY=1`): 227-235 MiB flat, no OOM kills. The ~$7/mo figure was wrong anyway — Starter is 0.5 CPU / 512 MB, the same limit. Standard (1 CPU / 2 GB, ~$25/mo) is now a headroom choice, not a fix | — |
 | AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
 | F-AI-04 model id | live key | correct model in production |
 | GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |
