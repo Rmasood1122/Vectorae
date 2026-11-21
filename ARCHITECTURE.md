@@ -34,7 +34,7 @@ flowchart LR
 
 | Unit | Code | Runtime | Deployed as | Evidence |
 |---|---|---|---|---|
-| API | `app/` (`app.main:app`) | Python 3.11 image (CI tests 3.12) | Render web `leadpilot-api`, free plan, Oregon | `render.yaml:36-40`, `Dockerfile:14` |
+| API | `app/` (`app.main:app`) | Python 3.11 image (CI tests 3.12) | Render web `leadpilot-api`, starter plan, Oregon | `render.yaml:61` (plan), `Dockerfile:14` |
 | Worker | `app/workers/` | same image | Render web `leadpilot-worker` (Celery worker and a one-route health server; **beat is NOT here** since GAP-LV-07) | `scripts/render_worker_entrypoint.sh` |
 | Beat | `app/workers/celery_app.py` `beat_schedule` | same image | Runs inside the **API** container, which had 274 MiB spare against the worker's 4 MiB (GAP-LV-07). **Exactly one** beat may run anywhere, or every scheduled job fires twice | `scripts/render_api_entrypoint.sh`, `tests/test_worker_topology.py` |
 | Web app | `frontend/` | Next 16.4.5, `output: 'export'` | Vercel (static) | `frontend/next.config.js:17`, `frontend/vercel.json` |
@@ -44,7 +44,7 @@ flowchart LR
 | Status page | `status-page/` | Node | separate app; public page lives at `/status` on the main site | `docs/program/DECISIONS.md` D6 |
 
 Migrations run in the API container entrypoint against `MIGRATION_DATABASE_URL`
-(Neon direct endpoint), not in `preDeployCommand` (`render.yaml:48-67`).
+(Neon direct endpoint), not in `preDeployCommand` (`render.yaml:82` (preDeployCommand)).
 Render auto-deploy was observed OFF for API and worker (`docs/program/BASELINE.md` §6):
 a merge to `master` does not deploy by itself.
 
