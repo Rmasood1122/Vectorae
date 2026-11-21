@@ -137,8 +137,6 @@ in-repo callers by construction (M-65).
 
 **633 operations.** Auth mix: admin 78, admin+viewer 16, oauth 5, public 23, signed 11, token 12, user 488.
 
-**631 operations.** Auth mix: admin 78, admin+viewer 16, oauth 5, public 23, signed 11, token 12, user 486.
-
 ### Operations by router module
 
 | Module | Ops | Auth mix | Path prefixes |
