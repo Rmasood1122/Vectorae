@@ -191,8 +191,7 @@ class TestRevisionChain:
         assert migration.down_revision == "0018_tutorial_catalogue"
 
     def test_the_revision_chain_stays_linear(self):
-        """No revision may be claimed as a parent twice, and there must be
-        exactly one head.
+        """There must be exactly one head, and a fork must be joined.
 
         This started life as "0019 is a leaf, nothing may point at it", which
         was true right up until 0020_followup_delay was written on top of it --
@@ -227,15 +226,29 @@ class TestRevisionChain:
             ) else ([revision.down_revision] if revision.down_revision else []):
                 parents.append(down)
 
-        forked = [rev for rev, count in Counter(parents).items() if count > 1]
-        assert not forked, (
-            f"these revisions are claimed as a parent by more than one "
-            f"migration, which forks the chain: {sorted(forked)}"
-        )
+        # A FORK IS NOT THE FAULT; AN UNJOINED FORK IS. This used to assert
+        # that no revision is ever claimed as a parent twice, which is
+        # stricter than R-C5 ("MUST keep exactly one head") and forbade the
+        # only legal repair for a fork that has already merged.
+        #
+        # It happened: #283, #287 and #288 each added a 0115 revision on
+        # 0114_send_approval_pre_auth and all three merged, so the fork was
+        # on master and none of the three could be edited (R-C5 also forbids
+        # editing a merged migration). The fix is a merge revision --
+        # 0116_merge_0115_heads -- which this clause called the bug.
+        #
+        # `alembic upgrade head` is ambiguous when there are several HEADS,
+        # not when the graph forks and rejoins, so the head assertion below
+        # is the property that matters and it already catches an unjoined
+        # fork: a fork nothing joins always leaves more than one head. What
+        # is kept from the old clause is its diagnostic -- naming the forked
+        # revision makes the failure readable instead of a bare count.
+        forked = sorted({rev for rev, count in Counter(parents).items() if count > 1})
         heads = script.get_heads()
         assert len(heads) == 1, (
             f"the chain has {len(heads)} heads ({sorted(heads)}); "
             f"`alembic upgrade head` is ambiguous with more than one"
+            + (f" -- forked at {forked}, which needs a merge revision" if forked else "")
         )
 
     def test_0019_is_still_in_the_chain(self):

@@ -354,6 +354,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/linkedin-network/messages/{message_id}/mark-sent` | user | `app.api.linkedin_network` | `mark_sent` |
 | GET | `/linkedin-network/recommendations` | user | `app.api.linkedin_network` | `recommendations` |
 | GET | `/linkedin-network/status` | user | `app.api.linkedin_network` | `status` |
+| POST | `/linkedin-network/to-leads` | user | `app.api.linkedin_network` | `convert_to_leads` |
 | GET | `/linkedin-tasks` | user | `app.api.linkedin_tasks` | `list_tasks` |
 | POST | `/linkedin-tasks/from-network-message` | user | `app.api.linkedin_tasks` | `from_network_message` |
 | PUT | `/linkedin-tasks/{task_id}` | user | `app.api.linkedin_tasks` | `edit_task` |

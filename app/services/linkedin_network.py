@@ -422,8 +422,13 @@ def convert_connections_to_leads(
     try:
         strategy = own_strategy(db, user, UUID(strategy_id))
     except Exception as exc:
-        # own_strategy raises MessageError with 404, convert to ValueError for consistency
-        raise ValueError(str(exc)) from exc
+        # Fixed text, not str(exc): ERRORS.md §5 and the AST guard in
+        # tests/test_gaps_sweep_2.py forbid building an error out of a
+        # caught exception's text in app/services. A strategy that is not
+        # this user's is "not found", with nothing about why -- which is
+        # also what every other ownership check in this codebase answers
+        # (R-C4: 404 either way, so existence cannot be inferred).
+        raise ValueError("strategy not found") from exc
 
     # Get all matched connections above the min_score for this strategy
     matches = db.execute(
