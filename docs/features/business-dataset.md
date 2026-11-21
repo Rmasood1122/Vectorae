@@ -138,9 +138,15 @@ domain the source did not give.
 
 - **The email lookup is a name match.** A business whose name does not match
   its website's name exactly ("Arctic Comfort HVAC" at arcticcomfort.com) is
-  missed and dropped as `no_email_found`. This is deliberate: a wrong match
-  would email a stranger. A record with no contact name gets a domain but no
-  email (the email finder needs a person's name).
+  missed and dropped as `no_domain`. This is deliberate: a wrong match would
+  email a stranger. A record with no contact name gets a domain but no email
+  (the email finder needs a person's name) and is dropped as
+  `no_person_name`. Both used to be recorded as `no_email_found`; see
+  `docs/features/email-stage-visibility.md` for the full set of reasons and
+  why one string for all of them hid GAP-LV-01.
+- **A found domain must be in the lead's own country**
+  (`docs/features/domain-geography.md`). A record with no state or country on
+  file is unplaceable and is dropped as `geography_unknown`.
 - Matching is deterministic substring matching. An ICP industry like
   "Construction" will not match the licence type "Electrical Contractor" unless
   that word is in the criteria. Use the facets to pick the dataset's own terms.
