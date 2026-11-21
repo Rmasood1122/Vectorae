@@ -422,12 +422,24 @@ def convert_connections_to_leads(
     try:
         strategy = own_strategy(db, user, UUID(strategy_id))
     except Exception as exc:
+ claude/dreamy-cray-zy6oyg
         # Fixed text, not str(exc): ERRORS.md §5 and the AST guard in
         # tests/test_gaps_sweep_2.py forbid building an error out of a
         # caught exception's text in app/services. A strategy that is not
         # this user's is "not found", with nothing about why -- which is
         # also what every other ownership check in this codebase answers
         # (R-C4: 404 either way, so existence cannot be inferred).
+
+        # own_strategy raises MessageError(404) when the strategy is not this
+        # caller's. Do NOT carry the caught exception's text into the new
+        # error: app/api/linkedin_network.py:285 puts str(exc) straight into
+        # an HTTPException detail, so whatever text arrives here is returned
+        # to the caller, and text from a caught exception is not known to be
+        # user-safe (ERRORS.md section 5; guarded by
+        # tests/test_gaps_sweep_2.py::TestProviderTextNeverPassesThrough).
+        # A fixed string is also the right answer for a tenant miss: it must
+        # not reveal whether the id exists on another account (R-C4).
+ master
         raise ValueError("strategy not found") from exc
 
     # Get all matched connections above the min_score for this strategy

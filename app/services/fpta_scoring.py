@@ -574,6 +574,44 @@ SCORABLE = (LeadStatus.EMAIL_FOUND, LeadStatus.VERIFIED, LeadStatus.FLAGGED,
             LeadStatus.CONTACTED, LeadStatus.REPLIED)
 
 
+def rescore_strategy(session: Session, strategy: Strategy, user, *,
+                     only_unscored: bool = True, limit: int = 200) -> dict:
+    """Backfill F-P-T-A across one strategy's prospects. Returns
+    {"eligible": n, "scored": n, "only_unscored": bool}.
+
+    THE ONE PLACE that decides which leads a strategy-wide rescore touches.
+    Both callers -- POST /strategies/{id}/leads/fpta/rescore and the
+    `rescore_leads_fpta` connector tool -- go through here, because
+    CONN-SERVICES (M-5) requires the REST route and the MCP connector to share
+    one gated path. Two copies of this query drift: a later suppression check
+    or plan gate added to the route alone would leave the connector scoring
+    leads it should not, with nothing failing.
+
+    Eligibility, in order:
+      * the strategy's own leads only (the caller has already proved ownership)
+      * status in SCORABLE -- note this INCLUDES email_found, so a lead can be
+        scored before it is verified and before it can be enrolled
+      * never an imported customer (local business mode: those are consumers)
+      * with only_unscored, never one that already has a score, so a number a
+        person has read and acted on is not silently overwritten
+
+    Metered as `lead_scoring` with refuse_after=False: the spend is recorded
+    and a lead already scored is not thrown away because the cap was reached
+    mid-batch. Callers own authorization and rate limiting.
+    """
+    from app.api.metering import metered  # noqa: PLC0415
+    from app.services.local_business import CUSTOMER_SOURCE  # noqa: PLC0415
+
+    where = [Lead.strategy_id == strategy.id, Lead.status.in_(SCORABLE),
+             Lead.source != CUSTOMER_SOURCE]
+    if only_unscored:
+        where.append(Lead.fpta_scored_at.is_(None))
+    leads = list(session.execute(select(Lead).where(*where).limit(limit)).scalars().all())
+    with metered(session, user, "lead_scoring", refuse_after=False):
+        scored = score_leads(session, strategy, leads)
+    return {"eligible": len(leads), "scored": scored, "only_unscored": only_unscored}
+
+
 def score_for_enrollment(session: Session, lead_ids: list, now: datetime | None = None) -> int:
     """The enrollment hook (app/services/sequence_engine.enroll_leads).
 

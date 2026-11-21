@@ -1,5 +1,6 @@
 # STATUS.md — Vectorae production readiness
 
+ claude/dreamy-cray-zy6oyg
 **Last updated: 2026-11-21.** **`master` IS RED — GAP-OPS-03 (P0):** three Python files on
 master do not parse and `alembic heads` reports three heads, so the next deploy's migration step
 fails. PR #287 was merged 32 s before its gate finished red. Fixed on
@@ -54,6 +55,58 @@ P0 legal/brand gaps are closed or contained; open
 items are founder-side (legal address, Google verification, privacy text) and engineering
 debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval). Worker hosting
 is no longer one of them: GAP-LV-07 was fixed at $0 by config, not by a plan upgrade.
+
+**Last updated: 2026-11-21** by the lead-pipeline repair branch
+(`claude/dreamy-cray-zy6oyg`, five commits): the system could mail **nothing at all** from its
+only live lead source, and five faults along one chain are fixed or made visible.
+**GAP-LV-16 (new, the blocker):** `#282`'s named-role send gate and the shared dataset
+contradicted each other — the dataset path could not carry a title, so every dataset lead held at
+`FLAGGED` for ever while `scripts/tdlr_to_vectorae.py` was generating the very title the gate
+wanted and the dataset layer discarded it. Fixed end to end (migration
+`0115_business_record_title`) **without relaxing the gate**. **GAP-LV-03** (`'Hi Llc'`,
+`'Hi Mccarthy'`) and **GAP-LV-04** (a `.co.uk` domain for a Dallas contractor, and the reason
+`country` was null) are closed. **GAP-LV-01** and **GAP-LV-02** are half closed: every silent
+failure now names itself — seven distinct drop reasons, an ERROR when the domain provider fails,
+and an `evidence` flag separating a measured score from a floor — while the provider fault, the
+re-run of 451 dropped leads, and what an unscoreable lead *should* score stay founder decisions.
+**No score was changed and the send gate was not weakened.** Two operational consequences to note:
+datasets imported through the TDLR converter need a **re-import** for geography (the state is not
+recoverable from `raw_json`), and the geography gate deliberately finds **fewer** domains.
+**Verdict: in production, NOT production-ready, and `master` is RED** (see the last paragraph).
+Open items are founder-side (legal address, Google verification, privacy text) plus engineering
+debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval); the P0
+legal/brand gaps are closed or contained.
+
+**PRODUCTION IS DOWN: GAP-OPS-02 (P0).** All three Render services are `plan: free` and
+`suspended` with `suspenders: ["billing"]`; `GET https://api.calendarharvest.com/health` → **503**.
+Render pools **750 free instance hours per workspace per month** and suspends every free web
+service when they run out; three always-on services exhaust that in ~10-11 days. `render.yaml` asks
+for `plan: starter` on the API and the worker (#285) — the fix lands on the next Blueprint sync.
+Until then nothing sources, scores, verifies or sends, and GAP-LV-12's parked batch cannot be
+resumed. Row in §1, billing decision in §5.
+
+**GAP-EVAL-01 narrows what the AI gate proves**: 66 of the 1,128 AI eval cases grade
+`verification_mode="legacy"`, which production does not run — T30 pass 4, the legal and compliance
+check this file calls the ship-blocker, among them. A green `eval-gate` does not cover the shipped
+verification path.
+
+Previous rollups, newest first; the detail lives in the register, `MEMORY.md` and `DECISIONS.md`.
+**2026-11-21**, lead-scoring/named-role batch (#280-#282): a scoring failure is distinguishable
+from "nothing to score"; an automatic `VERIFIED` now requires a **named role**. Filed
+GAP-GATE-01..04 (the release tooling produces false failures, and a green `quick_gate` does not
+imply `eval-gate` passes), GAP-ORG-01 (the named co-founder has no repository access, so MERGE-B
+and CONTRIBUTING §5 rest on a false premise), GAP-QA-03 and GAP-UI-01.
+**2026-11-18**, cost-based pricing (PRICE-COST / PRICE-PPM, M-48/M-49): Leads Only $259, Starter
+$279, Growth $549, Scale $1,599, $109 per booked meeting, replacing numbers wrong by up to three
+orders of magnitude; every sold tier's daily AI cap bound by `cap × 30 ≤ price`.
+**2026-11-18**, worker memory (M-37/M-38): GAP-LV-07 fixed at **$0** by config, 227-235 MiB flat.
+**2026-11-17** LeadValets pipeline audit (GAP-LV-01..07); **2026-11-15** route/job usage evidence
+(GAP-RT-01..10) and the GAP-EVAL-01 PR (#258). Owner: co-founders.
+
+**`master` is RED (2026-11-21).** #287 merged a half-removed merge conflict — three stray
+branch-name lines in this file and two phantom rows in `gap_register.csv` — which fails
+`tests/test_agent_config.py` on both `status` and `budgets`. Repaired on the branch that found it.
+ master
 
 Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
 `evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,
@@ -126,6 +179,10 @@ register needs updating (reported, not changed by this PR).
 | GAP-GATE-04 | P2 | open | Filed 2026-11-21, **cost a CI cycle on #282**: a green `quick_gate` does **not** imply `eval-gate` passes, and no agent-facing doc says so. `quick_gate` ran the 2,755-test diff-affected subset and passed 8/8; `eval-gate` then BLOCKED on `full_suite_pass_rate` 0.999892 vs 1.0 — one failure in 9,286 (`test_doc_citations.py`), unreachable by any local check made. Fix: one line in `CONTRIBUTING.ai.md` §4 and the CLAUDE.md commands block | founders | |
 | GAP-ORG-01 | P2 | open | Filed 2026-11-21: **`Ahmad317-Engineer` is not a collaborator on this repository.** GitHub refused a review request on #281 ("Reviews may only be requested from collaborators"); `list_repository_collaborators(all)` returns `Rmasood1122` alone. So DECISIONS FOUNDERS, M-2/MERGE-B ("co-founder review follows the merge"), CONTRIBUTING §5 (named human reviewer **approving**) and DECISIONS AUTHOR all rest on an identity with no access. #281 and #282 recorded **Rehan Masood** as the §5 reviewer instead. Founder decision: grant access, or supersede all four records | Rehan / Ahmad | |
 | GAP-QA-03 | P3 | open | Filed 2026-11-21: `tests/integration/test_compliance.py:143` interpolates an undefined `campaigns` in an assertion's **failure message** (ruff F821). It runs only when the assertion fails, so a real bounce-rate compliance regression would die with `NameError` instead of reporting itself. `quick_gate`'s ruff set does not scan `tests/integration/` | founders | |
+ claude/dreamy-cray-zy6oyg
+
+| GAP-UI-01 | P2 | closed-pending-merge | **Filed and fixed 2026-11-21.** Neither recovery route could be reached by anyone: `grep -rn 'verify/resume' frontend/src` found **no caller**, `frontend/src/lib/api/fpta.ts:14` defined a rescore client function **no `.tsx` ever called**, and `app/mcp/` had no tool for either. That is why 21 leads sat unscored for ten days while the scorer itself was healthy (`tests/test_fpta_scoring.py` 54 passed) — nothing was broken, the controls did not exist, the same shape as GAP-LV-15 (a gate nothing can reach). Fixed both halves: the `resume_lead_verification` and `rescore_leads_fpta` connector tools, and a `LeadRecoveryCard` on the strategy page with both buttons, the count waiting at `email_found`, an explicit "both cost money" line and the server's own 409 `nothing_to_resume` text on refusal | founders | |
+ master
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
@@ -175,7 +232,6 @@ register needs updating (reported, not changed by this PR).
 | GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
 | GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
 | GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |
-| ~~D2 worker hosting~~ | **No longer blocked on budget.** GAP-LV-07 was fixed at **$0** by config (beat moved to the API container, `worker_max_memory_per_child`, `CELERY_CONCURRENCY=1`): 227-235 MiB flat, no OOM kills. The ~$7/mo figure was wrong anyway — Starter is 0.5 CPU / 512 MB, the same limit. Standard (1 CPU / 2 GB, ~$25/mo) is now a headroom choice, not a fix | — |
 | AI-LIVE first live baseline | founders (spend approval within VIC-SPEND) | any claim about AI quality |
 | F-AI-04 model id | live key | correct model in production |
 | GAP-RT-05 access logging | founders (hosting-side logging config) | retiring any unused route with evidence (GAP-RT-03/04/06/07/09) |

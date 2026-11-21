@@ -18,7 +18,8 @@ from app.db import models as m
 from tests.mcp.conftest import call_tool, data, error_text, list_tools, mcp_token
 
 WRITE_TOOLS = {"create_strategy", "pause_campaign", "resume_campaign",
-               "set_lead_status", "delete_sequence"}
+               "set_lead_status", "delete_sequence",
+               "resume_lead_verification", "rescore_leads_fpta"}
 WRITE = "leadpilot:read leadpilot:write"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream",
                "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25"}

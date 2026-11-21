@@ -29,6 +29,17 @@ export function listLeads(
   return api(`/strategies/${strategyId}/leads${qs ? `?${qs}` : ""}`);
 }
 
+/** GAP-UI-01: restarts verify -> finalize for this strategy's lead batches
+ *  that still hold leads parked at `email_found`. 409 `nothing_to_resume`
+ *  when no batch has leads waiting. */
+export function resumeLeadVerification(strategyId: string): Promise<{
+  resumed: string[];
+  skipped_running: string[];
+  leads_to_verify: number;
+}> {
+  return api(`/strategies/${strategyId}/leads/verify/resume`, { method: "POST" });
+}
+
 export function getLead(id: string): Promise<LeadOut> {
   return api(`/leads/${id}`);
 }

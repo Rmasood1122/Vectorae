@@ -378,16 +378,12 @@ def rescore_strategy_fpta(
     score someone has already read and acted on."""
     enforce_rate_limit(str(current_user.id), "fpta_rescore", "RATE_LIMIT_AI_ACTION")
     strategy = _owned_strategy(db, strategy_id, current_user)
-    where = [Lead.strategy_id == strategy_id, Lead.status.in_(fpta_scoring.SCORABLE),
-             # Imported customers are consumers: never scored (local business).
-             Lead.source != local_business.CUSTOMER_SOURCE]
-    if only_unscored:
-        where.append(Lead.fpta_scored_at.is_(None))
-    leads = db.execute(select(Lead).where(*where).limit(limit)).scalars().all()
-    with metered(db, current_user, "lead_scoring", refuse_after=False):
-        scored = fpta_scoring.score_leads(db, strategy, list(leads))
-        return {"strategy_id": str(strategy_id), "scored": scored,
-                "only_unscored": only_unscored}
+    # Eligibility and metering live in the service so the connector's
+    # rescore_leads_fpta tool cannot drift from this route (CONN-SERVICES, M-5).
+    result = fpta_scoring.rescore_strategy(
+        db, strategy, current_user, only_unscored=only_unscored, limit=limit)
+    return {"strategy_id": str(strategy_id), "scored": result["scored"],
+            "only_unscored": result["only_unscored"]}
 
 
 @router.post("/strategies/{strategy_id}/leads/recovery")
