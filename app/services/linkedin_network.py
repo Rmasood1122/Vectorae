@@ -38,6 +38,7 @@ __all__ = [
     "NetworkImportError", "ParsedConnection", "ParseResult",
     "parse_connections_csv", "import_connections", "analyze_user",
     "erase_user_network", "refresh_all", "is_eligible", "seniority", "function_of",
+    "convert_connections_to_leads",
 ]
 
 MAX_BYTES = 5_000_000
@@ -61,6 +62,9 @@ class ParsedConnection:
     profile_url: str | None
     connected_on: date | None
     dedupe_key: str
+    # PRIVACY: Email field exists but is ALWAYS None. Email addresses are
+    # discarded at parse time per published policy (help-center/11-linkedin.md:104).
+    email: str | None = None
 
 
 @dataclass
@@ -98,9 +102,14 @@ def _parse_date(raw: str | None) -> date | None:
     return None
 
 
-def parse_connections_csv(text: str) -> ParseResult:
+def parse_connections_csv(text: str, include_emails: bool = False) -> ParseResult:
     """Parse LinkedIn's Connections.csv. It starts with a few lines of "Notes:"
-    before the real header, which are skipped."""
+    before the real header, which are skipped.
+
+    Args:
+        text: CSV file contents
+        include_emails: Deprecated. Email addresses are always discarded for privacy.
+    """
     lines = text.lstrip("﻿").splitlines()
     start = next((i for i, ln in enumerate(lines)
                   if ln.strip().lower().startswith("first name")), None)
@@ -135,7 +144,7 @@ def parse_connections_csv(text: str) -> ParseResult:
         if key in seen:
             continue
         seen.add(key)
-        # The "Email Address" column is intentionally never read.
+        # Email addresses are always discarded for privacy (not stored or parsed)
         result.rows.append(ParsedConnection(
             full_name=name[:300], company=company,
             position=_clean(col(row, "position"), 300), profile_url=url,
@@ -314,6 +323,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
         select(LinkedInConnection.dedupe_key).where(LinkedInConnection.user_id == user.id)
     ).scalars())
     added = duplicates = 0
+    # Email addresses are always discarded for privacy (never stored, always NULL)
     for row in parsed.rows:
         if row.dedupe_key in existing:
             duplicates += 1
@@ -322,7 +332,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
         db.add(LinkedInConnection(
             user_id=user.id, dedupe_key=row.dedupe_key, full_name=row.full_name,
             company=row.company, position=row.position, profile_url=row.profile_url,
-            connected_on=row.connected_on))
+            connected_on=row.connected_on, email=None))  # Always NULL (privacy constraint)
         added += 1
     db.add(LinkedInImport(user_id=user.id, rows_in_file=parsed.rows_in_file,
                           added=added, skipped=parsed.skipped))
@@ -378,3 +388,61 @@ def refresh_all(db: Session) -> dict:
         analyze_user(db, user)
         done += 1
     return {"users": done, "skipped_ineligible": skipped}
+
+
+# --------------------------------------------------------------------------
+# Converting connections to leads
+# --------------------------------------------------------------------------
+
+
+def convert_connections_to_leads(
+    db: Session, user: User, strategy_id: str, min_score: int = MATCH_THRESHOLD
+) -> dict:
+    """Show matched LinkedIn connections for a strategy (informational only).
+
+    LinkedIn connections store no email addresses (discarded for privacy at import),
+    so they cannot be directly converted to leads for email outreach. This endpoint
+    shows how many connections match your strategy's ICP so you can consider them
+    for manual outreach or LinkedIn messaging.
+
+    Args:
+        db: Database session
+        user: The user (lead owner)
+        strategy_id: Strategy to show matches for
+        min_score: Minimum match score (default: MATCH_THRESHOLD)
+
+    Returns:
+        dict with count of matching connections and guidance
+    """
+    from uuid import UUID  # noqa: PLC0415
+
+    from app.services.email_network_messages import own_strategy  # noqa: PLC0415
+
+    # Verify the strategy belongs to the user using the proper ownership check
+    try:
+        strategy = own_strategy(db, user, UUID(strategy_id))
+    except Exception as exc:
+        # own_strategy raises MessageError with 404, convert to ValueError for consistency
+        raise ValueError(str(exc)) from exc
+
+    # Get all matched connections above the min_score for this strategy
+    matches = db.execute(
+        select(LinkedInConnectionMatch, LinkedInConnection)
+        .join(LinkedInConnection, LinkedInConnection.id == LinkedInConnectionMatch.connection_id)
+        .where(
+            LinkedInConnectionMatch.user_id == user.id,
+            LinkedInConnection.user_id == user.id,
+            LinkedInConnectionMatch.product_id == strategy.product_id,
+            LinkedInConnectionMatch.score >= min_score
+        )
+        .order_by(LinkedInConnectionMatch.score.desc(), LinkedInConnection.full_name)
+    ).all()
+
+    return {
+        "created": 0,
+        "skipped_no_email": len(matches),
+        "skipped_duplicates": 0,
+        "total_matched": len(matches),
+        "strategy_id": str(strategy.id),
+        "note": "LinkedIn connections store no email addresses (discarded for privacy). To add these people as leads, upload a CSV with email addresses. For direct contact, use LinkedIn native messaging."
+    }

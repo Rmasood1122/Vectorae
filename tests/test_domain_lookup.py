@@ -99,7 +99,9 @@ class TestEmailStage:
         lead_tasks.find_missing_emails_impl(db_session, batch.id, verifier)
         db_session.refresh(lead)
         assert lead.status is m.LeadStatus.DROPPED and lead.email is None
-        assert lead.enrichment_json["dropped_reason"] == "no_email_found"
+        # GAP-LV-01: the drop reason now names WHY there was no domain
+        # instead of the catch-all "no_email_found".
+        assert lead.enrichment_json["dropped_reason"] == "domain_rejected"
         assert lead.enrichment_json["domain_lookup"]["result"] == "rejected"
         assert "company_domain" not in lead.enrichment_json or \
             lead.enrichment_json["company_domain"] is None
@@ -123,7 +125,9 @@ class TestEmailStage:
         lead_tasks.find_missing_emails_impl(db_session, batch.id, verifier)
         db_session.refresh(lead)
         assert lead.status is m.LeadStatus.DROPPED
-        assert lead.enrichment_json["dropped_reason"] == "no_email_found"
+        # GAP-LV-01's core complaint: a provider fault must not be recorded
+        # as a clean negative. It now says so on the lead itself.
+        assert lead.enrichment_json["dropped_reason"] == "domain_lookup_error"
         assert lead.enrichment_json["domain_lookup"]["result"] == "error"
 
     def test_switched_off_means_no_lookup(self, db_session, verified_strategy, monkeypatch):
@@ -139,7 +143,9 @@ class TestEmailStage:
         batch, lead = _dataset_lead(db_session, verified_strategy)
         lead_tasks.find_missing_emails_impl(db_session, batch.id, FakeVerifier())
         db_session.refresh(lead)
-        assert lead.enrichment_json["dropped_reason"] == "no_email_found"
+        # No find_domain on the verifier, so no lookup ran and no verdict was
+        # written: "no_domain" is the honest reason (GAP-LV-01).
+        assert lead.enrichment_json["dropped_reason"] == "no_domain"
 
     def test_provider_leads_are_never_looked_up(self, db_session, lead_batch, fake_source):
         from tests.conftest import make_raw

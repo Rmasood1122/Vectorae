@@ -118,7 +118,9 @@ class TestFlagOff:
         fake_source.feed = [make_raw(1, email="bad@acme1.com"), make_raw(2)]
         fake_verifier.verdicts["bad@acme1.com"] = U
         found, verified = run_chain(db_session, lead_batch, fake_source, fake_verifier)
-        assert found == {"found": 1, "already_had": 1, "dropped": 0}
+        # GAP-LV-01 adds the domain-lookup counts to this stage's return.
+        assert found == {"found": 1, "already_had": 1, "dropped": 0,
+                         "dropped_by_reason": {}, "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
         assert verified == {"verified": 1, "flagged": 0, "dropped": 1}
         assert fake_verifier.find_calls == 1          # only for the lead with no email
         leads = leads_of(db_session, lead_batch)
@@ -140,7 +142,8 @@ class TestChain:
         fake_source.feed = [make_raw(1, email="good@acme1.com")]
         found, verified = run_chain(db_session, lead_batch, fake_source, verifier)
 
-        assert found == {"found": 0, "already_had": 1, "dropped": 0}
+        assert found == {"found": 0, "already_had": 1, "dropped": 0,
+                         "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
         assert verified == {"verified": 1, "flagged": 0, "dropped": 0}
         assert verifier.find_calls == 0, "Hunter's finder is never paid for"
         assert verifier.verified == ["good@acme1.com"]
@@ -166,7 +169,8 @@ class TestChain:
         lead = leads_of(db_session, lead_batch)["p1"]
         assert lead.email == "person.1@acme1.com", "Hunter's address replaced the dead one"
         assert lead.status is m.LeadStatus.VERIFIED
-        assert found == {"found": 1, "already_had": 0, "dropped": 0}
+        assert found == {"found": 1, "already_had": 0, "dropped": 0,
+                         "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
         assert verified["verified"] == 1
         assert verifier.verified == ["old@acme1.com", "person.1@acme1.com"]
         assert lead.enrichment_json["email_verdict"]["provider"] == "hunter"
@@ -206,7 +210,8 @@ class TestChain:
         fake_source.feed = [make_raw(1)]
         verifier.findable[("Person 1", "acme1.com")] = None
         found, _ = run_chain(db_session, lead_batch, fake_source, verifier)
-        assert found == {"found": 0, "already_had": 0, "dropped": 1}
+        assert found == {"found": 0, "already_had": 0, "dropped": 1,
+                         "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
         lead = leads_of(db_session, lead_batch)["p1"]
         assert lead.status is m.LeadStatus.DROPPED
         assert lead.enrichment_json["dropped_reason"] == "no_email_found"

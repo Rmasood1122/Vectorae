@@ -44,7 +44,7 @@ describe("L3 attestation on the network page", () => {
     expect(await screen.findByText(/lawful basis\./i)).toBeInTheDocument();
     const file = screen.getByLabelText("Connections.csv");
     const basis = screen.getByLabelText("Lawful basis") as HTMLSelectElement;
-    const tick = screen.getByRole("checkbox");
+    const tick = screen.getByRole("checkbox", { name: /I have read this and I have that lawful basis/i });
     expect(basis.value).toBe("");
     expect(tick).not.toBeChecked();
     expect(file).toBeDisabled();

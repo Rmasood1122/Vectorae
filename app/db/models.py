@@ -5255,6 +5255,10 @@ class LinkedInConnection(TimestampMixin, Base):
     position: Mapped[str | None] = mapped_column(String(300), nullable=True)
     profile_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     connected_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # PRIVACY: Email column exists but is ALWAYS NULL. Email addresses are
+    # discarded at parse time per published policy (help-center/11-linkedin.md:104).
+    # Code that populates this violates the privacy boundary and must be blocked.
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
 
 
 class LinkedInConnectionMatch(TimestampMixin, Base):
@@ -6688,6 +6692,11 @@ class BusinessRecord(Base):
     external_key: Mapped[str] = mapped_column(String(200), nullable=False)
     business_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
     contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # The contact's role, where the source records one. Same width as
+    # Lead.title, which it is copied into. A non-empty title is what lets a
+    # dataset lead reach VERIFIED at all -- see
+    # app/services/lead_status.py gate_automatic_verification (#282).
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # Lower-cased category (e.g. a license type) -- what ICP industries match.
     industry: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
     city: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
