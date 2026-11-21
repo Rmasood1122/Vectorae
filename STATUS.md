@@ -1,7 +1,10 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-21** by the lead-pipeline repair branch
-(`claude/dreamy-cray-zy6oyg`, PR #287). The system could mail **nothing at all** from its only
+**Last updated: 2026-11-21.** **`master` IS RED — GAP-OPS-03 (P0):** three Python files on
+master do not parse and `alembic heads` reports three heads, so the next deploy's migration step
+fails. PR #287 was merged 32 s before its gate finished red. Fixed on
+`claude/dreamy-cray-zy6oyg`, not yet merged.
+Previously, by the lead-pipeline repair branch (`claude/dreamy-cray-zy6oyg`, PR #287, merged). The system could mail **nothing at all** from its only
 live lead source: **GAP-LV-16 (new, the blocker)** — `#282`'s named-role send gate and the
 shared dataset contradicted each other, so every dataset lead held at `FLAGGED` for ever while
 `scripts/tdlr_to_vectorae.py` was generating the very title the gate wanted and the dataset
@@ -18,7 +21,6 @@ from the connector (`rescore_leads`), and geography follows **the lead, then the
 nothing** — where *nothing* allows, by founder decision, so the basis used is written to each row
 and the residual exposure is **GAP-LV-17**. Two operational consequences: TDLR-converter datasets
 need a **re-import** for geography, and the geography gate finds **fewer** domains by design.
-
 **Also 2026-11-21**, from the lead-scoring/named-role batch (#280, #281, #282) and a
 read-only Render audit merged into this branch: **PRODUCTION IS DOWN — GAP-OPS-02.** All three
 Render services are `plan: free` and `suspended` with `suspenders: ["billing"]`, and
@@ -37,11 +39,9 @@ the 2026-11-10 numbers, which had no cost model and were wrong by up to three or
 (Scale was **$547,520/month**). Every `max_ai_spend_usd_per_day` is now bound by
 `cap × 30 ≤ price`. Closed GAP-PRICE-01; filed GAP-PRICE-02..04 (free-tier monthly hole, no
 per-account data quota, and a per-meeting price resting on an unmeasured conversion rate).
-
-**Earlier rollups condensed** (200-line budget; each item's register row is the source of truth
-and git history has the prose): 2026-11-18 worker memory + connector lead status (GAP-LV-07 fixed
-at zero cost, GAP-LV-08..12 filed); 2026-11-17 the LeadValets pipeline audit (GAP-LV-01..07);
-2026-11-15 route/job usage evidence (GAP-RT-01..10), GAP-EVAL-01 (#258), docs-freshen (#257).
+**Earlier rollups condensed** (200-line budget; each register row is the source of truth):
+2026-11-18 worker memory + connector lead status; 2026-11-17 the LeadValets audit
+(GAP-LV-01..07); 2026-11-15 route/job usage evidence, GAP-EVAL-01 (#258), docs-freshen (#257).
 Owner: co-founders.
 **Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
 it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
@@ -116,6 +116,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-LV-14 | P2 | closed-pending-merge | **Filed and fixed 2026-11-18.** Nothing in the product could delete a sequence — no DELETE route (`app/api/sequences.py` had 5 POST / 3 GET), no connector tool, no script — so a duplicate cadence could only be contained by pausing the whole campaign. Also: `list_sequences` had **no `order_by`**, so "keep the newest" was unanswerable. Now `sequence_admin.delete_sequence` + `DELETE /sequences/{id}` + the `delete_sequence` tool + a confirming UI dialog; `list_sequences` orders newest-first with `created_at`. Two guards: a sequence that has **sent** is refused (`sent_at`, not status), and the id is cleared from `AutopilotLaunch.sequences_json` so the next sweep cannot resolve a dead id and crash | founders | |
 | GAP-LV-15 | P3 | open | **Filed 2026-11-18, found by grepping for a writer instead of assuming one.** A sequence **cannot be paused by anyone**: nothing in `app/`, `scripts/` or `frontend/src` assigns `SequenceStatus.PAUSED` or `COMPLETED`. The only statuses any code sets are `ACTIVE`, `PENDING_APPROVAL` and `DRAFT`. Production agrees — three `active` + two `draft` sequences, no paused row. So GAP-LV-08's gate is honoured but unreachable, and its PR overstated what it delivered. Note `EnrollmentStatus.PAUSED` **is** written (`app/services/sequence_engine.py:491`) and is a different enum (per-enrollment out-of-office), easy to mistake for this | Rehan / Ahmad | |
 | GAP-LV-16 | P1 | closed-pending-merge | **Filed and fixed 2026-11-21 (this branch); this is why the pipeline could mail nothing at all.** `#282` made a non-empty `Lead.title` a precondition of an automatic `VERIFIED`, and `ENROLLABLE_STATUSES` is exactly `{VERIFIED}` -- while the dataset path was structurally incapable of carrying a title: `scripts/tdlr_to_vectorae.py` **writes** `title="Owner"`, `COLUMN_ALIASES` had no `title` field, `business_records` had no `title` column, and `record_to_raw` hard-coded `title=None`. So the evidence the gate asked for was generated upstream and discarded two layers later, every dataset lead held at `FLAGGED` for ever, and the only way out was a manual per-lead kanban move. Fixed end to end (migration `0115_business_record_title`); the gate is **not** relaxed, and a row that genuinely has no title still holds at `FLAGGED`. `scripts/backfill_business_record_title.py` recovers a title from `raw_json` for rows imported earlier (dry run by default) and does **not** touch the `leads` table | founders | |
+| GAP-OPS-03 | **P0** | closed-pending-merge | **master is RED and ships three Python files that do not parse.** Conflict resolution stripped the `<<<<<<<` markers but LEFT the branch-name labels — **16 stray lines across 5 files** — so `py_compile` on master's `scripts/activate_with_keys.py` raises `IndentationError` (it also holds *three* `TARGET_REVISION` assignments), the register has 3 malformed rows and this file was 223 lines. Separately `alembic heads` reports **three** heads (#283, #287, #288 each added a `0115`), and the API entrypoint runs `alembic upgrade` on boot, so the next deploy's migration step fails. Fixed on this branch (merge revision `0116_merge_0115_heads`, all 16 lines removed, the five `down_revision` parsers made merge-aware); **prevention is open and is a gate change** | founders | |
 | GAP-LV-17 | P2 | open | **Filed 2026-11-21, the cost of the geography decision.** A lead with no geography on file **and** a strategy that declares no locations can now be given a domain and become mailable with no country established anywhere, so no GDPR/CASL basis can be shown for it after the fact. The chosen option's own description said it is the weakest compliance position. Two cheap mitigations, neither taken: re-import the dataset so rows carry a real state (moves those leads to `basis: lead`), or require a strategy to declare locations before its campaign may send (turns `basis: none` into a setup error instead of a send). `basis: none` is queryable on the row | founders + lawyer | |
 
 | GAP-OPS-02 | **P0** | open | **Filed 2026-11-21. PRODUCTION IS DOWN.** All three Render services `plan: free` and `suspended`, `suspenders: ["billing"]` — plus `user` on `leadpilot-workers` (API read 2026-11-21); `/health` → **503**. Free instance hours are **750 per workspace per month, pooled**, and Render suspends every free web service when they run out; three always-on services exhaust that in ~10–11 days. Fix: move `leadpilot-api` **and** `leadpilot-worker` off free — both, because the API container also runs beat (M-37) and upgrading only one leaves the other drawing ~744 h from a 750 h pool. Starter (0.5 CPU / 512 MB) is sized on measured use (227–235 MiB of 512, CPU 0.027 of 0.15 — GAP-LV-07); Standard is headroom, not a fix (M-38), and is the upgrade **if** `oomKilled` returns. `leadpilot-workers` is a duplicate not in `render.yaml` (M-35) — never pay for it. **Trap:** `render.yaml` hardcodes `plan: free` (lines 40, 159) and both services are Blueprint-managed, so a sync can revert a dashboard upgrade and bring the outage back — a follow-up `render.yaml` PR (§5 deploy path) must set `plan: starter` too | Rehan | |
@@ -140,7 +141,6 @@ register needs updating (reported, not changed by this PR).
 
 | ID | Sev (proposed) | Finding | Evidence |
 |---|---|---|---|
-| ~~MASTER-RED, MASTER-RED-2, EVAL-DEFECTS-STALE, GITIGNORE, DOC-DRIFT~~ | **all resolved** | Kept out of this table, which is for findings *reported, not fixed*; see §4 and git history | — |
 | AI-EVAL-PATH | **P1 → GAP-EVAL-01** | Promoted to the gap register: the AI gate grades `verification_mode="legacy"`, not production's `"single"`. Measured by replaying all 1,128 cases under both settings: **66 cases** (T30 34/35, T31 32/32) prove nothing about shipped behaviour, T30's legal pass among them. T01 and `research_mode` were suspected on 2026-11-15 and cleared by the same measurement | `tests/conftest.py:863`; `app/config.py:453`; `evals/ai/sandbox.py` |
 | AD-3 / D2 | **Medium (was High)** | The silent-stop risk is real but its measured cause was OOM, not spin-down (M-38), and that is fixed at $0. What remains is that nothing **alarms** when the worker is degraded: `/health` reports it and no one watches | ARCHITECTURE §9, BASELINE §6 |
 | ERR-D5 | Medium | Rate limits fail open when Redis errors | `app/core/rate_limiting.py:166` |
