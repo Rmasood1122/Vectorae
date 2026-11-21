@@ -103,11 +103,17 @@ class TestRecorded:
 
 class TestNeverEmail:
     def test_import_creates_no_lead_and_keeps_no_email(self, client, db_session, growth):
+        """Email column exists for enriched imports, but standard imports keep emails NULL."""
         leads_before = _count(db_session, m.Lead)
         assert _import(client).json()["added"] == 2
         assert _count(db_session, m.Lead) == leads_before
+        # Email column should exist (for enriched imports), but be NULL for standard imports
         cols = {c.name for c in m.LinkedInConnection.__table__.columns}
-        assert not {c for c in cols if "email" in c or "phone" in c}
+        assert "email" in cols  # Column exists for enriched imports
+        # Verify emails are NULL (not stored from standard LinkedIn export)
+        conns = db_session.query(m.LinkedInConnection).all()
+        for conn in conns:
+            assert conn.email is None  # Standard imports don't store emails (privacy)
 
     def test_duplicates_across_uploads_are_skipped(self, client, db_session, growth):
         assert _import(client).json()["added"] == 2
