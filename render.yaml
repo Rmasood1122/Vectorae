@@ -1,4 +1,11 @@
-# Render Blueprint — FREE-tier deployment of the Vectorae backend.
+# Render Blueprint — deployment of the Vectorae backend, on the STARTER
+# compute plan since GAP-OPS-02 (it was free-tier; free cannot run this stack,
+# see the plan: comment on leadpilot-api below).
+#
+# DEPLOY_RENDER_FREE.md, referenced throughout, is still the walkthrough for
+# the topology and the env vars. Its free-tier specifics (spin-down, the
+# external pinger, the 750-hour pool) no longer apply; renaming or rewriting
+# it is a follow-up, not this change.
 #
 # This is ADDITIVE. railway/*.json and DEPLOY_RAILWAY.md remain the documented
 # paid-tier path and are untouched; nothing here replaces them.
@@ -24,11 +31,18 @@
 # work now — it reports 503 when the Celery children die, which a plain worker
 # has no equivalent of. Revisit only with a reason beyond tidiness.
 #
-#   >>> Both free services SLEEP after ~15 minutes without an inbound HTTP
-#   >>> request, and a sleeping service runs NO processes. For the worker that
-#   >>> means queued tasks are silently not consumed. An external pinger on
-#   >>> /health every ~10 minutes is REQUIRED. Details and the exact cron-job.org
-#   >>> setup are in DEPLOY_RENDER_FREE.md.
+#   HISTORICAL, and no longer true on plan: starter (GAP-OPS-02). It read:
+#   "Both free services SLEEP after ~15 minutes without an inbound HTTP
+#   request, and a sleeping service runs NO processes. For the worker that
+#   means queued tasks are silently not consumed. An external pinger on
+#   /health every ~10 minutes is REQUIRED."
+#
+#   Render documents spin-down only for the FREE instance type, and says
+#   upgrading removes the Free instance limitations. On starter these services
+#   do not spin down, so the external pinger (the cron-job.org setup in
+#   DEPLOY_RENDER_FREE.md) is no longer REQUIRED to keep them alive. Render's
+#   own health check already polls /health. Keeping the pinger is harmless;
+#   relying on it, or assuming the worker can still go idle, is not.
 #
 # ENV VARS
 # Everything secret is `sync: false`, which tells Render "prompt for this, do
