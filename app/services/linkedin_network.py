@@ -62,7 +62,6 @@ class ParsedConnection:
     profile_url: str | None
     connected_on: date | None
     dedupe_key: str
-    email: str | None = None  # Optional: for enriched imports with emails
 
 
 @dataclass
@@ -106,10 +105,7 @@ def parse_connections_csv(text: str, include_emails: bool = False) -> ParseResul
 
     Args:
         text: CSV file contents
-        include_emails: If True, read email addresses from "Email Address" column.
-                       Default False for privacy (standard LinkedIn export has no emails).
-                       Set True only for enriched CSVs that have been enhanced with
-                       email addresses from external services (Hunter, Apollo, etc).
+        include_emails: Deprecated. Email addresses are always discarded for privacy.
     """
     lines = text.lstrip("﻿").splitlines()
     start = next((i for i, ln in enumerate(lines)
@@ -145,13 +141,11 @@ def parse_connections_csv(text: str, include_emails: bool = False) -> ParseResul
         if key in seen:
             continue
         seen.add(key)
-        # Read email only if explicitly requested (enriched CSV, not standard export)
-        email = _clean(col(row, "email address"), 320) if include_emails else None
+        # Email addresses are always discarded for privacy (not stored or parsed)
         result.rows.append(ParsedConnection(
             full_name=name[:300], company=company,
             position=_clean(col(row, "position"), 300), profile_url=url,
-            connected_on=_parse_date(col(row, "connected on")), dedupe_key=key,
-            email=email))
+            connected_on=_parse_date(col(row, "connected on")), dedupe_key=key))
     return result
 
 
@@ -326,7 +320,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
         select(LinkedInConnection.dedupe_key).where(LinkedInConnection.user_id == user.id)
     ).scalars())
     added = duplicates = 0
-    has_emails = any(row.email for row in parsed.rows)
+    # Email addresses are always discarded for privacy (never stored)
     for row in parsed.rows:
         if row.dedupe_key in existing:
             duplicates += 1
@@ -335,7 +329,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
         db.add(LinkedInConnection(
             user_id=user.id, dedupe_key=row.dedupe_key, full_name=row.full_name,
             company=row.company, position=row.position, profile_url=row.profile_url,
-            connected_on=row.connected_on, email=row.email))
+            connected_on=row.connected_on))
         added += 1
     db.add(LinkedInImport(user_id=user.id, rows_in_file=parsed.rows_in_file,
                           added=added, skipped=parsed.skipped))
@@ -343,7 +337,7 @@ def import_connections(db: Session, user: User, parsed: ParseResult) -> dict:
     total = db.execute(select(func.count(LinkedInConnection.id))
                        .where(LinkedInConnection.user_id == user.id)).scalar_one()
     return {"added": added, "skipped": parsed.skipped, "duplicates": duplicates,
-            "total": total, "has_emails": has_emails}
+            "total": total}
 
 
 def erase_user_network(db: Session, user: User) -> dict:
@@ -401,30 +395,32 @@ def refresh_all(db: Session) -> dict:
 def convert_connections_to_leads(
     db: Session, user: User, strategy_id: str, min_score: int = MATCH_THRESHOLD
 ) -> dict:
-    """Convert matched LinkedIn connections to leads in a strategy.
+    """Show matched LinkedIn connections for a strategy (informational only).
 
-    Takes connections matched to the strategy's product and creates Lead records
-    from them, so they can be enrolled in email outreach sequences.
+    LinkedIn connections store no email addresses (discarded for privacy at import),
+    so they cannot be directly converted to leads for email outreach. This endpoint
+    shows how many connections match your strategy's ICP so you can consider them
+    for manual outreach or LinkedIn messaging.
 
     Args:
         db: Database session
         user: The user (lead owner)
-        strategy_id: Strategy to add leads to
+        strategy_id: Strategy to show matches for
         min_score: Minimum match score (default: MATCH_THRESHOLD)
 
     Returns:
-        dict with counts: created, skipped (duplicates), total_matched
+        dict with count of matching connections and guidance
     """
     from uuid import UUID  # noqa: PLC0415
 
-    from app.db.models import Lead, LeadStatus, Strategy  # noqa: PLC0415
+    from app.services.email_network_messages import own_strategy  # noqa: PLC0415
 
-    # Verify the strategy belongs to the user
-    strategy = db.execute(
-        select(Strategy).where(Strategy.id == UUID(strategy_id), Strategy.user_id == user.id)
-    ).scalar_one_or_none()
-    if strategy is None:
-        raise ValueError(f"Strategy {strategy_id} not found or does not belong to user")
+    # Verify the strategy belongs to the user using the proper ownership check
+    try:
+        strategy = own_strategy(db, user, UUID(strategy_id))
+    except Exception as exc:
+        # own_strategy raises MessageError with 404, convert to ValueError for consistency
+        raise ValueError(str(exc)) from exc
 
     # Get all matched connections above the min_score for this strategy
     matches = db.execute(
@@ -439,49 +435,11 @@ def convert_connections_to_leads(
         .order_by(LinkedInConnectionMatch.score.desc(), LinkedInConnection.full_name)
     ).all()
 
-    created = duplicates = skipped_no_email = 0
-    for match, connection in matches:
-        # LinkedIn connections don't store emails (discarded for privacy).
-        # Cannot create lead without an email to send to.
-        if not connection.email:
-            skipped_no_email += 1
-            continue
-
-        email = connection.email.lower()
-
-        # Check if a lead with this email already exists in the strategy
-        existing = db.execute(
-            select(Lead).where(
-                Lead.strategy_id == strategy.id,
-                Lead.email == email
-            )
-        ).scalar_one_or_none()
-
-        if existing:
-            duplicates += 1
-            continue
-
-        # Create new lead from the connection
-        lead = Lead(
-            strategy_id=strategy.id,
-            source="linkedin_connection",
-            external_id=str(connection.id),
-            full_name=connection.full_name,
-            title=connection.position,
-            company=connection.company,
-            email=email,
-            linkedin_url=connection.profile_url,
-            status=LeadStatus.EMAIL_FOUND,
-        )
-        db.add(lead)
-        created += 1
-
-    db.commit()
     return {
-        "created": created,
-        "skipped_no_email": skipped_no_email,
-        "skipped_duplicates": duplicates,
+        "created": 0,
+        "skipped_no_email": len(matches),
+        "skipped_duplicates": 0,
         "total_matched": len(matches),
         "strategy_id": str(strategy.id),
-        "note": "LinkedIn connections store no email addresses. Upload a CSV with emails to use email outreach, or use LinkedIn native messaging for direct connection contact."
+        "note": "LinkedIn connections store no email addresses (discarded for privacy). To add these people as leads, upload a CSV with email addresses. For direct contact, use LinkedIn native messaging."
     }

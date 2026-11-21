@@ -165,10 +165,9 @@ function LinkedInNetworkTab() {
 
   const [basis, setBasis] = useState<string>("");
   const [attested, setAttested] = useState(false);
-  const [includeEmails, setIncludeEmails] = useState(false);
   const upload = useMutation({
     mutationFn: (csv: string) =>
-      importConnections(csv, { version: status.data?.consent?.version ?? "", lawfulBasis: basis, includeEmails }),
+      importConnections(csv, { version: status.data?.consent?.version ?? "", lawfulBasis: basis }),
     onSuccess: (r) => { setError(null); setMessage(importSummary(r)); refresh(); },
     onError: (e) => { setMessage(null); setError(importErrorMessage(e)); },
   });
@@ -271,11 +270,6 @@ function LinkedInNetworkTab() {
                        onChange={(e) => setAttested(e.target.checked)} />
                 <span>I have read this and I have that lawful basis for these people&apos;s data.</span>
               </label>
-              <label className="flex items-start gap-2">
-                <input type="checkbox" checked={includeEmails}
-                       onChange={(e) => setIncludeEmails(e.target.checked)} />
-                <span>Include email addresses (if present in the CSV from enrichment services like Hunter or Apollo)</span>
-              </label>
             </section>
             <input ref={fileRef} type="file" accept=".csv,text/csv"
                    aria-label="Connections.csv" disabled={!s.consent || !basis || !attested}
@@ -317,7 +311,7 @@ function LinkedInNetworkTab() {
           <CardHeader><CardTitle>Convert to leads</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-sm">
             <p className="text-muted-foreground">
-              Connections with email addresses (from enrichment) can be converted to leads and added to a strategy.
+              To add LinkedIn connections as leads, upload a CSV file with email addresses. Email addresses from your LinkedIn export are discarded for privacy.
             </p>
             {strategies.isLoading ? (
               <p>Loading strategies…</p>

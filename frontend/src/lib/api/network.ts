@@ -30,7 +30,6 @@ export interface NetworkConsent {
 export interface ImportAttestation {
   version: string;
   lawfulBasis: string;
-  includeEmails?: boolean;
 }
 
 export interface NetworkMatch {
@@ -70,7 +69,6 @@ export const importConnections = (csvText: string, attestation: ImportAttestatio
       csv_text: csvText,
       consent_text_version: attestation.version,
       lawful_basis: attestation.lawfulBasis,
-      include_emails: attestation.includeEmails ?? false,
     },
   });
 export const eraseNetwork = () =>

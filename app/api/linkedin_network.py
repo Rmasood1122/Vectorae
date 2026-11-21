@@ -41,9 +41,6 @@ class ImportIn(BaseModel):
     # lawful basis they rely on. Both required; nothing is stored without them.
     consent_text_version: str | None = Field(default=None, max_length=40)
     lawful_basis: str | None = Field(default=None, max_length=40)
-    # If True, read email addresses from the CSV (for enriched imports from Hunter, Apollo, etc)
-    # Default False for standard LinkedIn exports (which don't include emails)
-    include_emails: bool = Field(default=False, description="Read email addresses from CSV if present")
 
 
 def _require_plan(user: User) -> None:
@@ -105,7 +102,7 @@ def import_export(body: ImportIn, request: Request, db: Session = Depends(get_db
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
     try:
-        parsed = ln.parse_connections_csv(body.csv_text, include_emails=body.include_emails)
+        parsed = ln.parse_connections_csv(body.csv_text, include_emails=False)
     except ln.NetworkImportError as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
@@ -116,8 +113,7 @@ def import_export(body: ImportIn, request: Request, db: Session = Depends(get_db
                           request=request, user_id=current_user.id,
                           target_type="linkedin_network",
                           details={**out, "consent_text_version": consent.consent_text_version,
-                                   "lawful_basis": consent.lawful_basis,
-                                   "include_emails": body.include_emails})
+                                   "lawful_basis": consent.lawful_basis})
     db.commit()
     return {**out, "matched": analysis["matches"]}
 
@@ -282,9 +278,7 @@ def convert_to_leads(body: ConvertToLeadsIn, db: Session = Depends(get_db),
     try:
         result = ln.convert_connections_to_leads(
             db, current_user, body.strategy_id,
-            product_id=body.product_id,
-            min_score=body.min_score,
-            fetch_emails=False  # Email fetching requires paid service
+            min_score=body.min_score
         )
         return result
     except ValueError as exc:

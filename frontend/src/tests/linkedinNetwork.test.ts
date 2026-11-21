@@ -25,7 +25,6 @@ describe("wire", () => {
       csv_text: "First Name,Last Name\nA,B\n",
       consent_text_version: "2026-11-02.1",
       lawful_basis: "legitimate_interests",
-      include_emails: false,
     });
   });
   it("erases with DELETE on the collection root", async () => {
