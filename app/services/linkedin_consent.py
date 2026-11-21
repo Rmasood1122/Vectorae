@@ -49,9 +49,10 @@ class ConsentText:
 TEXTS: dict[str, ConsentText] = {
     CONNECTIONS_IMPORT: ConsentText(
         scope=CONNECTIONS_IMPORT,
-        version="2026-11-02.1",
-        purpose="Find people in your own LinkedIn network who fit your offer and draft "
-                "messages you send yourself on LinkedIn.",
+        version="2026-11-21.1",
+        purpose="Find people in your own LinkedIn network who fit your offer, draft "
+                "messages you send yourself on LinkedIn, and -- when you choose to -- "
+                "find their work email address and add them to an email campaign.",
         text=(
             "You are uploading the Connections file that you downloaded from your own "
             "LinkedIn account (Settings > Data privacy > Get a copy of your data). "
@@ -63,9 +64,15 @@ TEXTS: dict[str, ConsentText] = {
             "connection dates in your account only; discards any email address or phone "
             "number in the file; scores the people against your offer without any AI "
             "model; drafts messages that YOU send on LinkedIn.\n\n"
-            "What Vectorae never does: contact anyone on LinkedIn for you, add these people "
-            "to email campaigns, share them with other accounts, or read anything from "
-            "LinkedIn.\n\n"
+            "Email outreach, only for the people you add yourself: on a campaign you "
+            "choose, Vectorae can look up a person's business email address from their "
+            "name and company using Apollo and Hunter, and add them to that campaign as "
+            "an ordinary lead. The address never comes from your uploaded file -- that "
+            "one is still discarded. Nobody you have not added to a campaign is mailed. "
+            "Every message carries an unsubscribe link and your postal address, and "
+            "anyone who unsubscribes is never contacted again.\n\n"
+            "What Vectorae never does: contact anyone on LinkedIn for you, share these "
+            "people with other accounts, or read anything from LinkedIn.\n\n"
             "You can delete the whole network at any time (LinkedIn network > Delete), "
             "which also cancels every open LinkedIn task built on it. People in your "
             "network are told nothing by Vectorae; if one of them asks what data you "

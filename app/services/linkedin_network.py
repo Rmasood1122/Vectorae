@@ -396,68 +396,46 @@ def refresh_all(db: Session) -> dict:
 
 
 def convert_connections_to_leads(
-    db: Session, user: User, strategy_id: str, min_score: int = MATCH_THRESHOLD
+    db: Session, user: User, strategy_id: str, min_score: int = MATCH_THRESHOLD,
+    *, max_connections: int | None = None, dry_run: bool = True,
 ) -> dict:
-    """Show matched LinkedIn connections for a strategy (informational only).
+    """Enrich matched LinkedIn connections and create leads from them.
 
-    LinkedIn connections store no email addresses (discarded for privacy at import),
-    so they cannot be directly converted to leads for email outreach. This endpoint
-    shows how many connections match your strategy's ICP so you can consider them
-    for manual outreach or LinkedIn messaging.
+    The address is never read from the uploaded file -- it is FOUND by Apollo
+    and Hunter from the name and company, and the connection row keeps
+    `email = None` (app/services/linkedin_connection_enrich.py). Leads land at
+    EMAIL_FOUND and go through the ordinary verification stage; nothing is
+    sent here.
 
-    Args:
-        db: Database session
-        user: The user (lead owner)
-        strategy_id: Strategy to show matches for
-        min_score: Minimum match score (default: MATCH_THRESHOLD)
+    `dry_run=True` (the default) spends nothing and reports what would be
+    enriched -- both providers bill per lookup.
 
-    Returns:
-        dict with count of matching connections and guidance
+    Raises ValueError("strategy not found") for a strategy that is not this
+    user's, which the route answers as 404 (R-C4: existence is not inferable).
     """
     from uuid import UUID  # noqa: PLC0415
 
+    from app.services import linkedin_connection_enrich as lce  # noqa: PLC0415
     from app.services.email_network_messages import own_strategy  # noqa: PLC0415
 
-    # Verify the strategy belongs to the user using the proper ownership check
     try:
         strategy = own_strategy(db, user, UUID(strategy_id))
     except Exception as exc:
         # Fixed text, not str(exc): ERRORS.md §5 and the AST guard in
         # tests/test_gaps_sweep_2.py forbid building an error out of a
-        # caught exception's text in app/services. A strategy that is not
-        # this user's is "not found", with nothing about why -- which is
-        # also what every other ownership check in this codebase answers
-        # (R-C4: 404 either way, so existence cannot be inferred).
-
-        # own_strategy raises MessageError(404) when the strategy is not this
-        # caller's. Do NOT carry the caught exception's text into the new
-        # error: app/api/linkedin_network.py:285 puts str(exc) straight into
-        # an HTTPException detail, so whatever text arrives here is returned
-        # to the caller, and text from a caught exception is not known to be
-        # user-safe (ERRORS.md section 5; guarded by
+        # caught exception's text in app/services. own_strategy raises
+        # MessageError(404) when the strategy is not this caller's; carrying
+        # that text into the new error would hand a caught exception's words
+        # to the caller, and they are not known to be user-safe (ERRORS.md
+        # section 5, guarded by
         # tests/test_gaps_sweep_2.py::TestProviderTextNeverPassesThrough).
         # A fixed string is also the right answer for a tenant miss: it must
-        # not reveal whether the id exists on another account (R-C4).
+        # not reveal whether the id exists on another account (R-C4), and the
+        # route turns it into the registered {"error": "not_found"} shape.
         raise ValueError("strategy not found") from exc
 
-    # Get all matched connections above the min_score for this strategy
-    matches = db.execute(
-        select(LinkedInConnectionMatch, LinkedInConnection)
-        .join(LinkedInConnection, LinkedInConnection.id == LinkedInConnectionMatch.connection_id)
-        .where(
-            LinkedInConnectionMatch.user_id == user.id,
-            LinkedInConnection.user_id == user.id,
-            LinkedInConnectionMatch.product_id == strategy.product_id,
-            LinkedInConnectionMatch.score >= min_score
-        )
-        .order_by(LinkedInConnectionMatch.score.desc(), LinkedInConnection.full_name)
-    ).all()
-
-    return {
-        "created": 0,
-        "skipped_no_email": len(matches),
-        "skipped_duplicates": 0,
-        "total_matched": len(matches),
-        "strategy_id": str(strategy.id),
-        "note": "LinkedIn connections store no email addresses (discarded for privacy). To add these people as leads, upload a CSV with email addresses. For direct contact, use LinkedIn native messaging."
-    }
+    return lce.convert(
+        db, user, strategy, min_score=min_score,
+        max_connections=max_connections or lce.MAX_CONNECTIONS,
+        dry_run=dry_run,
+    )
