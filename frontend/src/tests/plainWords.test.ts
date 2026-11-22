@@ -63,14 +63,29 @@ describe("every stage has plain words", () => {
 
   it("the three stages that confused a real person now explain themselves", () => {
     expect(STAGE_LABEL.enriched).toBe("Details added");
-    expect(STAGE_LABEL.dropped).toBe("No email — stopped");
+    expect(STAGE_LABEL.dropped).toBe("Stopped");
     expect(STAGE_LABEL.flagged).toBe("Needs your check");
-    // "Dropped" told nobody why. The help must say why.
-    expect(STAGE_HELP.dropped).toMatch(/no website|could not find/i);
+    // The label must NOT name one cause: `dropped` is also set for an
+    // opt-out, the do-not-contact list, a bounce, a duplicate, an exclusion
+    // and a GDPR erasure. Saying "no email" would invite the user to find an
+    // address by hand and re-import someone who asked not to be contacted.
+    expect(STAGE_LABEL.dropped.toLowerCase()).not.toContain("email");
+    // The help must offer the real range and point at the lead.
+    expect(STAGE_HELP.dropped).toMatch(/several reasons/i);
+    expect(STAGE_HELP.dropped).toMatch(/asked not to be contacted/i);
   });
 
   it("the stage that decides whether mail is sent says so", () => {
     expect(STAGE_LABEL.verified).toBe("Ready to send");
+  });
+
+  it("flagged does not promise a stop the send path does not keep", () => {
+    // ENROLLABLE_STATUSES = {VERIFIED} blocks ENROLMENT only. A lead enrolled
+    // while verified and then flagged still gets its queued steps:
+    // outreach_tasks.py:1057 moves FLAGGED -> CONTACTED after a send. So the
+    // copy may not say "nothing is sent".
+    expect(STAGE_HELP.flagged.toLowerCase()).not.toMatch(/nothing is sent/);
+    expect(STAGE_HELP.flagged).toMatch(/can still go out/i);
   });
 });
 
