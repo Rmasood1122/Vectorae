@@ -47,7 +47,7 @@ describe("it shows where people fall out", () => {
     render(<FunnelView leads={leads({ sourced: 542, verified: 16, dropped: 453 })} />);
     expect(screen.getByLabelText("Pipeline funnel")).toBeInTheDocument();
     expect(screen.getByText("Ready to send")).toBeInTheDocument();
-    expect(screen.getByText("No email — stopped")).toBeInTheDocument();
+    expect(screen.getByText("Stopped")).toBeInTheDocument();
   });
 });
 
