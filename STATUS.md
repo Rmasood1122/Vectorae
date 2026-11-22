@@ -20,26 +20,26 @@ proven from the worker log. Mitigated by the Apollo verifier below; the Hunter a
 is founder-side.
 
 **Shipped 2026-11-21/22:** **#292** repaired master-red (GAP-OPS-03 recurred: 16 stray
-conflict-branch labels across 7 files, three Python files that did not parse — including
-`app/services/linkedin_network.py`, which the API imports at boot, so the API could not start
-from master; `activate_with_keys.py` held TWO `TARGET_REVISION` lines and the later one
-silently won). **#293** made a user's own LinkedIn connections mailable: the address is no
-longer read from the uploaded file (that column is still discarded, `LinkedInConnection.email`
-still NULL) but **found** by Apollo then Hunter, with provenance naming the finder; Canada is
-excluded as `casl_no_consent`; the consent notice went to `2026-11-21.1` and both help-centre
-copies lost "your connections are never added to email campaigns". **This branch** registers
-`ApolloEmailVerifier` — Hunter was the ONLY verifier, so `EMAIL_VERIFIER_PROVIDER=apollo` was
-not even a valid value — and makes a resume re-point a batch to today's verifier, since
-`_get_verifier` reads `batch.verifier_provider or settings...` and a batch pinned to a dead
-provider was otherwise unverifiable for ever.
+conflict-branch labels across 7 files, three Python files that did not parse — M-66). **#293**
+made a user's own LinkedIn connections mailable: the address is still discarded from the upload
+(`LinkedInConnection.email` stays NULL) but **found** by Apollo then Hunter with provenance
+naming the finder; Canada is excluded as `casl_no_consent`.
+**#294** registered `ApolloEmailVerifier` (Hunter was the ONLY one, so
+`EMAIL_VERIFIER_PROVIDER=apollo` was not a valid value) and made a resume re-point a batch to
+today's verifier — one pinned to a dead provider was otherwise unverifiable for ever.
 
-**CI IS NOT RUNNING, and has not been since 2026-11-21 ~14:02Z.** The GitHub Actions budget is
-exhausted: every job completes in 2–5 s with `runner_id: 0`, no runner name and no steps
-recorded (M-36). The last `verify` run that acquired a runner was run 520 (93 s). **#283, #288,
-#290, #291, #292 and #293 all merged with CI having never executed** — including the post-merge
-runs on `master`, which is how three unparseable Python files reached production. `safe_merge`
-correctly refuses every PR, so merges are happening by hand. MERGE-B is effectively inoperative
-until the budget is restored. Owner: Rehan.
+**CI IS RUNNING AGAIN** since 2026-11-22 ~16:56Z (run 537, `runner_id: 1000009482`), after ~27 h of
+an exhausted Actions budget (M-36). Six PRs (#283 to #293) merged with CI never executing, `master`
+included — how three unparseable Python files reached production. MERGE-B is operative again.
+
+**The first real runs found `master` red on TWO counts**, both pre-existing (proven on a detached
+worktree of `origin/master`: 2 failed, 11 passed), so `eval-gate` BLOCKS every open PR on
+`full_suite_pass_rate` 0.999792: (1) `0116_merge_0115_heads` kept its three-parent `down_revision`
+after the chain below it was linearised — forked while `alembic heads` reports ONE head, so
+`quick_gate` passes and `downgrade -1` is an "Ambiguous walk", the only job #298's `verify` failed
+(M-68); (2) `test_recovering_twice_counts_twice` measured a one-day advance from a fixed `NOW`
+against a DB-written real-clock heartbeat, so it passed the day written and fails from 2026-11-22
+(M-69). Both fixed on **#295, merge that first**. Owner: Rehan.
 
 **Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent.
 Open items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04 — the
