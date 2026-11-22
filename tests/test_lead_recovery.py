@@ -172,6 +172,16 @@ class TestApply:
         # heartbeat, which IS "still running" -- recovering it again right
         # away is correctly refused, or two chains would run over one batch
         # and pay the email finder twice. So the second pass is a later one.
+        #
+        # That heartbeat is written by the DB's onupdate at REAL wall-clock
+        # time, not at NOW, so `later` must be measured from a pinned
+        # heartbeat or this test silently decides whether it passes by how
+        # far today's date has drifted from NOW. It did: written on
+        # 2026-11-21 the real gap was ~22 h (outside the window, so the
+        # recovery ran); from 2026-11-22 it was minutes (inside it, so the
+        # batch read as still running and the count stayed at 1).
+        batch.updated_at = NOW
+        db_session.commit()
         later = NOW + timedelta(days=1)
         lead_recovery.recover(db_session, verified_strategy, dry_run=False,
                               now=later, start_chain=Chain())
