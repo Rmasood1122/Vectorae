@@ -119,7 +119,7 @@ function LeadDrawer({ lead, onClose }: { lead: LeadOut; onClose: () => void }) {
           </p>
           {lead.enrichment_json && Object.keys(lead.enrichment_json).length > 0 && (
             <details className="rounded border border-border p-2">
-              <summary className="cursor-pointer font-medium">Enrichment data</summary>
+              <summary className="cursor-pointer font-medium">Extra details</summary>
               <pre className="mt-2 max-h-40 overflow-auto text-xs">
                 {JSON.stringify(lead.enrichment_json, null, 2)}
               </pre>

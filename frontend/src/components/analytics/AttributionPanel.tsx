@@ -64,7 +64,7 @@ export function AttributionPanel({ strategyId }: { strategyId?: string }) {
   const steps = rankedSteps(summary.data);
 
   return (
-    <Card aria-label="Attribution">
+    <Card aria-label="What won the meeting">
       <CardHeader className="flex-row items-start justify-between gap-2">
         <div>
           <CardTitle className="text-sm">What earned the outcomes</CardTitle>

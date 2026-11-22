@@ -271,7 +271,7 @@ function LibrarySection({ enabled, onChange }: { enabled: boolean; onChange: () 
     <section className="space-y-3" aria-label="Claims and phrases library">
       <h4 className="text-sm font-semibold">Approved claims and forbidden phrases</h4>
       <p className="text-xs text-muted-foreground">
-        A forbidden phrase blocks a sequence at review and any message that still contains it at
+        A forbidden phrase blocks an email plan at review and any message that still contains it at
         send time. Once a product has approved claims, any claim about you (numbers, customer
         counts, “trusted by”, awards) that none of them backs is removed from that product’s
         messages before they send.

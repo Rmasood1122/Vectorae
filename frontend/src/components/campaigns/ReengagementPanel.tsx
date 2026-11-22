@@ -61,7 +61,7 @@ export function ReengagementPanel({ strategyId }: { strategyId: string }) {
         <div>
           <CardTitle className="text-sm">Re-engagement</CardTitle>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            One final email to leads who finished this sequence without replying,
+            One final email to leads who finished this email plan without replying,
             unsubscribing or bouncing. Each lead is re-engaged at most once.
           </p>
         </div>
@@ -135,7 +135,7 @@ export function ReengagementPanel({ strategyId }: { strategyId: string }) {
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <span>
-                  Email only. Every message still passes suppression, the send window
+                  Email only. Every message still passes the do-not-contact list, the send window
                   and your daily sending cap, and counts toward that cap.
                 </span>
                 <Button variant="outline" disabled={!canEdit || !dirty || save.isPending}

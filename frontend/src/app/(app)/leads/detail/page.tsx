@@ -250,7 +250,7 @@ function LeadOverview({ lead }: { lead: LeadOut }) {
         </CardContent>
       </Card>
       <Card>
-        <CardHeader><CardTitle>Enrichment</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Extra details</CardTitle></CardHeader>
         <CardContent>
           {enrichment.length ? (
             <dl className="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1.5 text-sm">

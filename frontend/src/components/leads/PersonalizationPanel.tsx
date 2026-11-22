@@ -163,7 +163,7 @@ function LoomCard({ data, leadId, score, onSaved }: {
       <CardContent className="space-y-3 text-sm">
         <p className="text-muted-foreground">
           Leads scoring above 75 get a recording script automatically{score != null ? ` (this one: ${score})` : ""}.
-          Record it in Loom, paste the share link, and step 2 of the sequence links to a page with their
+          Record it in Loom, paste the share link, and step 2 of the email plan links to a page with their
           name and company that plays it. No link is sent until a video exists.
         </p>
         {loom.script && (
