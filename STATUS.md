@@ -1,110 +1,58 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-21.** **`master` IS RED — GAP-OPS-03 (P0):** three Python files on
-master do not parse and `alembic heads` reports three heads, so the next deploy's migration step
-fails. PR #287 was merged 32 s before its gate finished red. Fixed on
-`claude/dreamy-cray-zy6oyg`, not yet merged.
-Previously, by the lead-pipeline repair branch (`claude/dreamy-cray-zy6oyg`, PR #287, merged). The system could mail **nothing at all** from its only
-live lead source: **GAP-LV-16 (new, the blocker)** — `#282`'s named-role send gate and the
-shared dataset contradicted each other, so every dataset lead held at `FLAGGED` for ever while
-`scripts/tdlr_to_vectorae.py` was generating the very title the gate wanted and the dataset
-layer discarded it. Fixed end to end (migration `0115_business_record_title`) **without
-relaxing the gate**. **GAP-LV-03** ("Hi Llc") and **GAP-LV-04** (a `.co.uk` domain for a Dallas
-contractor, and why `country` was null) are closed; **GAP-LV-01/02** are half closed — every
-silent failure now names itself (seven distinct drop reasons, an ERROR when the domain provider
-fails, an `evidence` flag separating a measured score from a floor) while the provider fault and
-what an unscoreable lead *should* score stay founder decisions. **No score was changed and the
-send gate was not weakened.** Round 2, by founder request: dropped leads are **recoverable**
-without re-sourcing (`recover_leads`, dry run by default; a lead dropped by a *decision* is never
-touched), scoring records **both ways** (heuristic and model side by side), rescoring is reachable
-from the connector (`rescore_leads`), and geography follows **the lead, then the Strategy, then
-nothing** — where *nothing* allows, by founder decision, so the basis used is written to each row
-and the residual exposure is **GAP-LV-17**. Two operational consequences: TDLR-converter datasets
-need a **re-import** for geography, and the geography gate finds **fewer** domains by design.
-**Also 2026-11-21**, from the lead-scoring/named-role batch (#280, #281, #282) and a
-read-only Render audit merged into this branch: **PRODUCTION IS DOWN — GAP-OPS-02.** All three
-Render services are `plan: free` and `suspended` with `suspenders: ["billing"]`, and
-`GET https://api.calendarharvest.com/health` returns **503**. Render pools **750 free instance
-hours per workspace per month** and three always-on services burn ~72 h/day, so they exhaust it
-in ~10–11 days. Nothing sources, scores, verifies or sends until two services move off free, and
-**GAP-LV-12's parked batch cannot be resumed** — the resume is an HTTP POST to the suspended API
-whose chain needs the suspended worker. The same batch filed **GAP-GATE-01..04** (the release
-tooling produces false failures, and a green `quick_gate` does not imply `eval-gate` passes),
-**GAP-ORG-01** (the named co-founder has no repository access, so MERGE-B and CONTRIBUTING §5
-rest on a false premise) and **GAP-QA-03**.
-Previous rollup: 2026-11-18, the cost-based pricing PR (DECISIONS PRICE-COST / PRICE-PPM):
-every plan price re-derived from the measured cost of serving one account — **Leads Only $259,
-Starter $279, Growth $549, Scale $1,599**, and **pay per meeting re-opened at $109** — replacing
-the 2026-11-10 numbers, which had no cost model and were wrong by up to three orders of magnitude
-(Scale was **$547,520/month**). Every `max_ai_spend_usd_per_day` is now bound by
-`cap × 30 ≤ price`. Closed GAP-PRICE-01; filed GAP-PRICE-02..04 (free-tier monthly hole, no
-per-account data quota, and a per-meeting price resting on an unmeasured conversion rate).
-**Earlier rollups condensed** (200-line budget; each register row is the source of truth):
-2026-11-18 worker memory + connector lead status; 2026-11-17 the LeadValets audit
-(GAP-LV-01..07); 2026-11-15 route/job usage evidence, GAP-EVAL-01 (#258), docs-freshen (#257).
-Owner: co-founders.
-**Verdict: in production, NOT production-ready, and `master` is green — but the green is narrower than
-it reads.** MASTER-RED (eval-gate failures at `f49ea04`) was resolved by PRs #252–#256; local repro on
-`b50ccb7` confirms `tests/test_ai_evals.py` (1182 passed) and `tests/test_connector_skill.py`
-(6 passed) are both green. **GAP-EVAL-01** (filed 2026-11-15) qualifies it: 66 of the 1,128 AI eval
-cases grade `verification_mode="legacy"`, which production does not run, so the AI gate's pass result
-does not cover the shipped verification path. That includes T30 pass 4, the legal and compliance
-check this file calls the ship-blocker.
-P0 legal/brand gaps are closed or contained; open
-items are founder-side (legal address, Google verification, privacy text) and engineering
-debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval). Worker hosting
-is no longer one of them: GAP-LV-07 was fixed at $0 by config, not by a plan upgrade.
+**Last updated: 2026-11-22.** **Production is UP and healthy for the first time in a week**,
+and the pipeline is blocked on one thing: **the email verifier's provider quota**.
 
-**Last updated: 2026-11-21** by the lead-pipeline repair branch
-(`claude/dreamy-cray-zy6oyg`, five commits): the system could mail **nothing at all** from its
-only live lead source, and five faults along one chain are fixed or made visible.
-**GAP-LV-16 (new, the blocker):** `#282`'s named-role send gate and the shared dataset
-contradicted each other — the dataset path could not carry a title, so every dataset lead held at
-`FLAGGED` for ever while `scripts/tdlr_to_vectorae.py` was generating the very title the gate
-wanted and the dataset layer discarded it. Fixed end to end (migration
-`0115_business_record_title`) **without relaxing the gate**. **GAP-LV-03** (`'Hi Llc'`,
-`'Hi Mccarthy'`) and **GAP-LV-04** (a `.co.uk` domain for a Dallas contractor, and the reason
-`country` was null) are closed. **GAP-LV-01** and **GAP-LV-02** are half closed: every silent
-failure now names itself — seven distinct drop reasons, an ERROR when the domain provider fails,
-and an `evidence` flag separating a measured score from a floor — while the provider fault, the
-re-run of 451 dropped leads, and what an unscoreable lead *should* score stay founder decisions.
-**No score was changed and the send gate was not weakened.** Two operational consequences to note:
-datasets imported through the TDLR converter need a **re-import** for geography (the state is not
-recoverable from `raw_json`), and the geography gate deliberately finds **fewer** domains.
-**Verdict: in production, NOT production-ready, and `master` is RED** (see the last paragraph).
-Open items are founder-side (legal address, Google verification, privacy text) plus engineering
-debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval); the P0
-legal/brand gaps are closed or contained.
+`GET https://api.calendarharvest.com/health` → `{"status":"ok","database":"ok","redis":"ok",
+"celery":{"status":"ok","last_beat_seconds_ago":23}}` on `82b14c3`, Starter plan, deploy live
+07:10:47Z. `celery: ok` is the condition **GAP-LV-07** was held open for; the 24-hour clean
+clock starts 2026-11-22 07:10Z. GAP-OPS-02 (Render billing) is **closed** — api and worker are
+both `starter` and `not_suspended`; `leadpilot-workers` stays suspended and unpaid (M-35).
 
-**PRODUCTION IS DOWN: GAP-OPS-02 (P0).** All three Render services are `plan: free` and
-`suspended` with `suspenders: ["billing"]`; `GET https://api.calendarharvest.com/health` → **503**.
-Render pools **750 free instance hours per workspace per month** and suspends every free web
-service when they run out; three always-on services exhaust that in ~10-11 days. `render.yaml` asks
-for `plan: starter` on the API and the worker (#285) — the fix lands on the next Blueprint sync.
-Until then nothing sources, scores, verifies or sends, and GAP-LV-12's parked batch cannot be
-resumed. Row in §1, billing decision in §5.
+**THE CURRENT BLOCKER — Hunter is out of quota.** Every `GET /email-verifier` call returns
+**HTTP 429** (zero successes, ~190 ms each), the breaker opens
+(`{"event":"circuit_opened","provider":"hunter","cooldown_seconds":300}`) and every
+`leadpilot.leads.verify` task dies with `CircuitOpenError`. Verification is the gate to
+`VERIFIED` and `ENROLLABLE_STATUSES` is exactly `{VERIFIED}`, so **one provider's billing
+stopped the product**: 21 leads sit at `email_found`, 0 at `verified`, nothing can enrol or
+send. This is **GAP-LV-01's "provider fault"**, open since 2026-11-17 as a hypothesis and now
+proven from the worker log. Mitigated by the Apollo verifier below; the Hunter account itself
+is founder-side.
 
-**GAP-EVAL-01 narrows what the AI gate proves**: 66 of the 1,128 AI eval cases grade
-`verification_mode="legacy"`, which production does not run — T30 pass 4, the legal and compliance
-check this file calls the ship-blocker, among them. A green `eval-gate` does not cover the shipped
-verification path.
+**Shipped 2026-11-21/22:** **#292** repaired master-red (GAP-OPS-03 recurred: 16 stray
+conflict-branch labels across 7 files, three Python files that did not parse — including
+`app/services/linkedin_network.py`, which the API imports at boot, so the API could not start
+from master; `activate_with_keys.py` held TWO `TARGET_REVISION` lines and the later one
+silently won). **#293** made a user's own LinkedIn connections mailable: the address is no
+longer read from the uploaded file (that column is still discarded, `LinkedInConnection.email`
+still NULL) but **found** by Apollo then Hunter, with provenance naming the finder; Canada is
+excluded as `casl_no_consent`; the consent notice went to `2026-11-21.1` and both help-centre
+copies lost "your connections are never added to email campaigns". **This branch** registers
+`ApolloEmailVerifier` — Hunter was the ONLY verifier, so `EMAIL_VERIFIER_PROVIDER=apollo` was
+not even a valid value — and makes a resume re-point a batch to today's verifier, since
+`_get_verifier` reads `batch.verifier_provider or settings...` and a batch pinned to a dead
+provider was otherwise unverifiable for ever.
 
-Previous rollups, newest first; the detail lives in the register, `MEMORY.md` and `DECISIONS.md`.
-**2026-11-21**, lead-scoring/named-role batch (#280-#282): a scoring failure is distinguishable
-from "nothing to score"; an automatic `VERIFIED` now requires a **named role**. Filed
-GAP-GATE-01..04 (the release tooling produces false failures, and a green `quick_gate` does not
-imply `eval-gate` passes), GAP-ORG-01 (the named co-founder has no repository access, so MERGE-B
-and CONTRIBUTING §5 rest on a false premise), GAP-QA-03 and GAP-UI-01.
-**2026-11-18**, cost-based pricing (PRICE-COST / PRICE-PPM, M-48/M-49): Leads Only $259, Starter
-$279, Growth $549, Scale $1,599, $109 per booked meeting, replacing numbers wrong by up to three
-orders of magnitude; every sold tier's daily AI cap bound by `cap × 30 ≤ price`.
-**2026-11-18**, worker memory (M-37/M-38): GAP-LV-07 fixed at **$0** by config, 227-235 MiB flat.
-**2026-11-17** LeadValets pipeline audit (GAP-LV-01..07); **2026-11-15** route/job usage evidence
-(GAP-RT-01..10) and the GAP-EVAL-01 PR (#258). Owner: co-founders.
+**CI IS NOT RUNNING, and has not been since 2026-11-21 ~14:02Z.** The GitHub Actions budget is
+exhausted: every job completes in 2–5 s with `runner_id: 0`, no runner name and no steps
+recorded (M-36). The last `verify` run that acquired a runner was run 520 (93 s). **#283, #288,
+#290, #291, #292 and #293 all merged with CI having never executed** — including the post-merge
+runs on `master`, which is how three unparseable Python files reached production. `safe_merge`
+correctly refuses every PR, so merges are happening by hand. MERGE-B is effectively inoperative
+until the budget is restored. Owner: Rehan.
 
-**`master` is RED (2026-11-21).** #287 merged a half-removed merge conflict — three stray
-branch-name lines in this file and two phantom rows in `gap_register.csv` — which fails
-`tests/test_agent_config.py` on both `status` and `budgets`. Repaired on the branch that found it.
+**Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent.
+Open items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04 — the
+subprocessor list does not name Apollo or Hunter, which now process LinkedIn-connection data),
+and debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval).
+**GAP-EVAL-01** still narrows the AI gate: 66 of 1,128 cases grade `verification_mode="legacy"`,
+which production does not run — T30 pass 4, the ship-blocker, among them.
+
+**Earlier rollups** (200-line budget; each register row is the source of truth): **2026-11-21**
+lead-pipeline repair (GAP-LV-16, GAP-LV-03, GAP-LV-04/17, recovery, both-ways scoring) plus
+GAP-GATE-01..04, GAP-ORG-01, GAP-QA-03, GAP-UI-01; **2026-11-18** cost-based pricing (M-48/M-49)
+and the $0 worker-memory fix (M-37/M-38); **2026-11-17** LeadValets audit (GAP-LV-01..07);
+**2026-11-15** route/job usage (GAP-RT-01..10) and GAP-EVAL-01. Owner: co-founders.
 
 Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
 `evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,

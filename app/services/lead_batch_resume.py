@@ -74,6 +74,15 @@ def resume_strategy(db: Session, strategy: Strategy, *, now: datetime | None = N
             continue
         batch.stage = BatchStage.VERIFYING
         batch.error = None
+        # Resume under the CURRENTLY configured verifier, not the one the
+        # batch was created with. `_get_verifier` reads
+        # `batch.verifier_provider or settings...`, so a batch created while
+        # Hunter was configured stays pinned to Hunter for ever -- and when
+        # Hunter's quota ran out (HTTP 429 on every call, breaker open) that
+        # pin made the batch permanently unverifiable, with no way to move it
+        # short of writing to the database. A resume is an operator saying
+        # "run this now", so it runs under today's configuration.
+        batch.verifier_provider = settings.email_verifier_provider
         resumed.append(str(batch.id))
         total += int(waiting)
     db.commit()

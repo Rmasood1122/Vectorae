@@ -16,7 +16,16 @@ import logging
 import math
 
 from app.config import settings
-from app.integrations.base import EnrichedLead, LeadSource, RawLead, register_lead_source
+from app.integrations.base import (
+    EmailVerificationStatus,
+    EmailVerifier,
+    EnrichedLead,
+    LeadSource,
+    RawLead,
+    VerificationResult,
+    register_email_verifier,
+    register_lead_source,
+)
 from app.integrations.plumbing import BaseHttpAdapter
 
 logger = logging.getLogger(__name__)
@@ -209,3 +218,78 @@ class ApolloAdapter(BaseHttpAdapter, LeadSource):
             phone=phone,
             raw=person,
         )
+
+
+# --------------------------------------------------------------------------
+# Apollo as the email verifier
+# --------------------------------------------------------------------------
+
+#: Apollo's own `email_status` -> the project's verification status.
+#: Only "verified" makes a lead MAILABLE (DELIVERABLE -> LeadStatus.VERIFIED).
+#: A "guessed" address is a PATTERN, not a confirmed mailbox, so it is RISKY
+#: and the lead holds at FLAGGED. That is deliberate and must not be loosened
+#: to get more leads moving: a guessed address is exactly what drives the
+#: bounce rate, and bounces above ~3% pause the whole campaign
+#: (`paused_bounce_rate`). Anything unrecognised -- including a missing
+#: status, which is what Apollo returns for a person it does not hold --
+#: falls through to UNKNOWN and therefore FLAGGED, never to DELIVERABLE.
+_EMAIL_STATUS_MAP = {
+    "verified": EmailVerificationStatus.DELIVERABLE,
+    "guessed": EmailVerificationStatus.RISKY,
+    "bounced": EmailVerificationStatus.UNDELIVERABLE,
+    "invalid": EmailVerificationStatus.UNDELIVERABLE,
+    "unavailable": EmailVerificationStatus.UNKNOWN,
+    "pending_manual_fulfillment": EmailVerificationStatus.UNKNOWN,
+}
+
+
+@register_email_verifier
+class ApolloEmailVerifier(ApolloAdapter, EmailVerifier):
+    """Verify with Apollo instead of Hunter.
+
+    Spec: docs/features/apollo-email-verifier.md.
+
+    WHY THIS EXISTS. Hunter was the ONLY registered email verifier, so when
+    its quota ran out (HTTP 429 on every /email-verifier call, breaker open)
+    nothing could reach VERIFIED and therefore nothing could be mailed at
+    all. One provider's billing stopped the product.
+
+    WHAT IT IS NOT. Apollo does not probe the mailbox. `email_status` is
+    Apollo's own record of an address, where Hunter's verifier makes a live
+    SMTP check. Apollo's "verified" is therefore WEAKER evidence than
+    Hunter's "valid", and the bounce rate is the thing that will say so.
+    Use it when Hunter is unavailable, and watch `paused_bounce_rate`.
+
+    COST. `people/match` is a paid Apollo enrichment call: one credit per
+    lead verified, the same call `enrich` makes.
+    """
+
+    provider = "apollo"
+
+    def verify(self, email: str) -> VerificationResult:
+        data = self.call(
+            "POST", "/people/match", params={"email": email},
+            cache_ttl=settings.cache_ttl_enrichment_seconds,
+        )
+        person = data.get("person") or {}
+        raw_status = str(person.get("email_status") or "").strip().lower()
+        status = _EMAIL_STATUS_MAP.get(raw_status, EmailVerificationStatus.UNKNOWN)
+        return VerificationResult(email=email, status=status, score=None,
+                                  raw={"email_status": raw_status or None})
+
+    def find_email(self, full_name: str, domain: str) -> str | None:
+        """Apollo has no name+domain finder of its own; people/match takes
+        the name and the organisation, and the domain stands in for it."""
+        first, _, last = (full_name or "").partition(" ")
+        if not first or not domain:
+            return None
+        data = self.call(
+            "POST", "/people/match",
+            params={k: v for k, v in {"first_name": first, "last_name": last or None,
+                                      "domain": domain}.items() if v},
+            cache_ttl=settings.cache_ttl_enrichment_seconds,
+        )
+        email = ((data.get("person") or {}).get("email")) or None
+        if email and any(marker in email for marker in _LOCKED_EMAIL_MARKERS):
+            return None
+        return email

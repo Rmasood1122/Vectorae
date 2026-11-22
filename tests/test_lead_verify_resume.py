@@ -342,3 +342,50 @@ class TestResume:
                                headers=auth_headers(other))
         assert response.status_code == 404
         assert started == []
+
+
+class TestResumeUsesTodaysVerifier:
+    """A batch stores the verifier it was created with, and `_get_verifier`
+    reads `batch.verifier_provider or settings...`. So a batch created while
+    Hunter was configured stays pinned to Hunter for ever -- and when
+    Hunter's quota ran out (HTTP 429 on every call, breaker open) that pin
+    made the batch permanently unverifiable with no way to move it short of
+    writing to the database. A resume is an operator saying "run this now",
+    so it runs under today's configuration.
+    """
+
+    def test_a_resume_repoints_a_batch_pinned_to_a_dead_provider(
+            self, db_session, lead_batch, verified_strategy, monkeypatch):
+        from app.config import settings
+
+        add_leads(db_session, lead_batch, 2)
+        lead_batch.stage = m.BatchStage.FAILED
+        lead_batch.verifier_provider = "hunter"
+        db_session.commit()
+        monkeypatch.setattr(settings, "email_verifier_provider", "apollo")
+
+        lead_batch_resume.resume_strategy(db_session, verified_strategy,
+                                          start_chain=lambda _bid: None)
+        db_session.refresh(lead_batch)
+        assert lead_batch.verifier_provider == "apollo"
+
+    def test_a_batch_left_alone_keeps_its_provider(
+            self, db_session, lead_batch, verified_strategy, monkeypatch):
+        """A batch that is still running is not touched at all -- including
+        its verifier, which would otherwise change under a live run."""
+        from datetime import datetime, timezone
+
+        from app.config import settings
+
+        add_leads(db_session, lead_batch, 2)
+        lead_batch.stage = m.BatchStage.VERIFYING
+        lead_batch.verifier_provider = "hunter"
+        lead_batch.updated_at = datetime.now(timezone.utc)
+        db_session.commit()
+        monkeypatch.setattr(settings, "email_verifier_provider", "apollo")
+
+        out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
+                                                start_chain=lambda _bid: None)
+        assert out["skipped_running"] == [str(lead_batch.id)]
+        db_session.refresh(lead_batch)
+        assert lead_batch.verifier_provider == "hunter"
