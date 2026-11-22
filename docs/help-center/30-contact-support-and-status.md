@@ -36,20 +36,20 @@ sources:
 
 # Contacting support and checking service status
 
-You can get help inside Vectorae in two ways: ask the support assistant, or send a ticket to the team. This article explains how both work, what limits apply, what happens to your conversations, and where to check whether Vectorae is running normally.
+You can get help inside Vectorae in two ways: ask Vera, the support agent, or send a ticket to the team. This article explains how both work, what limits apply, what happens to your conversations, and where to check whether Vectorae is running normally.
 
 ## Where do I find support in the app?
 
 On every page of the app after you sign in, there is a round button with a life-ring icon in the bottom-right corner ("Open support chat"). It opens a panel called **Vectorae support** with two modes, switched by the icons at the top of the panel:
 
-- **Chat** – ask the support assistant a question.
+- **Chat** – ask Vera a question, or tell her to do something.
 - **Submit a ticket** – write to the team directly.
 
 The ticket form can be opened at any time. You do not have to chat with the assistant first.
 
 You need a confirmed email address to use the chat.
 
-## What can the support assistant answer?
+## What can Vera answer, and what can she do?
 
 The assistant answers questions about Vectorae: how it works, setting up campaigns, outreach, the learning loop, tutorials, your data and getting support. It answers only from Vectorae's written help content, not from general knowledge.
 

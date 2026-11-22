@@ -60,6 +60,35 @@ TOOLS: list[dict] = [
         "description": "Return the last 10 sent outreach messages (email/LinkedIn/phone).",
         "input_schema": {"type": "object", "properties": {}, "required": []},
     },
+    {
+        "name": "get_send_approval_state",
+        "description": (
+            "Return whether outreach sending is approved right now, which channels "
+            "are approved, and how many messages are waiting. Read-only. Use it "
+            "before approve_send or decline_send so the answer says what changed."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "decline_send",
+        "description": (
+            "Stop today's automatic outreach sends on every channel. The opposite "
+            "of approve_send. Use it when the user asks to stop, hold or cancel "
+            "today's sending. Covers TODAY only -- for a lasting stop use "
+            "pause_all_campaigns. Nothing already delivered can be recalled."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "pause_all_campaigns",
+        "description": (
+            "Pause outreach on EVERY active campaign this account has. Use it when "
+            "the user wants sending stopped for good, not just today. Reversible: "
+            "scheduled messages are held, not cancelled. Only use when the user "
+            "clearly asks to stop sending."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "required": []},
+    },
 ]
 
 
@@ -199,6 +228,68 @@ def _get_recent_activity(db: Session, user_id) -> str:
 # Dispatch table and factory
 # ---------------------------------------------------------------------------
 
+def _get_send_approval_state(db: Session, user_id) -> str:
+    from app.services import daily_send_approval  # noqa: PLC0415
+
+    try:
+        state = daily_send_approval.state(db, user_id)
+    except Exception as exc:  # noqa: BLE001
+        return f"Send approval state unavailable: {exc}"
+    queued = state.get("queued") or {}
+    waiting = ", ".join(f"{k}={v}" for k, v in queued.items() if v) or "nothing waiting"
+    return (
+        f"Sending is {state.get('status')}. "
+        f"Approved channels: {', '.join(state.get('approved_channels') or []) or 'none'}. "
+        f"Waiting to go out: {waiting}."
+    )
+
+
+def _decline_send(db: Session, user_id) -> str:
+    """Today's stop -- the counterpart approve_send never had. The assistant
+    could start sending and had no way to stop it."""
+    from app.services import daily_send_approval  # noqa: PLC0415
+
+    try:
+        daily_send_approval.decline(db, user_id, actor_id=user_id,
+                                    note="declined from support chat")
+    except Exception as exc:  # noqa: BLE001
+        return f"Could not stop today's sends: {exc}"
+    return ("Today's sends are stopped on every channel. This covers today only -- "
+            "say so if you want sending paused until further notice.")
+
+
+def _pause_all_campaigns(db: Session, user_id) -> str:
+    """The lasting stop. decline_send covers today; this holds every campaign
+    until it is resumed."""
+    from app.db.models import Product, Strategy  # noqa: PLC0415
+    from app.db.models import User as UserModel  # noqa: PLC0415
+    from app.services import campaign_control  # noqa: PLC0415
+
+    user = db.get(UserModel, user_id)
+    if user is None:
+        return "Could not pause: account not found."
+    strategies = db.execute(
+        select(Strategy)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(Product.user_id == user_id)          # R-C4: this account only
+    ).scalars().all()
+    paused, failed = [], []
+    for strategy in strategies:
+        if "paused" in str(getattr(strategy, "campaign_state", "")):
+            continue
+        try:
+            campaign_control.pause(db, strategy, user)
+            paused.append(str(strategy.id))
+        except Exception as exc:  # noqa: BLE001
+            failed.append(f"{strategy.id}: {exc}")
+    if not paused and not failed:
+        return "Nothing to pause -- no campaign is currently running."
+    out = f"Paused {len(paused)} campaign(s). Scheduled messages are held, not cancelled."
+    if failed:
+        out += f" Could not pause: {'; '.join(failed)}."
+    return out
+
+
 _HANDLERS: dict[str, Callable[[Session, object], str]] = {
     "get_lead_stats": _get_lead_stats,
     "get_pipeline_status": _get_pipeline_status,
@@ -206,6 +297,9 @@ _HANDLERS: dict[str, Callable[[Session, object], str]] = {
     "get_billing_info": _get_billing_info,
     "approve_send": _approve_send,
     "get_recent_activity": _get_recent_activity,
+    "get_send_approval_state": _get_send_approval_state,
+    "decline_send": _decline_send,
+    "pause_all_campaigns": _pause_all_campaigns,
 }
 
 
