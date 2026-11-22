@@ -4,6 +4,7 @@ import { useState, useCallback } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Search, Upload } from "lucide-react";
+import { stageLabel } from "@/lib/plainWords";
 import { listAllLeads } from "@/lib/api/leads";
 import type { LeadOut, LeadStatus } from "@/lib/api/types";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -14,14 +15,15 @@ import { useQueryClient } from "@tanstack/react-query";
 
 const PAGE_SIZE = 50;
 
+// Wording from lib/plainWords, so a tab here and a column on the Pipeline
+// board always say the same thing about the same stage.
 const STATUS_TABS: Array<{ label: string; value: LeadStatus | undefined }> = [
   { label: "All", value: undefined },
-  { label: "Verified", value: "verified" },
-  { label: "Contacted", value: "contacted" },
-  { label: "Replied", value: "replied" },
-  { label: "Meeting", value: "meeting_booked" },
-  { label: "Won", value: "closed_won" },
-  { label: "Dropped", value: "dropped" },
+  ...(["verified", "contacted", "replied", "meeting_booked", "closed_won",
+       "dropped"] as LeadStatus[]).map((value) => ({
+    label: stageLabel(value),
+    value,
+  })),
 ];
 
 export default function LeadsPage() {
