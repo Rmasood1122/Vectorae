@@ -22,40 +22,67 @@ function leads(counts: Partial<Record<LeadStatus, number>>): LeadOut[] {
   return out;
 }
 
-describe("it shows where people fall out", () => {
-  it("names how many did not reach a step", () => {
-    render(<FunnelView leads={leads({ sourced: 100, enriched: 40 })} />);
-    expect(screen.getByText("60 fewer than the step above")).toBeInTheDocument();
+describe("a rung counts everyone who reached it, not only those still on it", () => {
+  it("a later stage never makes an earlier rung look empty", () => {
+    // The bug this pins: counting the EXACT status drew an empty top for a
+    // healthy pipeline and printed "100 fewer than the step above".
+    render(<FunnelView leads={leads({ contacted: 10 })} />);
+    // Every rung up to and including Email sent holds all 10.
+    for (const stage of ["sourced", "enriched", "email_found", "verified",
+                         "contacted"] as LeadStatus[]) {
+      expect(screen.getByTestId(`funnel-bar-${stage}`)).toHaveStyle({ width: "100%" });
+    }
   });
 
-  it("says nothing about a gap when two steps are level", () => {
-    // Only the FIRST two stages are compared here; later stages are empty and
-    // legitimately show a gap, so the assertion is scoped to the level pair.
-    render(<FunnelView leads={leads({ sourced: 10, enriched: 10 })} />);
-    expect(screen.queryByText("0 fewer than the step above")).toBeNull();
+  it("no gap line between rungs everyone has passed", () => {
+    render(<FunnelView leads={leads({ contacted: 10 })} />);
+    // Nobody is sitting at any stage before Email sent, so none of those
+    // rungs may claim anyone is waiting.
+    for (const label of ["Company found", "Details added", "Email found",
+                         "Ready to send"]) {
+      expect(screen.queryByText(`10 still at ${label}`)).toBeNull();
+    }
+    // But 10 ARE sitting at Email sent, waiting to reply -- the funnel says so
+    // on the next rung, which is the signal this view exists to give.
+    expect(screen.getByText("10 still at Email sent")).toBeInTheDocument();
   });
 
-  it("does not call an in-flight lead a failure", () => {
-    // Wording matters: a lead at `enriched` has not failed to reach
-    // `email_found`, it has not got there yet.
-    render(<FunnelView leads={leads({ sourced: 10, enriched: 10 })} />);
+  it("names how many are waiting at the stage above", () => {
+    // 40 moved on, 60 are sitting at Company found.
+    render(<FunnelView leads={leads({ sourced: 60, enriched: 40 })} />);
+    expect(screen.getByText("60 still at Company found")).toBeInTheDocument();
+  });
+
+  it("does not call a waiting lead a failure", () => {
+    render(<FunnelView leads={leads({ sourced: 60, enriched: 40 })} />);
     expect(screen.queryByText(/did not reach/)).toBeNull();
+    expect(screen.queryByText(/fewer than/)).toBeNull();
   });
 
-  it("the real shape that prompted this view is readable", () => {
-    // 542 in, 16 ready to send, 453 stopped with no email.
-    render(<FunnelView leads={leads({ sourced: 542, verified: 16, dropped: 453 })} />);
+  it("the real shape that prompted this view reads correctly", () => {
+    // 542 leads: 16 ready to send, 453 stopped, the rest mid-pipeline.
+    render(<FunnelView leads={leads({ enriched: 73, verified: 16, dropped: 453 })} />);
     expect(screen.getByLabelText("Pipeline funnel")).toBeInTheDocument();
     expect(screen.getByText("Ready to send")).toBeInTheDocument();
     expect(screen.getByText("Stopped")).toBeInTheDocument();
   });
 });
 
-describe("exits are not drawn as steps", () => {
-  it("dropped and flagged sit under 'Left the funnel'", () => {
+describe("every status is placed, so no lead vanishes", () => {
+  it("opportunity, lost and not-a-fit are all shown somewhere", () => {
+    render(<FunnelView leads={leads({
+      opportunity: 3, closed_lost: 2, disqualified: 1,
+    })} />);
+    // opportunity is a rung...
+    expect(screen.getByTestId("funnel-bar-opportunity")).toBeInTheDocument();
+    // ...the other two are exits.
+    expect(screen.getByText("Lost")).toBeInTheDocument();
+    expect(screen.getByText("Not a fit")).toBeInTheDocument();
+  });
+
+  it("an exit is not drawn as a rung", () => {
     render(<FunnelView leads={leads({ sourced: 10, dropped: 7, flagged: 2 })} />);
     expect(screen.getByText("Left the funnel")).toBeInTheDocument();
-    // They must not appear as a bar in the ordered funnel list.
     expect(screen.queryByTestId("funnel-bar-dropped")).toBeNull();
     expect(screen.queryByTestId("funnel-bar-flagged")).toBeNull();
   });

@@ -57,21 +57,40 @@ counted cards.
 
 Pipeline → the **Board / Funnel** toggle (remembered in this browser).
 
-Each row shows the count, its share of all leads, a bar, and the gap to the
-step above.
+Each row shows the count, its share of all leads, a bar, and how many are
+still waiting at the stage above.
 
-### Two deliberate decisions
+### Counting is cumulative, and that is the whole correctness of the view
 
-**The funnel order is not the board order.** A funnel must be monotonic —
-each stage a subset of the one above — or the bars lie. `flagged` and
-`dropped` are exits, not rungs people climb through, so they appear under
-**Left the funnel** with their own counts rather than as bars.
+A rung counts everyone at that stage **or any later one**, because someone now
+at *Email sent* did reach *Company found*.
 
-**The gap says "fewer than the step above", not "did not reach".** A test
-caught the first wording: with 10 at *Details added* and 0 at *Email found*,
-it claimed 10 leads had failed. They had not — they had not got there **yet**.
-A funnel cannot tell "not yet" from "never", so the line states the difference
-and claims nothing about why.
+The first version counted the **exact** status, which made the funnel
+non-monotonic and inverted it: a healthy pipeline of 100 contacted leads drew
+an **empty top** and printed "100 fewer than the step above" — the opposite of
+what had happened. A funnel that misstates where people fall out is worse than
+no funnel, because it is believed.
+
+A lead that **exited** (stopped, needs your check, lost, not a fit) is on no
+rung: its status cannot tell us which rung it reached before leaving, and
+guessing would invent data. Exits are counted on their own under **Left the
+funnel**.
+
+### Every status is placed, by the compiler
+
+`STAGE_ROLE: Record<LeadStatus, "rung" | "exit">` makes it a **compile error**
+to add a status to the API union without placing it. The first version listed
+rungs and exits by hand and silently omitted `opportunity`, `closed_lost` and
+`disqualified` — those leads counted towards the total and appeared on no row,
+so the percentages did not add up.
+
+### The gap line says what it measures
+
+With cumulative counting the gap between two rungs is exactly the number of
+leads sitting at the earlier one, so the line names it: **"60 still at Company
+found"**. It claims nothing about failure — a lead waiting at a stage has not
+been lost, it has not moved on **yet**, and a funnel cannot tell "not yet"
+from "never".
 
 Wording comes from `lib/plainWords`, the same list the board uses, so the two
 views can never disagree about a stage.

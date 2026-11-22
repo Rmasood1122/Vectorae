@@ -19,11 +19,32 @@ import { stageHelp, stageLabel } from "@/lib/plainWords";
 import { cn } from "@/lib/utils";
 
 /**
- * The funnel's order, which is NOT the board's column order: a funnel must be
- * monotonic -- each stage a subset of the one above -- or the bars lie.
- * `flagged` and `dropped` are exits, not steps, so they are shown separately
- * below rather than as rungs people pass through.
+ * Every lead status, placed as either a RUNG (a step people pass through) or
+ * an EXIT (they stopped here).
+ *
+ * `Record<LeadStatus, ...>` on purpose: it is a compile error to add a status
+ * to the API union and not place it here. The first version listed the rungs
+ * and exits by hand and silently omitted `opportunity`, `closed_lost` and
+ * `disqualified` -- those leads counted towards the total and appeared on no
+ * row, so the percentages did not add up.
  */
+const STAGE_ROLE: Record<LeadStatus, "rung" | "exit"> = {
+  sourced: "rung",
+  enriched: "rung",
+  email_found: "rung",
+  verified: "rung",
+  contacted: "rung",
+  replied: "rung",
+  meeting_booked: "rung",
+  opportunity: "rung",
+  closed_won: "rung",
+  flagged: "exit",
+  dropped: "exit",
+  closed_lost: "exit",
+  disqualified: "exit",
+};
+
+/** The rungs, in the order people pass through them. */
 const FUNNEL_STAGES: LeadStatus[] = [
   "sourced",
   "enriched",
@@ -32,10 +53,12 @@ const FUNNEL_STAGES: LeadStatus[] = [
   "contacted",
   "replied",
   "meeting_booked",
+  "opportunity",
   "closed_won",
 ];
 
-const EXIT_STAGES: LeadStatus[] = ["flagged", "dropped"];
+const EXIT_STAGES: LeadStatus[] = (Object.keys(STAGE_ROLE) as LeadStatus[])
+  .filter((s) => STAGE_ROLE[s] === "exit");
 
 function pct(part: number, whole: number): number {
   return whole > 0 ? Math.round((part / whole) * 100) : 0;
@@ -45,7 +68,27 @@ export function FunnelView({ leads }: { leads: LeadOut[] }) {
   const count = (status: LeadStatus) =>
     leads.filter((l) => l.status === status).length;
 
-  const rows = FUNNEL_STAGES.map((status) => ({ status, n: count(status) }));
+  /**
+   * CUMULATIVE: a rung counts everyone at that stage OR ANY LATER ONE,
+   * because someone now at "Email sent" did reach "Company found".
+   *
+   * Counting the exact status instead -- which this did at first -- makes the
+   * funnel non-monotonic and inverts it: a healthy pipeline of 100 contacted
+   * leads drew an EMPTY top and printed "100 fewer than the step above",
+   * which is the opposite of what happened.
+   *
+   * A lead that EXITED (dropped, flagged, lost, not a fit) is on no rung: we
+   * cannot know from its status which rung it reached before leaving, so
+   * guessing would invent data. The exits are counted on their own below.
+   */
+  const rungIndex = new Map(FUNNEL_STAGES.map((s, i) => [s, i]));
+  const reached = (from: number) =>
+    leads.filter((l) => {
+      const i = rungIndex.get(l.status as LeadStatus);
+      return i !== undefined && i >= from;
+    }).length;
+
+  const rows = FUNNEL_STAGES.map((status, i) => ({ status, n: reached(i) }));
   const widest = Math.max(...rows.map((r) => r.n), 1);
   const total = leads.length;
 
@@ -54,12 +97,12 @@ export function FunnelView({ leads }: { leads: LeadOut[] }) {
       <ol className="space-y-1.5" aria-label="Pipeline funnel">
         {rows.map((row, i) => {
           const previous = i === 0 ? null : rows[i - 1];
-          // The gap to the stage above. Worded as "fewer than", NOT "did not
-          // reach": in outreach a lead at an earlier stage has not failed, it
-          // has not got there YET. A funnel cannot tell "not yet" from
-          // "never", so the line states the difference and claims nothing
-          // about why.
-          const lost = previous && previous.n > row.n ? previous.n - row.n : 0;
+          // With cumulative counting the gap between two rungs is EXACTLY the
+          // number of leads sitting at the earlier one, so the line can name
+          // it instead of hinting. It still claims nothing about failure: a
+          // lead waiting at a stage has not been lost, it has not moved on
+          // YET, and a funnel cannot tell "not yet" from "never".
+          const waiting = previous ? count(previous.status) : 0;
           return (
             <li key={row.status}>
               <div className="flex items-baseline justify-between gap-2 text-sm">
@@ -81,9 +124,9 @@ export function FunnelView({ leads }: { leads: LeadOut[] }) {
                   data-testid={`funnel-bar-${row.status}`}
                 />
               </div>
-              {lost > 0 && (
+              {waiting > 0 && previous && (
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  {lost} fewer than the step above
+                  {waiting} still at {stageLabel(previous.status)}
                 </p>
               )}
             </li>
