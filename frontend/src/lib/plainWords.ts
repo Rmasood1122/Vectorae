@@ -12,8 +12,14 @@
  *   1. ONE list. Every screen reads from here, so the Pipeline board and the
  *      CRM table can never drift into saying different things about the same
  *      stage.
- *   2. Say what happened, not what the database calls it. "No email - stopped"
- *      tells you why the lead went nowhere; "Dropped" does not.
+ *   2. Say what happened, not what the database calls it -- but only what is
+ *      TRUE for every lead in that state. `dropped` was first labelled
+ *      "No email - stopped", which is wrong for a person who asked not to be
+ *      contacted, who is on the do-not-contact list, whose address bounced,
+ *      or who was erased on request. Telling a user the only problem was a
+ *      missing address invites them to go and find one by hand and re-import
+ *      someone who opted out. The label is reason-neutral; the help sentence
+ *      lists the reasons and points at the lead for the specific one.
  *
  * The KEYS are the API's own values and must not be renamed -- they are the
  * contract (`LeadStatus` in lib/api/types.ts). Only the words people read
@@ -29,7 +35,7 @@ export const STAGE_LABEL: Record<LeadStatus, string> = {
   email_found: "Email found",
   verified: "Ready to send",
   flagged: "Needs your check",
-  dropped: "No email — stopped",
+  dropped: "Stopped",
   contacted: "Email sent",
   replied: "They replied",
   meeting_booked: "Meeting booked",
@@ -49,11 +55,16 @@ export const STAGE_HELP: Record<LeadStatus, string> = {
   email_found: "We found an email address. We have not checked it yet.",
   verified: "The email was checked and works. This lead can be emailed.",
   flagged:
-    "The email check was not sure about this address. Nothing is sent until " +
-    "you decide. Sending to a bad address can hurt your inbox health.",
+    "The email check was not sure about this address. No NEW emails are " +
+    "started for this person while they sit here. If they were already in an " +
+    "email plan before being flagged, a message already scheduled can still " +
+    "go out — pause the campaign to stop those too. Sending to a bad address " +
+    "can hurt your inbox health.",
   dropped:
-    "We could not find a working email, so we stopped. Most of these have no " +
-    "website, so there was no email to find.",
+    "We stopped contacting this person. It can be for several reasons: no " +
+    "working email was found, they asked not to be contacted, they are on " +
+    "your do-not-contact list, the address bounced, or someone removed them. " +
+    "Open the lead to see which one.",
   contacted: "We sent the first email. We are waiting for a reply.",
   replied: "This person wrote back to you.",
   meeting_booked: "A meeting is in the calendar.",
