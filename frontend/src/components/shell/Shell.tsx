@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu } from "lucide-react";
 import { NAV } from "./nav";
+import { NAV_VISIBILITY_EVENT, visibleNav } from "@/lib/navPreferences";
 import { cn } from "@/lib/utils";
 import { restoreSession } from "@/lib/api/client";
 import { isUnverifiedError, logout, me } from "@/lib/api/auth";
@@ -25,8 +26,33 @@ import { planGateRedirect } from "@/lib/post-login";
  *  gate: no session (after a silent restore attempt) -> /login, unverified
  *  email -> /check-email, no purchased plan -> /pricing (planGateRedirect in
  *  lib/post-login.ts; the server enforces the same rule). */
+/**
+ * The nav this browser wants to see. Starts as the FULL list so the server
+ * render and the first client render agree (localStorage does not exist on
+ * the server, and a mismatch is a hydration error); the hidden pages are
+ * applied in an effect right after mount, and again whenever the Settings
+ * switches fire NAV_VISIBILITY_EVENT, so a change shows at once rather than
+ * on the next reload.
+ */
+function useVisibleNav() {
+  const [nav, setNav] = useState(NAV);
+  useEffect(() => {
+    const apply = () => { setNav(visibleNav(NAV)); };
+    apply();
+    window.addEventListener(NAV_VISIBILITY_EVENT, apply);
+    // Another tab changing the preference.
+    window.addEventListener("storage", apply);
+    return () => {
+      window.removeEventListener(NAV_VISIBILITY_EVENT, apply);
+      window.removeEventListener("storage", apply);
+    };
+  }, []);
+  return nav;
+}
+
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const nav = useVisibleNav();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [ready, setReady] = useState(false);
@@ -131,7 +157,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {!collapsed && <span className="font-semibold">{brand.brand_name}</span>}
         </div>
         <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2">
-          {NAV.map(({ href, label, icon: Icon }) => (
+          {nav.map(({ href, label, icon: Icon }) => (
             <Link
               key={href}
               href={href}
@@ -211,7 +237,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         aria-label="Main navigation"
         className="no-print fixed inset-x-0 bottom-0 z-10 flex overflow-x-auto border-t border-border bg-card md:hidden"
       >
-        {NAV.map(({ href, label, icon: Icon }) => (
+        {nav.map(({ href, label, icon: Icon }) => (
           <Link
             key={href}
             href={href}
