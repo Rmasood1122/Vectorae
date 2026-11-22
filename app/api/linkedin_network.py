@@ -250,36 +250,59 @@ def mark_sent(message_id: uuid.UUID, db: Session = Depends(get_db),
 # --------------------------------------------------------------------------
 
 
+
 class ConvertToLeadsIn(BaseModel):
     strategy_id: str = Field(description="UUID of the strategy to add leads to")
     product_id: str | None = Field(default=None, description="Product to match from (optional)")
-    min_score: int = Query(default=ln.MATCH_THRESHOLD, ge=0, le=100,
+    min_score: int = Field(default=ln.MATCH_THRESHOLD, ge=0, le=100,
                            description="Minimum match score")
+    max_connections: int | None = Field(
+        default=None, ge=1, le=500,
+        description="Enrich at most this many connections in one call (default 500).")
+    dry_run: bool = Field(
+        default=True,
+        description="True (the default) spends nothing and reports what would be "
+                    "enriched. Apollo and Hunter both bill per lookup.")
 
 
 @router.post("/to-leads")
-def convert_to_leads(body: ConvertToLeadsIn, db: Session = Depends(get_db),
-                    current_user: User = Depends(get_current_user)) -> dict:
-    """Convert matched LinkedIn connections to leads in a strategy.
+def convert_to_leads(body: ConvertToLeadsIn, request: Request, db: Session = Depends(get_db),
+                     current_user: User = Depends(get_current_user)) -> dict:
+    """Turn matched LinkedIn connections into leads in a strategy.
 
-    Takes connections that scored above min_score and creates Lead records,
-    so they can be enrolled in outreach sequences.
+    The email address is NOT read from your uploaded file -- that column is
+    discarded at import and stays discarded. It is **found** by Apollo
+    (people/match on name + company) and, where Apollo has no unlocked
+    address, by Hunter (find_domain + find_email). The stored connection row
+    is never written to.
 
-    **IMPORTANT:** LinkedIn connections store NO EMAIL ADDRESSES (discarded for
-    privacy at import time). This endpoint returns the count of connections that
-    could be converted, but cannot create leads without emails. Consider:
+    New leads land at `email_found` and go through the ordinary verification
+    stage. Only `verified` leads can be enrolled, through the campaign's
+    normal launch and the daily send approval -- nothing is sent here.
 
-    1. Uploading a CSV with email addresses instead, or
-    2. Using LinkedIn's native messaging for direct connection contact
+    `dry_run` defaults to **true**: it spends nothing and returns
+    `would_enrich`. Send `dry_run: false` to actually enrich and create leads.
 
-    Returns count of matches, with explanation of the email limitation.
+    Canadian addresses are excluded with reason `casl_no_consent`: CASL needs
+    express or implied consent and a LinkedIn connection is neither.
     """
     _require_plan(current_user)
     try:
         result = ln.convert_connections_to_leads(
-            db, current_user, body.strategy_id,
-            min_score=body.min_score
+            db, current_user, body.strategy_id, min_score=body.min_score,
+            max_connections=body.max_connections, dry_run=body.dry_run,
         )
-        return result
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError:
+        # R-C4: another user's strategy is "not found", with nothing about why.
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "Strategy not found."}) from None
+    if not body.dry_run and result.get("batch_id"):
+        from app.workers import network_tasks  # noqa: PLC0415
+
+        result["verification_queued"] = network_tasks.enqueue_verification(result["batch_id"])
+        security_audit.record(
+            db, action=security_audit.LINKEDIN_CONNECTIONS_TO_LEADS, request=request,
+            user_id=current_user.id, target_type="strategy", target_id=body.strategy_id,
+            details={"created": result["created"], "skipped": result["skipped"]})
+        db.commit()
+    return result
