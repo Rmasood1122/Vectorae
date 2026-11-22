@@ -185,15 +185,29 @@ def _get_billing_info(db: Session, user_id) -> str:
 
 
 def _approve_send(db: Session, user_id) -> str:
+    """Approve today's EMAIL sending.
+
+    Two faults fixed here, both of which made this tool answer "Could not
+    approve sends" every single time it was called:
+
+      * it passed `actor_role="owner"`, which `daily_send_approval.approve`
+        does not accept -- a TypeError, swallowed by the except below, so the
+        tool had never once succeeded;
+      * it asked for `linkedin`, which raises ApprovalError unless the LinkedIn
+        risk warning has been acknowledged. That acknowledgement is a risk
+        disclosure a PERSON must make (their account can be restricted), so a
+        support agent must not make it on their behalf. Email only, and the
+        reply says what was left out.
+    """
     from app.services import daily_send_approval  # noqa: PLC0415
 
     try:
-        channels = ["email", "linkedin", "phone"]
-        daily_send_approval.approve(db, user_id, actor_id=user_id, channels=channels,
-                                    actor_role="owner")
-        return "Sends approved for all channels."
-    except Exception as exc:  # noqa: BLE001
-        return f"Could not approve sends: {exc}"
+        daily_send_approval.approve(db, user_id, actor_id=user_id, channels=["email"])
+    except Exception:  # noqa: BLE001
+        logger.exception("agent_tools: approve_send failed")
+        return "Could not approve sends. Please approve from the Pending page."
+    return ("Today's email sending is approved. LinkedIn is not — that one "
+            "needs you to accept its risk warning yourself.")
 
 
 def _get_recent_activity(db: Session, user_id) -> str:
@@ -233,8 +247,9 @@ def _get_send_approval_state(db: Session, user_id) -> str:
 
     try:
         state = daily_send_approval.state(db, user_id)
-    except Exception as exc:  # noqa: BLE001
-        return f"Send approval state unavailable: {exc}"
+    except Exception:  # noqa: BLE001
+        logger.exception("agent_tools: send approval state failed")
+        return "I could not read the sending state just now."
     queued = state.get("queued") or {}
     waiting = ", ".join(f"{k}={v}" for k, v in queued.items() if v) or "nothing waiting"
     return (
@@ -252,8 +267,10 @@ def _decline_send(db: Session, user_id) -> str:
     try:
         daily_send_approval.decline(db, user_id, actor_id=user_id,
                                     note="declined from support chat")
-    except Exception as exc:  # noqa: BLE001
-        return f"Could not stop today's sends: {exc}"
+    except Exception:  # noqa: BLE001
+        logger.exception("agent_tools: decline_send failed")
+        return ("I could not stop today's sends. Please use Decline on the "
+                "Pending page.")
     return ("Today's sends are stopped on every channel. This covers today only -- "
             "say so if you want sending paused until further notice.")
 
@@ -264,6 +281,7 @@ def _pause_all_campaigns(db: Session, user_id) -> str:
     from app.db.models import Product, Strategy  # noqa: PLC0415
     from app.db.models import User as UserModel  # noqa: PLC0415
     from app.services import campaign_control  # noqa: PLC0415
+    from app.services import sequence_engine  # noqa: PLC0415
 
     user = db.get(UserModel, user_id)
     if user is None:
@@ -275,18 +293,30 @@ def _pause_all_campaigns(db: Session, user_id) -> str:
     ).scalars().all()
     paused, failed = [], []
     for strategy in strategies:
-        if "paused" in str(getattr(strategy, "campaign_state", "")):
+        # ONLY a campaign that is actually running. The first version skipped
+        # anything whose state contained "paused", which let two bad things
+        # through:
+        #   * a STOPPED campaign does not contain "paused", so it was rewritten
+        #     to paused_manual -- and campaign_control.resume() refuses only
+        #     "stopped", so a PERMANENTLY stopped campaign became resumable
+        #     again. stop()'s own docstring calls that state irreversible.
+        #   * a strategy that never launched defaults to "active", so it was
+        #     "paused" and fired a campaign_paused webhook for nothing.
+        if strategy.campaign_state != sequence_engine.CAMPAIGN_ACTIVE:
             continue
         try:
             campaign_control.pause(db, strategy, user)
             paused.append(str(strategy.id))
-        except Exception as exc:  # noqa: BLE001
-            failed.append(f"{strategy.id}: {exc}")
+        except Exception:  # noqa: BLE001
+            # The id is the customer's own and is safe to name; the exception
+            # text is not (ERRORS.md section 5).
+            logger.exception("agent_tools: pause failed for strategy %s", strategy.id)
+            failed.append(str(strategy.id))
     if not paused and not failed:
         return "Nothing to pause -- no campaign is currently running."
     out = f"Paused {len(paused)} campaign(s). Scheduled messages are held, not cancelled."
     if failed:
-        out += f" Could not pause: {'; '.join(failed)}."
+        out += f" Could not pause {len(failed)}: {', '.join(failed)}."
     return out
 
 

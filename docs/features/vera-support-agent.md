@@ -30,8 +30,10 @@ assistant", so the identity is held from both ends.
 
 Vera appears in the widget: the open button, the panel label, the first-run
 line ("Hi, I'm Vera… or tell me to do something"), the input placeholder and
-the outage message. Both help-centre articles that described "the support
-assistant" now name her, so the docs she answers from agree with the product.
+the outage message. Help-centre articles **30** and **27** name her and quote
+the new strings, so the docs she answers from agree with the product she is
+answering about — she would otherwise quote button text that no longer exists
+(M-4 / DECISIONS D1).
 
 `tests/conftest.py`'s FakeClaude matched the support prompt on the sentence
 that changed. It now matches on `"You are Vera"` — the stable part. That is a
@@ -56,6 +58,23 @@ Three tools added, taking her from 6 to 9:
 `decline_send` covers today only; `pause_all_campaigns` is the lasting stop.
 Each description says so, and says to use it only on a clear ask, so a vague
 question does not trigger a change to a customer's outreach.
+
+**`pause_all_campaigns` acts only on a campaign that is actually running.**
+The first version skipped anything whose state contained "paused" — and
+`"stopped"` does not contain it, so a PERMANENTLY stopped campaign was
+rewritten to `paused_manual`, and `campaign_control.resume()` refuses only
+`"stopped"`. That made an irreversible stop reversible, which is the opposite
+of what `stop()`'s own docstring promises. It also "paused" strategies that
+had never launched (the default state is `active`) and fired a
+`campaign_paused` webhook for each. Pinned by
+`TestPauseOnlyTouchesRunningCampaigns`, which fails against the old check.
+
+**`approve_send` had never once worked.** It passed `actor_role="owner"`,
+which `daily_send_approval.approve` does not accept — a `TypeError` swallowed
+by its own `except`, so every call answered "Could not approve sends". It also
+asked for `linkedin`, which raises unless the LinkedIn risk warning has been
+acknowledged; that acknowledgement is a risk disclosure a PERSON must make,
+so Vera now approves **email only** and says what she left out.
 
 `pause_all_campaigns` filters `Strategy` through `Product.user_id`
 (**R-C4**) — a support tool that paused another account's campaigns would be

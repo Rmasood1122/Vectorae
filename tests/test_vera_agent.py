@@ -97,3 +97,99 @@ class TestPauseTouchesOneAccountOnly:
     def test_it_says_so_when_there_is_nothing_running(self, db_session, test_user):
         out = agent_tools._pause_all_campaigns(db_session, test_user.id)  # noqa: SLF001
         assert "Nothing to pause" in out
+
+
+class TestPauseOnlyTouchesRunningCampaigns:
+    """The first version skipped anything whose state contained "paused".
+    "stopped" does not, so a PERMANENTLY stopped campaign was rewritten to
+    paused_manual -- and campaign_control.resume() refuses only "stopped", so
+    it became resumable again. stop()'s docstring calls that irreversible."""
+
+    def _mine(self, db_session, test_user, state):
+        product = m.Product(user=test_user, name="Mine", type=m.ProductType.SKILL,
+                            description="mine")
+        db_session.add(product)
+        db_session.flush()
+        strategy = m.Strategy(product_id=product.id,
+                              flow_type=m.FlowType.WITH_CLIENTS,
+                              status=m.StrategyStatus.VERIFIED)
+        strategy.campaign_state = state
+        db_session.add(strategy)
+        db_session.commit()
+        return strategy
+
+    def test_a_permanently_stopped_campaign_is_left_alone(self, db_session, test_user):
+        from app.services import campaign_control
+
+        stopped = self._mine(db_session, test_user, campaign_control.STOPPED)
+        out = agent_tools._pause_all_campaigns(db_session, test_user.id)  # noqa: SLF001
+        db_session.refresh(stopped)
+        assert stopped.campaign_state == campaign_control.STOPPED
+        assert "Nothing to pause" in out
+
+    def test_an_already_paused_campaign_is_left_alone(self, db_session, test_user):
+        from app.services import campaign_control
+
+        already = self._mine(db_session, test_user, campaign_control.PAUSED_MANUAL)
+        agent_tools._pause_all_campaigns(db_session, test_user.id)  # noqa: SLF001
+        db_session.refresh(already)
+        assert already.campaign_state == campaign_control.PAUSED_MANUAL
+
+    def test_a_running_campaign_of_mine_IS_paused(self, db_session, test_user):
+        """The success path the first round of tests never exercised."""
+        from app.services import campaign_control, sequence_engine
+
+        mine = self._mine(db_session, test_user, sequence_engine.CAMPAIGN_ACTIVE)
+        out = agent_tools._pause_all_campaigns(db_session, test_user.id)  # noqa: SLF001
+        db_session.refresh(mine)
+        assert mine.campaign_state == campaign_control.PAUSED_MANUAL
+        assert "Paused 1 campaign(s)" in out
+
+
+class TestTheToolsActuallyRun:
+    """The first round only asserted the tools were PRESENT. Nothing executed
+    them, which is why approve_send's TypeError went unnoticed."""
+
+    def test_approve_send_approves_email_and_says_linkedin_was_not(
+            self, db_session, test_user):
+        from app.services import daily_send_approval
+
+        out = agent_tools._approve_send(db_session, test_user.id)  # noqa: SLF001
+        assert "Could not" not in out
+        assert "LinkedIn" in out        # says what it deliberately left out
+        state = daily_send_approval.state(db_session, test_user.id)
+        assert "email" in state["approved_channels"]
+        assert "linkedin" not in state["approved_channels"]
+
+    def test_decline_send_actually_declines(self, db_session, test_user):
+        from app.services import daily_send_approval
+
+        agent_tools._approve_send(db_session, test_user.id)      # noqa: SLF001
+        out = agent_tools._decline_send(db_session, test_user.id)  # noqa: SLF001
+        assert "Could not" not in out
+        assert daily_send_approval.state(db_session, test_user.id)["status"] == "declined"
+
+    def test_reading_the_state_does_not_change_it(self, db_session, test_user):
+        from app.services import daily_send_approval
+
+        before = daily_send_approval.state(db_session, test_user.id)["status"]
+        out = agent_tools._get_send_approval_state(db_session, test_user.id)  # noqa: SLF001
+        after = daily_send_approval.state(db_session, test_user.id)["status"]
+        assert before == after
+        assert "Sending is" in out
+
+
+class TestNoRawErrorTextReachesTheCustomer:
+    """ERRORS.md section 5: internal text does not go to a caller. These
+    answers are read by the model and then by a customer."""
+
+    def test_a_failure_returns_fixed_text(self, db_session, test_user, monkeypatch):
+        from app.services import daily_send_approval
+
+        def boom(*a, **k):
+            raise RuntimeError("psycopg2.OperationalError: host=10.0.0.4 db=prod")
+
+        monkeypatch.setattr(daily_send_approval, "approve", boom)
+        out = agent_tools._approve_send(db_session, test_user.id)  # noqa: SLF001
+        assert "psycopg2" not in out and "10.0.0.4" not in out
+        assert out == "Could not approve sends. Please approve from the Pending page."
