@@ -1082,6 +1082,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     if not result.ok:
         if is_phone:
             _phone_send_failed(session, strategy, message, result.error or "call failed", now)
+        if (result.raw or {}).get("mailbox_unusable") and isinstance(account, CustomSmtpAccount):
+            # Bad credentials are the MAILBOX's fault: take it out of rotation
+            # so it stops being the least-used pick; the message stays
+            # scheduled (transient below) and the next dispatch uses another.
+            account.is_active = False
+            logger.warning("smtp_mailbox_deactivated mailbox_id=%s reason=credentials_rejected",
+                           account.id)
         if result.permanent_failure:
             message.status = MessageStatus.FAILED
             message.error = result.error

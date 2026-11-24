@@ -36,6 +36,33 @@ mailboxes meant for cold outreach were never chosen.
   unsubscribe. It now uses `OUTBOUND_POLICY` (`app/core/mime_policy.py`).
 - **Body type.** A body containing `<` was sent as HTML; it is now always plain text.
 
+## When an SMTP send fails (review of the first commit, R1-R3)
+
+| What happened | Message | Mailbox |
+|---|---|---|
+| Login rejected, or the stored password cannot be decrypted | stays `scheduled`; the next dispatch uses another mailbox | set `is_active = false` (WARNING log, mailbox id only); re-enable with `PATCH /smtp-accounts/{id}` |
+| Connect, STARTTLS or login fails any other way | stays `scheduled` (transient) | unchanged |
+| The server answers the send with a refusal (4xx or 5xx reply) | stays `scheduled` (transient), as before | unchanged |
+| Recipient refused | `failed`, as before | unchanged |
+| Timeout or disconnect **inside** the send itself | `failed` with `outcome_unknown`: the server may have accepted it, so it is **never resent automatically** (same as Gmail's `OutcomeUnknown`) | unchanged |
+| QUIT fails after the server accepted the message | `sent` | unchanged |
+
+A non-ASCII body is sent quoted-printable, so nothing 8-bit is written to a server
+that was not asked for 8BITMIME.
+
+**If failures deactivate every mailbox, rule 3 applies: the user has no active SMTP
+mailbox, so the next send uses Gmail.** That is the documented rule, not a special
+case, but it means a pool retired by bad credentials silently hands sending back to
+Gmail (or to `RuntimeError` when there is none).
+
+## Why one PR (R-C2)
+
+The priority flip is not safe to ship alone: without the per-mailbox count every
+message leaves from one mailbox, without the mail policy fix the unsubscribe header
+is unusable (R-L2), and without the failure handling one mailbox with a stale
+password fails a lead's message each round. Each part is small; none is useful, or
+safe in production, without the others.
+
 ## Limits (known, not fixed here)
 
 - **No reply, bounce or unsubscribe-by-reply detection for SMTP mailboxes**: there

@@ -8,8 +8,10 @@ never Gmail, never failed, never dropped. Driven through the real send path.
 from __future__ import annotations
 
 import io
+import smtplib
 import uuid
 from datetime import timedelta
+from email import message_from_bytes
 from email.generator import BytesGenerator
 from unittest.mock import MagicMock, patch
 
@@ -31,8 +33,8 @@ def _smtp(db, strategy, name="one", domain="mail.example.com", **kwargs):
     account = m.CustomSmtpAccount(
         user_id=product.user_id, email_address=address, smtp_host="smtp.example.com",
         smtp_port=587, smtp_username=address,
-        smtp_password_ciphertext=encrypt("not-a-real-password"),
-        **{"daily_limit": 25, "is_active": True, **kwargs})
+        **{"smtp_password_ciphertext": encrypt("not-a-real-password"),
+           "daily_limit": 25, "is_active": True, **kwargs})
     db.add(account)
     db.commit()
     return account
@@ -220,7 +222,10 @@ class TestSmtpWire:
         mime = conn.send_message.call_args[0][0]
         buf = io.BytesIO()        # exactly how smtplib.SMTP.send_message serialises it
         BytesGenerator(buf, policy=mime.policy.clone(utf8=False)).flatten(mime, linesep="\r\n")
-        head, _, _ = buf.getvalue().decode("ascii").partition("\r\n\r\n")
+        raw = buf.getvalue()
+        assert max(raw) < 128             # 7-bit clean: no 8BITMIME is negotiated
+        head, _, _ = raw.decode("ascii").partition("\r\n\r\n")
+        self.parsed = message_from_bytes(raw, policy=mime.policy)
         return head, mime.get_content_type()
 
     def test_one_click_unsubscribe_headers_reach_the_wire_unencoded(
@@ -246,3 +251,103 @@ class TestSmtpWire:
             message_id=str(uuid.uuid4()), lead_id="lead", to_address="p@example.com",
             subject="Hello", body="Costs fell to <5%.\n\nSecond paragraph."))
         assert content_type == "text/plain"
+
+    def test_a_non_ascii_body_is_seven_bit_on_the_wire_and_decodes_back(
+            self, db_session, verified_strategy, verified_leads, monkeypatch):
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "public_base_url", "https://api.example.com")
+        lead = verified_leads[0]
+        text = "Caf\u00e9 costs fell \u2014 by a third \U0001f680.\n\nSecond paragraph."
+        subject, body, headers, token = engine.build_compliant_email(lead, "Hello", text)
+        head, _ = self._wire(db_session, verified_strategy, OutboundMessage(
+            message_id=str(uuid.uuid4()), lead_id=str(lead.id), to_address=lead.email,
+            subject=subject, body=body, headers=headers))
+        received = self.parsed.get_content().replace("\r\n", "\n")    # the wire is CRLF
+        assert received.rstrip("\n") == body.rstrip("\n")
+        assert f"List-Unsubscribe: <https://api.example.com/unsubscribe/{token}>" in head
+
+
+def _outbound():
+    return OutboundMessage(message_id=str(uuid.uuid4()), lead_id="lead",
+                           to_address="p@example.com", subject="Hello", body="Hi there")
+
+
+@pytest.fixture()
+def smtp_server():
+    """A scriptable stand-in for the SMTP conversation (no socket is opened)."""
+    with patch("smtplib.SMTP") as smtp_cls:
+        conn = MagicMock()
+        smtp_cls.return_value.__enter__ = lambda s: conn
+        smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
+        conn.cls = smtp_cls
+        yield conn
+
+
+class TestSmtpFailures:
+    """Review of b45a96a (R1, R3): a bad mailbox must not cost a lead its message,
+    and a send whose outcome is unknown must never be re-sent."""
+
+    def test_bad_credentials_retire_the_mailbox_not_the_message(
+            self, db_session, fake_claude, smtp_server, email_sequence, verified_leads,
+            verified_strategy, caplog):
+        from app.workers import outreach_tasks
+
+        bad = _smtp(db_session, verified_strategy, "bad")
+        good = _smtp(db_session, verified_strategy, "good")
+
+        def _login(username, password):
+            if username == bad.smtp_username:
+                raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
+
+        smtp_server.login.side_effect = _login
+        msg = _enroll(db_session, email_sequence)[0]
+        assert outreach_tasks.send_message_impl(db_session, msg.id, now=NOW) == "failed_transient"
+        db_session.refresh(bad)
+        db_session.refresh(msg)
+        assert bad.is_active is False                       # out of rotation
+        assert msg.status == m.MessageStatus.SCHEDULED      # the message survives
+        assert svc.sends_today(db_session, bad.id, NOW) == 0
+        assert str(bad.id) in caplog.text and bad.email_address not in caplog.text
+        assert outreach_tasks.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert msg.sender_ref == f"smtp:{good.id}"
+
+    def test_an_undecryptable_password_is_a_mailbox_fault(self, db_session, verified_strategy):
+        result = SmtpChannel(_smtp(db_session, verified_strategy,
+                                   smtp_password_ciphertext="not-ciphertext")).send(_outbound())
+        assert not result.ok and not result.permanent_failure
+        assert result.raw.get("mailbox_unusable") is True
+
+    def _send(self, db, strategy):
+        return SmtpChannel(_smtp(db, strategy)).send(_outbound())
+
+    def test_a_connect_timeout_is_transient(self, db_session, verified_strategy, smtp_server):
+        smtp_server.cls.side_effect = TimeoutError("timed out")
+        result = self._send(db_session, verified_strategy)
+        assert not result.ok and not result.permanent_failure and not result.raw
+
+    @pytest.mark.parametrize("fault", [TimeoutError("timed out"),
+                                       smtplib.SMTPServerDisconnected("connection lost")])
+    def test_a_lost_connection_while_sending_is_never_resent(
+            self, db_session, verified_strategy, smtp_server, fault):
+        smtp_server.send_message.side_effect = fault
+        result = self._send(db_session, verified_strategy)
+        assert not result.ok and result.permanent_failure      # FAILED, not rescheduled
+        assert result.raw.get("outcome_unknown") is True
+
+    def test_a_4xx_answer_to_the_data_is_transient(self, db_session, verified_strategy,
+                                                   smtp_server):
+        smtp_server.send_message.side_effect = smtplib.SMTPDataError(451, b"try again later")
+        result = self._send(db_session, verified_strategy)
+        assert not result.ok and not result.permanent_failure and not result.raw
+
+    def test_a_refused_recipient_is_still_permanent(self, db_session, verified_strategy,
+                                                    smtp_server):
+        smtp_server.send_message.side_effect = smtplib.SMTPRecipientsRefused({})
+        result = self._send(db_session, verified_strategy)
+        assert result.permanent_failure and not result.raw.get("outcome_unknown")
+
+    def test_a_failed_quit_after_an_accepted_send_is_still_sent(
+            self, db_session, verified_strategy, smtp_server):
+        smtp_server.cls.return_value.__exit__ = MagicMock(side_effect=TimeoutError("quit"))
+        assert self._send(db_session, verified_strategy).ok
