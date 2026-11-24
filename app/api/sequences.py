@@ -757,6 +757,124 @@ def sequence_completion_metrics(
     return sequence_completion.sequence_metrics(db, sequence_id)
 
 
+@router.patch("/sequences/{sequence_id}/steps/{step_no}", response_model=StepOut)
+def update_step(
+    sequence_id: uuid.UUID,
+    step_no: int,
+    body: StepIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> SequenceStep:
+    """Update a sequence step's brief, timing, and settings.
+
+    Allowed for DRAFT and PENDING_APPROVAL sequences only. ACTIVE sequences
+    cannot be edited — delete and recreate instead to avoid confusion about
+    which messages already queued vs. not yet sent.
+    """
+    sequence = _owned_sequence(db, sequence_id, current_user)
+
+    if sequence.status not in (SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "sequence_already_launched",
+                "message": f"Cannot edit an {sequence.status.value} sequence. "
+                           "Delete it and create a new one instead."})
+
+    step = db.execute(
+        select(SequenceStep)
+        .where(SequenceStep.sequence_id == sequence.id,
+               SequenceStep.step_no == step_no)
+    ).scalar_one_or_none()
+
+    if step is None:
+        raise HTTPException(status_code=404, detail="step not found")
+
+    # Validate the update like we do at creation
+    effective_channel = body.channel or sequence.channel
+    if effective_channel is ChannelType.LINKEDIN:
+        body.linkedin_action = body.linkedin_action or "auto"
+    elif body.linkedin_action is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"step {step_no}: linkedin_action is only valid on LinkedIn steps")
+
+    # Voice twin guard: refuse concealment
+    if effective_channel is ChannelType.PHONE:
+        from app.services import voice_twin  # noqa: PLC0415
+        try:
+            voice_twin.refuse_concealment(body.template,
+                                          voice_twin.owner_names(db, current_user.id))
+        except voice_twin.VoiceTwinError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"step {step_no}: {exc.detail}") from exc
+
+    # WhatsApp validation
+    if effective_channel is not ChannelType.WHATSAPP:
+        if body.whatsapp_kind or body.whatsapp_template_id or body.variable_mapping:
+            raise HTTPException(
+                status_code=422,
+                detail=f"step {step_no}: whatsapp_* fields are only valid on WhatsApp steps")
+    else:
+        kind = body.whatsapp_kind or WhatsAppStepKind.TEMPLATE
+        body.whatsapp_kind = kind
+        if kind is WhatsAppStepKind.TEXT:
+            if step_no == 1:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"step {step_no}: a free-form WhatsApp step cannot "
+                           "open a sequence — use an approved template for step 1")
+        else:
+            # TEMPLATE: validate template and mapping
+            if body.whatsapp_template_id is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"step {step_no}: cold WhatsApp steps must reference "
+                           "a whatsapp_template_id")
+            tmpl = db.get(WhatsAppTemplate, body.whatsapp_template_id)
+            if tmpl is None:
+                raise HTTPException(status_code=422,
+                                    detail=f"step {step_no}: template not found")
+            if tmpl.status is WhatsAppTemplateStatus.REJECTED:
+                reason = tmpl.rejection_reason or "no reason given"
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"step {step_no}: template '{tmpl.name}' was REJECTED "
+                           f"by Meta ({reason}) — edit and resubmit it first")
+            expected = tmpl.variable_descriptions_json or {}
+            try:
+                slots = {int(n): "" for n in expected}
+                _validate_variable_descriptions(slots, body.variable_mapping or expected)
+            except TemplateError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"step {step_no}: variable_mapping must cover exactly "
+                           f"the template's variables {sorted(expected)} — {exc}")
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                logger.warning("sequence step %s: variable mapping check failed: %r",
+                               step_no, exc)
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"step {step_no}: invalid variable_mapping") from exc
+
+    # Update the step fields
+    step.template = body.template
+    step.variant = body.variant
+    step.delay_days = body.delay_days
+    step.channel = body.channel
+    step.whatsapp_kind = body.whatsapp_kind
+    step.whatsapp_template_id = body.whatsapp_template_id
+    step.variable_mapping = body.variable_mapping
+    step.followup_enabled = body.followup_enabled
+    step.followup_delay_hours = body.followup_delay_hours
+    step.linkedin_action = body.linkedin_action
+
+    db.commit()
+    db.refresh(step)
+    return step
+
+
 @router.delete("/sequences/{sequence_id}", status_code=204)
 def delete_sequence(
     sequence_id: uuid.UUID,
