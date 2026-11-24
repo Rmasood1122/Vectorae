@@ -260,3 +260,29 @@ class TestTheSendPathRefusesIt:
 
         assert out != "blocked_copy_not_an_email"
         assert msg.status is not m.MessageStatus.FAILED
+
+    def test_the_guard_is_not_applied_to_the_owners_own_words(self):
+        """The advisory review on #300 found the guard first ran AFTER the
+        whole render block, so it also judged the OWNER's words -- approved
+        replies, saved openers, win-back copy -- on every channel. A person
+        quoting a prospect's own "please do not send me more" would have been
+        hard-FAILED with no override and no retry.
+
+        The fix is SCOPE, not markers: `outreach_tasks` now calls the guard
+        only where `model_written_email` is set. This pins why that gate is
+        load-bearing -- the detector really does flag such a sentence, so
+        without the gate a human's message would be destroyed.
+
+        NOT COVERED: an end-to-end test of an owner-written path. Each one is
+        gated before it renders (reply copilot needs its flag AND an approved
+        draft; win-back needs a consent-ledger opt-in; a saved opener needs an
+        opener row), so reaching one takes fixture setup this PR does not
+        build. Reported in the PR rather than left implied.
+        """
+        human_reply = ("Understood - you asked me to do not send any more of "
+                       "these, so I have stopped.")
+        assert guard.found_markers(None, human_reply) == ["do not send"], (
+            "if this stops matching, the model_written_email gate in "
+            "outreach_tasks is no longer protecting anything and this test "
+            "should be reconsidered"
+        )

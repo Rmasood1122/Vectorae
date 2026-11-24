@@ -817,6 +817,14 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     session.commit()
 
     try:
+        # Set only on the path where a MODEL writes the words from a step
+        # brief. Every other render below carries the owner's own text (an
+        # approved reply, a saved opener, win-back copy), and a person may
+        # legitimately write or quote a phrase the guard treats as a refusal
+        # marker -- "please do not send me more" in a prospect's own words,
+        # for instance. Guarding those would hard-FAIL a human's message with
+        # no override and no retry.
+        model_written_email = False
         if is_linkedin:
             outbound = _render_linkedin_outbound(session, strategy, lead, message, li_action)
         elif is_phone:
@@ -852,6 +860,7 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 else:
                     outbound = _render_email_outbound(session, strategy, lead,
                                                       sequence, message, now=now)
+                    model_written_email = True
             # F03: an email without both RFC 8058 one-click unsubscribe
             # headers never transmits (ComplianceError -> FAILED below).
             if autopilot:
@@ -863,9 +872,14 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         # judgement call, so it must never become a row a reviewer can approve.
         # On 2026-11-23 one did reach the queue and was held only because the
         # recipient happened to have an executive title. Raised -> FAILED.
-        from app.services import generated_copy_guard  # noqa: PLC0415
+        #
+        # MODEL-WRITTEN EMAIL ONLY. The owner's own words are never checked --
+        # see model_written_email above for why. After the commit, so the
+        # refusal body is persisted and can be read when diagnosing the brief.
+        if model_written_email:
+            from app.services import generated_copy_guard  # noqa: PLC0415
 
-        generated_copy_guard.check(outbound.subject, outbound.body)
+            generated_copy_guard.check(outbound.subject, outbound.body)
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -985,16 +999,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             # call slot back.
             _phone_send_failed(session, strategy, message,
                                f"{type(exc).__name__}: {exc}", now)
-        # Import from the canonical module, not from the adapter. whatsapp.py
-        # used to declare its own ComplianceError and this caught THAT class;
-        # now there is only one, which also means this branch would catch a
-        # compliance block raised on the EMAIL render path, so the resulting
-        # status has to depend on the channel: NEEDS_TEMPLATE is a WhatsApp
-        # state and would be nonsense on an email row.
         from app.services.generated_copy_guard import (  # noqa: PLC0415
             GeneratedCopyNotAnEmail,
         )
 
+        # Only the model-written email path raises this, so the phone branch
+        # above cannot reach it and never writes status/error twice.
         if isinstance(exc, GeneratedCopyNotAnEmail):
             # Never retried: the same brief over the same data renders the same
             # refusal. The owner fixes the brief (or the data), not the copy.
@@ -1007,6 +1017,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                    extra={"markers": exc.markers[:20]})
             session.commit()
             return "blocked_copy_not_an_email"
+        # Import from the canonical module, not from the adapter. whatsapp.py
+        # used to declare its own ComplianceError and this caught THAT class;
+        # now there is only one, which also means this branch would catch a
+        # compliance block raised on the EMAIL render path, so the resulting
+        # status has to depend on the channel: NEEDS_TEMPLATE is a WhatsApp
+        # state and would be nonsense on an email row.
         from app.services.guardrails import ForbiddenPhraseBlocked  # noqa: PLC0415
 
         if isinstance(exc, ForbiddenPhraseBlocked):
