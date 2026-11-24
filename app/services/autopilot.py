@@ -54,6 +54,7 @@ ready channels launch; the beat sweep (app/workers/autopilot_tasks.py, every
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -166,13 +167,44 @@ CHAIN_MAX_ATTEMPTS = 3
 CHAIN_GAVE_UP = "autopilot: the lead search could not be started"
 HOLD_PREFIX = "autopilot: "
 HOLD_RETRY = timedelta(hours=1)
-MAX_STEPS = 3
+# Sequence depth. Instantly's 2026 outbound report measured step 1 carrying
+# 58% of replies and the later steps the other 42%, so the 3-step cadence this
+# used to impose left roughly a third of the reachable replies unasked for --
+# and it did so BELOW every plan's own limit (app/core/plans.py allows 5 on
+# free and 10-15 above it), so raising a plan bought nothing. 7 is the
+# ceiling; MIN_STEPS is the floor per channel.
+MAX_STEPS = 7
+
+# A long cadence only earns its length if each step opens a DIFFERENT angle;
+# four sends of the same argument is what makes follow-up read as nagging and
+# is what gets a mailbox marked as spam. Enforced by _angles_differ, not by
+# hope: a model answer that repeats itself is refused like any other bad one.
+# LinkedIn stays at 2 (R-L3: every LinkedIn touch is a person's own manual
+# action, so depth costs the user time, not the system a send) and WhatsApp at
+# 1 (template-gated, 24-hour window).
+MIN_STEPS = {"email": 4, "linkedin": 2, "whatsapp": 1}
+
+#: Above this token overlap, two briefs are the same angle said twice.
+ANGLE_OVERLAP_MAX = 0.6
+
+#: Words that say nothing about which angle a brief takes.
+_ANGLE_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for",
+    "from", "give", "has", "have", "in", "is", "it", "its", "like", "make",
+    "ms", "no", "not", "of", "on", "one", "or", "same", "say", "send", "so",
+    "that", "the", "their", "them", "then", "they", "this", "to", "up", "use",
+    "with", "you", "your", "email", "message", "step", "note", "line",
+    "prospect", "person", "people", "sentence", "short", "brief", "write",
+})
 BRIEF_MAX = 800
 
 #: The fixed briefs used when the model is unavailable or answers badly. They
 #: point the personaliser (message_personalization.render_message, which reads
 #: the strategy's Phase-6 messaging research) at the strategy's own playbook.
 FIXED_STEPS: dict[str, list[dict]] = {
+    # Five angles, not one argument five times -- see MIN_STEPS. Each brief
+    # is deliberately worded from different vocabulary so _angles_differ
+    # passes on the fallback itself (tests/test_sequence_depth.py proves it).
     "email": [
         {"delay_days": 0, "brief": (
             "Opening email. Follow the strategy's messaging playbook: name the problem "
@@ -180,10 +212,22 @@ FIXED_STEPS: dict[str, list[dict]] = {
             "playbook, and end with one clear, low-effort ask (a short call or a reply). "
             "Plain and specific; no hype.")},
         {"delay_days": 3, "brief": (
-            "Short follow-up. Add ONE new, concrete reason to talk taken from the "
-            "playbook (an outcome or an insight for their industry). Do not repeat the "
-            "first email. Same single ask.")},
+            "Second angle: a measurable outcome. Lead on ONE concrete result the "
+            "playbook records for a comparable organisation in their industry -- a "
+            "number, a timeframe or a before/after -- and nothing from the opener. "
+            "Close by asking whether that result is worth fifteen minutes.")},
         {"delay_days": 4, "brief": (
+            "Third angle: the pattern when nobody owns this. Describe, from the "
+            "playbook alone, what typically unfolds at organisations that leave it "
+            "unowned -- as a general pattern, NEVER as a statement about this "
+            "particular operation, and with no figure, amount or metric attached "
+            "to it. Ask whether the pattern matches what they see, and invite a "
+            "correction. Repeat no earlier proof.")},
+        {"delay_days": 4, "brief": (
+            "Fourth angle: find the right owner. Accept this may not sit on their "
+            "desk and ask, in one line, who decides it -- an introduction or a name "
+            "is a complete answer. Pitch nothing and claim nothing.")},
+        {"delay_days": 5, "brief": (
             "Final, courteous close-the-loop note. Offer to stop here if the timing is "
             "wrong and leave the same ask open.")},
     ],
@@ -643,10 +687,22 @@ _PLAN_SYSTEM = (
     "require naming competitors, a ranking, or any fact that may be absent "
     "from a given lead's data; where a fact may be missing, tell the writer to "
     "omit that claim and send the shorter honest message rather than stop. "
+    # Added 2026-11-24 with MAX_STEPS 3 -> 7. The cap used to be 3, which cut
+    # the cadence short of where the measured replies are; the risk of a long
+    # cadence is repetition, so the length and the new-angle rule arrive
+    # together and _angles_differ refuses an answer that says one thing twice.
+    "EVERY STEP MUST OPEN A NEW ANGLE. A step may not restate the previous "
+    "step's argument in other words, and may not be a bare nudge ('just "
+    "checking in', 'bumping this', 'did you see my email'). Each one brings "
+    "something the prospect has not been given yet -- a different problem "
+    "their role owns, a different proof from the playbook, a different "
+    "audience inside their company, a different form of the ask, or a "
+    "courteous close. Vary the ask too: a reply, a short call, a pointer to "
+    "the right person. The LAST step closes the loop and offers to stop.\n"
     "Respond with ONLY "
     'JSON: {"steps": [{"brief": "...", "delay_days": 0}, {"brief": "...", '
-    '"delay_days": 3}]} -- at most 3 steps, the first with delay_days 0, later '
-    "delays 1-14 days. No prose, no markdown fences."
+    '"delay_days": 3}]} -- 4 to 7 steps for email (2 for LinkedIn), the first '
+    "with delay_days 0, later delays 1-14 days. No prose, no markdown fences."
 )
 
 # Output contract (Phase 3 item 2). The step cap, the brief length and the
@@ -681,6 +737,34 @@ def _research(db: Session, strategy: Strategy, phase: int) -> str:
     return "\n\n".join(r or "" for r in rows)[:6000]
 
 
+def _angle_tokens(brief: str) -> set[str]:
+    """The content words of a brief — what decides which angle it takes."""
+    words = re.findall(r"[a-z]{3,}", (brief or "").lower())
+    return {w for w in words if w not in _ANGLE_STOPWORDS}
+
+
+def _angles_differ(briefs: list[str], limit: float = ANGLE_OVERLAP_MAX) -> bool:
+    """False when two briefs are the same angle said twice.
+
+    Jaccard overlap of content words, every pair. A long cadence is only worth
+    sending if each step is new to the reader (MIN_STEPS); without this the
+    step cap could be raised and the model would simply pad, which costs the
+    sender's domain reputation and buys no replies. Compared pairwise rather
+    than against the previous step only, because padding tends to alternate.
+    """
+    seen: list[set[str]] = []
+    for brief in briefs:
+        tokens = _angle_tokens(brief)
+        if not tokens:
+            return False
+        for earlier in seen:
+            union = tokens | earlier
+            if union and len(tokens & earlier) / len(union) > limit:
+                return False
+        seen.append(tokens)
+    return True
+
+
 def _valid_steps(data, channel: str) -> list[dict] | None:
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or not steps:
@@ -700,6 +784,11 @@ def _valid_steps(data, channel: str) -> list[dict] | None:
         out.append({"brief": brief[:BRIEF_MAX], "delay_days": delay})
     if channel == "whatsapp":
         out = out[:1]
+    # Too short, or long but repetitive, is a bad answer -- not a short
+    # sequence to ship. plan_steps falls back to FIXED_STEPS, which carries
+    # MIN_STEPS["email"] + 1 distinct angles of its own.
+    if len(out) < MIN_STEPS.get(channel, 1) or not _angles_differ([s["brief"] for s in out]):
+        return None
     return out
 
 
