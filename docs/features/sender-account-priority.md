@@ -47,6 +47,15 @@ mailboxes meant for cold outreach were never chosen.
 | Timeout or disconnect **inside** the send itself | `failed` with `outcome_unknown`: the server may have accepted it, so it is **never resent automatically** (same as Gmail's `OutcomeUnknown`) | unchanged |
 | QUIT fails after the server accepted the message | `sent` | unchanged |
 
+**A failing mailbox does not block the queue (R4).** A send that fails back to
+`scheduled` from an SMTP mailbox is marked `smtp send failed: ...` on `messages.error`.
+The pick ranks mailboxes by (open failures, sends today): one with such a message
+still waiting sorts after every healthy one, so a mailbox that is down (wrong port,
+host unreachable) delays one message instead of being picked for every message, every
+round. It is not excluded -- if all are failing, one is still tried and nothing is
+failed. The mark is cleared when a mailbox next claims the message, which is also when
+the failing mailbox becomes eligible to be tried again.
+
 A non-ASCII body is sent quoted-printable, so nothing 8-bit is written to a server
 that was not asked for 8BITMIME.
 

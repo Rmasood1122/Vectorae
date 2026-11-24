@@ -28,6 +28,10 @@ from app.core.crypto import decrypt as decrypt_str, encrypt as encrypt_str
 
 MAX_ACCOUNTS = MAX_ACCOUNTS_PER_USER
 
+#: `messages.error` prefix the send path writes when a send from an SMTP mailbox
+#: failed and the message went back to SCHEDULED (see open_failures).
+SEND_FAILED_PREFIX = "smtp send failed: "
+
 
 class SmtpServiceError(Exception):
     pass
@@ -147,18 +151,39 @@ def sends_today(session: Session, account_id: uuid.UUID, now: datetime | None = 
     ).scalar_one()
 
 
+def open_failures(session: Session, account_id: uuid.UUID) -> int:
+    """Messages whose last send from this mailbox failed and that no mailbox
+    has taken since: still SCHEDULED, still tagged `smtp:<id>`, error still the
+    send failure. Only that prefix counts -- a deferral or a render error also
+    leaves an error on a row carrying an old `sender_ref`, and is not the
+    mailbox's fault. The send path clears it when a mailbox next claims the row.
+    """
+    return session.execute(
+        select(func.count()).select_from(Message).where(
+            Message.sender_ref == f"smtp:{account_id}",
+            Message.status == MessageStatus.SCHEDULED,
+            Message.error.startswith(SEND_FAILED_PREFIX, autoescape=True),
+        )
+    ).scalar_one()
+
+
 def pick_account(
     session: Session, user_id: uuid.UUID, *, now: datetime | None = None,
     allowed: Callable[[CustomSmtpAccount], bool] | None = None,
 ) -> CustomSmtpAccount | None:
     """Return the active account with capacity that has sent the fewest emails today.
 
+    A mailbox with open send failures sorts AFTER every one without (then by
+    sends today): otherwise a mailbox that is down, never accumulating sends,
+    stays the first pick and blocks the queue. It is not excluded -- when every
+    mailbox is failing, one must still be tried.
+
     Capacity is the lower of warmup_limit(account) and account.daily_limit.
     Returns None if the user has no active SMTP accounts or all accounts are
     at their effective daily limit. `allowed` narrows the candidates.
     """
     best: CustomSmtpAccount | None = None
-    best_count = -1
+    best_rank: tuple[int, int] = (-1, -1)
 
     accounts = list_accounts(session, user_id)
     if not accounts:
@@ -171,8 +196,9 @@ def pick_account(
                  else sends_today(session, account.id, now))
         if count >= warmup_limit(account):
             continue
-        if best is None or count < best_count:
+        rank = (open_failures(session, account.id), count)
+        if best is None or rank < best_rank:
             best = account
-            best_count = count
+            best_rank = rank
 
     return best

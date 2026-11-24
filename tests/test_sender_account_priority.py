@@ -31,9 +31,9 @@ def _smtp(db, strategy, name="one", domain="mail.example.com", **kwargs):
     product = db.get(m.Product, strategy.product_id)
     address = f"{name}@{domain}"
     account = m.CustomSmtpAccount(
-        user_id=product.user_id, email_address=address, smtp_host="smtp.example.com",
-        smtp_port=587, smtp_username=address,
+        user_id=product.user_id, email_address=address, smtp_port=587, smtp_username=address,
         **{"smtp_password_ciphertext": encrypt("not-a-real-password"),
+           "smtp_host": "smtp.example.com",
            "daily_limit": 25, "is_active": True, **kwargs})
     db.add(account)
     db.commit()
@@ -351,3 +351,85 @@ class TestSmtpFailures:
             self, db_session, verified_strategy, smtp_server):
         smtp_server.cls.return_value.__exit__ = MagicMock(side_effect=TimeoutError("quit"))
         assert self._send(db_session, verified_strategy).ok
+
+
+class TestFailingMailboxDoesNotBlockTheQueue:
+    """Review R4: a mailbox whose sends fail transiently (host down, wrong port)
+    sorts AFTER healthy ones instead of being the first pick for ever."""
+
+    @pytest.fixture()
+    def hosts_down(self):
+        down = set()
+
+        def _connect(host, port, timeout=None):
+            if host in down:
+                raise ConnectionRefusedError(f"connection refused: {host}")
+            server = MagicMock()
+            server.__enter__ = lambda s: server
+            server.__exit__ = MagicMock(return_value=False)
+            return server
+
+        with patch("smtplib.SMTP", side_effect=_connect):
+            yield down
+
+    def _setup(self, db, sequence, strategy):
+        boxes = []
+        for age, name in enumerate(("oldest", "middle", "newest")):
+            box = _smtp(db, strategy, name, smtp_host=f"{name}.example.com")
+            box.created_at = box.created_at - timedelta(minutes=10 * (3 - age))
+            boxes.append(box)
+        db.add(m.Lead(strategy_id=strategy.id, source="apollo", external_id="L3",
+                      full_name="Lead 3", title="Owner", company="Co 3",
+                      email="lead3@co3.com", status=m.LeadStatus.VERIFIED,
+                      enrichment_json={"company_domain": "co3.com"}))
+        db.commit()
+        return boxes, _enroll(db, sequence)
+
+    def test_one_dead_mailbox_delays_one_message_and_the_rest_send(
+            self, db_session, fake_claude, hosts_down, email_sequence, verified_leads,
+            verified_strategy):
+        from app.workers.outreach_tasks import send_message_impl
+
+        (oldest, middle, newest), messages = self._setup(db_session, email_sequence,
+                                                         verified_strategy)
+        hosts_down.add("oldest.example.com")
+        results = [send_message_impl(db_session, msg.id, now=NOW) for msg in messages]
+        assert results == ["failed_transient", "sent", "sent", "sent"]
+        first = messages[0]
+        assert first.status == m.MessageStatus.SCHEDULED and "refused" in first.error
+        assert [msg.sender_ref for msg in messages[1:]] == [
+            f"smtp:{middle.id}", f"smtp:{newest.id}", f"smtp:{middle.id}"]
+        assert svc.open_failures(db_session, oldest.id) == 1
+        # Second pass: the delayed message leaves from a healthy mailbox.
+        assert send_message_impl(db_session, first.id, now=NOW) == "sent"
+        assert first.sender_ref == f"smtp:{newest.id}" and first.error is None
+        assert svc.open_failures(db_session, oldest.id) == 0     # recovered: tried again
+
+    def test_all_mailboxes_failing_fails_nothing(
+            self, db_session, fake_claude, hosts_down, email_sequence, verified_leads,
+            verified_strategy):
+        from app.workers.outreach_tasks import send_message_impl
+
+        boxes, messages = self._setup(db_session, email_sequence, verified_strategy)
+        hosts_down.update(box.smtp_host for box in boxes)
+        for _ in range(2):                                   # two dispatch rounds
+            assert {send_message_impl(db_session, msg.id, now=NOW)
+                    for msg in messages} == {"failed_transient"}
+        assert {msg.status for msg in messages} == {m.MessageStatus.SCHEDULED}
+        assert all(box.is_active for box in boxes)           # still tried, not retired
+        assert sum(svc.open_failures(db_session, box.id) for box in boxes) == len(messages)
+
+    def test_a_pool_deferral_is_not_counted_as_a_mailbox_failure(
+            self, db_session, fake_claude, hosts_down, email_sequence, verified_leads,
+            verified_strategy):
+        from app.workers.outreach_tasks import send_message_impl
+
+        (oldest, middle, newest), messages = self._setup(db_session, email_sequence,
+                                                         verified_strategy)
+        hosts_down.add("oldest.example.com")
+        assert send_message_impl(db_session, messages[0].id, now=NOW) == "failed_transient"
+        for box in (oldest, middle, newest):
+            box.daily_limit = 0
+        db_session.commit()
+        assert send_message_impl(db_session, messages[0].id, now=NOW) == "deferred_cap"
+        assert svc.open_failures(db_session, oldest.id) == 0

@@ -52,6 +52,7 @@ from app.services.message_personalization import (
 )
 from app.services.reply_classification import classify_reply
 from app.services import compliance_rules, reengagement
+from app.services.custom_smtp_service import SEND_FAILED_PREFIX as _SMTP_SEND_FAILED
 from app.services import whatsapp_optin as optin_svc
 from app.services.whatsapp_window import window_state_for_lead
 from app.workers.celery_app import celery_app
@@ -843,6 +844,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             message.sender_ref = f"whatsapp:{settings.whatsapp_phone_number_id}"
         elif isinstance(account, CustomSmtpAccount):
             message.sender_ref = f"smtp:{account.id}"
+            if (message.error or "").startswith(_SMTP_SEND_FAILED):
+                message.error = None   # the earlier mailbox's failure; this is a new attempt
         else:
             message.sender_ref = str(account.id)
     session.commit()
@@ -1096,6 +1099,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return "failed_permanent"
         message.status = MessageStatus.SCHEDULED
         message.error = result.error
+        if not is_phone and isinstance(account, CustomSmtpAccount):
+            # Marked so pick_account ranks this mailbox after healthy ones
+            # until another mailbox takes the message (open_failures).
+            message.error = f"{_SMTP_SEND_FAILED}{result.error}"
         session.commit()
         return "failed_transient"
 
