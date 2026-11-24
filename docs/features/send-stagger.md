@@ -71,9 +71,17 @@ neither punch a gap into the first-touch spacing.
 
 ### A burst never outlives its own sweep
 
-`window = beat_sweep_minutes * 60 - 60`. A message whose countdown would exceed
-that window is **not enqueued** — it waits for the next burst, in `scheduled_at`
-order.
+`_stagger_window_seconds(now)` is the time until the **next** dispatch sweep
+(beat fires on minutes `range(4, 60, beat_sweep_minutes)`), less a minute. A
+first-touch message whose countdown would exceed it is **not enqueued** — it
+waits for the next burst, in `scheduled_at` order.
+
+**Measured from `now`, not assumed.** `dispatch_due_messages_impl` is also
+called by hand: `POST /strategies/{id}/run-outbound` (the "Run Pipeline"
+button) and the `run_outbound` connector tool. A manual run at :30 has four
+minutes before the :34 sweep, not thirty — assuming a full window there would
+schedule sends out to :59 and the sweep would re-enqueue every one at countdown
+0, collapsing the spacing. Raised by the advisory review on #302.
 
 This is the non-obvious part. A message still `SCHEDULED` when the next sweep
 runs is selected again and enqueued with `countdown = 0`, and *that* copy
@@ -102,8 +110,19 @@ per active strategy, so a single busy strategy can approach that. Raising
 the database idle less.
 
 Nothing warns when the ceiling is reached — the deferral is only an INFO log
-line naming how many were held. If a backlog ever matters, that log is the
-signal, and a real alarm would be the follow-up.
+line naming how many were held. That count is **eligible first-touch messages
+only**: a row skipped for a paused campaign is not "held", and counting it
+would inflate the one backlog signal there is. If a backlog ever matters, that
+log is the signal, and a real alarm would be the follow-up.
+
+### It costs database idle time
+
+`beat_sweep_minutes = 30` exists partly so a database that bills for idle time
+can sleep between bursts. A staggered burst touches the database roughly once a
+minute for as long as it runs — up to 29 minutes at the defaults — so with any
+backlog it will not idle for five minutes at a stretch. That is accepted:
+sending is the point, and the alternative is the bulk pattern this feature
+exists to stop. Worth knowing before anyone attributes a database bill to it.
 
 ## What this does NOT do
 

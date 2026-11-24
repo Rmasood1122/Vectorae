@@ -24,6 +24,7 @@ import pytest
 from app.config import settings
 from app.db import models as m
 from app.services import sequence_engine as engine
+from app.workers import outreach_tasks
 from app.workers.outreach_tasks import dispatch_due_messages_impl
 from tests.conftest import NOW
 
@@ -110,7 +111,11 @@ class TestItNeverOutlivesItsOwnSweep:
         only enrols three, so the cap never fired and it passed with the cap
         deleted.
         """
-        monkeypatch.setattr(settings, "beat_sweep_minutes", 5)    # window = 240s
+        # Pin the window directly. Deriving it from NOW's minute would make
+        # this test's outcome depend on where the fixed clock happens to sit
+        # relative to the sweep marks -- the M-69 trap.
+        monkeypatch.setattr(outreach_tasks, "_stagger_window_seconds",
+                            lambda now: 240)
         monkeypatch.setattr(settings, "send_stagger_seconds", 150)
         assert len(verified_leads) == 3, "this test needs exactly three due messages"
         _due(db_session, verified_leads, 3)
@@ -187,3 +192,47 @@ class TestFollowUpsAreNotStaggered:
         countdowns = [c for _mid, c in recorder.calls]
         assert countdowns == [0, 0, 60], (
             f"first touch should be 0 then 60 with the follow-up at 0; got {countdowns}")
+
+
+class TestTheWindowIsMeasuredNotAssumed:
+    """`dispatch_due_messages_impl` is also called by hand -- POST
+    /strategies/{id}/run-outbound (the "Run Pipeline" button) and the
+    `run_outbound` connector tool. The advisory review on #302 caught that the
+    window was computed as if a sweep had just started, so a manual run at :30
+    would schedule sends out to :59 and the :34 sweep would re-enqueue every
+    one of them with countdown 0 -- collapsing exactly what the cap exists to
+    protect.
+    """
+
+    @pytest.mark.parametrize("minute,second,sweep,expect", [
+        # Beat's own case: dispatch fires at :04, next sweep :34 -> 30 min.
+        (4, 0, 30, 30 * 60 - 60),
+        # A manual run four minutes before the next sweep gets four minutes.
+        (30, 0, 30, 4 * 60 - 60),
+        # Seconds count: the same run 30s later gets 30s less.
+        (30, 30, 30, 4 * 60 - 30 - 60),
+        # Past the last mark of the hour, it wraps to :04 next hour.
+        (50, 0, 30, 14 * 60 - 60),
+        # A manual run inside the final minute never returns a negative.
+        (33, 30, 30, 0),
+    ])
+    def test_window_is_time_until_the_next_sweep(
+            self, minute, second, sweep, expect, monkeypatch):
+        monkeypatch.setattr(settings, "beat_sweep_minutes", sweep)
+        at = NOW.replace(minute=minute, second=second)
+        assert outreach_tasks._stagger_window_seconds(at) == expect
+
+    def test_a_manual_run_just_before_a_sweep_staggers_almost_nothing(
+            self, db_session, enrolled, verified_leads, verified_strategy, recorder,
+            monkeypatch):
+        """The reviewer's scenario, end to end: a run at :33:30 has 0s of
+        window, so only the first message goes and the rest wait for the
+        sweep. Better a short burst than silently collapsed spacing."""
+        monkeypatch.setattr(settings, "send_stagger_seconds", 60)
+        _due(db_session, verified_leads, 3)
+
+        out = dispatch_due_messages_impl(
+            db_session, now=NOW.replace(minute=33, second=30), enqueue=recorder)
+
+        assert [c for _mid, c in recorder.calls] == [0]
+        assert len(out) == 1, "a send was scheduled past the next sweep"

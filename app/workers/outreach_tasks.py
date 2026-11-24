@@ -118,6 +118,29 @@ def _get_whatsapp_channel(session: Session) -> OutreachChannel:
 # --------------------------------------------------------------------------
 
 
+def _stagger_window_seconds(now: datetime) -> int:
+    """Seconds from `now` until the next dispatch sweep, less a minute.
+
+    A staggered send has to land BEFORE the next sweep. A message still
+    SCHEDULED when that sweep runs is selected again and enqueued with
+    countdown 0, and that copy transmits at once -- the claim stops a double
+    send but not the collapse of the spacing.
+
+    Measured from `now` rather than assumed, because `dispatch_due_messages_impl`
+    is also called by hand: POST /strategies/{id}/run-outbound (the "Run
+    Pipeline" button) and the `run_outbound` connector tool. Raised by the
+    advisory review on #302: a manual run at :30 would otherwise schedule sends
+    out to :59 and the :34 sweep would re-enqueue every one of them at 0.
+
+    Beat fires dispatch on `_sweep(4)`, i.e. minutes range(4, 60,
+    beat_sweep_minutes).
+    """
+    marks = list(range(4, 60, settings.beat_sweep_minutes)) or [4]
+    ahead = next((m - now.minute for m in marks if m > now.minute),
+                 60 - now.minute + marks[0])
+    return max(ahead * 60 - now.second - 60, 0)
+
+
 def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
                                enqueue=None) -> list[str]:
     """Resume due paused enrollments, then enqueue every due SCHEDULED
@@ -159,16 +182,12 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     # to in this sequence, so there is nothing for them to have replied to.
     # Follow-ups keep countdown 0 and the original ordering. The 2026-11-24
     # incident was fifteen FIRST-TOUCH emails, so this covers it.
-    # A staggered burst must finish inside its own sweep. A message still
-    # SCHEDULED when the next sweep runs is enqueued AGAIN with countdown 0,
-    # and that copy transmits at once -- the claim makes the duplicate
-    # harmless but not the ordering, so the spacing would silently collapse
-    # exactly when there is most to send. Anything that does not fit waits for
-    # the next burst instead, in scheduled_at order (the query above).
-    window = max(settings.beat_sweep_minutes * 60 - 60, 0)
+    # A staggered burst must finish before the NEXT sweep (see the helper).
+    window = _stagger_window_seconds(now)
 
     enqueued: list[str] = []
     staggered = 0          # first-touch messages given a countdown so far
+    held = 0               # first-touch messages deferred to the next burst
     for message, strategy in rows:
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
@@ -178,13 +197,17 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
             continue
         countdown = staggered * stagger
         if stagger and countdown > window:
-            logger.info("dispatch: first-touch message(s) held for the next "
-                        "burst (stagger %ds fills the %ds window)",
-                        stagger, window)
-            continue      # a follow-up later in the queue still goes out
+            held += 1     # counted below: only ELIGIBLE rows, never a
+            continue      # paused-campaign skip. A follow-up later in the
+                          # queue still goes out.
         enqueue(str(message.id), countdown)
         enqueued.append(str(message.id))
         staggered += 1
+    if held:
+        # The only backlog signal there is (docs/features/send-stagger.md).
+        logger.info("dispatch: %d first-touch message(s) held for the next "
+                    "burst (stagger %ds fills the %ds window)",
+                    held, stagger, window)
     return enqueued
 
 
