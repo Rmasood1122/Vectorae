@@ -1,0 +1,90 @@
+# Sends are spaced inside a burst
+
+**Status:** shipped 2026-11-24. **Setting:** `SEND_STAGGER_SECONDS` (default 60).
+
+## What happened
+
+The first real outbound batch went out on 2026-11-24. `send_time.place` had
+assigned fifteen different minutes — 17:04, 17:06, 17:08 … 17:29 — and exactly
+one message left at 17:04. The other fourteen all sat until the next dispatch
+sweep and were enqueued **together**.
+
+The per-minute times were decorative. `dispatch-due-messages` runs on
+`_sweep(4)`, and with `beat_sweep_minutes = 30` that is `crontab(minute="4,34")`
+— **twice an hour**. Every message whose time fell inside a half hour became due
+before the same sweep and was handed to the workers in one go. Fifteen
+first-touch emails leaving one domain in the same second is the shape a
+receiving provider reads as bulk, and this domain's SPF/DKIM is still
+unconfirmed in Resend (GAP-007).
+
+## Why the sweep cadence was not the thing to change
+
+The obvious fix — run dispatch every minute — breaks a compliance ordering that
+is deliberate. `poll-gmail-replies` runs at `_sweep(0)` and dispatch at
+`_sweep(4)`, four minutes later, so that (`app/workers/celery_app.py`):
+
+> a reply that arrived since the last burst (**"stop" included**) is on record
+> before the next step is sent
+
+Dispatching every minute would let a step go out to someone whose "stop" reply
+had not been polled or classified yet. The half-hour cadence also exists so a
+database that bills for idle time can sleep between bursts (`app/config.py`,
+`beat_sweep_minutes`).
+
+So the spacing belongs **inside** the burst.
+
+## What now happens
+
+`dispatch_due_messages_impl` enqueues the *n*-th eligible message with
+`countdown = n * send_stagger_seconds`. The first message of a burst is never
+delayed, so spacing costs no latency on the first send.
+
+- `60` (default) — one minute between sends.
+- `0` — the whole burst at once, i.e. the behaviour before this change.
+
+The countdown counts **enqueued** messages, not rows examined: a row skipped for
+a paused campaign does not punch a gap into everyone else's spacing.
+
+### A burst never outlives its own sweep
+
+`window = beat_sweep_minutes * 60 - 60`. A message whose countdown would exceed
+that window is **not enqueued** — it waits for the next burst, in `scheduled_at`
+order.
+
+This is the non-obvious part. A message still `SCHEDULED` when the next sweep
+runs is selected again and enqueued with `countdown = 0`, and *that* copy
+transmits immediately. The send claim (a conditional `scheduled -> sending`
+UPDATE) makes the duplicate harmless, but it does not restore the ordering — so
+without the cap the spacing would silently collapse exactly when there is most
+to send. `tests/test_send_stagger.py` pins it, and deleting the cap fails that
+test.
+
+## The throughput ceiling this creates
+
+A burst spans one sweep, so:
+
+```
+max sends per burst = (beat_sweep_minutes * 60 - 60) / send_stagger_seconds
+```
+
+At the defaults: `(30*60 - 60) / 60` = **29 per burst**, two bursts an hour,
+**~1,392 a day**. GAP-RT-09 notes default-on daily sourcing of up to 1,000 leads
+per active strategy, so a single busy strategy can approach that. Raising
+`send_stagger_seconds` lowers the ceiling proportionally; lowering
+`beat_sweep_minutes` raises it (and speeds reply pickup) at the cost of letting
+the database idle less.
+
+Nothing warns when the ceiling is reached — the deferral is only an INFO log
+line naming how many were held. If a backlog ever matters, that log is the
+signal, and a real alarm would be the follow-up.
+
+## What this does NOT do
+
+- **It does not change `send_time.place`.** Placement still assigns per-minute
+  times and can still put two messages in the same minute; the stagger, not the
+  placement, is what separates them now.
+- **It does not pace per mailbox or per domain.** The gap is per burst across
+  every account, so two mailboxes sending at once are still one gap apart in
+  total, not each.
+- **It did not help the 2026-11-24 batch.** Those fourteen had already been
+  placed and went out in the 17:34 burst before this shipped.

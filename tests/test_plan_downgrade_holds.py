@@ -194,7 +194,7 @@ class TestAtSendTime:
         entitle_owner(db_session, verified_strategy, m.PlanTier.FREE)
         send_message_impl(db_session, wa_message.id, channel=fake_channel, now=NOW)
         enqueued = outreach_tasks.dispatch_due_messages_impl(
-            db_session, now=NOW, enqueue=lambda mid: None)
+            db_session, now=NOW, enqueue=lambda mid, countdown: None)
         assert str(wa_message.id) not in enqueued
         # and a retry of the task is a no-op
         assert send_message_impl(db_session, wa_message.id, channel=fake_channel,

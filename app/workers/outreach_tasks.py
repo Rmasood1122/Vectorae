@@ -121,9 +121,17 @@ def _get_whatsapp_channel(session: Session) -> OutreachChannel:
 def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
                                enqueue=None) -> list[str]:
     """Resume due paused enrollments, then enqueue every due SCHEDULED
-    message whose campaign is active. Returns the enqueued message ids."""
+    message whose campaign is active. Returns the enqueued message ids.
+
+    Sends are STAGGERED by `send_stagger_seconds` (docs/features/send-
+    stagger.md). The burst cadence is slow on purpose -- reply polling runs
+    four minutes ahead of dispatch so a "stop" is on record before the next
+    step goes out -- so without a stagger every message due in that half hour
+    transmits in the same second. `enqueue` therefore takes the countdown.
+    """
     now = now or _now()
-    enqueue = enqueue or (lambda mid: send_message.delay(mid))
+    enqueue = enqueue or (
+        lambda mid, countdown: send_message.apply_async((mid,), countdown=countdown))
 
     engine.resume_due_enrollments(session, now)
 
@@ -136,11 +144,26 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .order_by(Message.scheduled_at)
     ).all()
 
+    stagger = max(settings.send_stagger_seconds, 0)
+    # A staggered burst must finish inside its own sweep. A message still
+    # SCHEDULED when the next sweep runs is enqueued AGAIN with countdown 0,
+    # and that copy transmits at once -- the claim makes the duplicate
+    # harmless but not the ordering, so the spacing would silently collapse
+    # exactly when there is most to send. Anything that does not fit waits for
+    # the next burst instead, in scheduled_at order (the query above).
+    window = max(settings.beat_sweep_minutes * 60 - 60, 0)
+
     enqueued: list[str] = []
     for message, strategy in rows:
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
-        enqueue(str(message.id))
+        countdown = len(enqueued) * stagger
+        if stagger and countdown > window:
+            logger.info("dispatch: %d message(s) held for the next burst "
+                        "(stagger %ds fills the %ds window)",
+                        len(rows) - len(enqueued), stagger, window)
+            break
+        enqueue(str(message.id), countdown)
         enqueued.append(str(message.id))
     return enqueued
 
