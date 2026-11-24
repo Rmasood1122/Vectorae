@@ -31,19 +31,43 @@ had not been polled or classified yet. The half-hour cadence also exists so a
 database that bills for idle time can sleep between bursts (`app/config.py`,
 `beat_sweep_minutes`).
 
-So the spacing belongs **inside** the burst.
+So the spacing belongs **inside** the burst — and, as the advisory review on
+#302 established, **only for first touch**.
+
+## First touch only, and why that is the whole safety argument
+
+Delaying a send inside a burst stretches the gap between the last reply poll
+and the send from about 4 minutes to the whole window (29 at the defaults).
+For a **follow-up** that is the same regression this feature's own rationale
+gives for not dispatching every minute:
+
+> a lead replies "stop" at :05; their step-2 is dispatched at :04 with a
+> 1,200 s countdown and reaches them at :24; `EnrollmentStatus.STOPPED` cannot
+> fire, because nothing polls until :30.
+
+So only `step_no == 1` is staggered. A first-touch message cannot be racing a
+reply — the lead has not been written to in this sequence, so there is nothing
+for them to have replied to. Follow-ups keep `countdown = 0` and the original
+ordering, exactly as before this change. The 2026-11-24 incident was fifteen
+**first-touch** emails, so this covers it.
+
+The first version of this change staggered everything, and this document
+asserted an ordering it no longer kept. `tests/test_send_stagger.py::
+TestFollowUpsAreNotStaggered` pins it both ways; staggering follow-ups again
+fails two tests.
 
 ## What now happens
 
-`dispatch_due_messages_impl` enqueues the *n*-th eligible message with
-`countdown = n * send_stagger_seconds`. The first message of a burst is never
-delayed, so spacing costs no latency on the first send.
+`dispatch_due_messages_impl` enqueues the *n*-th eligible **first-touch**
+message with `countdown = n * send_stagger_seconds`. The first message of a
+burst is never delayed, so spacing costs no latency on the first send.
 
 - `60` (default) — one minute between sends.
 - `0` — the whole burst at once, i.e. the behaviour before this change.
 
-The countdown counts **enqueued** messages, not rows examined: a row skipped for
-a paused campaign does not punch a gap into everyone else's spacing.
+The countdown counts **staggered first-touch** sends, not rows examined: a row
+skipped for a paused campaign, and a follow-up dispatched at countdown 0,
+neither punch a gap into the first-touch spacing.
 
 ### A burst never outlives its own sweep
 
@@ -64,8 +88,11 @@ test.
 A burst spans one sweep, so:
 
 ```
-max sends per burst = (beat_sweep_minutes * 60 - 60) / send_stagger_seconds
+max FIRST-TOUCH sends per burst =
+    (beat_sweep_minutes * 60 - 60) / send_stagger_seconds
 ```
+
+Follow-ups are not staggered, so they are not subject to this ceiling.
 
 At the defaults: `(30*60 - 60) / 60` = **29 per burst**, two bursts an hour,
 **~1,392 a day**. GAP-RT-09 notes default-on daily sourcing of up to 1,000 leads

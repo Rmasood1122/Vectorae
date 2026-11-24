@@ -145,6 +145,20 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     ).all()
 
     stagger = max(settings.send_stagger_seconds, 0)
+    # FIRST TOUCH ONLY, and this is the whole reason the stagger is safe.
+    #
+    # Reply polling runs at _sweep(0) and dispatch at _sweep(4) so that a reply
+    # which arrived before the burst -- "stop" included -- is on record before
+    # the next step is sent. Delaying a send inside the burst stretches the gap
+    # between that poll and the send from about 4 minutes to the whole window
+    # (29 at the defaults), which is the very regression this feature's own
+    # rationale gives for not dispatching every minute. Raised by the advisory
+    # review on #302.
+    #
+    # A step-1 message cannot be racing a reply: the lead has not been written
+    # to in this sequence, so there is nothing for them to have replied to.
+    # Follow-ups keep countdown 0 and the original ordering. The 2026-11-24
+    # incident was fifteen FIRST-TOUCH emails, so this covers it.
     # A staggered burst must finish inside its own sweep. A message still
     # SCHEDULED when the next sweep runs is enqueued AGAIN with countdown 0,
     # and that copy transmits at once -- the claim makes the duplicate
@@ -154,17 +168,23 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     window = max(settings.beat_sweep_minutes * 60 - 60, 0)
 
     enqueued: list[str] = []
+    staggered = 0          # first-touch messages given a countdown so far
     for message, strategy in rows:
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
-        countdown = len(enqueued) * stagger
+        if message.step_no != 1:
+            enqueue(str(message.id), 0)   # follow-up: unchanged ordering
+            enqueued.append(str(message.id))
+            continue
+        countdown = staggered * stagger
         if stagger and countdown > window:
-            logger.info("dispatch: %d message(s) held for the next burst "
-                        "(stagger %ds fills the %ds window)",
-                        len(rows) - len(enqueued), stagger, window)
-            break
+            logger.info("dispatch: first-touch message(s) held for the next "
+                        "burst (stagger %ds fills the %ds window)",
+                        stagger, window)
+            continue      # a follow-up later in the queue still goes out
         enqueue(str(message.id), countdown)
         enqueued.append(str(message.id))
+        staggered += 1
     return enqueued
 
 

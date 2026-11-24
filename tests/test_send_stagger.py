@@ -136,3 +136,54 @@ class TestItNeverOutlivesItsOwnSweep:
         out = dispatch_due_messages_impl(db_session, now=NOW, enqueue=recorder)
 
         assert out == [] and recorder.calls == []
+
+
+class TestFollowUpsAreNotStaggered:
+    """The advisory review on #302 caught this, and it is the reason the
+    stagger is safe at all.
+
+    Reply polling runs at `_sweep(0)` and dispatch at `_sweep(4)` so a reply
+    that arrived before the burst -- "stop" included -- is on record before the
+    next step is sent. Delaying a send inside the burst stretches the gap
+    between that poll and the send from ~4 minutes to the whole window (29 at
+    the defaults). For a FOLLOW-UP that is a real regression: a lead could
+    reply "stop" at :05, their step-2 could be dispatched at :04 with a
+    1,200 s countdown, reach them at :24, and `EnrollmentStatus.STOPPED` could
+    not fire because nothing polls until :30.
+
+    A step-1 message cannot race a reply -- the lead has not been written to in
+    this sequence -- so only first touch is spaced.
+    """
+
+    def test_a_follow_up_is_sent_with_no_countdown(
+            self, db_session, enrolled, verified_leads, verified_strategy, recorder,
+            monkeypatch):
+        monkeypatch.setattr(settings, "send_stagger_seconds", 60)
+        msgs = _due(db_session, verified_leads, 3)
+        for row in msgs:
+            row.step_no = 2
+        db_session.commit()
+
+        out = dispatch_due_messages_impl(db_session, now=NOW, enqueue=recorder)
+
+        assert len(out) == 3, "follow-ups must still all be dispatched"
+        assert [c for _mid, c in recorder.calls] == [0, 0, 0], (
+            "a follow-up was delayed, which widens the reply-to-send gap from "
+            "~4 min to the whole sweep window")
+
+    def test_a_follow_up_does_not_consume_a_first_touch_slot(
+            self, db_session, enrolled, verified_leads, verified_strategy, recorder,
+            monkeypatch):
+        """The countdown counts staggered FIRST-TOUCH sends. If a follow-up
+        advanced that counter it would punch a gap into the first-touch
+        spacing and shrink the burst for no reason."""
+        monkeypatch.setattr(settings, "send_stagger_seconds", 60)
+        msgs = _due(db_session, verified_leads, 3)
+        msgs[1].step_no = 2          # a follow-up in the middle of the queue
+        db_session.commit()
+
+        dispatch_due_messages_impl(db_session, now=NOW, enqueue=recorder)
+
+        countdowns = [c for _mid, c in recorder.calls]
+        assert countdowns == [0, 0, 60], (
+            f"first touch should be 0 then 60 with the follow-up at 0; got {countdowns}")
