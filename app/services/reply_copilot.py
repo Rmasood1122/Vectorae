@@ -45,6 +45,7 @@ import re
 import statistics
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -110,6 +111,16 @@ MAX_FINAL_CHARS = 5000
 MAX_REPLY_CHARS = 4000
 MAX_PLAYBOOK_CHARS = 6000
 MAX_CLAIMS = 20
+
+#: How far out a reply draft may propose a specific time. A meeting set
+#: more than a week ahead is missed at roughly twice the rate of one set
+#: inside two days, so the draft offers the soonest REAL slots and leaves
+#: everything further out to the booking link.
+PROPOSAL_WINDOW_HOURS = 48
+
+#: Two: enough to feel like a choice, few enough to be answered with one
+#: word. A list of five is another form of asking them to do the work.
+PROPOSALS = 2
 #: Strategy pipeline, phase 7 ("Objection mapping, proof assets, case-study
 #: angles"): Rebuttal scripts, Objection-handling FAQ, Phase synthesis.
 PLAYBOOK_STEPS = (56, 62, 63)
@@ -412,6 +423,75 @@ def objection_playbook(session: Session, strategy: Strategy | None) -> tuple[str
     return text, [r.step_id for r in rows if r.output]
 
 
+def _active_booking_page(session: Session, owner_id) -> CalendarBookingPage | None:
+    """The owner's first active Vectorae booking page, or None."""
+    if owner_id is None:
+        return None
+    return session.execute(
+        select(CalendarBookingPage)
+        .where(CalendarBookingPage.user_id == owner_id,
+               CalendarBookingPage.is_active.is_(True))
+        .order_by(CalendarBookingPage.created_at, CalendarBookingPage.id).limit(1)
+    ).scalars().first()
+
+
+def proposed_times(session: Session, owner_id, lead: Lead,
+                   now: datetime | None = None) -> list[str]:
+    """Up to PROPOSALS real, free slots inside the next PROPOSAL_WINDOW_HOURS.
+
+    WHY TWO CONCRETE TIMES AND NOT JUST THE LINK. A link asks the prospect to
+    do the work of choosing; two times ask them to say yes. And the window is
+    deliberately short: a meeting booked more than a week out is missed at
+    roughly twice the rate of one inside two days, so the soonest real slots
+    are worth more than the most convenient ones. Anything further out is
+    what the booking link is for -- this never replaces it.
+
+    These are REAL slots, read through calendar_service.available_slots, so
+    they already respect the host's availability rules, existing bookings,
+    per-day limits and minimum notice. Rendered in the LEAD's own timezone
+    (lead_timezone.resolve), because "9:00" in the host's zone is the one
+    detail a prospect cannot check and will get wrong.
+
+    Returns [] whenever there is no booking page, no availability rule or no
+    free slot in the window -- the caller then offers the link alone rather
+    than inventing a time.
+    """
+    from app.services import calendar_service, lead_timezone  # noqa: PLC0415
+
+    page = _active_booking_page(session, owner_id)
+    if page is None:
+        return []
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    zone_name, _basis = lead_timezone.resolve(lead, session)
+    try:
+        zone = ZoneInfo(zone_name)
+    except Exception:  # noqa: BLE001 -- an unknown zone must not lose the slot
+        zone_name, zone = "UTC", timezone.utc
+    horizon = now + timedelta(hours=PROPOSAL_WINDOW_HOURS)
+    try:
+        slots = calendar_service.available_slots(
+            session, page,
+            # +1 day: available_slots counts whole LOCAL days, so asking for
+            # exactly two can stop short of the 48th hour in some zones. The
+            # horizon below, not the day count, is what bounds the answer.
+            days=PROPOSAL_WINDOW_HOURS // 24 + 1, now=now,
+            invitee_timezone=zone_name)
+    except Exception as exc:  # noqa: BLE001 -- never block a draft on the calendar
+        logger.warning("reply copilot: could not read slots for owner %s: %s",
+                       owner_id, exc)
+        return []
+    out = []
+    for slot in slots:
+        start = slot["start_at"]
+        start = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
+        if start > horizon:
+            break
+        out.append(f"{start.astimezone(zone):%a %-d %b, %-I:%M %p} ({zone_name})")
+        if len(out) >= PROPOSALS:
+            break
+    return out
+
+
 def booking_links(session: Session, sequence: Sequence | None, owner_id) -> tuple[str | None, set]:
     """(the link to offer, every form of it a draft may contain).
 
@@ -425,14 +505,7 @@ def booking_links(session: Session, sequence: Sequence | None, owner_id) -> tupl
         raw = sequence.booking_url.strip()
         tagged = tag_booking_url(raw, owner_id) or raw
         return tagged, {raw, tagged}
-    if owner_id is None:
-        return None, set()
-    page = session.execute(
-        select(CalendarBookingPage)
-        .where(CalendarBookingPage.user_id == owner_id,
-               CalendarBookingPage.is_active.is_(True))
-        .order_by(CalendarBookingPage.created_at, CalendarBookingPage.id).limit(1)
-    ).scalars().first()
+    page = _active_booking_page(session, owner_id)
     if page is None:
         return None, set()
     url = f"{settings.frontend_url.rstrip('/')}/book/?slug={page.slug}"
@@ -507,7 +580,14 @@ _SYSTEM = (
     "customer name or deadline.\n"
     "LINKS. The ONLY link you may include is the BOOKING LINK, copied exactly; "
     "include it when they want to meet or the next step is a call. Never "
-    "include any other link, even if the reply contains or asks for one."
+    "include any other link, even if the reply contains or asks for one.\n"
+    "TIMES. When the next step is a meeting and PROPOSED TIMES are given, "
+    "offer BOTH of them, copied exactly as written, and say either works or "
+    "they can pick another on the booking link. Those times are the only "
+    "times you may name: they are real free slots in the sender's calendar, "
+    "and any other time you write may already be booked. When PROPOSED TIMES "
+    "says none are available, name NO time at all -- offer the booking link, "
+    "or ask what suits them."
 )
 
 DRAFT_SCHEMA = {
@@ -552,6 +632,8 @@ APPROVED CLAIMS (the only statements about us you may make, quoted exactly):
 
 BOOKING LINK: {booking}
 
+PROPOSED TIMES (real free slots; the only times you may name): {times}
+
 NEVER USE THESE WORDS OR PHRASES: {forbidden}
 
 Write the answer now."""
@@ -571,9 +653,23 @@ def _trim_words(text: str, limit: int = MAX_DRAFT_WORDS) -> str:
     return " ".join(words[:limit]).rstrip(",;:") + "."
 
 
+#: A specific clock time in the draft: "9am", "2:30 PM", "at 10 a.m.". A bare
+#: "Tuesday at 10" is NOT matched -- it is a question about a day, not a claim
+#: that a slot is free, and the existing guards already allow it.
+_CLOCK_TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\.?\b", re.I)
+
+
+def clock_times_in(text: str) -> set[tuple[int, int, str]]:
+    """Every specific clock time in `text`, as (hour12, minute, 'a'|'p')."""
+    out = set()
+    for hour, minute, half in _CLOCK_TIME.findall(text or ""):
+        out.add((int(hour) % 12, int(minute or 0), half.lower()))
+    return out
+
+
 def draft_problems(body: str, *, allowed_urls: set, forbidden: list[str],
                    own_domains: set = frozenset(), claims_on_file: bool = True,
-                   product_name: str = "") -> list[str]:
+                   product_name: str = "", offered_times: list[str] | None = None) -> list[str]:
     """Why a generated draft is unusable ([] = usable). Pure.
 
     `claims_on_file` False means the prompt said "make no claims about us"
@@ -597,6 +693,17 @@ def draft_problems(body: str, *, allowed_urls: set, forbidden: list[str],
                if not link_allowed(u, allowed_urls=allowed_urls, own_domains=own_domains)]
     if foreign:
         problems.append("it contains a link that is not the booking link")
+    # A time we did not offer may already be booked, so naming one is a false
+    # statement about our own calendar that nothing downstream would catch --
+    # the prospect accepts, and the slot is gone. Only checked when times WERE
+    # offered: with none on the table a soft "does Tuesday suit?" is still an
+    # ordinary question, not a claim (tests/test_reply_copilot_strictness_guards).
+    if offered_times:
+        allowed = set()
+        for text in offered_times:
+            allowed |= clock_times_in(text)
+        if clock_times_in(body) - allowed:
+            problems.append("it names a time we did not offer")
     if not claims_on_file and any(guardrails.is_sender_claim(sentence, product_name)
                                   for sentence in re.split(r"(?<=[.!?])\s+", body)):
         problems.append("it makes a claim about us, and no approved claims are on file")
@@ -626,6 +733,7 @@ def _generate(session: Session, reply: InboundReply, lead: Lead, strategy: Strat
     enrollment = _send_enrollment(session, lead, answered)
     sequence = session.get(Sequence, enrollment.sequence_id) if enrollment else None
     booking, allowed_urls = booking_links(session, sequence, owner_id)
+    times = proposed_times(session, owner_id, lead)
     own_domains = sender_domains(session, owner_id)
     original, step_no = reply_intelligence._original_message(session, reply)  # noqa: SLF001
 
@@ -646,6 +754,9 @@ def _generate(session: Session, reply: InboundReply, lead: Lead, strategy: Strat
         claims="\n".join(f"- {c['text']}" for c in claims) or "(none -- make no claims "
                                                                 "about us)",
         booking=booking or "(none -- do not invent one; offer to find a time by reply)",
+        times=" or ".join(times) if times else (
+            "(none free in the next 48 hours -- name no time; offer the booking "
+            "link or ask what suits them)"),
         forbidden=", ".join(list(reply_intelligence.BANNED_WORDS) + forbidden),
     )
 
@@ -653,7 +764,8 @@ def _generate(session: Session, reply: InboundReply, lead: Lead, strategy: Strat
     body = _trim_words(str((data or {}).get("body") or "").strip())
     problems = draft_problems(body, allowed_urls=allowed_urls, forbidden=forbidden,
                               own_domains=own_domains, claims_on_file=bool(claims),
-                              product_name=product.name if product else "")
+                              product_name=product.name if product else "",
+                              offered_times=times)
     if problems:
         data = _ask(_SYSTEM + "\nYOUR PREVIOUS ANSWER WAS REJECTED because "
                     + "; ".join(problems) + ". Rewrite it without that, same meaning.",
@@ -661,7 +773,8 @@ def _generate(session: Session, reply: InboundReply, lead: Lead, strategy: Strat
         body = _trim_words(str((data or {}).get("body") or "").strip())
         problems = draft_problems(body, allowed_urls=allowed_urls, forbidden=forbidden,
                                   own_domains=own_domains, claims_on_file=bool(claims),
-                                  product_name=product.name if product else "")
+                                  product_name=product.name if product else "",
+                                  offered_times=times)
         if problems:
             logger.warning("reply copilot: draft for reply %s unusable after a repair "
                            "attempt (%s) -- no draft", reply.id, "; ".join(problems))
@@ -675,6 +788,7 @@ def _generate(session: Session, reply: InboundReply, lead: Lead, strategy: Strat
             "playbook_steps": playbook_steps,
             "approved_claim_ids": [c["id"] for c in claims],
             "booking_url": booking,
+            "proposed_times": list(times),
             "forbidden_phrases": len(forbidden),
         },
     }
