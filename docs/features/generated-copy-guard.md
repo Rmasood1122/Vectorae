@@ -71,6 +71,26 @@ asserts none of them trips. Ordinary English near a marker is covered too:
 **Adding a marker requires a negative-control test proving it does not fire on
 genuine copy.**
 
+## The wiring is tested, not just the detector
+
+Testing `check()` in isolation would leave the placement unprotected: someone
+could delete the call, move it below `send_review.gate`, or break the
+`isinstance` branch in the handler, and a detector-only suite would stay green
+while a refusal was queued for review or retried as `SCHEDULED`.
+
+`TestTheSendPathRefusesIt` drives the real `send_message_impl` with refusal copy
+and asserts the return is `blocked_copy_not_an_email`, the message is `FAILED`
+with the markers on the row, the audit row is written, the provider was never
+called, and **no review-queue row exists**. A fourth case sends ordinary copy
+through the same path and asserts it is untouched.
+
+That last assertion needs care. The review queue is flag-gated and the trigger
+needs an executive title, so without both the message simply sends, no review
+row is written either way, and the test passes with the guard removed —
+asserting nothing. It therefore enables the flag and gives the lead the
+`vip_title` that held the real refusal. Removing the guard call then fails all
+three, reproducing the incident.
+
 ## The upstream cause, also fixed
 
 `_PLAN_SYSTEM` in `app/services/autopilot.py` is the instruction Autopilot gives

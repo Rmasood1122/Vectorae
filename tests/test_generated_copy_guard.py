@@ -16,9 +16,15 @@ Synthetic names and example.com addresses only (R-S5).
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
+from app.db import models as m
+from app.integrations.outreach_base import OutboundMessage
 from app.services import generated_copy_guard as guard
 from app.services.generated_copy_guard import GeneratedCopyNotAnEmail
+from app.workers import outreach_tasks
+from app.workers.outreach_tasks import send_message_impl
+from tests.conftest import NOW
 
 # --- the defect, as it actually rendered -------------------------------------
 
@@ -143,3 +149,114 @@ class TestEdges:
     def test_case_is_ignored(self):
         with pytest.raises(GeneratedCopyNotAnEmail):
             guard.check("HOLD - DO NOT SEND", "whatever")
+
+
+# -----------------------------------------------------------------------------
+# The WIRING, not just the detector.
+#
+# The advisory reviewer on #300 was right: everything above calls
+# `guard.check` directly, so the suite would have stayed green if someone moved
+# the call below `send_review.gate`, deleted it, or broke the `isinstance`
+# branch in the handler -- and a refusal would then be queued for review or
+# retried as SCHEDULED. Emptying `_MARKERS` does not cover any of that.
+#
+# These drive the real send path.
+# -----------------------------------------------------------------------------
+
+
+def _render(subject, body):
+    """Stand-in renderer. Keyword-tolerant, like the real one (F02 passes now=)."""
+    def _inner(session, strategy, lead, sequence, message, **_kwargs):
+        message.subject, message.body = subject, body
+        return OutboundMessage(message_id=str(message.id), lead_id=str(lead.id),
+                               to_address=lead.email, subject=subject, body=body)
+    return _inner
+
+
+def _message_for(db, lead):
+    return db.execute(select(m.Message).where(m.Message.lead_id == lead.id)).scalar_one()
+
+
+def _audit_rows(db, message):
+    return db.execute(select(m.ComplianceAuditLog)
+                      .where(m.ComplianceAuditLog.message_id == message.id)).scalars().all()
+
+
+class TestTheSendPathRefusesIt:
+    def test_a_refusal_fails_the_message_and_never_transmits(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render(REFUSAL_SUBJECT, REFUSAL_BODY))
+        msg = _message_for(db_session, verified_leads[0])
+
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out == "blocked_copy_not_an_email"
+        assert fake_channel.sent == [], "a refusal was transmitted to a prospect"
+        assert msg.status is m.MessageStatus.FAILED
+        assert "not an email" in (msg.error or "")
+        assert "do not send" in (msg.error or ""), "the markers are not on the row"
+
+    def test_it_is_audited(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render(REFUSAL_SUBJECT, REFUSAL_BODY))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        audit = _audit_rows(db_session, msg)
+        assert [a.decision for a in audit] == ["blocked_copy_not_an_email"]
+        assert "do not send" in audit[0].checks_json["markers"]
+
+    def test_no_review_row_is_created(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        """The whole point of checking BEFORE send_review.gate. A refusal must
+        never become a row a reviewer can approve with one click -- which is
+        exactly how the real one survived on 2026-11-23.
+
+        The lead is given an executive title ON PURPOSE. Without it the message
+        would simply send, so no review row would exist either way and this
+        test would pass with the guard removed -- proving nothing. `vip_title`
+        is the very trigger that held the real refusal in the queue, so with
+        the guard gone this reproduces that incident exactly.
+        """
+        from app.services import send_review
+
+        # The queue is flag-gated and off in this fixture, so `evaluate` would
+        # return [] and no row would be written whatever happened. Turn it on,
+        # or this asserts nothing.
+        monkeypatch.setattr(send_review, "enabled", lambda db, code=None: True)
+        lead = verified_leads[0]
+        lead.title = "Co-owner"
+        db_session.commit()
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render(REFUSAL_SUBJECT, REFUSAL_BODY))
+        msg = _message_for(db_session, lead)
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        reviews = db_session.execute(
+            select(m.SendReview).where(m.SendReview.message_id == msg.id)
+        ).scalars().all()
+        assert reviews == [], "a refusal reached the human review queue"
+
+    def test_a_normal_email_still_sends(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        """The negative control at the integration level: the guard must not
+        stand between legitimate copy and the provider."""
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your 9 p.m. search results",
+                                    "I ran that search for your service area and kept a "
+                                    "screenshot of each result. Reply and I'll send the "
+                                    "audit over."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out != "blocked_copy_not_an_email"
+        assert msg.status is not m.MessageStatus.FAILED
