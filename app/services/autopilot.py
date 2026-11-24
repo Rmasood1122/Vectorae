@@ -1217,7 +1217,21 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     _save_channels(row, channels)
     db.commit()
 
-    groups = assign(db, leads, ready)
+    # Small, tight segments (app/services/outreach_segment.py). `leads` stays
+    # whole above this line -- the readiness diagnostics ask about the POOL
+    # ("has any lead opted in to WhatsApp"), and a paced segment must not make
+    # a channel look unconfigured. Held-back leads are not marked unreachable:
+    # pool() excludes the enrolled, so the remainder is the next sweep's pool.
+    from app.services import outreach_segment  # noqa: PLC0415
+
+    segment = outreach_segment.select_for(db, leads)
+    if len(segment) != len(leads):
+        # Logged, not stored: "only 50 of 542 enrolled" is the first question
+        # a held-back launch raises, and a new column on AutopilotLaunch would
+        # mean a migration (R-C5) for a number this line already answers.
+        logger.info("autopilot: strategy=%s segment=%s", strategy.id,
+                    outreach_segment.explain(db, leads))
+    groups = assign(db, segment, ready)
     launched_now: dict[str, int] = {}
     for channel in ready:
         entry = dict(channels.get(channel) or {})
