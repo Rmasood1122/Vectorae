@@ -77,7 +77,10 @@ def company_key(lead: Lead) -> str:
     """
     from app.services.guardrails import normalize_company  # noqa: PLC0415
 
-    return normalize_company(lead.company) or f"\x00lead:{lead.id}"
+    # id(lead), not lead.id: an unsaved lead has lead.id None, and None for
+    # every one of them would collapse them all into a single "employer" --
+    # the exact starving this fallback exists to prevent.
+    return normalize_company(lead.company) or f"\x00lead:{lead.id or id(lead)}"
 
 
 def _rank(leads: list[Lead]) -> list[Lead]:
@@ -103,15 +106,17 @@ def cap_per_company(leads: list[Lead], limit: int | None) -> list[Lead]:
     """
     if limit is None:
         return list(leads)
-    kept: set = set()
+    # Membership is tracked by OBJECT identity, so an unsaved lead (id None)
+    # is still one lead rather than merging with every other unsaved one.
+    kept: set[int] = set()
     seen: dict[str, int] = {}
     for lead in _rank(leads):
         key = company_key(lead)
         if seen.get(key, 0) >= limit:
             continue
         seen[key] = seen.get(key, 0) + 1
-        kept.add(lead.id)
-    return [lead for lead in leads if lead.id in kept]
+        kept.add(id(lead))
+    return [lead for lead in leads if id(lead) in kept]
 
 
 def select_for(session: Session, leads: list[Lead]) -> list[Lead]:
@@ -122,8 +127,8 @@ def select_for(session: Session, leads: list[Lead]) -> list[Lead]:
         return per_company
     # Same split as cap_per_company: rank decides WHO is in the segment, the
     # caller's order decides who is reached first.
-    kept = {lead.id for lead in _rank(per_company)[:total]}
-    return [lead for lead in per_company if lead.id in kept]
+    kept = {id(lead) for lead in _rank(per_company)[:total]}
+    return [lead for lead in per_company if id(lead) in kept]
 
 
 def explain(session: Session, leads: list[Lead]) -> dict:

@@ -435,6 +435,20 @@ def _active_booking_page(session: Session, owner_id) -> CalendarBookingPage | No
     ).scalars().first()
 
 
+def _format_slot(local: datetime, zone_name: str) -> str:
+    """"Mon 23 Nov, 9:00 AM (America/Chicago)".
+
+    Built by hand rather than with "%-d"/"%-I": the no-pad flag is a glibc
+    extension, so strftime RAISES on Windows, and a developer there would see
+    a reply draft fail for a reason nothing in this module mentions (M-29 is
+    the same class of problem for Pango).
+    """
+    hour = local.hour % 12 or 12
+    half = "AM" if local.hour < 12 else "PM"
+    return (f"{local:%a} {local.day} {local:%b}, "
+            f"{hour}:{local.minute:02d} {half} ({zone_name})")
+
+
 def proposed_times(session: Session, owner_id, lead: Lead,
                    now: datetime | None = None) -> list[str]:
     """Up to PROPOSALS real, free slots inside the next PROPOSAL_WINDOW_HOURS.
@@ -486,7 +500,7 @@ def proposed_times(session: Session, owner_id, lead: Lead,
         start = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
         if start > horizon:
             break
-        out.append(f"{start.astimezone(zone):%a %-d %b, %-I:%M %p} ({zone_name})")
+        out.append(_format_slot(start.astimezone(zone), zone_name))
         if len(out) >= PROPOSALS:
             break
     return out

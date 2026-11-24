@@ -217,3 +217,24 @@ class TestExplain:
             {outreach_segment.company_key(x)
              for x in outreach_segment.select_for(db_session, leads)})
         assert out["segment"] + out["held_for_next_sweep"] == out["eligible"]
+
+
+class TestUnsavedLeads:
+    """A caller that has not flushed yet must not see every lead merged.
+
+    Membership is tracked by object identity for this reason: `lead.id` is
+    None before a flush, and keying on it would make all unsaved leads one
+    row and all company-less unsaved leads one employer.
+    """
+
+    @staticmethod
+    def _unsaved(company=None):
+        return Lead(company=company)
+
+    def test_unsaved_leads_with_no_company_are_not_merged(self, db_session):
+        leads = [self._unsaved() for _ in range(12)]
+        assert len(outreach_segment.select_for(db_session, leads)) == 12
+
+    def test_unsaved_leads_at_one_employer_are_still_capped(self, db_session):
+        leads = [self._unsaved("Acme Fire") for _ in range(9)]
+        assert len(outreach_segment.select_for(db_session, leads)) == 3

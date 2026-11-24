@@ -257,3 +257,34 @@ class TestThePromptAndTheRecord:
     def test_the_prompt_template_carries_the_times(self):
         assert "{times}" in reply_copilot._PROMPT
         assert "PROPOSED TIMES" in reply_copilot._PROMPT
+
+
+class TestSlotFormatting:
+    """Built by hand rather than with strftime's "%-d"/"%-I": the no-pad flag
+    is a glibc extension and RAISES on Windows, where a developer would see a
+    reply draft fail for a reason nothing in the module mentions."""
+
+    @pytest.mark.parametrize("hour,minute,expected", [
+        (9, 0, "Mon 23 Nov, 9:00 AM (UTC)"),
+        (0, 5, "Mon 23 Nov, 12:05 AM (UTC)"),
+        (12, 0, "Mon 23 Nov, 12:00 PM (UTC)"),
+        (13, 30, "Mon 23 Nov, 1:30 PM (UTC)"),
+        (23, 59, "Mon 23 Nov, 11:59 PM (UTC)"),
+    ])
+    def test_midnight_noon_and_single_digits_read_correctly(self, hour, minute, expected):
+        when = datetime(2026, 11, 23, hour, minute, tzinfo=UTC)
+        assert reply_copilot._format_slot(when, "UTC") == expected
+
+    def test_no_platform_specific_strftime_directive_is_used(self):
+        """Checked on the CODE, not the docstring -- which names "%-d" and
+        "%-I" precisely so the next reader knows why they are absent."""
+        import ast
+        import inspect
+        import textwrap
+
+        tree = ast.parse(textwrap.dedent(inspect.getsource(reply_copilot._format_slot)))
+        func = tree.body[0]
+        if ast.get_docstring(func) is not None:
+            func.body = func.body[1:]
+        code = "\n".join(ast.unparse(node) for node in func.body)
+        assert "%-" not in code
