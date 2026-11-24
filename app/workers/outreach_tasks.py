@@ -858,6 +858,15 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 deliverability_autopilot.require_one_click_headers(outbound.headers)
         session.commit()  # rendered content persisted before the send
 
+        # ---- The generator must have produced an EMAIL --------------------
+        # BEFORE the review queue, deliberately: a refusal is a defect, not a
+        # judgement call, so it must never become a row a reviewer can approve.
+        # On 2026-11-23 one did reach the queue and was held only because the
+        # recipient happened to have an executive title. Raised -> FAILED.
+        from app.services import generated_copy_guard  # noqa: PLC0415
+
+        generated_copy_guard.check(outbound.subject, outbound.body)
+
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
         # the prospect right now and the fourth is about the copy that was
@@ -982,6 +991,22 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         # compliance block raised on the EMAIL render path, so the resulting
         # status has to depend on the channel: NEEDS_TEMPLATE is a WhatsApp
         # state and would be nonsense on an email row.
+        from app.services.generated_copy_guard import (  # noqa: PLC0415
+            GeneratedCopyNotAnEmail,
+        )
+
+        if isinstance(exc, GeneratedCopyNotAnEmail):
+            # Never retried: the same brief over the same data renders the same
+            # refusal. The owner fixes the brief (or the data), not the copy.
+            message.status = MessageStatus.FAILED
+            message.error = (
+                "generated copy is not an email (operator note or refusal): "
+                f"{', '.join(exc.markers)}"
+            )[:2000]
+            _audit(session, strategy, lead, message, "blocked_copy_not_an_email",
+                   extra={"markers": exc.markers[:20]})
+            session.commit()
+            return "blocked_copy_not_an_email"
         from app.services.guardrails import ForbiddenPhraseBlocked  # noqa: PLC0415
 
         if isinstance(exc, ForbiddenPhraseBlocked):

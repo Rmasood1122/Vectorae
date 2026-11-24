@@ -632,7 +632,18 @@ _PLAN_SYSTEM = (
     "acquisition strategy you write the step BRIEFS of a short outreach sequence "
     "for ONE channel. A brief says what the message should do; it is NOT the "
     "message (each message is written per prospect later). Never invent facts, "
-    "statistics, customer names or claims about the prospect. Respond with ONLY "
+    "statistics, customer names or claims about the prospect. "
+    # Added 2026-11-24. A generated brief told the writer to reference an
+    # ATTACHED audit and to name the competitors in it. Email here cannot
+    # carry an attachment (email_sender.send_email takes to/subject/html/text
+    # and nothing else) and those names are not in the lead data, so 14 of 16
+    # messages made a false claim and one refused to write at all.
+    "A brief MUST NOT require an attachment, a file or anything the email "
+    "cannot carry -- offer such material on reply instead. A brief MUST NOT "
+    "require naming competitors, a ranking, or any fact that may be absent "
+    "from a given lead's data; where a fact may be missing, tell the writer to "
+    "omit that claim and send the shorter honest message rather than stop. "
+    "Respond with ONLY "
     'JSON: {"steps": [{"brief": "...", "delay_days": 0}, {"brief": "...", '
     '"delay_days": 3}]} -- at most 3 steps, the first with delay_days 0, later '
     "delays 1-14 days. No prose, no markdown fences."
