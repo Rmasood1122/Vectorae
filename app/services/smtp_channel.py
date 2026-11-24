@@ -17,6 +17,7 @@ from email.utils import formataddr
 
 from sqlalchemy.orm import Session
 
+from app.core.mime_policy import OUTBOUND_POLICY
 from app.db.models import CustomSmtpAccount
 from app.integrations.outreach_base import (
     InboundMessage,
@@ -57,7 +58,9 @@ class SmtpChannel(OutreachChannel):
             return SendResult(ok=False, error="credential decrypt failed",
                               permanent_failure=True)
 
-        msg = EmailMessage()
+        # OUTBOUND_POLICY: the default policy RFC-2047-encodes the long
+        # List-Unsubscribe URI, which breaks one-click unsubscribe (R-L2).
+        msg = EmailMessage(policy=OUTBOUND_POLICY)
         from_addr = self._account.email_address
         display = self._account.display_name or ""
         msg["From"] = formataddr((display, from_addr)) if display else from_addr
@@ -67,7 +70,9 @@ class SmtpChannel(OutreachChannel):
         for key, value in (message.headers or {}).items():
             msg[key] = value
 
-        msg.set_content(message.body, subtype="html" if "<" in message.body else "plain")
+        # Plain text, as the Gmail channel sends it: the body is written as
+        # text, and a "<" in it ("<5%") must not turn it into HTML.
+        msg.set_content(message.body)
 
         try:
             if self._account.use_tls:

@@ -1,0 +1,248 @@
+"""Which mailbox an email leaves from (docs/features/sender-account-priority.md).
+
+Founder decision 2026-11-24: custom SMTP mailboxes first; Gmail only when the
+user has no active one. A pool that cannot send right now DEFERS the message --
+never Gmail, never failed, never dropped. Driven through the real send path.
+"""
+
+from __future__ import annotations
+
+import io
+import uuid
+from datetime import timedelta
+from email.generator import BytesGenerator
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from app.db import models as m
+from app.integrations.outreach_base import OutboundMessage
+from app.services import custom_smtp_service as svc
+from app.services import sequence_engine as engine
+from app.services.smtp_channel import SmtpChannel
+from tests.conftest import NOW
+
+
+def _smtp(db, strategy, name="one", domain="mail.example.com", **kwargs):
+    from app.core.crypto import encrypt
+
+    product = db.get(m.Product, strategy.product_id)
+    address = f"{name}@{domain}"
+    account = m.CustomSmtpAccount(
+        user_id=product.user_id, email_address=address, smtp_host="smtp.example.com",
+        smtp_port=587, smtp_username=address,
+        smtp_password_ciphertext=encrypt("not-a-real-password"),
+        **{"daily_limit": 25, "is_active": True, **kwargs})
+    db.add(account)
+    db.commit()
+    return account
+
+
+def _enroll(db, sequence):
+    engine.enroll_leads(db, sequence, now=NOW)
+    return (db.query(m.Message).filter_by(status=m.MessageStatus.SCHEDULED, step_no=1)
+            .order_by(m.Message.created_at, m.Message.id).all())
+
+
+@pytest.fixture()
+def wired(monkeypatch, fake_channel):
+    """The real send path with the transmit replaced; records the account used."""
+    from app.workers import outreach_tasks
+
+    monkeypatch.setattr(outreach_tasks, "used", [], raising=False)
+    monkeypatch.setattr(outreach_tasks, "_get_channel",
+                        lambda s, account: outreach_tasks.used.append(account) or fake_channel)
+    return outreach_tasks
+
+
+class TestPriority:
+    def test_gmail_and_active_smtp_sends_from_smtp(self, db_session, fake_claude, wired,
+                                                   email_sequence, verified_leads,
+                                                   verified_strategy, gmail_account):
+        smtp = _smtp(db_session, verified_strategy)
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert wired.used == [smtp]
+        assert msg.sender_ref == f"smtp:{smtp.id}"
+
+    def test_gmail_only_sends_from_gmail(self, db_session, fake_claude, wired, email_sequence,
+                                         verified_leads, gmail_account):
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert wired.used == [gmail_account]
+        assert msg.sender_ref == str(gmail_account.id)
+
+    def test_an_inactive_smtp_mailbox_does_not_displace_gmail(
+            self, db_session, fake_claude, wired, email_sequence, verified_leads,
+            verified_strategy, gmail_account):
+        _smtp(db_session, verified_strategy, is_active=False)
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert wired.used == [gmail_account]
+
+    def test_smtp_only_sends_from_smtp(self, db_session, fake_claude, wired, email_sequence,
+                                       verified_leads, verified_strategy):
+        smtp = _smtp(db_session, verified_strategy)
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert wired.used == [smtp]
+
+    def test_smtp_pool_at_cap_defers_and_never_uses_gmail(
+            self, db_session, fake_claude, wired, fake_channel, email_sequence,
+            verified_leads, verified_strategy, gmail_account):
+        _smtp(db_session, verified_strategy, "one", daily_limit=0)
+        _smtp(db_session, verified_strategy, "two", daily_limit=0)
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "deferred_cap"
+        db_session.refresh(msg)
+        assert wired.used == [] and fake_channel.sent == []
+        assert msg.status == m.MessageStatus.SCHEDULED       # deferred, not failed
+        assert msg.sender_ref is None and msg.sent_at is None
+        scheduled_at = msg.scheduled_at.replace(tzinfo=NOW.tzinfo)
+        assert scheduled_at >= NOW.replace(hour=0) + timedelta(days=1)   # tomorrow's window
+
+    def test_neither_account_raises(self, db_session, fake_claude, wired, email_sequence,
+                                    verified_leads, verified_strategy):
+        msg = _enroll(db_session, email_sequence)[0]
+        with pytest.raises(RuntimeError, match="no sending account"):
+            wired.send_message_impl(db_session, msg.id, now=NOW)
+        db_session.refresh(msg)
+        assert msg.status == m.MessageStatus.SCHEDULED
+
+
+class TestClientDomainPool:
+    """The pick only offers mailboxes the client's pool allows: never a terminal FAILED."""
+
+    @pytest.fixture()
+    def only_client_domain(self, monkeypatch):
+        from app.services import client_workspaces
+
+        monkeypatch.setattr(
+            client_workspaces, "domain_allowed", lambda db, strategy, address:
+            None if address.endswith("@client.example.com") else "not in the pool")
+
+    def test_a_mailbox_outside_the_pool_is_never_picked(
+            self, db_session, fake_claude, wired, email_sequence, verified_leads,
+            verified_strategy, only_client_domain):
+        _smtp(db_session, verified_strategy, "older", "other.example.com")   # idle, listed first
+        inside = _smtp(db_session, verified_strategy, "newer", "client.example.com")
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert wired.used == [inside]
+
+    def test_no_mailbox_inside_the_pool_defers_with_the_reason(
+            self, db_session, fake_claude, wired, fake_channel, email_sequence,
+            verified_leads, verified_strategy, gmail_account, only_client_domain):
+        _smtp(db_session, verified_strategy, "one", "other.example.com")
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "deferred_cap"
+        db_session.refresh(msg)
+        assert msg.status == m.MessageStatus.SCHEDULED and fake_channel.sent == []
+        assert "sending-domain pool" in msg.error
+        # Recoverable: once a mailbox inside the pool exists, the same message sends.
+        inside = _smtp(db_session, verified_strategy, "two", "client.example.com")
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert wired.used == [inside] and msg.error is None
+
+
+class TestSpreadAndCap:
+    """`sends_today` counts what a mailbox sent (or has claimed) today, by `sent_at`."""
+
+    def _six_due(self, db, sequence, strategy):
+        for i in range(3, 6):
+            db.add(m.Lead(strategy_id=strategy.id, source="apollo", external_id=f"L{i}",
+                          full_name=f"Lead {i}", title="Owner", company=f"Co {i}",
+                          email=f"lead{i}@co{i}.com", status=m.LeadStatus.VERIFIED,
+                          enrichment_json={"company_domain": f"co{i}.com"}))
+        db.commit()
+        return _enroll(db, sequence)
+
+    def test_six_due_messages_spread_two_each_over_three_mailboxes(
+            self, db_session, fake_claude, wired, email_sequence, verified_leads,
+            verified_strategy):
+        boxes = [_smtp(db_session, verified_strategy, n) for n in ("one", "two", "three")]
+        assert all(svc.warmup_limit(box) == 5 for box in boxes)     # week-1 warm-up cap
+        messages = self._six_due(db_session, email_sequence, verified_strategy)
+        assert len(messages) == 6
+        for msg in messages:
+            # Enrolled the day before: the old created_at count never saw these.
+            msg.created_at = NOW - timedelta(days=1)
+        db_session.commit()
+        for msg in messages:
+            assert wired.send_message_impl(db_session, msg.id, now=NOW) == "sent"
+        assert [svc.sends_today(db_session, box.id, NOW) for box in boxes] == [2, 2, 2]
+
+    def _mark_sent(self, db, msg, box, sent_at):
+        msg.status, msg.sent_at, msg.sender_ref = m.MessageStatus.SENT, sent_at, f"smtp:{box.id}"
+        db.commit()
+
+    def test_a_mailbox_that_sent_five_today_is_skipped(
+            self, db_session, fake_claude, email_sequence, verified_leads, verified_strategy):
+        full = _smtp(db_session, verified_strategy, "full")
+        spare = _smtp(db_session, verified_strategy, "spare")
+        messages = self._six_due(db_session, email_sequence, verified_strategy)
+        for msg in messages[:5]:
+            self._mark_sent(db_session, msg, full, NOW - timedelta(hours=1))
+        assert svc.pick_account(db_session, full.user_id, now=NOW) == spare
+        self._mark_sent(db_session, messages[5], spare, NOW)
+        assert svc.sends_today(db_session, full.id, NOW) == 5
+        spare.daily_limit = 1
+        db_session.commit()
+        assert svc.pick_account(db_session, full.user_id, now=NOW) is None
+
+    def test_counts_by_sent_at_and_a_claimed_send_but_not_a_retry(
+            self, db_session, fake_claude, email_sequence, verified_leads, verified_strategy):
+        box = _smtp(db_session, verified_strategy)
+        today, yesterday, claimed = _enroll(db_session, email_sequence)
+        today.created_at = NOW - timedelta(days=1)          # created yesterday, sent today
+        self._mark_sent(db_session, today, box, NOW - timedelta(hours=2))
+        assert svc.sends_today(db_session, box.id, NOW) == 1
+        self._mark_sent(db_session, yesterday, box, NOW - timedelta(days=1))
+        assert svc.sends_today(db_session, box.id, NOW) == 1      # yesterday's send
+        claimed.status, claimed.sender_ref = m.MessageStatus.SENDING, f"smtp:{box.id}"
+        db_session.commit()
+        assert svc.sends_today(db_session, box.id, NOW) == 2      # claimed, not yet sent
+        claimed.status = m.MessageStatus.SCHEDULED                # transient failure: retried
+        db_session.commit()
+        assert svc.sends_today(db_session, box.id, NOW) == 1
+
+
+class TestSmtpWire:
+    """R-L2: one-click unsubscribe reaches the wire as a URI, not an RFC 2047 word."""
+
+    def _wire(self, db, strategy, outbound) -> tuple[str, str]:
+        channel = SmtpChannel(_smtp(db, strategy))
+        with patch("smtplib.SMTP") as smtp_cls:
+            conn = MagicMock()
+            smtp_cls.return_value.__enter__ = lambda s: conn
+            smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
+            assert channel.send(outbound).ok
+        mime = conn.send_message.call_args[0][0]
+        buf = io.BytesIO()        # exactly how smtplib.SMTP.send_message serialises it
+        BytesGenerator(buf, policy=mime.policy.clone(utf8=False)).flatten(mime, linesep="\r\n")
+        head, _, _ = buf.getvalue().decode("ascii").partition("\r\n\r\n")
+        return head, mime.get_content_type()
+
+    def test_one_click_unsubscribe_headers_reach_the_wire_unencoded(
+            self, db_session, verified_strategy, verified_leads, monkeypatch):
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "public_base_url", "https://api.example.com")
+        lead = verified_leads[0]
+        lead.email = "a.rather.long.recipient.name@a-long-company-domain.example.com"
+        subject, body, headers, token = engine.build_compliant_email(lead, "Hello", "Hi there")
+        assert len(token) >= 268                         # the real, long token
+        head, _ = self._wire(db_session, verified_strategy, OutboundMessage(
+            message_id=str(uuid.uuid4()), lead_id=str(lead.id), to_address=lead.email,
+            subject=subject, body=body, headers=headers))
+        lines = head.split("\r\n")
+        assert f"List-Unsubscribe: <https://api.example.com/unsubscribe/{token}>" in lines
+        assert "List-Unsubscribe-Post: List-Unsubscribe=One-Click" in lines
+        assert "=?utf-8?" not in head
+
+    def test_a_plain_text_body_with_an_angle_bracket_stays_plain_text(
+            self, db_session, verified_strategy):
+        _, content_type = self._wire(db_session, verified_strategy, OutboundMessage(
+            message_id=str(uuid.uuid4()), lead_id="lead", to_address="p@example.com",
+            subject="Hello", body="Costs fell to <5%.\n\nSecond paragraph."))
+        assert content_type == "text/plain"
