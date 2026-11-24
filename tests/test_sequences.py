@@ -188,3 +188,86 @@ class TestDispatcher:
         queued: list[str] = []
         dispatch_due_messages_impl(db_session, now=NOW, enqueue=queued.append)
         assert queued == []
+
+
+class TestPersonalizationRefusal:
+    """GAP-LV-18 — a model's decline is not an email, and not a retry.
+
+    The send task must treat a decline the way it treats a forbidden phrase:
+    fail the message, surface the reason, transmit nothing, and never ask the
+    model again. Retrying would re-pay for a model call to be declined
+    identically, because the brief and the missing data have not changed.
+    """
+
+    @staticmethod
+    def _model_declines(fake_claude, monkeypatch, payload):
+        real = fake_claude.complete_json
+        seen = []
+
+        def reply(system, prompt, max_tokens=None, temperature=None,
+                  schema=None, cache_prefix=None):
+            if "B2B outreach copywriter" in system:
+                seen.append(prompt)
+                return payload
+            return real(system, prompt, max_tokens, temperature, schema, cache_prefix)
+
+        monkeypatch.setattr(fake_claude, "complete_json", reply)
+        return seen
+
+    def test_a_decline_written_as_the_body_never_sends(
+            self, db_session, enrolled, fake_channel, fake_claude, monkeypatch):
+        """End to end on the real send path: the model writes its decline
+        into `body` (the live case -- the default model ignores schemas)."""
+        msg = pending(db_session, enrolled)[0]
+        calls = self._model_declines(fake_claude, monkeypatch, {
+            "subject": "HOLD - do not send: Example Co",
+            "body": ("Pre-send gate failed. This email can't go out as "
+                     "briefed. Missing inputs: no audit screenshot, so I "
+                     "won't invent competitors. Supply a fresh audit."),
+        })
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out == "blocked_personalization_refused"
+        db_session.refresh(msg)
+        assert msg.status is m.MessageStatus.FAILED
+        assert "refused" in (msg.error or "")
+        # The decline reached neither the prospect nor the stored message.
+        assert fake_channel.sent == []
+        assert "Pre-send gate" not in (msg.body or "")
+        # One model call. A transient retry would have asked again.
+        assert len(calls) == 1
+
+    def test_a_structured_decline_never_sends(
+            self, db_session, enrolled, fake_channel, fake_claude, monkeypatch):
+        """The control path: the model uses `deliverable`, and its reason is
+        carried onto the message for the owner to act on."""
+        msg = pending(db_session, enrolled)[0]
+        self._model_declines(fake_claude, monkeypatch, {
+            "subject": "Quick question",
+            "body": "Send me the audit and I'll write this.",
+            "deliverable": False,
+            "refusal_reason": "the brief requires an audit date; none is on file",
+        })
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out == "blocked_personalization_refused"
+        db_session.refresh(msg)
+        assert msg.status is m.MessageStatus.FAILED
+        assert "audit date" in (msg.error or "")
+        assert fake_channel.sent == []
+
+    def test_ordinary_copy_still_sends(
+            self, db_session, enrolled, fake_channel, fake_claude, monkeypatch):
+        """The false-positive side, on the send path this time."""
+        msg = pending(db_session, enrolled)[0]
+        self._model_declines(fake_claude, monkeypatch, {
+            "subject": "Your after-hours search results",
+            "body": ("A homeowner's AC dies at 9 p.m. and calls whoever shows "
+                     "up first. I'd like 15 minutes to walk you through what "
+                     "your area returns. Reply with a time that works."),
+            "deliverable": True,
+            "refusal_reason": "",
+        })
+        assert send_message_impl(db_session, msg.id,
+                                 channel=fake_channel, now=NOW) == "sent"
+        assert len(fake_channel.sent) == 1

@@ -131,7 +131,13 @@ _SYSTEM = (
     "given. (4) Your email does NOT include an unsubscribe footer — the system appends "
     "the compliant footer itself. (5) Write a genuinely unique email "
     "tailored to THIS lead's specific role, company, and context — never "
-    "reuse a template verbatim."
+    "reuse a template verbatim. (6) If the brief demands a fact that is "
+    "NOT in the lead data or playbook given to you — a screenshot, a "
+    "named competitor, a date, a ledger or slot status — do not write "
+    "the email and do not explain yourself in `body`: return "
+    "deliverable=false with a one-line refusal_reason. Never invent the "
+    "missing fact, and never address the operator in `body` — a reader "
+    "of `body` is always the prospect. Otherwise return deliverable=true."
 )
 
 _PROMPT = """{notice}
@@ -159,10 +165,87 @@ MAX_BODY_WORDS = 200
 # missing subject and raises on an empty body.
 MESSAGE_SCHEMA = {
     "type": "object",
-    "properties": {"subject": {"type": "string"}, "body": {"type": "string"}},
+    "properties": {
+        "subject": {"type": "string"},
+        "body": {"type": "string"},
+        # GAP-LV-18: the model's own channel for declining the brief, so a
+        # decline never has to be written as the email. Deliberately NOT in
+        # `required`: render_message treats an absent `deliverable` as "the
+        # model did not use the channel" and falls through to the marker
+        # backstop, and a schema must accept every answer the app accepts
+        # (tests/test_ai_evals.py::_assert_good_answers_fit_their_schema) or
+        # it would refuse a real model an answer the app handles. Requiring
+        # it in the CODE is not an option either: on claude-sonnet-4-6 a
+        # schema is not enforced at all (anthropic_client
+        # STRUCTURED_OUTPUT_MODELS), so demanding the field would refuse
+        # every message the production model writes. The prompt asks for it;
+        # _refusal_marker is the guard that holds when it is absent.
+        "deliverable": {"type": "boolean"},
+        "refusal_reason": {"type": "string"},
+    },
     "required": ["subject", "body"],
     "additionalProperties": False,
 }
+
+
+class PersonalizationRefused(ValueError):
+    """The model declined the brief, or wrote its decline instead of an email.
+
+    A ValueError subclass so every existing `except ValueError` on the render
+    path keeps its behaviour. The send task branches on this type to mark the
+    message FAILED instead of retrying: the same brief against the same
+    missing data produces the same decline, so a retry only pays for the
+    model call again (the ForbiddenPhraseBlocked precedent in
+    app/workers/outreach_tasks.py).
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"personalization refused: {reason}")
+        self.reason = reason
+
+
+# GAP-LV-18: `body` used to be the model's only channel, so a brief that
+# demanded a fact the lead data did not carry produced a decline addressed to
+# the OPERATOR -- "Pre-send gate failed... Missing inputs: 1. No ledger row"
+# -- which was persisted as the email, queued for review as ordinary copy and
+# was one approval away from a prospect. Every check it had passed: links
+# stripped, body non-empty, well under MAX_BODY_WORDS.
+#
+# `deliverable` above is the control. These markers are the BACKSTOP for a
+# model that sets deliverable=true (or omits it) and writes the decline
+# anyway, which is the live case while the default model ignores schemas.
+# Each is operator-facing meta-language: outreach written TO a prospect does
+# not tell its reader that an internal gate failed or that inputs are
+# missing. A false positive costs one unsent email, surfaced to its owner; a
+# false negative mails an internal log to a named business. Fail closed.
+_REFUSAL_MARKERS = (
+    "pre-send gate",
+    "do not send",
+    "do-not-send",
+    "cannot be sent",
+    "can't be sent",
+    "cannot go out",
+    "can't go out",
+    "as briefed",
+    "missing inputs",
+    "won't invent",
+    "will not invent",
+    "supply a fresh",
+)
+
+
+def _refusal_marker(subject: str, body: str) -> str | None:
+    """The first meta-output marker in `subject` or `body`, or None.
+
+    Substring matching on purpose: these phrases carry their meaning in any
+    grammatical shape ("I won't invent", "we will not invent"), and a word
+    boundary would miss the hyphenated and possessive forms.
+    """
+    haystack = f"{subject}\n{body}".lower()
+    for marker in _REFUSAL_MARKERS:
+        if marker in haystack:
+            return marker
+    return None
 
 
 def _playbook(session: Session, strategy: Strategy) -> str:
@@ -321,10 +404,23 @@ def render_message(
     )
     subject = str(data.get("subject") or "").strip() or "Quick question"
     body = str(data.get("body") or "").strip()
+    # GAP-LV-18: a decline is read BEFORE the body is treated as copy, so it
+    # can never be mistaken for one. An absent `deliverable` means the model
+    # did not use the channel, not that the message is fine -- the marker
+    # backstop below covers that.
+    if data.get("deliverable") is False:
+        raise PersonalizationRefused(
+            str(data.get("refusal_reason") or "").strip()
+            or "the model declined the brief and gave no reason")
     if body:
         body = strip_foreign_links(body, booking_url, _own_domains(session, strategy))
     if not body:
         raise ValueError("personalization returned an empty body")
+    marker = _refusal_marker(subject, body)
+    if marker is not None:
+        raise PersonalizationRefused(
+            f"the model wrote operator-facing meta-output instead of an email "
+            f"(matched {marker!r})")
     words = len(body.split())
     if words > MAX_BODY_WORDS:
         # The prompt asks for under 140 words; that rule is not a control.

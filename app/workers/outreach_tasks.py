@@ -993,6 +993,24 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                    extra={"forbidden_phrases": exc.phrases[:20]})
             session.commit()
             return "blocked_forbidden_phrase"
+        from app.services.message_personalization import (  # noqa: PLC0415
+            PersonalizationRefused,
+        )
+
+        if isinstance(exc, PersonalizationRefused):
+            # GAP-LV-18. Never retried, for the same reason as the phrase
+            # block above: the same brief against the same missing data
+            # declines again, and every attempt pays for another model call.
+            # The reason is the owner's instruction -- supply the fact the
+            # brief asks for, or change the brief. Nothing was transmitted
+            # and no body was persisted: render_message raised before the
+            # commit that stores rendered content.
+            message.status = MessageStatus.FAILED
+            message.error = f"personalization refused: {exc.reason}"[:2000]
+            _audit(session, strategy, lead, message, "blocked_personalization_refused",
+                   extra={"refusal_reason": exc.reason[:500]})
+            session.commit()
+            return "blocked_personalization_refused"
         from app.core.exceptions import ComplianceError
         if isinstance(exc, ComplianceError):
             # A compliance guard fired (suppression/opt-in/window/template).

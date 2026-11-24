@@ -1,7 +1,7 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-22.** **Production is UP and healthy for the first time in a week**,
-and the pipeline is blocked on one thing: **the email verifier's provider quota**.
+**Last updated: 2026-11-24.** Production is UP and healthy; leads now reach copy. **16 step-1
+emails exist, 0 sent** — all held in the review queue, and 2 of the 16 are unsendable defects.
 
 `GET https://api.calendarharvest.com/health` → `{"status":"ok","database":"ok","redis":"ok",
 "celery":{"status":"ok","last_beat_seconds_ago":23}}` on `82b14c3`, Starter plan, deploy live
@@ -13,33 +13,32 @@ both `starter` and `not_suspended`; `leadpilot-workers` stays suspended and unpa
 **HTTP 429** (zero successes, ~190 ms each), the breaker opens
 (`{"event":"circuit_opened","provider":"hunter","cooldown_seconds":300}`) and every
 `leadpilot.leads.verify` task dies with `CircuitOpenError`. Verification is the gate to
-`VERIFIED` and `ENROLLABLE_STATUSES` is exactly `{VERIFIED}`, so **one provider's billing
-stopped the product**: 21 leads sit at `email_found`, 0 at `verified`, nothing can enrol or
-send. This is **GAP-LV-01's "provider fault"**, open since 2026-11-17 as a hypothesis and now
-proven from the worker log. Mitigated by the Apollo verifier below; the Hunter account itself
-is founder-side.
+`VERIFIED` and `ENROLLABLE_STATUSES` is exactly `{VERIFIED}`. This is **GAP-LV-01's "provider
+fault"**, proven from the worker log; mitigated by the Apollo verifier below, and the Hunter
+account itself is founder-side. **Leads did get through** (2026-11-23): 16 step-1 emails were
+written and all 16 sit in `awaiting_review`, every one held by the `vip_title` trigger — the
+ICP is owners, so 100% of the pipeline trips it. Nothing has been sent.
+
+**Two of the 16 must not be approved.** (1) **GAP-LV-18**, fixed below: one message IS a model
+refusal — subject `HOLD - do not send`, body `Pre-send gate failed... Missing inputs`. (2) All
+16 promise an attached audit (*"Open the attachment first"*), but `send_email(*, to, subject,
+html, text)` has **no attachment parameter** and nothing here generates a search audit, so the
+claim is false and the CTA unreachable. Reported, not fixed (R-C1) — copy or artifact is a
+founder call, and GAP-OPS-01 (CAN-SPAM address) sits in the footer all 16 carry.
 
 **Shipped 2026-11-21/22:** **#292** repaired master-red (GAP-OPS-03 recurred: 16 stray
 conflict-branch labels across 7 files, three Python files that did not parse — M-66). **#293**
-made a user's own LinkedIn connections mailable: the address is still discarded from the upload
-(`LinkedInConnection.email` stays NULL) but **found** by Apollo then Hunter with provenance
-naming the finder; Canada is excluded as `casl_no_consent`.
-**#294** registered `ApolloEmailVerifier` (Hunter was the ONLY one, so
-`EMAIL_VERIFIER_PROVIDER=apollo` was not a valid value) and made a resume re-point a batch to
-today's verifier — one pinned to a dead provider was otherwise unverifiable for ever.
+made a user's own LinkedIn connections mailable — the address is discarded from the upload
+(`LinkedInConnection.email` stays NULL) but **found** by Apollo then Hunter with provenance,
+and Canada is excluded as `casl_no_consent`. **#294** registered `ApolloEmailVerifier` (Hunter
+was the ONLY one, so `EMAIL_VERIFIER_PROVIDER=apollo` was not a valid value) and made a resume
+re-point a batch to today's verifier, which a dead provider had otherwise pinned for ever.
 
-**CI IS RUNNING AGAIN** since 2026-11-22 ~16:56Z (run 537, `runner_id: 1000009482`), after ~27 h of
-an exhausted Actions budget (M-36). Six PRs (#283 to #293) merged with CI never executing, `master`
-included — how three unparseable Python files reached production. MERGE-B is operative again.
-
-**The first real runs found `master` red on TWO counts**, both pre-existing (proven on a detached
-worktree of `origin/master`: 2 failed, 11 passed), so `eval-gate` BLOCKS every open PR on
-`full_suite_pass_rate` 0.999792: (1) `0116_merge_0115_heads` kept its three-parent `down_revision`
-after the chain below it was linearised — forked while `alembic heads` reports ONE head, so
-`quick_gate` passes and `downgrade -1` is an "Ambiguous walk", the only job #298's `verify` failed
-(M-68); (2) `test_recovering_twice_counts_twice` measured a one-day advance from a fixed `NOW`
-against a DB-written real-clock heartbeat, so it passed the day written and fails from 2026-11-22
-(M-69). Both fixed on **#295, merge that first**. Owner: Rehan.
+**CI runs again** since 2026-11-22 ~16:56Z after ~27 h of an exhausted Actions budget (M-36);
+six PRs (#283–#293) had merged with CI never executing, which is how three unparseable Python
+files reached production. MERGE-B is operative. The two pre-existing `master`-red counts — the
+forked `0116_merge_0115_heads` that still reported one head (M-68) and the fixed-clock
+`test_recovering_twice_counts_twice` (M-69) — are **fixed and merged** (#295, `61adc54`).
 
 **Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent.
 Open items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04 — the
@@ -118,6 +117,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-OPS-03 | **P0** | closed-pending-merge | **master is RED and ships three Python files that do not parse.** Conflict resolution stripped the `<<<<<<<` markers but LEFT the branch-name labels — **16 stray lines across 5 files** — so `py_compile` on master's `scripts/activate_with_keys.py` raises `IndentationError` (it also holds *three* `TARGET_REVISION` assignments), the register has 3 malformed rows and this file was 223 lines. Separately `alembic heads` reports **three** heads (#283, #287, #288 each added a `0115`), and the API entrypoint runs `alembic upgrade` on boot, so the next deploy's migration step fails. Fixed on this branch: all 16 stray lines removed, and the chain **linearised** (a merge revision was built first and CI proved it cannot work here — `verify.yml` runs `alembic downgrade -1`, an "Ambiguous walk" from a merge point), which needed an **R-C5 exception on an explicit founder decision**; **prevention is open and is a gate change** | founders | |
 | GAP-LV-17 | P2 | open | **Filed 2026-11-21, the cost of the geography decision.** A lead with no geography on file **and** a strategy that declares no locations can now be given a domain and become mailable with no country established anywhere, so no GDPR/CASL basis can be shown for it after the fact. The chosen option's own description said it is the weakest compliance position. Two cheap mitigations, neither taken: re-import the dataset so rows carry a real state (moves those leads to `basis: lead`), or require a strategy to declare locations before its campaign may send (turns `basis: none` into a setup error instead of a send). `basis: none` is queryable on the row | founders + lawyer | |
 
+| GAP-LV-18 | P1 | closed-pending-merge | **Filed and fixed 2026-11-24.** A model's refusal to write an email was persisted AS the email. `render_message` validated only foreign links, a non-empty body and the word ceiling, and the model had no channel but `body` for declining a brief that demanded a fact the lead data did not carry — so its decline became a sendable message, entered the human review queue as ordinary copy and was one approval from a named business. Fixed: `deliverable` + `refusal_reason` in `MESSAGE_SCHEMA` and prompt rule (6); `_refusal_marker` as the backstop, which is the **live** path because `claude-sonnet-4-6` is not in `STRUCTURED_OUTPUT_MODELS` and so ignores schemas entirely; `PersonalizationRefused` marks the message FAILED and is **never retried** (the `ForbiddenPhraseBlocked` precedent — the same brief against the same missing data declines identically, so each retry only buys another model call). The eval harness caught the first attempt: a schema may not require a field the app tolerates. **Follow-up NOT done here:** a T03 golden case + offline AI baseline refresh, a gate input under R-G7 | founders | |
 | GAP-OPS-02 | **P0** | open | **Filed 2026-11-21. PRODUCTION IS DOWN.** All three Render services `plan: free` and `suspended`, `suspenders: ["billing"]` — plus `user` on `leadpilot-workers` (API read 2026-11-21); `/health` → **503**. Free instance hours are **750 per workspace per month, pooled**, and Render suspends every free web service when they run out; three always-on services exhaust that in ~10–11 days. Fix: move `leadpilot-api` **and** `leadpilot-worker` off free — both, because the API container also runs beat (M-37) and upgrading only one leaves the other drawing ~744 h from a 750 h pool. Starter (0.5 CPU / 512 MB) is sized on measured use (227–235 MiB of 512, CPU 0.027 of 0.15 — GAP-LV-07); Standard is headroom, not a fix (M-38), and is the upgrade **if** `oomKilled` returns. `leadpilot-workers` is a duplicate not in `render.yaml` (M-35) — never pay for it. **Trap:** `render.yaml` hardcodes `plan: free` (lines 40, 159) and both services are Blueprint-managed, so a sync can revert a dashboard upgrade and bring the outage back — a follow-up `render.yaml` PR (§5 deploy path) must set `plan: starter` too | Rehan | |
 | GAP-GATE-01 | P3 | open | Filed 2026-11-21: `quick_gate` diffs against a **stale** `origin/master`, so it reports another branch's merged work as yours. Hit on #280 — failed with "frontend changed, node_modules missing" for #274's already-merged frontend work; a `git fetch` fixed it and the same tree passed 8/8. A false failure that looks like the author's fault trains people to ignore the gate (M-36) | founders | |
 | GAP-GATE-02 | P3 | open | Filed 2026-11-21: **every** gate PR gets a false R-G1 Blocker. `.claude/commands/pr-review.sh:48` reads the branch with `git rev-parse --abbrev-ref HEAD`; Actions checks PRs out as a detached merge commit, so it returns the literal `HEAD` and the `claude/gate-` exemption at line 81 can never match in CI. Passes locally, fails in CI, always. Fix: prefer `$GITHUB_HEAD_REF`. `.claude/commands/` is not sealed | founders | |
@@ -172,7 +172,7 @@ register needs updating (reported, not changed by this PR).
 
 | Item | Waiting on | Unblocks |
 |---|---|---|
-| **GAP-OPS-02 Render billing (P0, production down)** | **Rehan (billing decision; investor in another timezone as of 2026-11-21)** | **Everything.** No API, no worker, no beat. Resuming GAP-LV-12's parked batch, scoring the 21 `email_found` leads, any send, and the MCP connector all need the stack back. ~$14/mo moves `leadpilot-api` + `leadpilot-worker` to Starter |
+| **The 16 queued emails** (see headline) | **Rehan**: the audit artifact (build it, or rewrite the copy that promises it) — `send_email` cannot attach, and GAP-OPS-01's address sits in their footer | the first send Vectorae has ever made |
 | GAP-OPS-01 postal address | founders (legal entity / address) | CAN-SPAM compliance of every send |
 | GAP-EXT-01 Google verification | founders (Google Cloud console) | Gmail sending beyond test users |
 | GAP-LI-04 privacy text | founders + lawyer | accurate subprocessor list |

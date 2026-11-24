@@ -395,3 +395,111 @@ def test_sourcing_captures_linkedin_url(db_session, lead_batch, fake_source, fak
     source_leads_impl(db_session, lead_batch.id, source=fake_source)
     assert db_session.query(m.Lead).filter_by(external_id="x1").one().linkedin_url \
         == "https://linkedin.com/in/ab"
+
+
+# --------------------------------------------------------------------------
+# A model's refusal is not an email (GAP-LV-18)
+# --------------------------------------------------------------------------
+
+
+class TestRefusalIsNeverAnEmail:
+    """A model that declines the brief must not have its decline mailed.
+
+    A step brief can demand a fact the lead data does not carry -- an audit
+    screenshot, a named rival, a ledger row. The model then correctly
+    declines, but `body` was its only channel, so the decline was persisted
+    as a sendable email and queued for human review like ordinary copy. All
+    three validations render_message had passed it: foreign links stripped,
+    body non-empty, and well under MAX_BODY_WORDS.
+
+    Fixtures and copy here are synthetic (R-S5).
+    """
+
+    # Shaped like a real refusal: addressed to the operator, not the prospect.
+    REFUSAL_BODY = (
+        "Pre-send gate failed. This email can't go out as briefed.\n\n"
+        "Missing inputs:\n"
+        "1. No ledger row or written boundary for the service area, so I "
+        "can't state the slot status exactly.\n"
+        "2. No audit screenshot or rival names, so the brief's requirement "
+        "to name the rivals that appear can't be met.\n"
+        "3. No audit date, so I can't confirm it is under 5 days old.\n\n"
+        "I won't invent competitors or a slot status. Supply a fresh audit "
+        "and the ledger status with its boundary, then I'll write the email."
+    )
+
+    @staticmethod
+    def _answer(fake_claude, monkeypatch, payload):
+        """Make the copywriter touchpoint return `payload`, nothing else."""
+        real = fake_claude.complete_json
+
+        def reply(system, prompt, max_tokens=None, temperature=None,
+                  schema=None, cache_prefix=None):
+            if "B2B outreach copywriter" in system:
+                fake_claude.personalization_calls.append((system, prompt))
+                return payload
+            return real(system, prompt, max_tokens, temperature, schema, cache_prefix)
+
+        monkeypatch.setattr(fake_claude, "complete_json", reply)
+
+    def test_a_refusal_written_into_body_is_refused(
+            self, db_session, verified_strategy, lead, email_sequence,
+            fake_claude, monkeypatch):
+        """The backstop: the model ignored the schema and wrote its decline
+        as the email. Proving the pre-fix state, this body passes every
+        existing check -- it is non-empty and far under the word ceiling."""
+        from app.services.message_personalization import (
+            MAX_BODY_WORDS, PersonalizationRefused,
+        )
+
+        assert len(self.REFUSAL_BODY.split()) < MAX_BODY_WORDS
+        self._answer(fake_claude, monkeypatch, {
+            "subject": "HOLD - do not send: Example Co",
+            "body": self.REFUSAL_BODY,
+        })
+        with pytest.raises(PersonalizationRefused):
+            render_message(db_session, verified_strategy, lead,
+                           email_sequence.steps[0])
+
+    def test_deliverable_false_is_refused_with_its_reason(
+            self, db_session, verified_strategy, lead, email_sequence,
+            fake_claude, monkeypatch):
+        """The control: the model declines through the structured field, so
+        no prose has to be pattern-matched at all."""
+        from app.services.message_personalization import PersonalizationRefused
+
+        self._answer(fake_claude, monkeypatch, {
+            "subject": "Quick question",
+            "body": "Supply the audit and I'll write this.",
+            "deliverable": False,
+            "refusal_reason": "the brief requires an audit date; none is on file",
+        })
+        with pytest.raises(PersonalizationRefused, match="audit date"):
+            render_message(db_session, verified_strategy, lead,
+                           email_sequence.steps[0])
+
+    def test_the_model_is_told_how_to_decline(
+            self, db_session, verified_strategy, lead, email_sequence, fake_claude):
+        """A refusal channel the model is never told about is not a control."""
+        render_message(db_session, verified_strategy, lead, email_sequence.steps[0])
+        system, _ = fake_claude.personalization_calls[-1]
+        assert "deliverable" in system
+
+    def test_ordinary_copy_still_renders(
+            self, db_session, verified_strategy, lead, email_sequence,
+            fake_claude, monkeypatch):
+        """The guard must not refuse real sales copy. Fail-closed is the safe
+        direction, but a detector that trips on ordinary outreach is an
+        outage, so this pins the false-positive side."""
+        self._answer(fake_claude, monkeypatch, {
+            "subject": "Your after-hours search results",
+            "body": ("A homeowner's AC dies at 9 p.m. They call whoever shows "
+                     "up first. I'd like 15 minutes to walk you through what "
+                     "your service area returns. Reply with a time that works."),
+            "deliverable": True,
+            "refusal_reason": "",
+        })
+        subject, body = render_message(db_session, verified_strategy, lead,
+                                       email_sequence.steps[0])
+        assert subject == "Your after-hours search results"
+        assert "9 p.m." in body
