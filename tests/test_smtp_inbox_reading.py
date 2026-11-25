@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
 
 from app.config import settings
 from app.db import models as m
@@ -101,7 +101,7 @@ def test_reply_to_our_message_id_stops_the_sequence_read_only(inbox):
     # Read-only (test 9): nothing but these commands, INBOX opened read-only, PEEK only.
     assert {c[0] for c in FakeImap.log} == {"CONNECT", "LOGIN", "SELECT", "SEARCH", "FETCH",
                                             "LOGOUT"}
-    assert inbox.connects == [("imap.example.com", PUBLIC, 993)], "the validated address"
+    assert inbox.connects == [("smtp.example.com", PUBLIC, 993)], "the validated address"
     assert [c for c in FakeImap.log if c[0] == "SELECT"] == [("SELECT", "INBOX", True)]
     for spec in (c[2] for c in FakeImap.log if c[0] == "FETCH"):
         assert "BODY.PEEK[" in spec and "BODY[" not in spec.replace("BODY.PEEK[", "")
@@ -370,10 +370,6 @@ def test_the_kill_switch_and_inactive_mailboxes_are_respected(inbox):
     db.commit()
     assert _poll(db) == 0 and FakeImap.log == []
     assert "poll-smtp-inboxes" in outreach_tasks.celery_app.conf.beat_schedule
-    box = SimpleNamespace(imap_host=None, imap_port=None, smtp_host="smtp.office365.com")
-    assert smtp_inbox.imap_endpoint(box) == ("outlook.office365.com", 993)
-    box.imap_host = "in.example.com"
-    assert smtp_inbox.imap_endpoint(box)[0] == "in.example.com"
 
 
 def test_a1_it_ships_switched_off_until_an_operator_turns_it_on(inbox):
@@ -564,6 +560,184 @@ def test_a5_the_tasks_soft_time_limit_is_not_swallowed_as_a_mailbox_error(inbox,
     assert len(_replies(db)) == 1 and lead.status is m.LeadStatus.REPLIED
 
 
+# --- Re-audit (N1-N4, L1): what a stranger, or a lead, can do with mail they write ---
+
+STRANGER = b"Mail Delivery Subsystem <mailer-daemon@attacker.example.net>"
+
+
+def _forged_report(lead_email: str, **fields) -> bytes:
+    """A structural report anyone can write: their own domain, no original Message-ID."""
+    return eml("dsn", LEAD=lead_email, **fields).replace(
+        b"Mail Delivery Subsystem <MAILER-DAEMON@mx.example.com>", STRANGER)
+
+
+def _suppressed(db) -> list[str]:
+    return sorted(s.email for s in db.execute(select(m.SuppressionEntry)).scalars())
+
+
+def test_n1_a_recipient_only_bounce_drops_its_lead_but_cannot_pause_the_campaign(inbox,
+                                                                                monkeypatch):
+    """A report with no Message-ID of ours proves only that its sender knows the lead's
+    address. It still drops that ONE lead (accepted: see the spec), but it is not
+    evidence about the campaign: it never counts toward the bounce-rate pause."""
+    db, (lead0, lead1, _) = inbox.db, inbox.leads
+    monkeypatch.setattr(settings, "bounce_min_sends", 3)
+    deliver(inbox.acct, _forged_report(lead0.email))
+    assert _poll(db) == 1
+    assert lead0.status is m.LeadStatus.DROPPED and _enrollment(db, lead0).stop_reason == "bounced"
+    assert inbox.strategy.campaign_state != engine.CAMPAIGN_PAUSED_BOUNCE
+    outcome = db.execute(select(m.Outcome).where(
+        m.Outcome.lead_id == lead0.id, m.Outcome.event == m.OutcomeEvent.BOUNCED)).scalar_one()
+    assert outcome.meta_json["evidence"] == "recipient_only"
+    deliver(inbox.acct, eml("dsn", LEAD=lead1.email,     # proven by OUR Message-ID: counts
+                            ORIGINAL=f"Message-ID: {inbox.sent[lead1.id].rfc_message_id}\n"))
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 1
+    assert inbox.strategy.campaign_state == engine.CAMPAIGN_PAUSED_BOUNCE
+    assert "(1/3)" in inbox.strategy.campaign_pause_reason, "the unproven one is not counted"
+
+
+def test_n1_repeat_reports_about_one_lead_bounce_it_once(inbox):
+    db, lead = inbox.db, inbox.leads[0]
+    for _ in range(5):
+        last = deliver(inbox.acct, _forged_report(lead.email))
+    proven = eml("dsn", LEAD=lead.email,
+                 ORIGINAL=f"Message-ID: {inbox.sent[lead.id].rfc_message_id}\n")
+    assert _poll(db) == 1
+    last = deliver(inbox.acct, proven)
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 0
+    assert _outcomes(db, lead, m.OutcomeEvent.BOUNCED) == 1 and len(_replies(db)) == 1
+    assert inbox.acct.imap_last_uid == last and inbox.acct.imap_last_error is None
+
+
+def test_n1_recipient_only_bounces_are_capped_per_sweep_and_the_rest_wait_in_order(inbox,
+                                                                                  monkeypatch):
+    db = inbox.db
+    monkeypatch.setattr(smtp_inbox, "MAX_UNPROVEN_BOUNCES", 1)
+    uids = [deliver(inbox.acct, _forged_report(lead.email)) for lead in inbox.leads]
+    behind = deliver(inbox.acct, eml("unrelated"))
+    for sweep, lead in enumerate(inbox.leads):
+        assert _poll(db, now=LATER + timedelta(minutes=30 * sweep)) == 1
+        assert lead.status is m.LeadStatus.DROPPED
+        assert [x.status for x in inbox.leads[sweep + 1:]] == (
+            [m.LeadStatus.CONTACTED] * (2 - sweep)), "not dropped, not skipped past: waiting"
+        assert inbox.acct.imap_last_uid == (uids[sweep] if sweep < 2 else behind)
+        assert inbox.acct.imap_last_error is None
+    assert [_outcomes(db, lead, m.OutcomeEvent.BOUNCED) for lead in inbox.leads] == [1, 1, 1]
+
+
+def test_n2_a_forged_report_reusing_a_stored_message_id_cannot_opt_out_another_lead(inbox):
+    db, (victim, attacker, _) = inbox.db, inbox.leads
+    inbox.claude.reply_verdicts["stop emailing me"] = "unsubscribe_request"
+    deliver(inbox.acct, eml("reply", LEAD=attacker.email, BODY="stop emailing me", RID="chosen"))
+    _poll(db)
+    assert _suppressed(db) == [attacker.email]
+    deliver(inbox.acct, _forged_report(victim.email, RID="chosen").replace(
+        b"@mx.example.com>", b"@mail.example.com>"))    # the same Message-ID, naming the victim
+    _poll(db, now=LATER + timedelta(minutes=30))
+    assert _suppressed(db) == [attacker.email], "no suppression from a report, ever"
+    assert _outcomes(db, victim, m.OutcomeEvent.UNSUBSCRIBED) == 0
+    assert _outcomes(db, victim, m.OutcomeEvent.REPLIED) == 0 and victim.id not in inbox.notified
+    assert victim.status is not m.LeadStatus.REPLIED
+    assert sorted(r.classification for r in _replies(db)) == ["bounce", "unsubscribe_request"]
+
+
+def test_n2_a_second_mail_reusing_a_message_id_is_routed_not_taken_for_a_resume(inbox):
+    db, lead = inbox.db, inbox.leads[0]
+    inbox.claude.reply_verdicts["stop emailing me"] = "unsubscribe_request"
+    deliver(inbox.acct, eml("reply", LEAD=lead.email, RID="same"))                  # interested
+    _poll(db)
+    deliver(inbox.acct, eml("reply", LEAD=lead.email, RID="same", BODY="stop emailing me"))
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 1
+    assert len(_replies(db)) == 2 and _suppressed(db) == [lead.email], "the opt-out is honoured"
+
+
+def test_n3_a_control_character_in_from_never_reaches_the_database(inbox):
+    """psycopg2 refuses a NUL in a bound string; SQLite does not, so that refusal is
+    emulated. The poll used to fail there every sweep with the watermark stuck."""
+    db, lead = inbox.db, inbox.leads[1]
+    inbox.claude.reply_verdicts["stop emailing me"] = "unsubscribe_request"
+
+    def refuse_nul(conn, cursor, statement, parameters, context, executemany):
+        flat = parameters if isinstance(parameters, (list, tuple)) else list(parameters.values())
+        if any(isinstance(p, str) and chr(0) in p for p in flat):
+            raise ValueError("A string literal cannot contain NUL (0x00) characters.")
+
+    event.listen(db.get_bind(), "before_cursor_execute", refuse_nul)
+    try:
+        deliver(inbox.acct, b"From: <a" + bytes(1) + b"b@stranger.example.net>\nSubject: x\n\nhi\n")
+        deliver(inbox.acct, eml("reply", LEAD=lead.email, BODY="stop\x00 emailing me").replace(
+            lead.email.encode(), lead.email.encode().replace(b"@", b"\x00\x07@")))
+        last = deliver(inbox.acct, eml("unrelated"))
+        assert _poll(db) == 1
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", refuse_nul)
+    assert _suppressed(db) == [lead.email] and _replies(db)[0].from_address == lead.email
+    assert inbox.acct.imap_last_uid == last and inbox.acct.imap_last_error is None
+
+
+def test_n3_a_failure_while_judging_a_header_is_retried_then_skipped_and_blinds_nothing(
+        inbox, monkeypatch):
+    db, lead = inbox.db, inbox.leads[0]
+    real = smtp_inbox._candidate
+
+    def judge(session, owned, own, facts):
+        if facts["sender"] == "poison@elsewhere.example.net":
+            raise ValueError("the database refused this value")
+        return real(session, owned, own, facts)
+
+    monkeypatch.setattr(smtp_inbox, "_candidate", judge)
+    stuck = deliver(inbox.acct, eml("reply", LEAD="poison@elsewhere.example.net"))
+    last = deliver(inbox.acct, eml("reply", LEAD=lead.email))
+    for attempt in (1, 2, 3):
+        routed = _poll(db, now=LATER + timedelta(minutes=30 * attempt))
+        assert routed == (1 if attempt == 1 else 0), "the reply behind it is not held up"
+        assert inbox.acct.imap_last_error == f"judge_failed uid={stuck} attempt={attempt}"
+        assert inbox.acct.imap_last_uid == stuck - 1
+    assert _poll(db, now=LATER + timedelta(minutes=120)) == 0
+    assert inbox.acct.imap_last_uid == last and inbox.acct.imap_last_error == "message_skipped"
+    assert len(_replies(db)) == 1 and _outcomes(db, lead, m.OutcomeEvent.REPLIED) == 1
+
+
+def test_n4_the_deadline_is_checked_between_headers_and_keeps_what_was_judged(inbox, monkeypatch):
+    db, lead = inbox.db, inbox.leads[0]
+    uids = [deliver(inbox.acct, eml("unrelated")) for _ in range(3)]
+    reply = deliver(inbox.acct, eml("reply", LEAD=lead.email))
+    real, judged = smtp_inbox._header_facts, []
+    monkeypatch.setattr(smtp_inbox, "_header_facts", lambda raw: (judged.append(1), real(raw))[1])
+    late = smtp_inbox.MAILBOX_SOFT_SECONDS + 1
+    assert _poll(db, clock=lambda: late if len(judged) >= 2 else 0) == 0
+    assert len(judged) == 2 and inbox.acct.imap_last_uid == uids[1], "not stuck behind them"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 1
+    assert inbox.acct.imap_last_uid == reply and len(_replies(db)) == 1
+
+
+def test_n4_a_time_limit_while_judging_headers_keeps_the_watermark_it_had_earned(inbox,
+                                                                                 monkeypatch):
+    db = inbox.db
+    first = deliver(inbox.acct, eml("unrelated"))
+    deliver(inbox.acct, eml("reply", LEAD="slow@elsewhere.example.net"))
+    real = smtp_inbox._header_facts
+
+    def facts(raw):
+        if b"slow@" in raw:
+            raise SoftTimeLimitExceeded()
+        return real(raw)
+
+    monkeypatch.setattr(smtp_inbox, "_header_facts", facts)
+    with pytest.raises(SoftTimeLimitExceeded):
+        _poll(db)
+    db.expire_all()
+    assert inbox.acct.imap_last_uid == first, "what was judged before the limit is not re-read"
+
+
+def test_a_goodbye_that_fails_still_releases_the_connection(inbox, monkeypatch):
+    db, lead = inbox.db, inbox.leads[0]
+    monkeypatch.setattr(FakeImap, "logout", lambda self: (_ for _ in ()).throw(OSError("gone")))
+    deliver(inbox.acct, eml("reply", LEAD=lead.email))
+    assert _poll(db) == 1 and inbox.acct.imap_last_error is None
+    assert ("SHUTDOWN",) in FakeImap.log, "the watchdog timer and the socket are released"
+
+
 # --- Security review (F1-F5): the server and every message are hostile ------------
 
 
@@ -636,7 +810,7 @@ def test_f2_a_server_that_ignores_the_size_asked_for_is_not_believed(inbox, monk
                         lambda raw, **k: (parsed.append(len(raw)), parse(raw, **k))[1])
     big = deliver(inbox.acct, eml("reply", LEAD=lead.email, BODY=b"y" * 2_000_000))
     assert _poll(db) == 0 and _replies(db) == []
-    assert max(parsed) <= smtp_inbox.HEADER_CAP, "the oversized body was never parsed"
+    assert parsed == [], "the oversized body was never parsed (nor, since N4, any header)"
     assert inbox.acct.imap_last_error == f"response_too_large uid={big} attempt=1"
     monkeypatch.setattr(smtp_inbox, "MAX_MESSAGE_BYTES", 1_000_000)    # RFC822.SIZE says 2 MB
     FakeImap.log.clear()
@@ -724,22 +898,86 @@ def test_f4_a_routing_failure_is_retried_a_bounded_number_of_times(inbox, monkey
 
 
 @pytest.mark.parametrize("smtp_host, expected", [
-    ("smtp.com", "smtp.com"), ("smtp.co.uk", "smtp.co.uk"), ("smtp.ne.jp", "smtp.ne.jp"),
-    ("smtp.internal", "smtp.internal"), ("smtp.10.0.0.1", "smtp.10.0.0.1"),
-    ("169.254.169.254", "169.254.169.254"), ("mail.example.com", "mail.example.com"),
-    ("smtp.example.co.uk", "imap.example.co.uk"),
-    ("SMTP.Mail.Example.com.", "imap.mail.example.com"),
+    # Requirement changed by the re-audit (L1, 2026-11-25): `smtp.<x>` -> `imap.<x>` was a
+    # guess, and under a suffix anyone can register (herokuapp.com, github.io, uk.com,
+    # vercel.app) it handed the mailbox's credentials to a stranger. Only named providers
+    # are mapped now; every other host is read where it sends, or needs `imap_host`.
+    ("smtp.gmail.com", "imap.gmail.com"), ("smtp.zoho.com", "imap.zoho.com"),
+    ("smtppro.zoho.com", "imappro.zoho.com"), ("smtp.zoho.eu", "imap.zoho.eu"),
+    ("smtppro.zoho.eu", "imappro.zoho.eu"), ("smtp.zoho.in", "imap.zoho.in"),
+    ("smtppro.zoho.in", "imappro.zoho.in"), ("smtp.zoho.com.au", "imap.zoho.com.au"),
+    ("smtp.office365.com", "outlook.office365.com"),
+    ("SMTP-mail.Outlook.com.", "outlook.office365.com"),
+    ("smtp.example.co.uk", "smtp.example.co.uk"), ("smtp.herokuapp.com", "smtp.herokuapp.com"),
+    ("smtp.github.io", "smtp.github.io"), ("smtp.uk.com", "smtp.uk.com"),
+    ("smtp.vercel.app", "smtp.vercel.app"), ("smtp.com", "smtp.com"),
+    ("smtp.office365.com.evil.example.net", "smtp.office365.com.evil.example.net"),
+    ("smtp.gmail.com.evil.example.net", "smtp.gmail.com.evil.example.net"),
+    ("169.254.169.254", "169.254.169.254"), ("Mail.Example.com.", "mail.example.com"),
 ])
 def test_f5_the_imap_host_is_never_somebody_elses_domain(smtp_host, expected):
     box = SimpleNamespace(imap_host=None, imap_port=None, smtp_host=smtp_host)
     assert smtp_inbox.imap_endpoint(box) == (expected, 993)
+    box.imap_host = "in.example.com"                # what the user named always wins
+    assert smtp_inbox.imap_endpoint(box) == ("in.example.com", 993)
+
+
+def test_l1_a_relay_with_no_inbox_is_not_connected_to_and_backs_off(inbox):
+    db = inbox.db
+    inbox.acct.smtp_host = "smtp-relay.gmail.com"
+    db.commit()
+    with pytest.raises(smtp_inbox._Failed, match="no_inbox"):
+        smtp_inbox.imap_endpoint(inbox.acct)
+    assert _poll(db) == 0 and inbox.connects == [] and FakeImap.log == []
+    assert inbox.acct.imap_last_error == "no_inbox" and inbox.acct.is_active is True
+    assert _poll(db, now=LATER + timedelta(hours=23)) == 0 and inbox.connects == []
+
+
+def test_n4_header_parsing_is_linear_and_bounded_whatever_the_server_sends(monkeypatch):
+    """policy.default's address grammar is quadratic in a From of commas (60 KB: ~30 s).
+    No grammar is run over more than VALUE_CAP characters, whatever the size sent, and
+    the email parser is not used on a header literal at all."""
+    seen = []
+    real = smtp_inbox.parseaddr
+    monkeypatch.setattr(smtp_inbox, "parseaddr", lambda value: (seen.append(len(value)),
+                                                                 real(value))[1])
+    monkeypatch.setattr(smtp_inbox.email, "message_from_bytes",
+                        lambda *a, **k: pytest.fail("the email parser saw a header literal"))
+    for size in (1_000, 16_000, 60_000):
+        for unit in (b",", b'"', b",,,,,,,,\r\n "):
+            facts = smtp_inbox._header_facts(b"From: " + unit * (size // len(unit)) + b"\r\n\r\n")
+            assert facts["sender"] == ""
+    assert max(seen) <= smtp_inbox.VALUE_CAP, "the cost cannot grow with what was sent"
+    facts = smtp_inbox._header_facts(
+        b"Content-Type: Multipart/Report;\r\n\tboundary=x\r\nIn-Reply-To: <a@b.example>\r\n"
+        b"From: =?utf-8?q?J=C3=BCrgen?= <Lead\x00@Example.com>\r\nFrom: <second@example.com>\r\n"
+        b"References: <c@d.example>\r\n <e@f.example>\r\n\r\nFrom: <body@example.com>\r\n")
+    assert facts == {"raw_sender": "Lead@Example.com", "sender": "lead@example.com",
+                     "type": "multipart/report; boundary=x",
+                     "ids": ["<a@b.example>", "<c@d.example>", "<e@f.example>"]}
+    late = b"X-Pad: " + b"p" * smtp_inbox.HEADER_PARSE_CAP + b"\r\nFrom: <late@example.com>\r\n\r\n"
+    assert smtp_inbox._header_facts(late)["sender"] == "", "past the cap: not read"
+
+
+def test_a_watchdog_cut_while_connecting_is_a_timeout_not_a_connection_failure(monkeypatch):
+    def cut(self, *args, **kwargs):                  # the watchdog fired during the greeting
+        self.timed_out = True
+        raise BrokenPipeError()
+
+    monkeypatch.setattr(imaplib.IMAP4_SSL, "__init__", cut)
+    with pytest.raises(smtp_inbox._Failed, match="timeout"):
+        smtp_inbox._GuardedImap("imap.example.com", PUBLIC, 993, 60)
+    monkeypatch.setattr(imaplib.IMAP4_SSL, "__init__",
+                        lambda self, *a, **k: (_ for _ in ()).throw(ConnectionRefusedError()))
+    with pytest.raises(ConnectionRefusedError):
+        smtp_inbox._GuardedImap("imap.example.com", PUBLIC, 993, 60)
 
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.5", "169.254.169.254", "192.168.1.9",
                                      "0.0.0.0", "224.0.0.1", "::1", "fe80::1", "::ffff:10.0.0.5"])
 def test_f5_a_host_that_resolves_inward_is_refused_and_backs_off(inbox, address):
     db = inbox.db
-    FakeImap.boxes["dns"] = {"imap.example.com": address}
+    FakeImap.boxes["dns"] = {"smtp.example.com": address}
     deliver(inbox.acct, eml("reply", LEAD=inbox.leads[0].email))
     assert _poll(db) == 0 and inbox.connects == [], "no connection, so no credentials sent"
     assert inbox.acct.imap_last_error == "host_not_allowed" and inbox.acct.is_active is True
