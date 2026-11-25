@@ -31,7 +31,6 @@ export function CreateSequenceModal({
   const toast = useToast();
   const qc = useQueryClient();
   const [name, setName] = useState("TopLine Outreach");
-  const [channel, setChannel] = useState<"email" | "whatsapp" | "linkedin">("email");
   const [steps, setSteps] = useState<Step[]>([
     {
       step_no: 1,
@@ -60,14 +59,10 @@ export function CreateSequenceModal({
     mutationFn: () =>
       createSequence(strategyId, {
         name,
-        channel,
-        steps: steps.map(({ step_no, template, delay_days, followup_enabled, followup_delay_hours, variant }) => ({
+        steps: steps.map(({ step_no, template, delay_days }) => ({
           step_no,
           template,
           delay_days,
-          followup_enabled,
-          followup_delay_hours,
-          variant: variant || "A",
         })),
       }),
     onSuccess: () => {
@@ -95,20 +90,6 @@ export function CreateSequenceModal({
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., TopLine Outreach"
             />
-          </div>
-
-          <div>
-            <Label htmlFor="channel">Channel</Label>
-            <select
-              id="channel"
-              value={channel}
-              onChange={(e) => setChannel(e.target.value as any)}
-              className="w-full px-3 py-2 border rounded bg-background"
-            >
-              <option value="email">Email</option>
-              <option value="whatsapp">WhatsApp</option>
-              <option value="linkedin">LinkedIn</option>
-            </select>
           </div>
 
           <div className="space-y-3 border-t pt-4">

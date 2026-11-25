@@ -20,7 +20,7 @@ export function AsyncState({
   isLoading: boolean;
   error: unknown;
   empty?: boolean;
-  emptyLabel?: string;
+  emptyLabel?: React.ReactNode;
   children: React.ReactNode;
 }) {
   if (isLoading)
