@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from html.parser import HTMLParser
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
@@ -199,6 +200,17 @@ class _GuardedImap(_Guard, imaplib.IMAP4_SSL):
         return sock
 
 
+@contextlib.contextmanager
+def _tolerate():
+    """Swallow what a hostile server or message can raise -- never the task's time limit."""
+    try:
+        yield
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
 def _connect(host: str, address: str, port: int, seconds: float):
     return _GuardedImap(host, address, port, seconds)
 
@@ -240,6 +252,9 @@ def poll_all(session: Session, now: datetime | None = None, *, clock=time.monoto
             account.imap_last_error = (_attempt(prior, *stats.failed) if stats.failed
                                        else "message_skipped" if stats.skipped else None)
             session.commit()
+        except SoftTimeLimitExceeded:
+            session.rollback()         # the TASK is out of time: not this mailbox's fault
+            raise
         except Exception as exc:  # noqa: BLE001 -- fault isolation per mailbox
             session.rollback()
             code = _code(exc)
@@ -292,6 +307,8 @@ def _poll_mailbox(session: Session, account: CustomSmtpAccount, now: datetime, e
                   prior: tuple[int, int] | None = None) -> _Stats:
     try:
         password = decrypt(account.smtp_password_ciphertext)
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:  # noqa: BLE001
         raise _Failed("credential_decrypt_failed") from None
     host, port = imap_endpoint(account)
@@ -305,7 +322,7 @@ def _poll_mailbox(session: Session, account: CustomSmtpAccount, now: datetime, e
             raise _Failed("auth_failed") from None
         _ok(conn.select("INBOX", readonly=True))
         stats = _read(session, conn, account, now, expired, prior)
-        with contextlib.suppress(Exception):   # the work is already committed
+        with _tolerate():                      # the work is already committed
             conn.logout()
         return stats
     except BaseException as exc:
@@ -333,15 +350,22 @@ def _uids(conn, *criteria) -> list[int]:
 
 
 def _literals(data):
-    """(uid, line, literal) per fetched message; `line` is what precedes AND follows the literal."""
+    """(uid, line, literal) per fetched message; `line` is what precedes AND follows the
+    literal. The literal is None when the server answered without one (NIL, a quoted
+    string). A UID that has left the mailbox is answered with nothing at all: imaplib
+    returns `[None]`, which yields nothing here."""
     items = list(data or [])
     for i, item in enumerate(items):
         if isinstance(item, tuple):
             tail = items[i + 1] if i + 1 < len(items) and isinstance(items[i + 1], bytes) else b""
-            line = item[0] + b" " + tail
-            found = re.search(rb"UID (\d+)", line)
-            if found:
-                yield int(found.group(1)), line, item[1] or b""
+            line, literal = item[0] + b" " + tail, item[1] or b""
+        elif isinstance(item, bytes) and not (i and isinstance(items[i - 1], tuple)):
+            line, literal = item, None                  # not the tail of the literal before it
+        else:
+            continue
+        found = re.search(rb"UID (\d+)", line)
+        if found:
+            yield int(found.group(1)), line, literal
 
 
 def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, expired,
@@ -407,13 +431,20 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
         fetched = _literals(_ok(conn.uid("FETCH", ",".join(map(str, chunk)), _HEADER_SPEC)))
         plan = []
         seen = set()
-        for uid, line, raw in sorted(fetched):
+        for uid, line, raw in sorted(fetched, key=lambda item: item[0]):
             if uid not in chunk or uid in seen:
                 continue                                # not asked for: the server's invention
             seen.add(uid)
             stats.new += 1
+            if not raw:
+                # Answered, but with no header to judge (NIL, "", {0}). It cannot be
+                # judged later either, so it is passed -- counted and logged, not silent.
+                skip(uid, "no_header")
+                continue
             try:
                 facts = _header_facts(raw)
+            except SoftTimeLimitExceeded:
+                raise
             except Exception as exc:  # noqa: BLE001 -- RecursionError included
                 skip(uid, type(exc).__name__)
                 continue
@@ -460,6 +491,8 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
 def _h(msg, name: str) -> str:
     try:
         return str(msg.get(name) or "")
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:  # noqa: BLE001 -- a malformed header is an absent header
         return ""
 
@@ -520,11 +553,19 @@ def _ingest(session: Session, conn, account: CustomSmtpAccount, owned, refs: lis
         # The server announced more than was asked for and the stream is now
         # out of step: this sweep is over, and the message is on its way out.
         raise _MessageFailed(uid, "response_too_large_fatal") from None
-    raw = next((literal for found, _, literal in _literals(data) if found == uid), b"")
+    raw = next((literal for found, _, literal in _literals(data) if found == uid), None)
+    if not (raw or b"").strip():
+        # `OK, [None]` is how imaplib reports a UID that left INBOX after its header
+        # was read (moved, deleted); NIL and {0} are a server with nothing to say.
+        # Nothing is not a reply: never stored, never classified. Skipped for good --
+        # the message is gone, and retrying it every sweep is the F4 failure mode.
+        raise _Skip("empty_body")
     if len(raw) > BODY_CAP:                             # belt and braces behind _Guard
         raise _MessageFailed(uid, "response_too_large")
     try:
         inbound, report = _parse(raw, uid, line, account, now, kind)
+    except SoftTimeLimitExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 -- RecursionError, MemoryError, anything
         raise _Skip(type(exc).__name__) from None
     try:
@@ -538,6 +579,8 @@ def _ingest(session: Session, conn, account: CustomSmtpAccount, owned, refs: lis
             # A report's text is the sender's; it must never choose the outcome.
             forced_classification="bounce" if kind == "dsn" else None)
         row = stored or _stored(session, refs, inbound)
+    except SoftTimeLimitExceeded:
+        raise                                           # the task's limit, not this message
     except Exception as exc:  # noqa: BLE001 -- database, classifier, router
         raise _MessageFailed(uid, "route_failed") from exc
     logger.info("smtp_inbox_reply_routed mailbox_id=%s reply_id=%s classification=%s "
@@ -601,8 +644,10 @@ def _report(msg, raw: bytes) -> dict | None:
 
 def _dsn_message(session: Session, account: CustomSmtpAccount, owned, report: dict,
                  now: datetime) -> Message | None:
-    """The send a structural delivery report is about, or None when that cannot be shown."""
-    if report["original"]:                              # ours, or somebody else's bounce
+    """The send a structural delivery report is about, or None when that cannot be shown.
+    An original id in OUR shape names one send exactly: that one or nothing. Any other id
+    (a provider that rewrote ours) or none at all falls back to the failed recipient."""
+    if _OURS.match(report["original"] or ""):
         return _our_message(session, owned, report["original"])
     recipient = report["recipient"]
     if not recipient:
@@ -635,10 +680,14 @@ def _text(msg) -> str:
     """The human-readable first part as text. Never raises on a bad charset or broken MIME."""
     try:
         part = msg.get_body(preferencelist=("plain", "html")) or msg
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:  # noqa: BLE001
         part = msg
     try:
         text = part.get_content()
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:  # noqa: BLE001
         payload = None if part.is_multipart() else part.get_payload(decode=True)
         text = (payload or b"").decode("utf-8", "replace")
@@ -646,7 +695,7 @@ def _text(msg) -> str:
         text = ""
     if part.get_content_type() == "text/html":
         parser = _HtmlText()
-        with contextlib.suppress(Exception):
+        with _tolerate():
             parser.feed(text)
         text = "".join(parser.out)
     return text.replace("\x00", "").strip()[:BODY_CAP]

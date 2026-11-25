@@ -13,7 +13,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import delete, select
 
 from app.config import settings
 from app.db import models as m
@@ -63,6 +64,9 @@ def inbox(db_session, fake_claude, fake_channel, monkeypatch, email_sequence, ve
     monkeypatch.setattr(outreach_tasks, "_notify_new_reply",
                         lambda s, lead, *a: notified.append(lead.id))
     user_id = db_session.get(m.Product, verified_strategy.product_id).user_id
+    # The feature ships switched OFF (founder decision 2026-11-25): every test
+    # that needs it reading turns it on, as an operator does in /admin/settings.
+    system_settings.set(db_session, smtp_inbox.FLAG, True)
     account = add_mailbox(db_session, user_id)
     engine.enroll_leads(db_session, email_sequence, now=NOW)
     sent = {}
@@ -130,14 +134,22 @@ def test_dsn_with_our_message_id_bounces_and_pauses_the_campaign(inbox, monkeypa
     assert inbox.strategy.campaign_state == engine.CAMPAIGN_PAUSED_BOUNCE
 
 
-def test_dsn_without_an_original_id_needs_a_send_from_thisadd_mailbox(inbox):
+def test_dsn_without_our_original_id_needs_a_send_from_this_mailbox(inbox):
+    """Requirement changed by review finding A2 (2026-11-25), so this test changed with it
+    (R-G2): it used to pin that a report returning a FOREIGN Message-ID was discarded. The
+    spec says a bounce whose id the provider rewrote matches by the failed recipient, and a
+    report is now believed only for its structure, so the foreign id falls back to that rule
+    (the positive case is the next test). What is still discarded: no send from THIS
+    mailbox, an id that is ours-shaped but matches no owned send, and `Action: delayed`."""
     db, (lead0, lead1, lead2) = inbox.db, inbox.leads
     inbox.claude.reply_verdicts["address not found"] = "bounce"
     two = add_mailbox(db, inbox.user_id, "two")
     _poll(db)                                           # first poll of `two`: watermark only
     deliver(two, eml("dsn", LEAD=lead0.email))        # `two` never sent to lead0
-    deliver(inbox.acct, eml("dsn", LEAD=lead1.email,  # somebody else's message bounced
-                            ORIGINAL="Message-ID: <abc@elsewhere.example.com>\n"))
+    deliver(two, eml("dsn", LEAD=lead0.email,         # ...whatever id the report returns
+                     ORIGINAL="Message-ID: <abc@elsewhere.example.com>\n"))
+    deliver(inbox.acct, eml("dsn", LEAD=lead1.email,  # ours-shaped, but nobody's send
+                            ORIGINAL=f"Message-ID: <{uuid.uuid4()}@smtp.example.com>\n"))
     deliver(inbox.acct, eml("dsn", LEAD=lead1.email, ACTION="delayed",
                             ORIGINAL=f"Message-ID: {inbox.sent[lead1.id].rfc_message_id}\n"))
     last = deliver(inbox.acct, eml("dsn", LEAD=lead2.email))
@@ -146,6 +158,38 @@ def test_dsn_without_an_original_id_needs_a_send_from_thisadd_mailbox(inbox):
     assert reply.message_id == inbox.sent[lead2.id].id and lead2.status is m.LeadStatus.DROPPED
     assert lead0.status is m.LeadStatus.CONTACTED and lead1.status is m.LeadStatus.CONTACTED
     assert inbox.acct.imap_last_uid == last, "a discarded DSN is judged, not retried"
+
+
+def test_a2_dsn_with_a_rewritten_original_id_bounces_by_the_failed_recipient(inbox, monkeypatch):
+    """Spec, "Rewritten Message-IDs": the provider replaced our Message-ID, so the
+    returned original carries an id that is not ours-shaped. The structural report
+    then resolves by its failed recipient: an owned lead this mailbox emailed in
+    the last 14 days, the most recent send."""
+    db, (lead0, lead1, _) = inbox.db, inbox.leads
+    monkeypatch.setattr(outreach_tasks, "classify_reply",
+                        lambda *a, **k: pytest.fail("the model must not judge a report"))
+    newer = m.Message(id=uuid.uuid4(), sequence_id=inbox.sent[lead0.id].sequence_id,
+                      lead_id=lead0.id, template="t", channel=m.ChannelType.EMAIL, step_no=2,
+                      status=m.MessageStatus.SENT, sent_at=NOW + timedelta(minutes=10),
+                      sender_ref=f"smtp:{inbox.acct.id}")
+    stale = m.Message(id=uuid.uuid4(), sequence_id=inbox.sent[lead1.id].sequence_id,
+                      lead_id=lead1.id, template="t", channel=m.ChannelType.EMAIL, step_no=2,
+                      status=m.MessageStatus.SENT, sent_at=NOW - timedelta(days=20),
+                      sender_ref=f"smtp:{inbox.acct.id}")
+    db.add_all([newer, stale])
+    inbox.sent[lead1.id].sent_at = NOW - timedelta(days=21)      # nothing inside 14 days
+    db.commit()
+    foreign = "Message-ID: <0100018f-rewritten@email.provider.example.net>\n"
+    deliver(inbox.acct, eml("dsn", LEAD=lead0.email, ORIGINAL=foreign))
+    last = deliver(inbox.acct, eml("dsn", LEAD=lead1.email, ORIGINAL=foreign))
+    assert _poll(db) == 1
+    reply, = _replies(db)
+    assert reply.classification == "bounce" and reply.message_id == newer.id, "the most recent"
+    assert reply.account_ref == f"smtp:{inbox.acct.id}"
+    assert newer.status is m.MessageStatus.BOUNCED and lead0.status is m.LeadStatus.DROPPED
+    assert _outcomes(db, lead0, m.OutcomeEvent.BOUNCED) == 1
+    assert lead1.status is m.LeadStatus.CONTACTED, "no send inside the 14 days: discarded"
+    assert inbox.acct.imap_last_uid == last
 
 
 def test_auto_submitted_out_of_office_pauses_and_does_not_stop(inbox, monkeypatch):
@@ -318,7 +362,6 @@ def test_the_run_stops_at_its_deadline_and_the_unpolled_go_first_next_time(inbox
 
 def test_the_kill_switch_and_inactive_mailboxes_are_respected(inbox):
     db = inbox.db
-    assert system_settings.DEFAULTS[smtp_inbox.FLAG][0] is True
     inbox.acct.is_active = False
     db.commit()
     assert _poll(db) == 0
@@ -331,6 +374,161 @@ def test_the_kill_switch_and_inactive_mailboxes_are_respected(inbox):
     assert smtp_inbox.imap_endpoint(box) == ("outlook.office365.com", 993)
     box.imap_host = "in.example.com"
     assert smtp_inbox.imap_endpoint(box)[0] == "in.example.com"
+
+
+def test_a1_it_ships_switched_off_until_an_operator_turns_it_on(inbox):
+    """Founder decision 2026-11-25: OFF by default; an operator turns it on in
+    /admin/settings. With no stored setting nothing connects anywhere."""
+    db, lead = inbox.db, inbox.leads[0]
+    assert system_settings.DEFAULTS[smtp_inbox.FLAG][0] is False
+    db.execute(delete(m.SystemSetting).where(m.SystemSetting.key == smtp_inbox.FLAG))
+    db.commit()                                         # a deployment nobody has configured
+    deliver(inbox.acct, eml("reply", LEAD=lead.email))
+    assert _poll(db) == 0 and FakeImap.log == [] and inbox.connects == []
+    assert _replies(db) == [] and inbox.acct.last_poll_at is None
+    system_settings.set(db, smtp_inbox.FLAG, True)
+    assert _poll(db) == 1 and lead.status is m.LeadStatus.REPLIED
+
+
+# --- Review round 2 (A3-A5): empty answers, the per-run bounds, the task's time limit ---
+
+
+def _answer(monkeypatch, kind: str, uid_: int, how: str) -> None:
+    """Make the server answer `kind` ("HEADER.FIELDS" | "BODY.PEEK[]") for one UID
+    the way real servers do when there is nothing to send."""
+    real = FakeImap.uid
+
+    def uid(self, command, *args):
+        if how == "gone" and command == "FETCH" and kind in args[1]:
+            self.box["msgs"].pop(uid_, None)        # left INBOX since the search
+        out = real(self, command, *args)
+        if command != "FETCH" or kind not in args[1] or how == "gone":
+            return out
+        status, data = out
+        for i, item in enumerate(data):
+            if isinstance(item, tuple) and b"UID %d " % uid_ in item[0]:
+                head = item[0].rsplit(b"{", 1)[0]
+                data[i:i + 2] = {"nil": [head + b"NIL)"], "quoted": [head + b'"")'],
+                                 "empty": [(head + b"{0}", b""), b")"]}[how]
+                break
+        return status, data
+
+    monkeypatch.setattr(FakeImap, "uid", uid)
+
+
+@pytest.mark.parametrize("how", ["gone", "nil", "quoted", "empty"])
+def test_a3_an_empty_body_answer_is_never_stored_or_routed_as_a_reply(inbox, monkeypatch, caplog,
+                                                                      how):
+    """Real imaplib answers `UID FETCH` of a UID that has left INBOX with `OK, [None]`.
+    That is not an empty reply. The watermark passes it -- the message is gone, and
+    retrying it for ever is the F4 failure mode -- and the log says which."""
+    db, (lead0, lead1, _) = inbox.db, inbox.leads
+    monkeypatch.setattr(outreach_tasks, "classify_reply", lambda *a, **k: "interested")
+    gone = deliver(inbox.acct, eml("reply", LEAD="colleague@elsewhere.example.com", EXTRA=(
+        f"In-Reply-To: {inbox.sent[lead0.id].rfc_message_id}\n")))
+    last = deliver(inbox.acct, eml("reply", LEAD=lead1.email))
+    _answer(monkeypatch, "BODY.PEEK[]", gone, how)
+    with caplog.at_level("INFO"):
+        assert _poll(db) == 1
+    assert [r.lead_id for r in _replies(db)] == [lead1.id], "nothing stored for the empty one"
+    assert lead0.status is m.LeadStatus.CONTACTED
+    assert _enrollment(db, lead0).status is m.EnrollmentStatus.ACTIVE
+    assert _outcomes(db, lead0, m.OutcomeEvent.REPLIED) == 0 and inbox.notified == [lead1.id]
+    assert (f"smtp_inbox_message_skipped mailbox_id={inbox.acct.id} uid={gone} "
+            "error_type=empty_body") in caplog.text
+    assert inbox.acct.imap_last_uid == last and inbox.acct.imap_last_error == "message_skipped"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 0 and len(_replies(db)) == 1
+
+
+@pytest.mark.parametrize("how", ["nil", "quoted", "empty"])
+def test_a3_a_header_answer_without_a_literal_is_logged_and_counted(inbox, monkeypatch, caplog,
+                                                                    how):
+    db, (lead0, lead1, _) = inbox.db, inbox.leads
+    blank = deliver(inbox.acct, eml("reply", LEAD=lead0.email))
+    last = deliver(inbox.acct, eml("reply", LEAD=lead1.email))
+    _answer(monkeypatch, "HEADER.FIELDS", blank, how)
+    with caplog.at_level("INFO"):
+        assert _poll(db) == 1
+    assert [r.lead_id for r in _replies(db)] == [lead1.id]
+    assert [c[1] for c in FakeImap.fetches("BODY.PEEK[]")] == [str(last)], "never opened"
+    assert (f"smtp_inbox_message_skipped mailbox_id={inbox.acct.id} uid={blank} "
+            "error_type=no_header") in caplog.text
+    assert "new=2 routed=1 skipped=1" in caplog.text
+    assert inbox.acct.imap_last_uid == last and inbox.acct.imap_last_error == "message_skipped"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 0 and len(_replies(db)) == 1
+
+
+def _three_replies(inbox) -> list[int]:
+    return [deliver(inbox.acct, eml("reply", LEAD=lead.email)) for lead in inbox.leads]
+
+
+def _each_lead_replied_exactly_once(inbox) -> None:
+    db = inbox.db
+    assert sorted(r.lead_id for r in _replies(db)) == sorted(lead.id for lead in inbox.leads)
+    assert [_outcomes(db, lead, m.OutcomeEvent.REPLIED) for lead in inbox.leads] == [1, 1, 1]
+    assert sorted(inbox.notified) == sorted(lead.id for lead in inbox.leads)
+    assert _poll(db, now=LATER + timedelta(hours=2)) == 0 and len(_replies(db)) == 3
+
+
+def test_a4_the_routed_cap_loses_nothing_and_routes_nothing_twice(inbox, monkeypatch):
+    db = inbox.db
+    monkeypatch.setattr(smtp_inbox, "MAX_ROUTED", 2)
+    uids = _three_replies(inbox)
+    assert _poll(db) == 2
+    assert inbox.acct.imap_last_uid == uids[1] and inbox.acct.imap_last_error is None
+    assert len(FakeImap.fetches("BODY.PEEK[]")) == 2, "the third is not opened this run"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 1
+    assert inbox.acct.imap_last_uid == uids[2]
+    _each_lead_replied_exactly_once(inbox)
+
+
+def test_a4_the_header_cap_loses_nothing_and_routes_nothing_twice(inbox, monkeypatch):
+    db = inbox.db
+    monkeypatch.setattr(smtp_inbox, "MAX_HEADERS", 2)
+    monkeypatch.setattr(smtp_inbox, "HEADER_BATCH", 1)
+    private = deliver(inbox.acct, eml("unrelated"))
+    uids = _three_replies(inbox)
+    assert _poll(db) == 1
+    assert [c[1] for c in FakeImap.fetches("HEADER.FIELDS")] == [str(private), str(uids[0])]
+    assert inbox.acct.imap_last_uid == uids[0], "never past a message whose header is unread"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 2
+    assert inbox.acct.imap_last_uid == uids[2]
+    _each_lead_replied_exactly_once(inbox)
+
+
+def test_a4_the_mailbox_deadline_loses_nothing_and_routes_nothing_twice(inbox):
+    db = inbox.db
+    uids = _three_replies(inbox)
+    late = smtp_inbox.MAILBOX_SOFT_SECONDS + 1          # the clock jumps once a body is read
+    assert _poll(db, clock=lambda: late if FakeImap.fetches("BODY.PEEK[]") else 0) == 1
+    assert inbox.acct.imap_last_uid == uids[0] and inbox.acct.imap_last_error is None
+    assert inbox.acct.last_read_at is not None, "a mailbox cut short is not a failed mailbox"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 2
+    assert inbox.acct.imap_last_uid == uids[2]
+    _each_lead_replied_exactly_once(inbox)
+
+
+@pytest.mark.parametrize("where", ["route_inbound_impl", "_header_facts", "_parse"])
+def test_a5_the_tasks_soft_time_limit_is_not_swallowed_as_a_mailbox_error(inbox, monkeypatch,
+                                                                         where):
+    """Celery raises SoftTimeLimitExceeded INSIDE whatever is running. It is the
+    task being told to stop, not this mailbox's fault and not this message's."""
+    db, lead = inbox.db, inbox.leads[0]
+    uid = deliver(inbox.acct, eml("reply", LEAD=lead.email))
+
+    def out_of_time(*args, **kwargs):
+        raise SoftTimeLimitExceeded()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(outreach_tasks if where == "route_inbound_impl" else smtp_inbox, where,
+                      out_of_time)
+        with pytest.raises(SoftTimeLimitExceeded):
+            _poll(db)
+    db.expire_all()
+    assert inbox.acct.imap_last_error is None and inbox.acct.imap_last_uid == uid - 1
+    assert _replies(db) == [] and ("SHUTDOWN",) in FakeImap.log
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 1, "read again once the claim lapses"
+    assert len(_replies(db)) == 1 and lead.status is m.LeadStatus.REPLIED
 
 
 # --- Security review (F1-F5): the server and every message are hostile ------------

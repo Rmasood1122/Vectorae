@@ -65,6 +65,8 @@ class FakeImap:
             return "OK", [" ".join(map(str, sorted(hits))).encode()]
         out = []
         for u in (int(x) for x in args[0].split(",")):
+            if u not in msgs:       # left INBOX since the search: no untagged FETCH at all
+                continue
             raw, at = msgs[u]
             if "HEADER.FIELDS" in args[1]:
                 wanted = re.search(r"FIELDS \(([^)]*)\)", args[1]).group(1).lower().split()
@@ -77,7 +79,7 @@ class FakeImap:
                 data = raw[:int(re.search(r"<0\.(\d+)>", args[1]).group(1))]
                 meta = b"%d (UID %d BODY[]<0> {%d}" % (u, u, len(data))
             out += [(meta, data), b")"]
-        return "OK", out
+        return "OK", out or [None]      # what real imaplib returns for an unknown UID
 
     def logout(self):
         self.log.append(("LOGOUT",))
