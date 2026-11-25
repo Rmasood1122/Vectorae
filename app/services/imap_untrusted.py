@@ -36,14 +36,16 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import ChannelType, CustomSmtpAccount, Lead, Message
+from app.db.models import ChannelType, CustomSmtpAccount, Lead, Message, Outcome, OutcomeEvent
 from app.integrations.gmail import GmailChannel
 from app.integrations.outreach_base import InboundMessage
 from app.services import email_threading
 
 LOOKBACK = timedelta(days=14)
 BODY_CAP = 262144                   # the most of one message that is ever fetched
-HEADER_CAP = 65536                  # one message's header literal
+HEADER_CAP = 65536                  # one message's header literal, on the wire
+HEADER_PARSE_CAP = 8192             # ...and how much of it is ever looked at
+VALUE_CAP = 1024                    # characters kept of any one header value
 MAX_CONNECTION_BYTES = 24 * 1024 * 1024   # everything one connection may send us
 MAX_MESSAGE_BYTES = 25 * 1024 * 1024      # RFC822.SIZE above this: never opened
 MAILBOX_SECONDS = 60                # wall clock after which the socket is cut
@@ -53,8 +55,16 @@ _AUTO_REPLY_HEADERS = GmailChannel._AUTO_REPLY_HEADERS   # what reply_authentici
 #: The Message-ID SmtpChannel.send writes: <messages.id@smtp_host>.
 _OURS = re.compile(r"^<([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})@[^<>\s]+>$", re.I)
 _DAEMONS = {"mailer-daemon", "postmaster", "mail-daemon"}
+#: The ONLY SMTP hosts whose IMAP host is derived; any other host is read where it sends.
 _IMAP_HOSTS = {"smtp.office365.com": "outlook.office365.com",
-               "smtp-mail.outlook.com": "outlook.office365.com"}
+               "smtp-mail.outlook.com": "outlook.office365.com",
+               "smtp.gmail.com": "imap.gmail.com",
+               **{f"smtp{pro}.zoho.{tld}": f"imap{pro}.zoho.{tld}"
+                  for pro, tld in (("", "com"), ("pro", "com"), ("", "eu"), ("pro", "eu"),
+                                   ("", "in"), ("pro", "in"), ("", "com.au"))}}
+_NO_INBOX = {"smtp-relay.gmail.com"}            # a relay: there is no mailbox to read
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_FACT_HEADERS = ("from", "content-type", "in-reply-to", "references", "message-id")
 
 
 class _Failed(Exception):
@@ -66,21 +76,16 @@ class _Skip(Exception):
 
 
 def imap_endpoint(account) -> tuple[str, int]:
-    """Where to read. `smtp.<rest>` becomes `imap.<rest>` only when <rest> is
-    still somebody's own domain: `smtp.com` and `smtp.co.uk` must not become
-    `imap.com` / `imap.co.uk`, a third party the user never named. No public
-    suffix list (no dependency), so the rule is conservative -- a bare TLD, a
-    short label under a country code and a numeric tail are left alone, and
-    the SMTP host itself is tried instead."""
+    """Where to read: the `imap_host` the user named, else the IMAP host of a provider
+    known by name, else the SMTP host itself. `smtp.<x>` is never guessed into
+    `imap.<x>`: under a suffix anyone can register (herokuapp.com, github.io, uk.com)
+    that host is a stranger's, and it would be handed the mailbox's password."""
     host = (account.imap_host or "").strip().lower().rstrip(".")
     if not host:
         host = account.smtp_host.strip().lower().rstrip(".")
-        rest = host[5:].split(".") if host.startswith("smtp.") else []
-        suffix_like = len(rest) == 2 and len(rest[1]) == 2 and len(rest[0]) <= 4
-        if host in _IMAP_HOSTS:
-            host = _IMAP_HOSTS[host]
-        elif len(rest) >= 2 and all(rest) and not suffix_like and not rest[-1].isdigit():
-            host = "imap." + ".".join(rest)
+        if host in _NO_INBOX:
+            raise _Failed("no_inbox")
+        host = _IMAP_HOSTS.get(host, host)
     return host, account.imap_port or 993
 
 
@@ -153,7 +158,14 @@ def _watchdog(conn, sock, seconds: float) -> threading.Timer:
 class _GuardedImap(_Guard, imaplib.IMAP4_SSL):
     def __init__(self, host: str, address: str, port: int, seconds: float) -> None:
         self._address, self._seconds = address, seconds
-        super().__init__(host, port, ssl_context=ssl.create_default_context(), timeout=15)
+        try:
+            super().__init__(host, port, ssl_context=ssl.create_default_context(), timeout=15)
+        except BaseException:
+            if self._timer is not None:
+                self._timer.cancel()
+            if self.timed_out:                  # cut by the watchdog, whatever the socket said
+                raise _Failed("timeout") from None
+            raise
 
     def _create_socket(self, timeout):
         # TCP to the address that was validated; TLS (SNI, certificate) for the name.
@@ -253,15 +265,39 @@ def _our_message(session: Session, owned, message_id: str) -> Message | None:
         Message.lead_id.in_(owned))).scalars().first()
 
 
+def _fields(raw: bytes, names, limit: int | None = None) -> dict[str, str]:
+    """The first value of each wanted header (lower-case names), in ONE linear pass.
+    No address grammar is run over the text: policy.default's is quadratic in a From
+    of commas (60 KB: about 30 s). At most `limit` bytes are looked at, VALUE_CAP
+    characters of a value are kept, and no control character survives (PostgreSQL
+    refuses a NUL in a bound string)."""
+    out: dict[str, str] = {}
+    current = None
+    for line in raw[:limit].split(b"\n"):
+        line = line.rstrip(b"\r")
+        if not line:
+            break                                       # the end of the header block
+        if line[:1] in (b" ", b"\t"):
+            if current and len(out[current]) < VALUE_CAP:
+                out[current] += " " + line.strip().decode("utf-8", "replace")
+            continue
+        name, colon, value = line.partition(b":")
+        key = name.strip().lower().decode("ascii", "replace")
+        current = key if colon and key in names and key not in out else None
+        if current:
+            out[current] = value.strip().decode("utf-8", "replace")
+    return {key: _CONTROL.sub("", value[:VALUE_CAP]) for key, value in out.items()}
+
+
 def _header_facts(raw: bytes) -> dict:
-    """Pure parsing of the header literal -- no database, so a failure here is
+    """Pure reading of the header literal -- no database, so a failure here is
     the message's own fault and it can be skipped for good."""
-    headers = email.message_from_bytes(raw, policy=email.policy.default)
-    raw_sender = parseaddr(_h(headers, "From"))[1].strip()
+    got = _fields(raw, _FACT_HEADERS, HEADER_PARSE_CAP)
+    raw_sender = parseaddr(got.get("from", ""))[1].strip()
     return {"raw_sender": raw_sender, "sender": raw_sender.lower(),
-            "type": _h(headers, "Content-Type").lower(),
+            "type": got.get("content-type", "").lower(),
             "ids": email_threading.message_ids(
-                _h(headers, "In-Reply-To") + " " + _h(headers, "References"))}
+                got.get("in-reply-to", "") + " " + got.get("references", ""))}
 
 
 def _candidate(session: Session, owned, own: set[str], facts: dict):
@@ -292,17 +328,18 @@ def _parse(raw: bytes, uid: int, line: bytes, account: CustomSmtpAccount, now: d
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     report = _report(msg, raw) if kind == "dsn" else None
     stamp = imaplib.Internaldate2tuple(line)
-    auto = {name: _h(msg, name) for name in _AUTO_REPLY_HEADERS if _h(msg, name)}
-    sender = parseaddr(_h(msg, "From"))[1].strip() or _h(msg, "From")
+    auto = {name: _CONTROL.sub("", _h(msg, name)) for name in _AUTO_REPLY_HEADERS if _h(msg, name)}
+    got = _fields(raw, _FACT_HEADERS)           # never the address grammar, never a NUL
+    sender = parseaddr(got.get("from", ""))[1].strip() or got.get("from", "")
     return InboundMessage(
         provider_message_id=f"imap:{uid}", thread_ref=None,
-        from_address=sender.replace("\x00", "")[:320], to_address=account.email_address,
-        subject=_h(msg, "Subject").replace("\x00", "")[:500], body=_text(msg),
+        from_address=sender[:320], to_address=account.email_address,
+        subject=_CONTROL.sub("", _h(msg, "Subject"))[:500], body=_text(msg),
         received_at=datetime.fromtimestamp(time.mktime(stamp), timezone.utc) if stamp else now,
         raw={"headers": auto} if auto else {},
-        rfc_message_id=email_threading.clean_message_id(_h(msg, "Message-ID")),
-        rfc_references=email_threading.clean_references(_h(msg, "References"),
-                                                        _h(msg, "In-Reply-To"))), report
+        rfc_message_id=email_threading.clean_message_id(got.get("message-id")),
+        rfc_references=email_threading.clean_references(got.get("references"),
+                                                        got.get("in-reply-to"))), report
 
 
 def _report(msg, raw: bytes) -> dict | None:
@@ -329,20 +366,27 @@ def _report(msg, raw: bytes) -> dict | None:
 
 
 def _dsn_message(session: Session, account: CustomSmtpAccount, owned, report: dict,
-                 now: datetime) -> Message | None:
-    """The send a structural delivery report is about, or None when that cannot be shown.
-    An original id in OUR shape names one send exactly: that one or nothing. Any other id
-    (a provider that rewrote ours) or none at all falls back to the failed recipient."""
-    if _OURS.match(report["original"] or ""):
-        return _our_message(session, owned, report["original"])
-    recipient = report["recipient"]
-    if not recipient:
+                 now: datetime) -> tuple[Message, bool] | None:
+    """(the send a structural delivery report is about, whether OUR Message-ID proves
+    it), or None when no send can be shown or its lead has already bounced -- once is
+    enough, and a repeat must not add to the bounce rate. An original id in our shape
+    names one send exactly: that one or nothing. Any other id (a provider that rewrote
+    ours) or none falls back to the failed recipient, which proves only that the
+    report's sender knows the address."""
+    proven = bool(_OURS.match(report["original"] or ""))
+    if proven:
+        found = _our_message(session, owned, report["original"])
+    else:
+        recipient = report["recipient"]
+        found = recipient and session.execute(
+            select(Message).join(Lead, Lead.id == Message.lead_id)
+            .where(Lead.email.in_({recipient, recipient.lower()}), Lead.id.in_(owned),
+                   Message.sender_ref == f"smtp:{account.id}", Message.sent_at >= now - LOOKBACK)
+            .order_by(Message.sent_at.desc())).scalars().first()
+    if not found or session.execute(select(Outcome.id).where(
+            Outcome.lead_id == found.lead_id, Outcome.event == OutcomeEvent.BOUNCED)).first():
         return None
-    return session.execute(
-        select(Message).join(Lead, Lead.id == Message.lead_id)
-        .where(Lead.email.in_({recipient, recipient.lower()}), Lead.id.in_(owned),
-               Message.sender_ref == f"smtp:{account.id}", Message.sent_at >= now - LOOKBACK)
-        .order_by(Message.sent_at.desc())).scalars().first()
+    return found, proven
 
 
 class _HtmlText(HTMLParser):
