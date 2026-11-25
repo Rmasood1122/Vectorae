@@ -118,3 +118,51 @@ def test_a_forced_classification_bypasses_the_model_and_cannot_opt_out(
     assert _count(db_session, m.SuppressionEntry) == 0
     assert _count(db_session, m.Outcome, lead_id=lead.id, event=m.OutcomeEvent.REPLIED) == 0
     assert db_session.execute(select(m.InboundReply)).scalar_one().classification == "bounce"
+
+
+def test_a_forced_verdict_is_never_replaced_by_a_stored_row_with_another(
+        db_session, enrolled, verified_leads, fake_channel, fake_claude, gmail_account):
+    """Re-audit N2: a stored opt-out whose Message-ID a forged report reuses must not be
+    "resumed" as that report -- that turned a bounce into a GLOBAL suppression."""
+    lead = verified_leads[0]
+    msg = _sent(db_session, lead, fake_channel)
+    account = _smtp_account(db_session, gmail_account.user_id)
+    stored = m.InboundReply(lead_id=lead.id, account_ref=f"smtp:{account.id}",
+                            from_address="x@elsewhere.example.com", body="stop emailing me",
+                            classification="unsubscribe_request")
+    db_session.add(stored)
+    db_session.commit()
+    assert route_inbound_impl(db_session, _inbound("MAILER-DAEMON@mx.example.com"), account,
+                              matched_message=msg, stored=stored,
+                              forced_classification="bounce") == "bounce"
+    assert _count(db_session, m.SuppressionEntry) == 0
+    assert _count(db_session, m.InboundReply, classification="bounce") == 1
+    assert _count(db_session, m.Outcome, lead_id=lead.id, event=m.OutcomeEvent.BOUNCED) == 1
+    assert _count(db_session, m.Outcome, lead_id=lead.id, event=m.OutcomeEvent.UNSUBSCRIBED) == 0
+
+
+def test_an_unproven_bounce_drops_its_lead_and_never_counts_toward_the_pause(
+        db_session, enrolled, verified_leads, verified_strategy, fake_channel, fake_claude,
+        gmail_account, monkeypatch):
+    """Re-audit N1: a report tied to a send only by its failed recipient."""
+    from app.config import settings
+    from app.services import sequence_engine as engine
+
+    monkeypatch.setattr(settings, "bounce_min_sends", 1)
+    lead, other = verified_leads[0], verified_leads[1]
+    msg, proven = _sent(db_session, lead, fake_channel), _sent(db_session, other, fake_channel)
+    account = _smtp_account(db_session, gmail_account.user_id)
+    report = _inbound("MAILER-DAEMON@mx.example.com")
+    assert route_inbound_impl(db_session, report, account, matched_message=msg,
+                              forced_classification="bounce", unproven_bounce=True) == "bounce"
+    assert lead.status is m.LeadStatus.DROPPED and msg.status is m.MessageStatus.BOUNCED
+    outcome = db_session.execute(select(m.Outcome).where(
+        m.Outcome.lead_id == lead.id, m.Outcome.event == m.OutcomeEvent.BOUNCED)).scalar_one()
+    assert outcome.meta_json["evidence"] == engine.UNPROVEN_BOUNCE
+    assert verified_strategy.campaign_state != engine.CAMPAIGN_PAUSED_BOUNCE
+    assert engine.check_bounce_rate(db_session, verified_strategy) is False, "not counted later"
+    report.rfc_message_id = "<reply-2@mail.example.com>"
+    route_inbound_impl(db_session, report, account, matched_message=proven,
+                       forced_classification="bounce")
+    assert verified_strategy.campaign_state == engine.CAMPAIGN_PAUSED_BOUNCE
+    assert "(1/2)" in verified_strategy.campaign_pause_reason
