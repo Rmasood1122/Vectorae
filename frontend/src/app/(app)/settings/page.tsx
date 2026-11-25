@@ -465,7 +465,7 @@ function SuppressionViewer() {
                   empty={!data?.entries.length}
                   emptyLabel="Suppression list is empty.">
         <div className="overflow-x-auto rounded border border-border">
-          <table className="w-full text-sm" aria-label="Suppression list">
+          <table className="w-full text-sm" aria-label="Do-not-contact list">
             <thead className="border-b border-border bg-muted/40">
               <tr>
                 <th className="px-3 py-2 text-left text-xs text-muted-foreground">Email</th>

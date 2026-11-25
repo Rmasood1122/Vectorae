@@ -54,7 +54,7 @@ export default function SuppressionListPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Suppression List</h1>
+          <h1 className="text-2xl font-bold">Do-not-contact list</h1>
           <p className="text-sm text-muted-foreground mt-1">
             {data?.total ?? 0} total entries
           </p>
@@ -111,7 +111,7 @@ export default function SuppressionListPage() {
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Add to Suppression List</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Add to do-not-contact list</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <Input
               placeholder="Email address"
