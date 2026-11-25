@@ -92,7 +92,8 @@ conversation, and state exactly what will happen first:
 - `approve_messages` releases up to 50 flagged messages in one call, as
   written (no edits). Only pass ids the user has just seen in
   `list_review_queue`; state how many messages and to whom, and that they are
-  real emails, before calling. Report the per-message results afterwards.
+  real emails that daily send approval will NOT hold again, before calling.
+  Report the per-message results afterwards.
 - `reject_message` cancels the message; the sequence advances to the next step.
   Nothing is sent. A reason of at least 5 characters is required.
 

@@ -10,16 +10,16 @@ Security posture:
     releasing the message to the next dispatch burst. This is the action that
     was deliberately held out of the v1 connector (CONN-WRITES). It is now
     enabled with full guards: destructiveHint, write scope, audit row.
-  - approve_messages does the same for an EXPLICIT list of at most 50 review
-    ids through send_review.approve_batch -- no edits, not atomic, one audit
-    row per approved message plus one for the call, and the same hourly limit
-    as POST /send-reviews/approve-batch (docs/features/review-approve-all.md).
-  - approve_message and reject_message refuse a review that is no longer
-    pending / a rejection with no reason of 5+ characters -- the answers the
-    REST routes give.
+  - approve_messages does the same for an EXPLICIT list of at most 50 ids
+    through send_review.approve_batch (docs/features/review-approve-all.md):
+    no edits, not atomic, refused whole on a declined day, the REST route's
+    hourly limit. Actor = owner here: no workspaces on the connector.
   - reject_message cancels the message and advances the enrollment to its
     next sequence step. It never sends anything.
   - Both require tenant ownership checked via send_review.queue() / review_for().
+  - Both refuse a review that is no longer pending, and reject_message
+    requires a reason of 5+ characters -- the answers the REST routes give
+    (409 / 422). A decided review is never overwritten from the connector.
   - subject/body edits in approve_message are stored verbatim in the
     SendReview row and re-hashed -- the send path verifies the hash before
     transmitting so an edit cannot be injected mid-flight.
@@ -48,6 +48,14 @@ WRITE_TOOLS = frozenset({"approve_message", "approve_messages", "reject_message"
 
 #: A rejection needs a reason, exactly as POST /send-reviews/{id}/reject does.
 REJECT_NOTE_MIN = 5
+
+
+def _refuse_decided(call, tool: str, review) -> None:
+    """The REST routes' 409: a decided review is never overwritten."""
+    if review.status != send_review.PENDING:
+        raise refused(call, tool, HTTPException(
+            status_code=409, detail=f"this review was already {review.status}"),
+            target_type="send_review", target_id=review.id)
 
 
 def register(server) -> None:
@@ -111,11 +119,7 @@ def register(server) -> None:
                 raise refused(call, "approve_message",
                                HTTPException(status_code=404, detail="review not found"),
                                target_type="send_review", target_id=review_uuid)
-            if review.status != send_review.PENDING:
-                # The REST route's 409: a decided review is never overwritten.
-                raise refused(call, "approve_message", HTTPException(
-                    status_code=409, detail=f"this review was already {review.status}"),
-                    target_type="send_review", target_id=review_uuid)
+            _refuse_decided(call, "approve_message", review)
             try:
                 send_review.approve(call.db, review,
                                     actor_user_id=call.user.id,
@@ -142,12 +146,16 @@ def register(server) -> None:
             "Approves an explicit list of up to 50 pending review-queue messages "
             "in one call. THIS RELEASES REAL emails to real people: each approved "
             "message returns to the send queue as written (no edits here; use "
-            "approve_message to edit one). Nothing is sent by the call itself -- "
-            "each message still passes every send-time check (send window, daily "
-            "cap, daily send approval, suppression) before it goes out. Not "
-            "atomic: every id reports approved, already_decided, not_found or "
-            "failed, and one failure does not undo the others. Pass only ids the "
-            "user has seen in list_review_queue; never 'everything'."),
+            "approve_message to edit one). An approved message is NOT held by "
+            "daily send approval -- a reviewed message is exempt from it -- so "
+            "this approval is the last human decision before it sends. Nothing "
+            "is sent by the call itself: each message still passes the send "
+            "window, the per-mailbox daily cap, suppression and campaign state. "
+            "Refused whole on a day the owner declined automatic sending. Not "
+            "atomic: every id reports approved, approved_not_released, "
+            "already_decided, not_found or failed, and one failure does not undo "
+            "the others. Pass only ids the user has seen in list_review_queue; "
+            "never 'everything'."),
         annotations=destructive("Approve several review-queue messages", idempotent=False),
     )
     def approve_messages(
@@ -160,23 +168,31 @@ def register(server) -> None:
         ids = [parse_id(value, "review_ids") for value in review_ids]
         with tool_call(scope=scopes.WRITE) as call:
             try:
+                # Before the limit, so a refused call costs no slot.
+                send_review.refuse_if_declined_today(call.db, call.user.id)
                 enforce_rate_limit(str(call.user.id), "send_review_approve_batch",
                                    "RATE_LIMIT_REVIEW_APPROVE_BATCH")
+                out = send_review.approve_batch(
+                    call.db, call.user, ids, actor_user_id=call.user.id, note=note,
+                    audit_action=security_audit.MCP_TOOL_PREFIX + "approve_messages",
+                    audit_details={"actor_channel": "mcp",
+                                   "oauth_client_id": call.token.client_id})
+            except send_review.BatchRefused as exc:
+                raise refused(call, "approve_messages",
+                              HTTPException(status_code=409, detail=str(exc)),
+                              target_type="send_review_batch", target_id=None) from None
             except HTTPException:
                 raise ToolError("Too many batch approvals this hour. Nothing was "
                                 "approved; try again later.") from None
-            out = send_review.approve_batch(
-                call.db, call.user, ids, actor_user_id=call.user.id, note=note,
-                audit_action=security_audit.MCP_TOOL_PREFIX + "approve_messages",
-                audit_details={"actor_channel": "mcp",
-                               "oauth_client_id": call.token.client_id})
             counts = out["counts"]
             audit(call, "approve_messages", target_type="send_review_batch",
                   target_id=out["batch_id"], outcome="batch",
                   detail=" ".join(f"{name}={n}" for name, n in counts.items()))
         return {
             "summary": (f"{counts['approved']} of {out['requested']} approved and released "
-                        f"to the send queue; {counts['already_decided']} already decided, "
+                        f"to the send queue; {counts['approved_not_released']} approved but "
+                        "not released (their message was no longer waiting in review); "
+                        f"{counts['already_decided']} already decided, "
                         f"{counts['not_found']} not found, {counts['failed']} failed. "
                         "Nothing was sent by this call."),
             **out,
@@ -205,6 +221,7 @@ def register(server) -> None:
                 raise refused(call, "reject_message",
                                HTTPException(status_code=404, detail="review not found"),
                                target_type="send_review", target_id=review_uuid)
+            _refuse_decided(call, "reject_message", review)
             if len((note or "").strip()) < REJECT_NOTE_MIN:
                 raise refused(call, "reject_message", HTTPException(
                     status_code=422,

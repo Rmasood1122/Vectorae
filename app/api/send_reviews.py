@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -24,7 +24,7 @@ from app.api.deps import get_current_user
 from app.core.rate_limiting import enforce_rate_limit
 from app.db.base import get_db
 from app.db.models import SendReview, User
-from app.services import send_review
+from app.services import rbac, send_review
 
 router = APIRouter(tags=["send-reviews"])
 
@@ -45,8 +45,7 @@ class RejectIn(BaseModel):
 
 
 class ApproveBatchIn(BaseModel):
-    #: An explicit list the owner is looking at, never a filter. No edits: an
-    #: edit belongs to one message (docs/features/review-approve-all.md).
+    #: An explicit list, never a filter; no edits (review-approve-all.md).
     review_ids: list[uuid.UUID] = Field(min_length=1, max_length=send_review.BATCH_MAX)
     note: str | None = Field(default=None, max_length=500)
 
@@ -84,15 +83,30 @@ def count_send_reviews(db: Session = Depends(get_db),
 # Declared ABOVE every `{review_id}` route so the literal path can never be
 # read as a review id (M-58).
 @router.post("/send-reviews/approve-batch")
-def approve_send_review_batch(body: ApproveBatchIn, db: Session = Depends(get_db),
+def approve_send_review_batch(body: ApproveBatchIn, request: Request,
+                              db: Session = Depends(get_db),
                               current_user: User = Depends(get_current_user)) -> dict:
-    """Approve up to 50 named reviews. Not atomic: each item reports
-    `approved`, `already_decided`, `not_found` or `failed`, and one item's
-    failure leaves the rest approved. Nothing is sent by this call."""
-    enforce_rate_limit(str(current_user.id), "send_review_approve_batch",
-                       "RATE_LIMIT_REVIEW_APPROVE_BATCH")
-    return send_review.approve_batch(db, current_user, body.review_ids,
-                                     actor_user_id=current_user.id, note=body.note)
+    """Approve up to 50 named reviews; nothing is sent by this call. Not
+    atomic: each item reports its own result. Owner or manager only; refused
+    whole (409) on a day the owner declined automatic sending. `current_user`
+    is the workspace OWNER; who decided is `request.state.actor`."""
+    role = getattr(request.state, "workspace_role", None) or "owner"
+    if not rbac.at_least(role, "manager"):
+        raise HTTPException(status_code=403,
+                            detail="Approving several messages at once needs an owner or "
+                                   "manager in this workspace.")
+    actor = getattr(request.state, "actor", None)
+    try:
+        # Checked BEFORE the limit, so a refused call costs no slot.
+        send_review.refuse_if_declined_today(db, current_user.id)
+        enforce_rate_limit(str(current_user.id), "send_review_approve_batch",
+                           "RATE_LIMIT_REVIEW_APPROVE_BATCH")
+        return send_review.approve_batch(
+            db, current_user, body.review_ids, note=body.note,
+            actor_user_id=getattr(actor, "id", None) or current_user.id)
+    except send_review.BatchRefused as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "send_approval_declined_today", "message": str(exc)}) from exc
 
 
 @router.get("/send-reviews/{review_id}")

@@ -34,21 +34,21 @@ export function CreateSequenceModal({
   const [steps, setSteps] = useState<Step[]>([
     {
       step_no: 1,
-      template: "Hi [name],\n\nI noticed you are at [company] in [industry].\n\nWe work with mid-market [industry] companies on digital marketing with transparent pricing, 100% in-house execution, and no long-term lock-ins.\n\nWould you be open to a quick 15-minute conversation?\n\nBest,\nTopLine Media",
+      template: "Hi [name],\n\nI saw you work at [company] in [industry].\n\nWould you be open to a quick chat?\n\nBest,\nTopLine Media",
       delay_days: 0,
       followup_enabled: true,
       followup_delay_hours: 72,
     },
     {
       step_no: 2,
-      template: "Hi [name],\n\nJust wanted to follow up.\n\nWe work with companies in [industry] who want to improve their marketing approach. We work month-to-month, so you can pause anytime.\n\nWorth a conversation?\n\nBest,\nTopLine Media",
+      template: "Hi [name],\n\nJust following up.\n\nOpen for a brief conversation?\n\nBest,\nTopLine Media",
       delay_days: 3,
       followup_enabled: true,
       followup_delay_hours: 72,
     },
     {
       step_no: 3,
-      template: "Hi [name],\n\nOne last thought — if you are open to improving your marketing approach, we would love to chat. No pressure if the timing is not right.\n\nFeel free to reach out anytime.\n\nBest,\nTopLine Media",
+      template: "Hi [name],\n\nOne more thing — if you'd like to chat, I'm here.\n\nBest,\nTopLine Media",
       delay_days: 6,
       followup_enabled: true,
       followup_delay_hours: 46,

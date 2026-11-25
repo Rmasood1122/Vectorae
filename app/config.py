@@ -876,10 +876,11 @@ class Settings(BaseSettings):
     """Max batch approvals of the send-review queue per user per hour, shared
     by POST /send-reviews/approve-batch and the connector's `approve_messages`.
 
-    One call approves up to 50 messages, so 12 x 50 = 600: the same number of
-    decisions an hour that RATE_LIMIT_CRM_WRITE allows one at a time. A batch
-    releases real email to the send queue, so it must not be a way to decide
-    faster than the single route permits.
+    One call approves up to 50 messages, so this bucket allows 12 x 50 = 600
+    approvals an hour. It is a SEPARATE bucket from the single approve/reject
+    routes (scope send_review_decision, RATE_LIMIT_CRM_WRITE = 600), so the
+    real ceiling is 1,200 decisions an hour per user. Like every limit here it
+    is NOT enforced while Redis errors (fails open, ERRORS.md ERR-D5).
     """
 
     RATE_LIMIT_GET: int = 300

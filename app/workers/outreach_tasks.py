@@ -980,6 +980,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             from app.services import generated_copy_guard  # noqa: PLC0415
 
             generated_copy_guard.check(outbound.subject, outbound.body)
+            # A second, separate defect with a DIFFERENT remedy: copy that
+            # tells the recipient a file is attached. send_email(*, to,
+            # subject, html, text) cannot carry one, so the sentence is
+            # always false. Held rather than failed -- the claim comes from
+            # the step brief, and editing the brief makes the next render
+            # clean (M-78).
+            generated_copy_guard.check_attachment(outbound.subject, outbound.body)
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -1100,8 +1107,35 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             _phone_send_failed(session, strategy, message,
                                f"{type(exc).__name__}: {exc}", now)
         from app.services.generated_copy_guard import (  # noqa: PLC0415
+            ATTACHMENT_ERROR_PREFIX,
+            ATTACHMENT_RETRY,
+            GeneratedCopyClaimsAttachment,
             GeneratedCopyNotAnEmail,
         )
+
+        if isinstance(exc, GeneratedCopyClaimsAttachment):
+            # HELD, not failed. The brief is the root cause and a brief edit
+            # (PATCH /sequences/{id}/steps/{step_no}) makes the next render
+            # clean, so failing this would discard a lead one edit rescues.
+            # Pushed out a day rather than retried on the next sweep: the
+            # same brief over the same data renders the same claim, so an
+            # immediate retry only spends model budget.
+            # Release the claim. The send path sets SENDING before rendering,
+            # so a hold that only moves scheduled_at leaves the row stranded
+            # in SENDING and it is never dispatched again -- worse than
+            # failing it. Caught by
+            # tests/test_generated_copy_guard.py::test_it_is_held_and_retryable_not_failed.
+            message.status = MessageStatus.SCHEDULED
+            message.scheduled_at = now + ATTACHMENT_RETRY
+            message.error = (
+                f"{ATTACHMENT_ERROR_PREFIX}the copy says a file is attached and this "
+                f"email cannot carry one ({', '.join(exc.claims)}). Edit the step "
+                "brief so it offers the file on reply instead."
+            )[:2000]
+            _audit(session, strategy, lead, message, "held_copy_claims_attachment",
+                   extra={"claims": exc.claims[:20]})
+            session.commit()
+            return "held_copy_claims_attachment"
 
         # Only the model-written email path raises this, so the phone branch
         # above cannot reach it and never writes status/error twice.

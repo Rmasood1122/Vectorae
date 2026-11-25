@@ -384,7 +384,30 @@ def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | 
 #: matching a filter" (docs/features/review-approve-all.md).
 BATCH_MAX = 50
 BATCH_APPROVED_ACTION = "send_review.batch_approved"
-BATCH_RESULTS = ("approved", "already_decided", "not_found", "failed")
+BATCH_RESULTS = ("approved", "approved_not_released", "already_decided", "not_found",
+                 "failed")
+
+
+class BatchRefused(Exception):
+    """The whole batch is refused and nothing was approved."""
+
+
+def refuse_if_declined_today(db: Session, owner_id, now: datetime | None = None) -> None:
+    """Raise BatchRefused when the owner DECLINED automatic sending for today.
+
+    An approved review is exempt from daily send approval, so without this a
+    batch would release up to 50 messages on a day the owner said no. A day
+    with no decision, or an approved one, is not refused. Fails closed.
+    """
+    from app.services import daily_send_approval as dsa  # noqa: PLC0415
+
+    if not dsa.enabled(db):
+        return
+    decision = dsa.effective_decision(db, owner_id, now or _now())
+    if decision is not None and decision.status == dsa.DECLINED:
+        raise BatchRefused("Automatic sending was declined for today, so a batch approval "
+                           "is refused and nothing was approved. Approve today's sending "
+                           "first, or decide these messages one at a time.")
 
 
 def approve_batch(db: Session, user, review_ids, *, actor_user_id, note: str | None = None,
@@ -392,19 +415,20 @@ def approve_batch(db: Session, user, review_ids, *, actor_user_id, note: str | N
                   audit_details: dict | None = None) -> dict:
     """Approve an explicit list of the user's own PENDING reviews, one by one.
 
-    Each id, in input order and once, goes through the same `approve()` a
-    single approval uses, so a message is only returned to SCHEDULED: nothing
-    is sent here, and every send-time gate (window, caps, suppression) still
-    decides whether and when it goes out.
+    Each id, in input order and once, goes through the `approve()` a single
+    approval uses, so a message is only returned to SCHEDULED: nothing is sent
+    here, and the send-time gates (window, caps, suppression) still apply.
 
     Owner-scoped (R-C4): another account's id and an unknown id are both
-    `not_found`, and nothing is touched. A review that is no longer pending
-    is `already_decided` and is never flipped.
+    `not_found`. A review no longer pending is `already_decided`, never
+    flipped. A pending review whose message is no longer waiting in review is
+    `approved_not_released`: nothing went back to the send queue.
 
     NOT ATOMIC, on purpose: each item commits on its own, with its audit row
-    (`security_audit_events`, one `batch_id` across the batch), so a failure
-    on item k is reported as `failed` and leaves the others approved. Raises
-    ValueError for an empty list or more than BATCH_MAX distinct ids.
+    (one `batch_id` across the batch), so a failure on item k is `failed` and
+    leaves the others approved. Raises ValueError outside 1..BATCH_MAX ids and
+    BatchRefused (before anything is approved) on a day the owner declined.
+    `user` is the account OWNER; `actor_user_id` is the person who decided.
     """
     from app.services import security_audit  # noqa: PLC0415
 
@@ -413,6 +437,7 @@ def approve_batch(db: Session, user, review_ids, *, actor_user_id, note: str | N
     if not 1 <= len(ids) <= BATCH_MAX:
         raise ValueError(f"a batch approval names 1 to {BATCH_MAX} reviews, got {len(ids)}")
     owner_id, batch_id = user.id, uuid_module.uuid4()
+    refuse_if_declined_today(db, owner_id)
     items: list[dict] = []
     for review_id in ids:
         try:
@@ -425,19 +450,19 @@ def approve_batch(db: Session, user, review_ids, *, actor_user_id, note: str | N
             elif review.status != PENDING:
                 result = "already_decided"
             else:
+                message = db.get(Message, review.message_id)
+                held = message is not None and message.status is MessageStatus.AWAITING_REVIEW
+                result = "approved" if held else "approved_not_released"
                 security_audit.record(
                     db, action=audit_action, user_id=actor_user_id, owner_user_id=owner_id,
                     target_type="send_review", target_id=review_id,
-                    details={**(audit_details or {}), "outcome": "approved",
+                    details={**(audit_details or {}), "outcome": result,
                              "batch_id": str(batch_id), "batch_size": len(ids)})
                 approve(db, review, actor_user_id=actor_user_id, note=note)  # commits both
-                result = "approved"
-            if result != "approved":
-                db.rollback()      # nothing was written; releases the row lock
         except Exception:  # noqa: BLE001 -- one bad item must not undo the others
             logger.exception("batch approval %s failed on review %s", batch_id, review_id)
-            db.rollback()
             result = "failed"
+        db.rollback()   # a no-op after a commit; otherwise drops the item and its row lock
         items.append({"review_id": str(review_id), "result": result})
     counts = {name: sum(1 for i in items if i["result"] == name) for name in BATCH_RESULTS}
     return {"batch_id": str(batch_id), "requested": len(ids), "counts": counts,

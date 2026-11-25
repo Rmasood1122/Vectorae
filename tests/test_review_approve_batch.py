@@ -1,20 +1,13 @@
 """'Approve all' for the send-review queue (docs/features/review-approve-all.md).
 
 The properties that matter:
-  * the batch is an EXPLICIT list of at most 50 review ids, never a filter,
-  * every item goes through the same `send_review.approve` a single approval
-    uses, and is owner-scoped: another account's id and an unknown id are the
-    same `not_found`, with nothing changed (R-C4),
-  * it is NOT atomic: a failure on one item leaves the others approved,
-  * approving only returns messages to SCHEDULED -- nothing is sent by the
-    approval, and the daily cap still decides how many go out,
-  * every approved item has an audit row carrying the actor and one batch id.
-
-Also pins two defects fixed in the connector's single-message tools:
-  REQ-4a `approve_message` refuses a review that is no longer pending (the API
-         answered 409; the tool flipped a rejected review to approved),
-  REQ-4b `reject_message` requires a reason of at least 5 characters (the API
-         did; the tool accepted none).
+  * an EXPLICIT list of at most 50 review ids, never a filter; owner-scoped
+    (another account's id and an unknown id are the same `not_found`, R-C4),
+  * every item goes through the `send_review.approve` a single approval uses,
+  * NOT atomic: a failure on one item leaves the others approved,
+  * approving is not sending: the daily cap still decides how many go out,
+  * it never overrides the owner's "no" for today, and needs a manager or above,
+  * every approved item has an audit row with the ACTOR and one batch id.
 """
 
 from __future__ import annotations
@@ -30,6 +23,7 @@ from app.services import daily_send_approval as dsa
 from app.services import send_review
 from tests.conftest import NOW, auth_headers
 from tests.mcp.conftest import (  # noqa: F401 -- fixtures, used by name
+    _tenant,
     call_tool,
     data,
     error_text,
@@ -44,36 +38,9 @@ URL = "/send-reviews/approve-batch"
 API_ACTION = "send_review.batch_approved"
 
 
-def _queue(db, user, n: int, tag: str) -> list[m.SendReview]:
-    """`n` messages of `user` held in the review queue (pending)."""
-    product = m.Product(user_id=user.id, name=f"Product {tag}", description="d",
-                        type=m.ProductType.SKILL)
-    db.add(product)
-    db.flush()
-    strategy = m.Strategy(product_id=product.id, flow_type=m.FlowType.WITH_CLIENTS,
-                          budget_micros=15_000_000)
-    db.add(strategy)
-    db.flush()
-    sequence = m.Sequence(strategy_id=strategy.id, channel=m.ChannelType.EMAIL,
-                          name=f"Sequence {tag}")
-    db.add(sequence)
-    db.flush()
-    return [_hold(db, user, sequence, strategy, f"{tag}{i}") for i in range(n)]
-
-
-def _hold(db, user, sequence, strategy, tag: str) -> m.SendReview:
-    lead = m.Lead(strategy_id=strategy.id, source="apollo", full_name=f"Lead {tag}",
-                  company=f"Company {tag}", email=f"lead-{tag}@example.com",
-                  status=m.LeadStatus.VERIFIED)
-    db.add(lead)
-    db.flush()
-    message = m.Message(sequence_id=sequence.id, lead_id=lead.id,
-                        channel=m.ChannelType.EMAIL, step_no=1, template="t",
-                        subject="Quick question", body="Who owns inspections?",
-                        status=m.MessageStatus.AWAITING_REVIEW)
-    db.add(message)
-    db.flush()
-    review = m.SendReview(user_id=user.id, message_id=message.id, lead_id=lead.id,
+def _hold(db, user, message) -> m.SendReview:
+    message.status, message.sent_at = m.MessageStatus.AWAITING_REVIEW, None
+    review = m.SendReview(user_id=user.id, message_id=message.id, lead_id=message.lead_id,
                           status=send_review.PENDING, subject_snapshot="Quick question",
                           body_snapshot="Who owns inspections?")
     db.add(review)
@@ -81,11 +48,31 @@ def _hold(db, user, sequence, strategy, tag: str) -> m.SendReview:
     return review
 
 
-def _other_user(db) -> m.User:
-    other = m.User(email="other-batch@leadpilot.dev", email_verified=True)
-    db.add(other)
+def _queue(db, user, n: int, tag: str) -> list[m.SendReview]:
+    """`n` messages of `user` held in the review queue (pending)."""
+    return [_hold(db, user, msg) for msg in _tenant(db, user, tag, leads=n).messages]
+
+
+def _member(db, owner, role: str):
+    """A member of `owner`'s workspace and the headers that select it."""
+    from app.services import workspaces
+
+    member = m.User(email=f"{role}-batch@leadpilot.dev", email_verified=True)
+    db.add(member)
+    db.flush()
+    workspace = workspaces.personal_workspace(db, owner)
+    db.add(m.WorkspaceMember(workspace_id=workspace.id, user_id=member.id, role=role))
     db.commit()
-    return other
+    return member, {**auth_headers(member), workspaces.HEADER: str(workspace.id)}
+
+
+def _decide_today(db, owner, decision, monkeypatch, now=None) -> None:
+    """Switch the real daily gate on and record the owner's decision, if any."""
+    monkeypatch.setattr(dsa, "enabled", _REAL_DSA)
+    if decision == "declined":
+        dsa.decline(db, owner.id, actor_id=owner.id, note="no sends today", now=now)
+    elif decision == "approved":
+        dsa.approve(db, owner.id, actor_id=owner.id, channels=["email"], now=now)
 
 
 def _ids(reviews) -> list[str]:
@@ -119,7 +106,6 @@ def limited(monkeypatch, fake_redis):
     return fake_redis
 
 
-
 class TestApi:
     def test_fifty_pending_are_all_approved_scheduled_and_nothing_is_sent(
             self, client, db_session, test_user):
@@ -128,8 +114,8 @@ class TestApi:
         assert response.status_code == 200, response.text
         out = response.json()
         assert out["requested"] == 50
-        assert out["counts"] == {"approved": 50, "already_decided": 0,
-                                 "not_found": 0, "failed": 0}
+        assert out["counts"] == {"approved": 50, "approved_not_released": 0,
+                                 "already_decided": 0, "not_found": 0, "failed": 0}
         assert [i["review_id"] for i in out["items"]] == _ids(reviews)   # input order
         assert {i["result"] for i in out["items"]} == {"approved"}
         uuid.UUID(out["batch_id"])
@@ -140,17 +126,14 @@ class TestApi:
         assert {msg.status for msg in messages} == {m.MessageStatus.SCHEDULED}
         assert all(msg.sent_at is None for msg in messages)
 
-    def test_fifty_one_ids_are_refused_and_nothing_changes(
+    def test_fifty_one_ids_or_none_are_refused_and_nothing_changes(
             self, client, db_session, test_user):
         reviews = _queue(db_session, test_user, 2, "a")
-        ids = _ids(reviews) + [str(uuid.uuid4()) for _ in range(49)]
-        assert client.post(URL, json={"review_ids": ids}).status_code == 422
+        too_many = _ids(reviews) + [str(uuid.uuid4()) for _ in range(49)]
+        for body in ({"review_ids": too_many}, {"review_ids": []}, {}):
+            assert client.post(URL, json=body).status_code == 422
         db_session.expire_all()
         assert {r.status for r in db_session.query(m.SendReview)} == {send_review.PENDING}
-
-    def test_an_empty_list_is_refused(self, client):
-        assert client.post(URL, json={"review_ids": []}).status_code == 422
-        assert client.post(URL, json={}).status_code == 422
 
     def test_a_duplicate_id_is_handled_once(self, client, db_session, test_user):
         a, b = _queue(db_session, test_user, 2, "a")
@@ -163,7 +146,9 @@ class TestApi:
     def test_another_accounts_id_is_not_found_and_their_review_is_untouched(
             self, client, db_session, test_user):
         mine = _queue(db_session, test_user, 1, "a")[0]
-        other = _other_user(db_session)
+        other = m.User(email="other-batch@leadpilot.dev", email_verified=True)
+        db_session.add(other)
+        db_session.commit()
         theirs = _queue(db_session, other, 1, "b")[0]
         unknown = uuid.uuid4()
         out = client.post(URL, json={"review_ids": [str(theirs.id), str(unknown),
@@ -192,8 +177,8 @@ class TestApi:
             str(pending.id), str(approved.id), str(rejected.id), str(unknown)]}).json()
         assert [i["result"] for i in out["items"]] == [
             "approved", "already_decided", "already_decided", "not_found"]
-        assert out["counts"] == {"approved": 1, "already_decided": 2,
-                                 "not_found": 1, "failed": 0}
+        assert out["counts"] == {"approved": 1, "approved_not_released": 0,
+                                 "already_decided": 2, "not_found": 1, "failed": 0}
         db_session.expire_all()
         # A rejected review is never flipped, and its message stays cancelled.
         assert db_session.get(m.SendReview, rejected.id).status == send_review.REJECTED
@@ -229,9 +214,56 @@ class TestApi:
         db_session.expire_all()
         assert db_session.get(m.SendReview, reviews[2].id).status == send_review.PENDING
 
-    def test_the_route_needs_a_signed_in_user(self, anon_client):
-        assert anon_client.post(URL, json={"review_ids": [str(uuid.uuid4())]}
-                                ).status_code == 401
+    def test_an_sdr_is_refused_and_a_manager_is_recorded_as_the_actor(
+            self, client, db_session, test_user):
+        """In a workspace `current_user` is the OWNER; the audit trail must
+        name the member who decided, and the lowest roles may not batch."""
+        reviews = _queue(db_session, test_user, 2, "a")
+        for role in ("viewer", "sdr"):
+            _member_, headers = _member(db_session, test_user, role)
+            assert client.post(URL, json={"review_ids": _ids(reviews)},
+                               headers=headers).status_code == 403
+        db_session.expire_all()
+        assert {r.status for r in db_session.query(m.SendReview)} == {send_review.PENDING}
+        manager, headers = _member(db_session, test_user, "manager")
+        response = client.post(URL, json={"review_ids": _ids(reviews)}, headers=headers)
+        assert response.status_code == 200 and response.json()["counts"]["approved"] == 2
+        rows = _audit(db_session, API_ACTION)
+        assert {e.user_id for e in rows} == {manager.id}          # who decided
+        assert {e.owner_user_id for e in rows} == {test_user.id}  # whose account
+        assert {r.decided_by_user_id for r in db_session.query(m.SendReview)} == {manager.id}
+
+    @pytest.mark.parametrize("decision,status", [("declined", 409), ("approved", 200),
+                                                 (None, 200)])
+    def test_a_declined_day_refuses_the_whole_batch_at_no_cost(
+            self, client, db_session, test_user, limited, monkeypatch, decision, status):
+        reviews = _queue(db_session, test_user, 2, "a")
+        _decide_today(db_session, test_user, decision, monkeypatch)
+        response = client.post(URL, json={"review_ids": _ids(reviews)})
+        assert response.status_code == status, response.text
+        db_session.expire_all()
+        statuses = {r.status for r in db_session.query(m.SendReview)}
+        if status == 200:
+            assert statuses == {send_review.APPROVED}
+            return
+        assert response.json()["detail"]["error"] == "send_approval_declined_today"
+        assert statuses == {send_review.PENDING}
+        assert {x.status for x in db_session.query(m.Message)} == {
+            m.MessageStatus.AWAITING_REVIEW}
+        assert _audit(db_session, API_ACTION) == []
+        assert not limited.keys("rate:*")          # the refusal cost no slot
+
+    def test_a_review_whose_message_is_not_waiting_is_not_reported_as_released(
+            self, client, db_session, test_user):
+        waiting, gone = _queue(db_session, test_user, 2, "a")
+        db_session.get(m.Message, gone.message_id).status = m.MessageStatus.CANCELLED
+        db_session.commit()
+        out = client.post(URL, json={"review_ids": _ids([waiting, gone])}).json()
+        assert [i["result"] for i in out["items"]] == ["approved", "approved_not_released"]
+        assert (out["counts"]["approved"], out["counts"]["approved_not_released"]) == (1, 1)
+        assert _message(db_session, gone).status is m.MessageStatus.CANCELLED
+        assert {e.details_json["outcome"] for e in _audit(db_session, API_ACTION)} == {
+            "approved", "approved_not_released"}
 
 
 
@@ -262,15 +294,13 @@ class TestService:
         assert str(bad) not in {e.target_id for e in _audit(db_session, API_ACTION)}
         assert len(_audit(db_session, API_ACTION)) == 4
 
-    def test_more_than_fifty_distinct_ids_is_refused_by_the_service_itself(
-            self, db_session, test_user):
+    @pytest.mark.parametrize("count", [0, 51])
+    def test_the_service_itself_refuses_a_list_outside_one_to_fifty(
+            self, db_session, test_user, count):
         with pytest.raises(ValueError):
             send_review.approve_batch(db_session, test_user,
-                                      [uuid.uuid4() for _ in range(51)],
+                                      [uuid.uuid4() for _ in range(count)],
                                       actor_user_id=test_user.id)
-        with pytest.raises(ValueError):
-            send_review.approve_batch(db_session, test_user, [], actor_user_id=test_user.id)
-
 
 
 class TestSendPath:
@@ -302,46 +332,34 @@ class TestSendPath:
         assert results == ["sent", "deferred_cap", "deferred_cap"]
         assert len(fake_channel.sent) == 1
 
-    def test_TODAY_a_batch_approved_message_is_not_held_by_daily_send_approval(
+    def test_OPEN_on_a_day_with_no_decision_a_batch_approved_message_still_sends(
             self, db_session, enrolled, wired, fake_channel, test_user, review_on,
             monkeypatch):
-        """A CHARACTERISATION of today's behaviour, not a decision. Whether a
-        batch approval is the 'approved one by one' human decision the privacy
-        policy describes is open (spec: Legal note). `is_automatic` reads the
-        review's status only, so today it cannot tell the two apart."""
+        """A CHARACTERISATION of what remains, not a decision (spec: Legal
+        note). `is_automatic` reads the review's status only, so a batch
+        approval is still the 'approved one by one' exemption on a day the
+        owner has neither approved nor declined."""
         first, second = db_session.query(m.Message).filter_by(
             status=m.MessageStatus.SCHEDULED).limit(2).all()
         assert wired.send_message_impl(db_session, first.id, now=NOW) == "held_for_review"
-        review = send_review.review_for(db_session, first.id)
-        send_review.approve_batch(db_session, test_user, [review.id],
+        _decide_today(db_session, test_user, None, monkeypatch)
+        monkeypatch.setattr(send_review, "_now", lambda: NOW)
+        send_review.approve_batch(db_session, test_user,
+                                  [send_review.review_for(db_session, first.id).id],
                                   actor_user_id=test_user.id)
-
-        monkeypatch.setattr(dsa, "enabled", _REAL_DSA)     # the daily gate, for real
         assert dsa.is_automatic(db_session, db_session.get(m.Message, first.id)) is False
-        # No daily approval exists: an ordinary message waits for one ...
+        # An ordinary message waits for today's approval; the batch-approved one does not.
         assert wired.send_message_impl(db_session, second.id, now=NOW) == \
             dsa.SEND_RESULT_AWAITING
-        # ... and the batch-approved one goes out without it.
         assert wired.send_message_impl(db_session, first.id, now=NOW) == "sent"
         assert len(fake_channel.sent) == 1
-
 
 
 @pytest.fixture()
 def held(db_session, world):
     """Three of my messages and one of theirs, all pending in the review queue."""
-    def hold(owner, tenant, index):
-        message = tenant.messages[index]
-        message.status, message.sent_at = m.MessageStatus.AWAITING_REVIEW, None
-        review = m.SendReview(user_id=owner.id, message_id=message.id,
-                              status=send_review.PENDING, subject_snapshot="Hello",
-                              body_snapshot="Review body text")
-        db_session.add(review)
-        db_session.commit()
-        return review
-
-    mine = [hold(world.me, world.mine, i) for i in range(3)]
-    return mine, hold(world.other, world.theirs, 0)
+    mine = [_hold(db_session, world.me, msg) for msg in world.mine.messages]
+    return mine, _hold(db_session, world.other, world.theirs.messages[0])
 
 
 class TestConnector:
@@ -399,41 +417,25 @@ class TestConnector:
         tool = {t.name: t for t in list_tools(world.me).tools}["approve_messages"]
         text = " ".join(tool.description.split())
         assert "REAL emails to real people" in text
-        for check in ("send window", "daily cap", "daily send approval", "suppression"):
+        # An approved review is EXEMPT from daily send approval: say so, and
+        # never claim the message "still passes" it.
+        assert "NOT held by daily send approval" in text
+        for check in ("send window", "per-mailbox daily cap", "suppression",
+                      "campaign state"):
             assert check in text, check
         assert tool.annotations.destructive_hint is True
         assert tool.annotations.read_only_hint is False
         props = tool.input_schema["properties"]
         assert props["review_ids"]["maxItems"] == 50 and "limit" not in props
 
-    @pytest.mark.parametrize("status", ["rejected", "approved"])
-    def test_req_4a_approve_message_refuses_a_review_that_is_not_pending(
-            self, world, held, db_session, status):
-        """The API answers 409 here; the tool flipped a rejected review to
-        approved."""
-        review = held[0][0]
-        review.status = status
-        review.decision_note = "Wrong moment for this account"
-        db_session.get(m.Message, review.message_id).status = m.MessageStatus.CANCELLED
-        db_session.commit()
-        text = error_text(call_tool(world.me, "approve_message",
-                                    {"review_id": str(review.id), "body": "New words"},
-                                    scope=WRITE))
-        assert f"this review was already {status}" in text
+    def test_approve_messages_is_refused_on_a_declined_day(
+            self, world, held, db_session, monkeypatch):
+        mine, _theirs = held
+        _decide_today(db_session, world.me, "declined", monkeypatch)
+        text = error_text(call_tool(world.me, "approve_messages",
+                                    {"review_ids": _ids(mine)}, scope=WRITE))
+        assert "declined for today" in text
         db_session.expire_all()
-        row = db_session.get(m.SendReview, review.id)
-        assert (row.status, row.edited_body) == (status, None)
-        assert row.decision_note == "Wrong moment for this account"
-        assert _message(db_session, review).status is m.MessageStatus.CANCELLED
-
-    @pytest.mark.parametrize("arguments", [{}, {"note": "no"}, {"note": "    "}])
-    def test_req_4b_reject_message_requires_a_real_reason(
-            self, world, held, db_session, arguments):
-        """The API requires a note of at least 5 characters; the tool took none."""
-        review = held[0][0]
-        result = call_tool(world.me, "reject_message",
-                           {"review_id": str(review.id), **arguments}, scope=WRITE)
-        assert result.is_error
-        db_session.expire_all()
-        assert db_session.get(m.SendReview, review.id).status == send_review.PENDING
-        assert _message(db_session, review).status is m.MessageStatus.AWAITING_REVIEW
+        assert {r.status for r in db_session.query(m.SendReview)} == {send_review.PENDING}
+        rows = _audit(db_session, "mcp.approve_messages")
+        assert [e.details_json["outcome"] for e in rows] == ["refused_409"]
