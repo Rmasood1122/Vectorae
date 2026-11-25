@@ -320,6 +320,11 @@ celery_app.conf.beat_schedule = {
         "task": "leadpilot.outreach.poll_replies",
         "schedule": _sweep(0),
     },
+    # Custom SMTP mailboxes over IMAP: its own task (a slow server must not delay Gmail), 200 s cap.
+    "poll-smtp-inboxes": {
+        "task": "leadpilot.outreach.poll_smtp_inboxes",
+        "schedule": _sweep(0),
+    },
     # M8-C1: nightly learning-loop aggregation
     "learning-loop-aggregation": {
         "task": "app.workers.learning_tasks.run_strategy_aggregation",

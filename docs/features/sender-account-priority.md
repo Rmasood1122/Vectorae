@@ -74,8 +74,8 @@ safe in production, without the others.
 
 ## Limits (known, not fixed here)
 
-- **No reply, bounce or unsubscribe-by-reply detection for SMTP mailboxes**: there
-  is no IMAP poller, and `poll_replies` iterates Gmail accounts only.
+- Replies, bounces and unsubscribe-by-reply for SMTP mailboxes are read over IMAP since
+  `docs/features/smtp-inbox-reading.md` (a mailbox with no IMAP login stays unread).
 - **`pick_account` is the only cap for SMTP.** `sequence_engine.allowance_left` and
   `mailbox_health.gate` are keyed on the bare id while SMTP rows are tagged
   `smtp:<id>`, so the compliance daily cap and health pausing never apply.
