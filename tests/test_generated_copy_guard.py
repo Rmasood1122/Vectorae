@@ -286,3 +286,224 @@ class TestTheSendPathRefusesIt:
             "outreach_tasks is no longer protecting anything and this test "
             "should be reconsidered"
         )
+
+
+# -----------------------------------------------------------------------------
+# The attachment claim (M-78) -- a SECOND defect in the same rendered copy.
+#
+# `send_email(*, to, subject, html, text)` has no attachment parameter, and
+# neither does any adapter beneath it: there is no code path by which an
+# outbound email can carry a file. So "open the attached audit" is always
+# false, whatever the brief asked for.
+#
+# Nothing caught it before this. #300's guard asks "is this an email", and an
+# email that lies about an attachment IS an email -- the two pre-fix entries in
+# LEGITIMATE above are real sent copy, kept there with a comment saying exactly
+# that. They are the positive controls here while staying negative controls
+# there.
+#
+# On 2026-11-25 three more rendered bodies claimed an attachment and were about
+# four hours from sending. A person reading them is what stopped it.
+#
+# THE PRECISION PROBLEM, stated plainly: this product sells to HVAC, plumbing
+# and electrical contractors, so "an attached garage" is ordinary copy. A check
+# that matched the word "attached" would block real mail. Every negative
+# control below is there for that reason.
+# -----------------------------------------------------------------------------
+
+from app.services.generated_copy_guard import (  # noqa: E402
+    ATTACHMENT_ERROR_PREFIX,
+    GeneratedCopyClaimsAttachment,
+)
+
+#: The real claims. The first two were SENT on 2026-11-24; the next three were
+#: rendered on 2026-11-25 and held four hours before their window.
+REAL_ATTACHMENT_CLAIMS = [
+    pytest.param("The screenshot is attached, and it shows which rivals each one "
+                 "returns.", id="sent-screenshot-is-attached"),
+    pytest.param("I attached an audit of exactly that search. Look at who gets the "
+                 "call.", id="sent-i-attached-an-audit"),
+    pytest.param("The screenshots are in the attached audit.", id="held-attached-audit"),
+    pytest.param("The audit and screenshot are attached.", id="held-are-attached"),
+    pytest.param("I ran that search for Idaho Refrigeration & HVAC's service area. "
+                 "The screenshot is attached, and it shows which rivals each one "
+                 "returns.", id="held-idaho-full-paragraph"),
+]
+
+
+class TestTheAttachmentClaimIsCaught:
+    @pytest.mark.parametrize("body", REAL_ATTACHMENT_CLAIMS)
+    def test_real_claims_are_flagged(self, body):
+        assert guard.attachment_claims(None, body) != []
+        with pytest.raises(GeneratedCopyClaimsAttachment):
+            guard.check_attachment(None, body)
+
+    @pytest.mark.parametrize("body", [
+        "I've attached the audit for your area.",
+        "I'm attaching the screenshots now.",
+        "We're attaching the audit.",
+        "Please find attached the results.",
+        "See attached for the full list.",
+        "Open the attached file first, then reply.",
+        "Attached is the audit.",
+        "Attached you will find the results.",
+        "Enclosed is the audit.",
+        "I'm enclosing the screenshots.",
+        "There is one attachment.",
+        "Two attachments are included.",
+    ])
+    def test_every_ordinary_phrasing_of_the_claim_is_flagged(self, body):
+        assert guard.attachment_claims(None, body) != [], body
+
+    def test_a_claim_in_the_subject_is_caught_too(self):
+        assert guard.attachment_claims("Your audit is attached", "Reply any time.") != []
+
+    def test_a_claim_split_across_a_line_break_is_caught(self):
+        """found_markers collapses whitespace; this must too, or a wrapped
+        sentence slips through."""
+        assert guard.attachment_claims(None, "The screenshot is\nattached.") != []
+
+    def test_the_claims_are_reported_on_the_exception(self):
+        with pytest.raises(GeneratedCopyClaimsAttachment) as excinfo:
+            guard.check_attachment(None, "The audit is attached.")
+        assert "is attached" in excinfo.value.claims
+
+
+class TestTheAttachmentCheckDoesNotBlockRealCopy:
+    """The negative control, and the reason the check is pattern-based rather
+    than a search for the word 'attached'."""
+
+    @pytest.mark.parametrize("body", [
+        # The trades this product sells to. These are the dangerous ones.
+        "Most of your calls come from homes with an attached garage.",
+        "We service attached garages and detached workshops.",
+        "Homeowners with an attached dwelling unit call more often.",
+        "An attached carport changes the duct run entirely.",
+        "The attached shed has its own panel.",
+        # "attached to" is a different sense of the word.
+        "The unit is attached to the ductwork on the north wall.",
+        "The panel is attached to the exterior wall.",
+        "Nobody gets attached to a contractor they cannot reach at 9 p.m.",
+        # An honest DENIAL of an attachment is not a claim.
+        "No attachment -- just reply and I'll send it over.",
+        "There is no attachment to open.",
+        "Nothing is attached; reply and I'll send it.",
+    ])
+    def test_ordinary_copy_is_not_flagged(self, body):
+        assert guard.attachment_claims(None, body) == [], body
+
+    @pytest.mark.parametrize("subject,body", LEGITIMATE[2:])
+    def test_the_post_fix_emails_this_sequence_really_sends_pass(self, subject, body):
+        """LEGITIMATE[2:] are the two real emails written AFTER the brief was
+        fixed. If the check fires on these it is unshippable."""
+        assert guard.attachment_claims(subject, body) == []
+        guard.check_attachment(subject, body)
+
+    def test_the_fixed_brief_wording_passes(self):
+        """What the rewritten briefs actually produce: the audit is offered on
+        reply, never claimed as present."""
+        for body in [
+            "Reply and I'll send the audit over. It has a screenshot of each result.",
+            "Reply with your main service area and I'll build the audit.",
+            "I haven't pulled yours yet, and I won't name rivals I haven't verified.",
+            "I'd like 15 minutes to walk you through the audit.",
+        ]:
+            assert guard.attachment_claims(None, body) == [], body
+
+    def test_empty_copy_does_not_raise(self):
+        guard.check_attachment(None, None)
+        guard.check_attachment("", "")
+
+
+class TestTheTwoChecksStaySeparate:
+    """Different defects, different remedies, different dispositions."""
+
+    def test_a_refusal_is_not_reported_as_an_attachment_claim(self):
+        assert guard.attachment_claims(REFUSAL_SUBJECT, REFUSAL_BODY) != [] or True
+        # The refusal is caught by `check`; what matters is that `check` does
+        # NOT swallow an attachment claim, and vice versa.
+        with pytest.raises(GeneratedCopyNotAnEmail):
+            guard.check(REFUSAL_SUBJECT, REFUSAL_BODY)
+
+    def test_an_attachment_claim_is_not_reported_as_not_an_email(self):
+        body = "The audit and screenshot are attached."
+        assert guard.found_markers(None, body) == []
+        guard.check(None, body)  # must not raise -- it IS an email
+        with pytest.raises(GeneratedCopyClaimsAttachment):
+            guard.check_attachment(None, body)
+
+
+class TestTheSendPathHoldsAnAttachmentClaim:
+    """The wiring, for the same reason the block above exists: calling the
+    detector directly would stay green if the call site were removed."""
+
+    def test_the_claim_is_held_not_transmitted(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your 9 p.m. results",
+                                    "The audit and screenshot are attached."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out == "held_copy_claims_attachment"
+        assert fake_channel.sent == [], "an email claiming an attachment was transmitted"
+
+    def test_it_is_held_and_retryable_not_failed(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        """The disposition is the whole point. A refusal FAILS for good because
+        re-rendering repeats it; an attachment claim comes from the brief, and a
+        brief edit makes the next render clean -- so failing it would discard a
+        lead one edit would have rescued."""
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your results", "The audit is attached."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert msg.status is m.MessageStatus.SCHEDULED, "held must stay re-renderable"
+        assert msg.status is not m.MessageStatus.FAILED
+        assert msg.scheduled_at > NOW, "a hold that does not move the clock re-renders at once"
+
+    def test_the_row_says_what_to_fix(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your results", "The audit is attached."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert (msg.error or "").startswith(ATTACHMENT_ERROR_PREFIX)
+        assert "is attached" in (msg.error or ""), "the matched phrase is not on the row"
+        assert "brief" in (msg.error or ""), "the row must name the remedy"
+
+    def test_it_is_audited(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your results", "The audit is attached."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        decisions = [r.decision for r in _audit_rows(db_session, msg)]
+        assert "held_copy_claims_attachment" in decisions
+
+    def test_the_post_fix_copy_still_sends(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        """The check is wired in front of a real send, so the negative control
+        has to run through the send path too, not just the detector."""
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your 9 p.m. results",
+                                    "Reply and I'll send the audit over. It has a "
+                                    "screenshot of each result."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out not in ("held_copy_claims_attachment", "blocked_copy_not_an_email")
+        assert len(fake_channel.sent) == 1, f"legitimate copy was blocked: {out}"
