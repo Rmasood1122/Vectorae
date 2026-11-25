@@ -47,8 +47,9 @@ and password) and what is found goes through the **same** `route_inbound_impl` a
   outcome or notification.
 - **Nothing is not a reply.** A body fetch answered with no data (a UID that left INBOX after
   its header was read -- imaplib returns `OK, [None]` -- or `NIL`, or an empty literal) is
-  never stored or classified, and a header answered without a literal cannot be judged. Both
-  are logged (`smtp_inbox_message_skipped`, mailbox id + UID, `empty_body` / `no_header`),
+  never stored or classified; a header answered without a literal, or a UID the server leaves
+  out of its answer altogether, cannot be judged. All three are logged
+  (`smtp_inbox_message_skipped`, mailbox id + UID, `empty_body` / `no_header` / `no_answer`),
   counted as skipped, and the watermark **passes** them: the message is gone, and retrying it
   every sweep is the F4 failure mode.
 - **One worker per mailbox.** An atomic 10-minute claim on `last_poll_at` (two beats, M-37).

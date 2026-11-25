@@ -458,6 +458,39 @@ def test_a3_a_header_answer_without_a_literal_is_logged_and_counted(inbox, monke
     assert _poll(db, now=LATER + timedelta(minutes=30)) == 0 and len(_replies(db)) == 1
 
 
+def test_a3_a_uid_the_server_leaves_out_of_a_header_fetch_is_logged_and_counted(inbox, monkeypatch,
+                                                                              caplog):
+    """The search named it and the header FETCH said nothing about it at all (it left
+    INBOX in between, or the server chose to). Passed, but never silently."""
+    db, (lead0, lead1, _) = inbox.db, inbox.leads
+    absent = deliver(inbox.acct, eml("reply", LEAD=lead0.email))
+    last = deliver(inbox.acct, eml("reply", LEAD=lead1.email))
+    _answer(monkeypatch, "HEADER.FIELDS", absent, "gone")
+    with caplog.at_level("INFO"):
+        assert _poll(db) == 1
+    assert [r.lead_id for r in _replies(db)] == [lead1.id]
+    assert [c[1] for c in FakeImap.fetches("BODY.PEEK[]")] == [str(last)], "never opened"
+    assert (f"smtp_inbox_message_skipped mailbox_id={inbox.acct.id} uid={absent} "
+            "error_type=no_answer") in caplog.text
+    assert "new=2 routed=1 skipped=1" in caplog.text
+    assert inbox.acct.imap_last_uid == last and inbox.acct.imap_last_error == "message_skipped"
+    assert _poll(db, now=LATER + timedelta(minutes=30)) == 0 and len(_replies(db)) == 1
+
+
+def test_a5_the_time_limit_is_not_swallowed_while_closing_a_failed_connection(inbox, monkeypatch):
+    db = inbox.db
+    FakeImap.boxes[inbox.acct.smtp_username]["fail"] = imaplib.IMAP4.error("LOGIN failed")
+
+    def shutdown(self):
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(FakeImap, "shutdown", shutdown)
+    with pytest.raises(SoftTimeLimitExceeded):
+        _poll(db)
+    db.expire_all()
+    assert inbox.acct.imap_last_error is None, "the task ran out of time; the mailbox did not fail"
+
+
 def _three_replies(inbox) -> list[int]:
     return [deliver(inbox.acct, eml("reply", LEAD=lead.email)) for lead in inbox.leads]
 

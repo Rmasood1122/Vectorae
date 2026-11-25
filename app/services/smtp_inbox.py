@@ -328,7 +328,7 @@ def _poll_mailbox(session: Session, account: CustomSmtpAccount, now: datetime, e
     except BaseException as exc:
         # No LOGOUT: after a refused literal the stream is out of step, and a
         # polite goodbye would read whatever the server chose to send next.
-        with contextlib.suppress(Exception):
+        with _tolerate():
             conn.shutdown()
         if conn.timed_out and not isinstance(exc, (_Failed, _MessageFailed)):
             raise _Failed("timeout") from None
@@ -455,7 +455,11 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
                 # Replies and opt-outs before delivery reports: a flood of
                 # report-shaped junk must not use up the run before them.
                 plan.append((match[0] == "dsn", uid, line, match))
-        done.update(set(chunk) - seen)                  # gone from the mailbox since the search
+        for uid in sorted(set(chunk) - seen):
+            # Searched for and then not answered at all: gone from the mailbox since,
+            # or withheld. It cannot be judged, so it is passed -- but never silently.
+            stats.new += 1
+            skip(uid, "no_answer")
         for is_dsn, uid, line, match in sorted(plan, key=lambda item: item[:2]):
             if expired() or stats.routed >= MAX_ROUTED:
                 advance()
