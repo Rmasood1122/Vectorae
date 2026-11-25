@@ -364,3 +364,66 @@ def test_unenroll_lead_bad_id(world):
                                 {"lead_id": "x"},
                                 scope=WRITE))
     assert "lead_id must be a Vectorae id" in text
+
+
+# ---------------------------------------------------------------------------
+# A decided review is final; a rejection needs a reason (the REST routes' rules)
+# ---------------------------------------------------------------------------
+
+
+def _decided(db, review, status, message_status):
+    review.status = status
+    review.decision_note = "Decided earlier by a person"
+    db.get(m.Message, review.message_id).status = message_status
+    db.commit()
+
+
+def _unchanged(db, review, status, message_status):
+    db.expire_all()
+    row = db.get(m.SendReview, review.id)
+    assert (row.status, row.decision_note, row.edited_body) == (
+        status, "Decided earlier by a person", None)
+    assert db.get(m.Message, review.message_id).status is message_status
+
+
+@pytest.mark.parametrize("status,message_status", [
+    ("rejected", m.MessageStatus.CANCELLED), ("approved", m.MessageStatus.SENT)])
+def test_approve_message_refuses_a_review_that_is_not_pending(
+        world, pending_review, db_session, status, message_status):
+    """POST /send-reviews/{id}/approve answers 409 here; the tool used to flip
+    a rejected review to approved."""
+    _decided(db_session, pending_review, status, message_status)
+    text = error_text(call_tool(world.me, "approve_message",
+                                {"review_id": str(pending_review.id), "body": "New words"},
+                                scope=WRITE))
+    assert f"this review was already {status}" in text
+    _unchanged(db_session, pending_review, status, message_status)
+
+
+@pytest.mark.parametrize("status,message_status", [
+    ("approved", m.MessageStatus.SCHEDULED),   # would cancel a released message
+    ("approved", m.MessageStatus.SENT),        # would rewrite history for sent mail
+    ("rejected", m.MessageStatus.CANCELLED)])
+def test_reject_message_refuses_a_review_that_is_not_pending(
+        world, pending_review, db_session, status, message_status):
+    """POST /send-reviews/{id}/reject answers 409 here; the tool used to flip
+    an approved review to rejected and cancel its scheduled message."""
+    _decided(db_session, pending_review, status, message_status)
+    text = error_text(call_tool(world.me, "reject_message",
+                                {"review_id": str(pending_review.id),
+                                 "note": "changed my mind"}, scope=WRITE))
+    assert f"this review was already {status}" in text
+    _unchanged(db_session, pending_review, status, message_status)
+
+
+@pytest.mark.parametrize("arguments", [{}, {"note": "no"}, {"note": "    "}])
+def test_reject_message_requires_a_real_reason(world, pending_review, db_session, arguments):
+    """POST /send-reviews/{id}/reject requires a note of 5+ characters; the
+    tool used to accept none."""
+    result = call_tool(world.me, "reject_message",
+                       {"review_id": str(pending_review.id), **arguments}, scope=WRITE)
+    assert result.is_error
+    db_session.expire_all()
+    assert db_session.get(m.SendReview, pending_review.id).status == "pending"
+    assert db_session.get(m.Message, pending_review.message_id).status is \
+        m.MessageStatus.AWAITING_REVIEW

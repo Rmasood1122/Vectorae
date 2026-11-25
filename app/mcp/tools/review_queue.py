@@ -12,6 +12,9 @@ Security posture:
   - reject_message cancels the message and advances the enrollment to its
     next sequence step. It never sends anything.
   - Both require tenant ownership checked via send_review.queue() / review_for().
+  - Both refuse a review that is no longer pending, and reject_message
+    requires a reason of 5+ characters -- the answers the REST routes give
+    (409 / 422). A decided review is never overwritten from the connector.
   - subject/body edits in approve_message are stored verbatim in the
     SendReview row and re-hashed -- the send path verifies the hash before
     transmitting so an edit cannot be injected mid-flight.
@@ -34,6 +37,17 @@ from app.mcp.tools.campaigns import audit, destructive, refused
 from app.services import send_review
 
 WRITE_TOOLS = frozenset({"approve_message", "reject_message"})
+
+#: A rejection needs a reason, exactly as POST /send-reviews/{id}/reject does.
+REJECT_NOTE_MIN = 5
+
+
+def _refuse_decided(call, tool: str, review) -> None:
+    """The REST routes' 409: a decided review is never overwritten."""
+    if review.status != send_review.PENDING:
+        raise refused(call, tool, HTTPException(
+            status_code=409, detail=f"this review was already {review.status}"),
+            target_type="send_review", target_id=review.id)
 
 
 def register(server) -> None:
@@ -97,6 +111,7 @@ def register(server) -> None:
                 raise refused(call, "approve_message",
                                HTTPException(status_code=404, detail="review not found"),
                                target_type="send_review", target_id=review_uuid)
+            _refuse_decided(call, "approve_message", review)
             try:
                 send_review.approve(call.db, review,
                                     actor_user_id=call.user.id,
@@ -122,13 +137,15 @@ def register(server) -> None:
         description=(
             "Rejects a pending review-queue message. The message is cancelled "
             "(never sent) and the sequence advances to the next step, keeping "
-            "the enrollment running. Use list_review_queue to find pending ids."),
+            "the enrollment running. A reason (note, 5+ characters) is required. "
+            "Use list_review_queue to find pending ids."),
         annotations=destructive("Reject review-queue message", idempotent=False),
     )
     def reject_message(
         review_id: Annotated[str, Field(description="SendReview id from list_review_queue")],
-        note: Annotated[str | None, Field(max_length=500,
-                                          description="Reason for rejection")] = None,
+        note: Annotated[str | None, Field(
+            min_length=REJECT_NOTE_MIN, max_length=500,
+            description="Reason for rejection -- REQUIRED, 5 to 500 characters")] = None,
     ) -> dict[str, Any]:
         review_uuid = parse_id(review_id, "review_id")
         with tool_call(scope=scopes.WRITE) as call:
@@ -137,6 +154,12 @@ def register(server) -> None:
                 raise refused(call, "reject_message",
                                HTTPException(status_code=404, detail="review not found"),
                                target_type="send_review", target_id=review_uuid)
+            _refuse_decided(call, "reject_message", review)
+            if len((note or "").strip()) < REJECT_NOTE_MIN:
+                raise refused(call, "reject_message", HTTPException(
+                    status_code=422,
+                    detail="a rejection needs a reason of at least 5 characters (note)"),
+                    target_type="send_review", target_id=review_uuid)
             try:
                 send_review.reject(call.db, review,
                                    actor_user_id=call.user.id,

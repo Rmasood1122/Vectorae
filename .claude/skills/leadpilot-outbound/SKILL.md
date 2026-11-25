@@ -90,7 +90,7 @@ conversation, and state exactly what will happen first:
   edit subject or body before approving. State the message content and
   recipient so the user can confirm before it sends.
 - `reject_message` cancels the message; the sequence advances to the next step.
-  Nothing is sent.
+  Nothing is sent. A reason of at least 5 characters is required.
 
 **Send approval (daily gate)**
 - `approve_send` releases today's queued automatic messages on the listed
