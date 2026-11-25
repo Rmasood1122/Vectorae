@@ -84,7 +84,7 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 | `AI_CONCEALMENT` | Call brief asks the AI to hide that it is an AI | remove that instruction | `app/services/phone_calls.py:508` |
 | `MISSING_UNSUBSCRIBE` | Email lacks unsubscribe (debug harness route) | — | `app/api/debug.py:270` |
 | `rfc8058_one_click_unsubscribe` | Bulk sender without RFC 8058 one-click header | fix sending domain config | `app/services/deliverability_autopilot.py:348` |
-| `unspecified` | Raise without `rule` (ERR-D4) | `message` | `app/services/local_business.py:1158`, `app/services/reply_copilot.py:1245` |
+| `unspecified` | Raise without `rule` (ERR-D4) | `message` | `app/services/local_business.py:1158`, `app/services/reply_copilot.py:1362` (approved_copy) |
 
 ## 5. Rules for new errors
 

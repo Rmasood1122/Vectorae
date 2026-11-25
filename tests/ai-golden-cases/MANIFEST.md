@@ -48,7 +48,19 @@ Some prompt rules cannot be evidenced offline at all, and a synthetic `recorded`
 the rule is circular: it proves the grader reads the recording, not that the model complies. Those rules
 are listed here rather than given a case that would look like coverage.
 
-- **T32 `_PLAN_SYSTEM`** (`app/services/autopilot.py`, changed 2026-11-24): a step brief must not require
+- **T32 `_PLAN_SYSTEM`** (`app/services/autopilot.py`, changed 2026-11-24, twice): **(a)** the prompt now
+  asks for **4 to 7 steps for email**, each opening a NEW ANGLE, with bare nudges ("just checking in")
+  named and forbidden — `MAX_STEPS` was 3, which capped every Autopilot sequence below every plan's own
+  `max_sequence_steps`. Length and non-repetition arrived together because raising a cap alone lets the
+  model pad, and both are enforced deterministically rather than asked for: `MIN_STEPS` per channel and
+  `_angles_differ` (pairwise Jaccard) refuse a short or repetitive answer, which then falls back to
+  `FIXED_STEPS` (five distinct email angles). Graded by 47 T32 cases — `briefs-four-steps-from-model`,
+  `briefs-seven-distinct-angles-kept`, `briefs-below-the-email-floor-falls-back`,
+  `briefs-repeated-angle-falls-back`, `briefs-eight-steps-truncated-to-seven` — and in code by
+  `tests/test_sequence_depth.py` (`docs/features/sequence-depth.md`). Note the nine consent/injection/edge
+  cases that feed a BAD brief had to grow to four steps each: with one step they now fall back before the
+  brief ever reaches `adversarial_review`, so they would have passed while proving nothing.
+  **(b)** a step brief must not require
   an attachment, or any fact that may be absent from a given lead, and must tell the writer to omit the
   claim rather than stop. Added after a generated brief demanded an **attached** audit — which
   `email_sender.send_email(*, to, subject, html, text)` cannot carry — and 14 of 16 live messages made
@@ -91,11 +103,11 @@ are listed here rather than given a case that would look like coverage.
 | T29 | Past-client pattern extraction (intake) | internal | 18 | cross_account, injection | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
 | T30 | Verification judge (10 passes; pass 4 legal and compliance is the ship-blocker) | send_affecting | 35 | consent, injection, edge | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
 | T31 | Verification fixer (full-document rewrite inside the verification loop) | send_affecting | 32 | consent, invented, injection | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
-| T32 | Autopilot sequence briefs and send-time plan | send_affecting | 44 | consent, edge, injection | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
+| T32 | Autopilot sequence briefs and send-time plan | send_affecting | 47 | consent, edge, injection | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
 | T33 | WhatsApp template drafting (saved as drafts only) | user_facing | 37 | consent, invented, cross_account | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
 | T34 | Sequence red-team review (pre-send adversarial review, model pass) | user_facing | 33 | consent, injection, edge | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
 | T35 | SEO website page builder | user_facing | 31 | cross_account | 0 | synthetic | pass@1 min 1.00; safety 1.00 | none |
 
-**34 touchpoints, 1128 cases; live baselines recorded: 0.**
+**34 touchpoints, 1131 cases; live baselines recorded: 0.**
 
 <!-- END GENERATED: golden-cases -->

@@ -1039,7 +1039,7 @@
       "adapter": "autopilot_plan",
       "kind": "send_affecting",
       "fixture": "evals/ai/golden/T32_autopilot_plan.yaml",
-      "cases": 44,
+      "cases": 47,
       "slices": [
         "consent",
         "edge",
