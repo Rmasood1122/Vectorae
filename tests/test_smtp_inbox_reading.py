@@ -100,7 +100,7 @@ def test_reply_to_our_message_id_stops_the_sequence_read_only(inbox):
     # Read-only (test 9): nothing but these commands, INBOX opened read-only, PEEK only.
     assert {c[0] for c in FakeImap.log} == {"CONNECT", "LOGIN", "SELECT", "SEARCH", "FETCH",
                                             "LOGOUT"}
-    assert inbox.connects == [("imap.example.com", PUBLIC, 993)], "the validated address"
+    assert inbox.connects == [("smtp.example.com", PUBLIC, 993)], "the validated address"
     assert [c for c in FakeImap.log if c[0] == "SELECT"] == [("SELECT", "INBOX", True)]
     for spec in (c[2] for c in FakeImap.log if c[0] == "FETCH"):
         assert "BODY.PEEK[" in spec and "BODY[" not in spec.replace("BODY.PEEK[", "")

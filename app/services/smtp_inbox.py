@@ -49,10 +49,11 @@ RUN_BUDGET_SECONDS = 200            # the beat burst is 4 minutes; dispatch foll
 CLAIM = timedelta(minutes=10)       # one worker per mailbox (concurrency 2, overlapping beats)
 MAX_HEADERS, MAX_ROUTED, HEADER_BATCH = 200, 25, 50
 MAX_DSN_FETCHES = 25                # delivery-report bodies opened per mailbox per run
+MAX_UNPROVEN_BOUNCES = 3            # recipient-only bounces accepted per mailbox per run
 MAILBOX_SOFT_SECONDS = 45           # no new message is opened after this long in one mailbox
 MAX_ATTEMPTS = 3                    # sweeps a message may fail to route before it is skipped
 BACKOFF = timedelta(hours=24)       # a refused login is not retried every sweep (lockout)
-_BACKOFF_CODES = ("auth_failed", "host_not_allowed")
+_BACKOFF_CODES = ("auth_failed", "host_not_allowed", "no_inbox")
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
@@ -65,9 +66,13 @@ class _MessageFailed(Exception):
         self.uid, self.code = uid, code
 
 
+class _Deferred(Exception):
+    """Over this run's allowance of recipient-only bounces: left where it is, for the next."""
+
+
 class _Stats:
     def __init__(self) -> None:
-        self.new = self.routed = self.skipped = self.dsn = self.dsn_skipped = 0
+        self.new = self.routed = self.skipped = self.dsn = self.dsn_skipped = self.unproven = 0
         self.failed: tuple[int, str] | None = None
 
 
@@ -171,8 +176,13 @@ def _poll_mailbox(session: Session, account: CustomSmtpAccount, now: datetime, e
             raise _Failed("auth_failed") from None
         wire._ok(conn.select("INBOX", readonly=True))
         stats = _read(session, conn, account, now, expired, prior)
-        with wire._tolerate():                      # the work is already committed
-            conn.logout()
+        try:
+            conn.logout()                       # the work is already committed
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception:  # noqa: BLE001 -- a goodbye that failed must still release
+            with wire._tolerate():                   # the watchdog timer and the socket
+                conn.shutdown()
         return stats
     except BaseException as exc:
         # No LOGOUT: after a refused literal the stream is out of step, and a
@@ -245,6 +255,15 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
         logger.warning("smtp_inbox_message_skipped mailbox_id=%s uid=%s error_type=%s",
                        account.id, uid, why)
 
+    def failed(exc: _MessageFailed) -> None:
+        """Retried next sweep (MAX_ATTEMPTS times); the messages behind it go on."""
+        session.rollback()
+        if stats.failed or exc.code == "response_too_large_fatal":
+            raise exc                                   # a second one: not this message's fault
+        stats.failed = (exc.uid, exc.code)
+        logger.warning("smtp_inbox_message_failed mailbox_id=%s uid=%s reason=%s",
+                       account.id, exc.uid, exc.code)
+
     for start in range(0, len(uids), HEADER_BATCH):
         chunk = uids[start:start + HEADER_BATCH]
         fetched = wire._fetch_headers(conn, chunk)
@@ -253,27 +272,38 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
         for uid, line, raw in sorted(fetched, key=lambda item: item[0]):
             if uid not in chunk or uid in seen:
                 continue                                # not asked for: the server's invention
+            if expired():
+                advance()                               # what was judged is never re-read
+                return stats
             seen.add(uid)
             stats.new += 1
+            match = facts = None
             if not raw:
                 # Answered, but with no header to judge (NIL, "", {0}). It cannot be
                 # judged later either, so it is passed -- counted and logged, not silent.
                 skip(uid, "no_header")
-                continue
+            elif prior and prior[0] == uid and prior[1] >= MAX_ATTEMPTS:
+                skip(uid, "attempts_exhausted")
+            else:
+                try:
+                    facts = wire._header_facts(raw)
+                except SoftTimeLimitExceeded:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- deterministic: skipped for good
+                    skip(uid, type(exc).__name__)
             try:
-                facts = wire._header_facts(raw)
+                match = facts and wire._candidate(session, owned, own, facts)
+                if facts and match is None:
+                    done.add(uid)                       # positively judged not ours
             except SoftTimeLimitExceeded:
                 raise
-            except Exception as exc:  # noqa: BLE001 -- RecursionError included
-                skip(uid, type(exc).__name__)
-                continue
-            match = wire._candidate(session, owned, own, facts)
-            if match is None:
-                done.add(uid)                           # positively judged not ours
-            else:
+            except Exception:  # noqa: BLE001 -- the database refusing a value, an outage
+                failed(_MessageFailed(uid, "judge_failed"))
+            if match:
                 # Replies and opt-outs before delivery reports: a flood of
                 # report-shaped junk must not use up the run before them.
                 plan.append((match[0] == "dsn", uid, line, match))
+            advance()                                   # per header: a deadline keeps it
         for uid in sorted(set(chunk) - seen):
             # Searched for and then not answered at all: gone from the mailbox since,
             # or withheld. It cannot be judged, so it is passed -- but never silently.
@@ -284,9 +314,7 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
                 advance()
                 return stats
             size = re.search(rb"RFC822\.SIZE (\d+)", line)
-            if prior and prior[0] == uid and prior[1] >= MAX_ATTEMPTS:
-                skip(uid, "attempts_exhausted")
-            elif size and int(size.group(1)) > wire.MAX_MESSAGE_BYTES:
+            if size and int(size.group(1)) > wire.MAX_MESSAGE_BYTES:
                 skip(uid, "too_large")
             elif is_dsn and stats.dsn >= MAX_DSN_FETCHES:
                 stats.dsn_skipped += 1                  # unread: replies matter more than these
@@ -295,24 +323,22 @@ def _read(session: Session, conn, account: CustomSmtpAccount, now: datetime, exp
                 stats.dsn += is_dsn
                 try:
                     stats.routed += _ingest(session, conn, account, owned, refs, uid, line,
-                                            match, now)
+                                            match, now, stats)
                     done.add(uid)
                 except _Skip as exc:
                     skip(uid, str(exc))
+                except _Deferred:
+                    pass                                # not done: it waits, in order
                 except _MessageFailed as exc:
-                    session.rollback()
-                    if stats.failed or exc.code == "response_too_large_fatal":
-                        raise                           # a second one: not this message's fault
-                    stats.failed = (uid, exc.code)      # retried next sweep; the rest go on
-                    logger.warning("smtp_inbox_message_failed mailbox_id=%s uid=%s reason=%s",
-                                   account.id, uid, exc.code)
+                    failed(exc)
             advance()
         advance()
     return stats
 
 
 def _ingest(session: Session, conn, account: CustomSmtpAccount, owned, refs: list[str], uid: int,
-            line: bytes, match: tuple[str, Message | None], now: datetime) -> int:
+            line: bytes, match: tuple[str, Message | None], now: datetime,
+            stats: _Stats) -> int:
     from app.workers import outreach_tasks  # noqa: PLC0415 -- the router lives with the tasks
 
     kind, message = match
@@ -338,18 +364,25 @@ def _ingest(session: Session, conn, account: CustomSmtpAccount, owned, refs: lis
         raise
     except Exception as exc:  # noqa: BLE001 -- RecursionError, MemoryError, anything
         raise _Skip(type(exc).__name__) from None
+    unproven = False
     try:
         if kind == "dsn":
-            message = report and wire._dsn_message(session, account, owned, report, now)
-            if not message:
+            found = report and wire._dsn_message(session, account, owned, report, now)
+            if not found:
                 return 0                                # not provably ours: never stored
-        stored = _stored(session, refs, inbound)
+            message, unproven = found[0], not found[1]
+        stored = _stored(session, refs, inbound, message, kind)
+        if unproven and stored is None:
+            if stats.unproven >= MAX_UNPROVEN_BOUNCES:
+                raise _Deferred
+            stats.unproven += 1
         outreach_tasks.route_inbound_impl(
             session, inbound, account, matched_message=message, stored=stored,
             # A report's text is the sender's; it must never choose the outcome.
-            forced_classification="bounce" if kind == "dsn" else None)
-        row = stored or _stored(session, refs, inbound)
-    except SoftTimeLimitExceeded:
+            forced_classification="bounce" if kind == "dsn" else None,
+            unproven_bounce=unproven)
+        row = stored or _stored(session, refs, inbound, message, kind)
+    except (SoftTimeLimitExceeded, _Deferred):
         raise                                           # the task's limit, not this message
     except Exception as exc:  # noqa: BLE001 -- database, classifier, router
         raise _MessageFailed(uid, "route_failed") from exc
@@ -359,12 +392,19 @@ def _ingest(session: Session, conn, account: CustomSmtpAccount, owned, refs: lis
     return 0 if stored else 1
 
 
-def _stored(session: Session, refs: list[str], inbound: InboundMessage) -> InboundReply | None:
-    """The reply row an earlier run already committed for this message, if any."""
-    query = select(InboundReply).where(InboundReply.account_ref.in_(refs))
+def _stored(session: Session, refs: list[str], inbound: InboundMessage, message: Message | None,
+            kind: str) -> InboundReply | None:
+    """The reply row an earlier run already committed for THIS message, if any. A
+    Message-ID is the sender's to choose, so it proves nothing alone: the sender, the
+    arrival time, the text, the lead and (for a report) the verdict must all agree, or
+    a second mail reusing an id would be swallowed as the first one's resume."""
+    query = select(InboundReply).where(
+        InboundReply.account_ref.in_(refs), InboundReply.from_address == inbound.from_address,
+        InboundReply.received_at == inbound.received_at, InboundReply.body == inbound.body)
     if inbound.rfc_message_id:
         query = query.where(InboundReply.rfc_message_id == inbound.rfc_message_id)
-    else:
-        query = query.where(InboundReply.from_address == inbound.from_address,
-                            InboundReply.received_at == inbound.received_at)
+    if message is not None:
+        query = query.where(InboundReply.lead_id == message.lead_id)
+    if kind == "dsn":
+        query = query.where(InboundReply.classification == "bounce")
     return session.execute(query.order_by(InboundReply.created_at)).scalars().first()
