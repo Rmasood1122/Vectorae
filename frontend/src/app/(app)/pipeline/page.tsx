@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listLeads, updateLeadStatus, deleteLead, getOptin,
@@ -16,6 +16,7 @@ import { ConfirmDialog, Modal } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { ScoreBadge } from "@/components/leads/ScoreBadge";
 import { FptaBadges } from "@/components/leads/FptaBadges";
+import { FunnelView } from "@/components/pipeline/FunnelView";
 import { stageHelp, stageLabel } from "@/lib/plainWords";
 import { cn } from "@/lib/utils";
 
@@ -234,6 +235,20 @@ function useRunPipeline() {
   return { run, running };
 }
 
+type PipelineView = "board" | "funnel";
+
+const VIEW_KEY = "vectorae.pipeline_view";
+
+/** Remembered in this browser. Never throws -- a blocked localStorage must
+ *  not stop the page rendering; it just falls back to the board. */
+function readView(): PipelineView {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === "funnel" ? "funnel" : "board";
+  } catch {
+    return "board";
+  }
+}
+
 export default function PipelinePage() {
   const { data: leads, isLoading, error } = useAllLeads();
   const qc = useQueryClient();
@@ -242,6 +257,14 @@ export default function PipelinePage() {
   const [draggingOver, setDraggingOver] = useState<LeadStatus | null>(null);
   const [selected, setSelected] = useState<LeadOut | null>(null);
   const { run: runPipeline, running: pipelineRunning } = useRunPipeline();
+  // Starts as "board" so the server render and the first client render agree;
+  // the remembered choice is applied right after mount.
+  const [view, setView] = useState<PipelineView>("board");
+  useEffect(() => { setView(readView()); }, []);
+  const chooseView = (next: PipelineView) => {
+    setView(next);
+    try { window.localStorage.setItem(VIEW_KEY, next); } catch { /* not fatal */ }
+  };
 
   const byStatus = useCallback(
     (status: LeadStatus) => (leads ?? []).filter(l => l.status === status),
@@ -272,6 +295,22 @@ export default function PipelinePage() {
         <h1 className="text-xl font-semibold">Pipeline</h1>
         <div className="flex items-center gap-3">
           <p className="text-sm text-muted-foreground">{leads?.length ?? "—"} leads</p>
+          <div className="flex rounded border border-border" role="group" aria-label="Pipeline view">
+            {(["board", "funnel"] as PipelineView[]).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => { chooseView(v); }}
+                aria-pressed={view === v}
+                className={cn(
+                  "px-2.5 py-1 text-xs capitalize",
+                  view === v ? "bg-primary text-primary-foreground" : "text-muted-foreground",
+                )}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
           <Button
             size="sm"
             onClick={runPipeline}
@@ -285,8 +324,12 @@ export default function PipelinePage() {
       <AsyncState isLoading={isLoading} error={error}
                   empty={!leads?.length}
                   emptyLabel="No leads yet. Source leads from a campaign.">
+        {view === "funnel" && <FunnelView leads={leads ?? []} />}
         {/* Horizontal scroll on mobile; full grid on desktop */}
-        <div className="flex gap-3 overflow-x-auto pb-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-8">
+        <div className={cn(
+          "flex gap-3 overflow-x-auto pb-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-8",
+          view === "funnel" && "hidden",
+        )}>
           {COLUMNS.map(({ status, label }) => {
             const col = byStatus(status);
             const isDragOver = draggingOver === status;

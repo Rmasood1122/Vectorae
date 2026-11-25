@@ -25,6 +25,7 @@ import { CrmCards } from "@/components/settings/CrmCards";
 import { ApiKeysCard, WebhooksCard } from "@/components/settings/WebhooksCard";
 import { oauthResultMessage } from "@/lib/api/ecosystem";
 import { ComplianceAuditCard, DeliverabilityCard } from "@/components/settings/DeliverabilityCard";
+import { PagesCard } from "@/components/settings/PagesCard";
 import { SmtpAccountsCard } from "@/components/settings/SmtpAccountsCard";
 import { BulkSmtpConnect } from "@/components/settings/BulkSmtpConnect";
 import { MailboxHealthCard } from "@/components/settings/MailboxHealthCard";
@@ -260,6 +261,10 @@ function AppearanceSettings() {
           setTheme(base);
         }}>Restore Light preset</Button>
       </div>
+
+      {/* Choose which pages appear in the sidebar. Stored in this browser
+          (lib/navPreferences), so it needs no save button and no server. */}
+      <PagesCard />
     </div>
   );
 }
