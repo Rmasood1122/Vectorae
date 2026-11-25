@@ -1,16 +1,12 @@
 """The seam the IMAP poller routes through (docs/features/smtp-inbox-reading.md):
-migration 0117, and `route_inbound_impl` accepting a CustomSmtpAccount, a send
-resolved by the caller (`matched_message`) and an already stored reply (`stored`).
-The Gmail path is pinned by tests/test_replies.py, which this does not touch."""
+`route_inbound_impl` accepting a CustomSmtpAccount, a send resolved by the caller
+(`matched_message`), an already stored reply (`stored`) and a classification the
+caller decided (`forced_classification`). The Gmail path is pinned by
+tests/test_replies.py, which this does not touch; migration 0117 and the model
+columns by tests/test_smtp_inbox_migration.py."""
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-
-import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import select
 
 from app.db import models as m
@@ -18,10 +14,6 @@ from app.integrations.outreach_base import InboundMessage
 from app.workers import outreach_tasks
 from app.workers.outreach_tasks import route_inbound_impl, send_message_impl
 from tests.conftest import NOW
-
-ROOT = Path(__file__).resolve().parents[1]
-NEW_COLUMNS = {"imap_host", "imap_port", "imap_uidvalidity", "imap_last_uid",
-               "last_poll_at", "last_read_at", "imap_last_error"}
 
 
 def _smtp_account(db, user_id):
@@ -106,35 +98,6 @@ def test_a_stored_reply_is_resumed_not_repeated(
     enrollment = db_session.execute(select(m.SequenceEnrollment).where(
         m.SequenceEnrollment.lead_id == lead.id)).scalar_one()
     assert enrollment.status is m.EnrollmentStatus.STOPPED
-
-
-def test_migration_0117_adds_exactly_the_model_columns_and_downgrades(tmp_path):
-    spec = importlib.util.spec_from_file_location(
-        "m0117", ROOT / "alembic" / "versions" / "0117_smtp_inbox_reading.py")
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    assert migration.down_revision == "0116_merge_0115_heads"
-    table = m.CustomSmtpAccount.__table__
-    assert NEW_COLUMNS <= set(table.c.keys())
-    engine_ = sa.create_engine(f"sqlite:///{tmp_path / 'before.db'}")
-    meta = sa.MetaData()
-    sa.Table("custom_smtp_accounts", meta,
-             *[sa.Column(c.name, c.type, nullable=c.nullable) for c in table.c
-               if c.name not in NEW_COLUMNS])
-    meta.create_all(engine_)
-
-    def columns(step):
-        with engine_.begin() as connection:
-            with Operations.context(MigrationContext.configure(connection)):
-                step()
-        return {c["name"]: (str(c["type"]), c["nullable"])
-                for c in sa.inspect(engine_).get_columns("custom_smtp_accounts")}
-
-    after = columns(migration.upgrade)
-    assert set(after) == set(table.c.keys())
-    for name in NEW_COLUMNS:
-        assert after[name] == (str(table.c[name].type.compile(engine_.dialect)), True), name
-    assert set(columns(migration.downgrade)) == set(table.c.keys()) - NEW_COLUMNS
 
 
 def test_a_forced_classification_bypasses_the_model_and_cannot_opt_out(
