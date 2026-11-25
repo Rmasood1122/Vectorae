@@ -293,7 +293,28 @@ def check_budgets() -> list[str]:
     return errs
 
 
+def check_memory_ids() -> list[str]:
+    """Every MEMORY.md entry id appears exactly once.
+
+    The file's own header makes the id the citation handle ("keep the ID so
+    citations still resolve"), and two branches cut before each other merged
+    can both claim the same next number -- master carried M-70, M-71 and M-72
+    twice, because git merged entries that sit in different regions of the
+    file without a conflict. Nothing noticed, and #302/#303's own entries
+    cite "M-70's change", which then resolved to two different facts (M-84).
+    """
+    import collections  # noqa: PLC0415
+
+    text = (ROOT / "MEMORY.md").read_text(encoding="utf-8")
+    ids = re.findall(r"^- (M-\d+) ", text, re.M)
+    counts = collections.Counter(ids)
+    return [f"MEMORY.md id {name} appears {n} times (ids are citation handles; "
+            f"renumber the later entry and note the renumber)"
+            for name, n in sorted(counts.items(), key=lambda kv: int(kv[0][2:])) if n > 1]
+
+
 CHECKS = {"rules": check_rules, "rule-ids": check_rule_ids, "errors": check_errors,
+          "memory-ids": check_memory_ids,
           "skills": check_skills, "commands": check_commands, "agents": check_agents,
           "paths": check_paths, "golden": check_golden, "status": check_status, "glossary": check_glossary,
           "ignore": check_ignore, "budgets": check_budgets}

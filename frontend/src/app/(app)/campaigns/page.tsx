@@ -15,6 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { StrategyCalls } from "@/components/calls/CallHistory";
+import { CreateSequenceModal } from "@/components/campaigns/CreateSequenceModal";
 import { DeleteSequenceDialog } from "@/components/campaigns/DeleteSequenceDialog";
 import { FunnelHeatmap } from "@/components/campaigns/FunnelHeatmap";
 import { ReengagementPanel } from "@/components/campaigns/ReengagementPanel";
@@ -184,10 +185,32 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
   // GAP-LV-06: a strategy can end up with several identically-named cadences
   // and no way to remove one. Deleting is permanent, so it is confirmed.
   const [deleting, setDeleting] = useState<SequenceOut | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
   return (
-    <AsyncState isLoading={isLoading} error={error}
-                empty={!data?.length} emptyLabel="No sequences configured.">
-      <div className="space-y-2">
+    <>
+      {showCreate && (
+        <CreateSequenceModal
+          strategyId={strategyId}
+          onClose={() => setShowCreate(false)}
+          onSuccess={() => setShowCreate(false)}
+        />
+      )}
+      <AsyncState isLoading={isLoading} error={error}
+                  empty={!data?.length}
+                  emptyLabel={
+                    <div className="space-y-3">
+                      <p>No sequences configured.</p>
+                      <Button onClick={() => setShowCreate(true)}>
+                        + Create sequence
+                      </Button>
+                    </div>
+                  }>
+        <div className="mb-3 flex justify-end">
+          <Button onClick={() => setShowCreate(true)} variant="outline" size="sm">
+            + New sequence
+          </Button>
+        </div>
+        <div className="space-y-2">
         {deleting && (
           <DeleteSequenceDialog
             strategyId={strategyId}
@@ -246,8 +269,9 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
             </CardContent>
           </Card>
         ))}
-      </div>
-    </AsyncState>
+        </div>
+      </AsyncState>
+    </>
   );
 }
 
