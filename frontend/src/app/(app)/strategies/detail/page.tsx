@@ -141,11 +141,6 @@ export default function StrategyDetailPage() {
             <OutreachPanel strategy={data} />
             <BulkImportPanel
               strategyId={id}
-              totalLeads={
-                data.campaign_overview
-                  ? Object.values(data.campaign_overview.leads_by_status).reduce((a, b) => a + b, 0)
-                  : 0
-              }
               onImportSuccess={() => {
                 queryClient.invalidateQueries({ queryKey: ["strategy", id] });
               }}
