@@ -52,6 +52,7 @@ from app.services.message_personalization import (
 )
 from app.services.reply_classification import classify_reply
 from app.services import compliance_rules, reengagement
+from app.services.custom_smtp_service import SEND_FAILED_PREFIX as _SMTP_SEND_FAILED
 from app.services import whatsapp_optin as optin_svc
 from app.services.whatsapp_window import window_state_for_lead
 from app.workers.celery_app import celery_app
@@ -69,26 +70,44 @@ def _now() -> datetime:
 # --------------------------------------------------------------------------
 
 
+class SenderPoolUnavailable(Exception):
+    """Active custom SMTP mailboxes exist but none can send right now. Not a
+    RuntimeError ("no sending account"): the send path defers, never Gmail."""
+
+
+_POOL_DEFERRED = "sending deferred: "   # message.error prefix while the pool cannot send
+
+
 def _account_for_strategy(
-    session: Session, strategy: Strategy
+    session: Session, strategy: Strategy, now: datetime | None = None
 ) -> GmailAccount | CustomSmtpAccount:
     """Return a sending account for this strategy's user.
 
-    Tries Gmail first (existing path). Falls back to the custom SMTP account
-    with the most remaining daily capacity so sends distribute evenly across
-    all connected accounts (up to 12 × 25 = 300/day).
+    Custom SMTP mailboxes come FIRST (founder decision 2026-11-24): the one
+    with the fewest sends today, under its cap and inside the client's
+    sending-domain pool. Gmail only when the user has NO active SMTP mailbox.
     """
+    from app.services import client_workspaces, custom_smtp_service  # noqa: PLC0415
+
     product = session.get(Product, strategy.product_id)
+    pool = custom_smtp_service.list_accounts(session, product.user_id)
+    if pool:
+        in_client_pool = [a for a in pool if client_workspaces.domain_allowed(
+            session, strategy, a.email_address) is None]
+        ids = {a.id for a in in_client_pool}
+        smtp_account = custom_smtp_service.pick_account(
+            session, product.user_id, now=now, allowed=lambda a: a.id in ids)
+        if smtp_account is not None:
+            return smtp_account
+        raise SenderPoolUnavailable(
+            "every custom SMTP mailbox is at its daily cap" if in_client_pool
+            else "no custom SMTP mailbox is in the client's sending-domain pool")
+
     gmail_account = session.execute(
         select(GmailAccount).where(GmailAccount.user_id == product.user_id)
     ).scalar_one_or_none()
     if gmail_account is not None:
         return gmail_account
-
-    from app.services.custom_smtp_service import pick_account as _pick_smtp
-    smtp_account = _pick_smtp(session, product.user_id)
-    if smtp_account is not None:
-        return smtp_account
 
     raise RuntimeError(
         f"no sending account for user of strategy {strategy.id} — "
@@ -785,7 +804,20 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             session.commit()
             return "deferred_cap"
     else:
-        account = _account_for_strategy(session, strategy)
+        try:
+            account = _account_for_strategy(session, strategy, now)
+        except SenderPoolUnavailable as exc:
+            # SMTP mailboxes exist but none can send now: wait for tomorrow's
+            # window. Deferred, never dropped, never failed, never Gmail.
+            tomorrow = now.astimezone(timezone.utc).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) + timedelta(days=1)
+            message.scheduled_at = engine.next_window_slot(tomorrow, tz, rules.window)
+            message.error = f"{_POOL_DEFERRED}{exc}"
+            session.commit()
+            return "deferred_cap"
+        if (message.error or "").startswith(_POOL_DEFERRED):
+            message.error = None   # an earlier deferral's reason no longer applies
         # Part 1 Feature 4: per-mailbox deliverability health. A PAUSED mailbox
         # defers the message to tomorrow's window -- deferred, never dropped,
         # the same rule the daily cap has always followed -- and a THROTTLED
@@ -878,6 +910,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             message.sender_ref = f"whatsapp:{settings.whatsapp_phone_number_id}"
         elif isinstance(account, CustomSmtpAccount):
             message.sender_ref = f"smtp:{account.id}"
+            if (message.error or "").startswith(_SMTP_SEND_FAILED):
+                message.error = None   # the earlier mailbox's failure; this is a new attempt
         else:
             message.sender_ref = str(account.id)
     session.commit()
@@ -1117,6 +1151,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     if not result.ok:
         if is_phone:
             _phone_send_failed(session, strategy, message, result.error or "call failed", now)
+        if (result.raw or {}).get("mailbox_unusable") and isinstance(account, CustomSmtpAccount):
+            # Bad credentials are the MAILBOX's fault: take it out of rotation
+            # so it stops being the least-used pick; the message stays
+            # scheduled (transient below) and the next dispatch uses another.
+            account.is_active = False
+            logger.warning("smtp_mailbox_deactivated mailbox_id=%s reason=credentials_rejected",
+                           account.id)
         if result.permanent_failure:
             message.status = MessageStatus.FAILED
             message.error = result.error
@@ -1124,6 +1165,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return "failed_permanent"
         message.status = MessageStatus.SCHEDULED
         message.error = result.error
+        if not is_phone and isinstance(account, CustomSmtpAccount):
+            # Marked so pick_account ranks this mailbox after healthy ones
+            # until another mailbox takes the message (open_failures).
+            message.error = f"{_SMTP_SEND_FAILED}{result.error}"
         session.commit()
         return "failed_transient"
 

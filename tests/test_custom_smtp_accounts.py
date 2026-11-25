@@ -275,7 +275,11 @@ class TestSmtpChannelSend:
             result = ch.send(msg)
         assert result.ok is True
 
-    def test_send_auth_error_is_permanent(self, db_session, test_user):
+    def test_send_auth_error_is_a_mailbox_fault_not_a_message_failure(self, db_session,
+                                                                      test_user):
+        # Requirement changed (review of b45a96a, R1, 2026-11-24): bad mailbox
+        # credentials used to FAIL the lead's message; now the message stays
+        # retryable and the send path deactivates the mailbox instead.
         import smtplib
         ch = self._channel(db_session, test_user)
         lead_id = str(uuid.uuid4())
@@ -293,7 +297,8 @@ class TestSmtpChannelSend:
             MockSMTP.return_value.__exit__ = MagicMock(return_value=False)
             result = ch.send(msg)
         assert result.ok is False
-        assert result.permanent_failure is True
+        assert result.permanent_failure is False
+        assert result.raw == {"mailbox_unusable": True}
 
 
 # ---------------------------------------------------------------------------

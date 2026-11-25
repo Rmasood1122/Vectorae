@@ -17,6 +17,7 @@ from email.utils import formataddr
 
 from sqlalchemy.orm import Session
 
+from app.core.mime_policy import OUTBOUND_POLICY
 from app.db.models import CustomSmtpAccount
 from app.integrations.outreach_base import (
     InboundMessage,
@@ -54,10 +55,11 @@ class SmtpChannel(OutreachChannel):
         except Exception as exc:
             logger.error("smtp: failed to decrypt password for account %s: %s",
                          self._account.id, exc)
-            return SendResult(ok=False, error="credential decrypt failed",
-                              permanent_failure=True)
+            return self._mailbox_unusable("credential decrypt failed")
 
-        msg = EmailMessage()
+        # OUTBOUND_POLICY: the default policy RFC-2047-encodes the long
+        # List-Unsubscribe URI, which breaks one-click unsubscribe (R-L2).
+        msg = EmailMessage(policy=OUTBOUND_POLICY)
         from_addr = self._account.email_address
         display = self._account.display_name or ""
         msg["From"] = formataddr((display, from_addr)) if display else from_addr
@@ -67,32 +69,32 @@ class SmtpChannel(OutreachChannel):
         for key, value in (message.headers or {}).items():
             msg[key] = value
 
-        msg.set_content(message.body, subtype="html" if "<" in message.body else "plain")
+        # Plain text, as the Gmail channel sends it: the body is written as
+        # text, and a "<" in it ("<5%") must not turn it into HTML. A non-ASCII
+        # body goes quoted-printable: OUTBOUND_POLICY would write it 8bit, and
+        # no 8BITMIME is negotiated with the server.
+        msg.set_content(message.body,
+                        cte=None if message.body.isascii() else "quoted-printable")
 
+        # Where the conversation is when it fails decides what the failure
+        # means: before DATA nothing was sent; during it the outcome is unknown.
+        phase = "connect"
+        host, port = self._account.smtp_host, self._account.smtp_port
         try:
-            if self._account.use_tls:
-                context = ssl.create_default_context()
-                with smtplib.SMTP(self._account.smtp_host, self._account.smtp_port,
-                                  timeout=30) as conn:
-                    conn.starttls(context=context)
-                    conn.login(self._account.smtp_username, password)
-                    conn.send_message(msg)
-            else:
-                with smtplib.SMTP_SSL(self._account.smtp_host, self._account.smtp_port,
-                                      timeout=30) as conn:
-                    conn.login(self._account.smtp_username, password)
-                    conn.send_message(msg)
-        except smtplib.SMTPAuthenticationError as exc:
-            logger.warning("smtp: auth failed for account %s: %s", self._account.id, exc)
-            return SendResult(ok=False, error=f"SMTP auth failed: {exc.smtp_error}",
-                              permanent_failure=True)
-        except smtplib.SMTPRecipientsRefused as exc:
-            logger.warning("smtp: recipient refused %s: %s", message.to_address, exc)
-            return SendResult(ok=False, error="recipient refused",
-                              permanent_failure=True)
+            with (smtplib.SMTP(host, port, timeout=30) if self._account.use_tls
+                  else smtplib.SMTP_SSL(host, port, timeout=30)) as conn:
+                if self._account.use_tls:
+                    conn.starttls(context=ssl.create_default_context())
+                conn.login(self._account.smtp_username, password)
+                phase = "data"
+                conn.send_message(msg)
+                phase = "sent"
         except (smtplib.SMTPException, OSError) as exc:
-            logger.warning("smtp: send failed for account %s: %s", self._account.id, exc)
-            return SendResult(ok=False, error=str(exc))
+            if phase != "sent":
+                return self._send_failure(exc, phase, message)
+            # The server accepted the message; only the QUIT failed.
+            logger.warning("smtp: QUIT failed after an accepted send, account %s: %s",
+                           self._account.id, exc)
 
         provider_id = msg["Message-ID"]
         return SendResult(
@@ -100,6 +102,31 @@ class SmtpChannel(OutreachChannel):
             provider_message_id=provider_id,
             rfc_message_id=provider_id,
         )
+
+    @staticmethod
+    def _mailbox_unusable(error: str) -> SendResult:
+        """The MAILBOX is at fault, not the message: transient for the message
+        (it stays scheduled); the send path takes the mailbox out of rotation."""
+        return SendResult(ok=False, error=error, raw={"mailbox_unusable": True})
+
+    def _send_failure(self, exc: Exception, phase: str, message: OutboundMessage) -> SendResult:
+        if isinstance(exc, smtplib.SMTPAuthenticationError):
+            logger.warning("smtp: auth failed for account %s: %s", self._account.id, exc)
+            return self._mailbox_unusable(f"SMTP auth failed: {exc.smtp_error}")
+        if isinstance(exc, smtplib.SMTPRecipientsRefused):
+            logger.warning("smtp: recipient refused %s: %s", message.to_address, exc)
+            return SendResult(ok=False, error="recipient refused", permanent_failure=True)
+        logger.warning("smtp: send failed for account %s: %s", self._account.id, exc)
+        if phase == "data" and not isinstance(exc, smtplib.SMTPResponseException) \
+                and isinstance(exc, (smtplib.SMTPServerDisconnected, OSError)):
+            # A timeout or disconnect inside send_message does not prove the
+            # server did not accept the email. Like Gmail's OutcomeUnknown:
+            # never resent automatically (a resend would also be new copy).
+            return SendResult(
+                ok=False, permanent_failure=True, raw={"outcome_unknown": True},
+                error=(f"{exc} -- the SMTP server did not confirm this send, so it is "
+                       "not resent automatically; check the mailbox's Sent folder"))
+        return SendResult(ok=False, error=str(exc))   # the server answered, or never got DATA
 
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
         # Custom SMTP accounts do not poll for replies in this version.
