@@ -36,7 +36,7 @@ once (50 per sweep, 3 per employer, nothing dropped); `MAX_STEPS` 3 → 7 with a
 and a new-angle rule, which also un-capped every plan's `max_sequence_steps`; a Reply Copilot
 draft offers two real slots inside 48 h and may not name a time the calendar did not give it;
 company news no longer returns PyPI release pages. **GAP-OUT-04** could NOT ship here — the
-waterfall and Reply Copilot defaults are pinned OFF by sealed tests, so that is a gate PR.
+waterfall and Reply Copilot defaults are pinned OFF by sealed tests, so that is a gate PR. **2026-11-25 (branch, not merged):** custom SMTP mailboxes' inboxes are read over IMAP, so replies, bounces and opt-out replies reach the Gmail router (`docs/features/smtp-inbox-reading.md`); offline-tested only, no API/UI for the IMAP override yet.
 
 **Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent. Open
 items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04: the

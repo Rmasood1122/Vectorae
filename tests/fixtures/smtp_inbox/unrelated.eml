@@ -1,0 +1,7 @@
+From: Weekly Digest <newsletter@news.example.com>
+To: {MAILBOX}
+Subject: Private matter that is none of our business
+Message-ID: <{RID}@news.example.com>
+Content-Type: text/plain; charset="utf-8"
+
+PRIVATE-BODY-MARKER this mail has nothing to do with any lead.

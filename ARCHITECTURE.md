@@ -131,6 +131,7 @@ flowchart TD
 | Voyage AI | `app/services/embeddings_client.py` | out | API key | `EMBEDDINGS_MODE` |
 | Apollo, Hunter | `app/integrations/apollo.py`, `hunter.py` | out | API key | per-strategy budget |
 | Gmail / SMTP / Resend | `app/integrations/gmail.py`, `app/services/custom_smtp_service.py`, `email_sender.py` | out | OAuth / creds | `EMAIL_PROVIDER` (`console`, `memory`, `resend`, `smtp`) |
+| Custom SMTP mailbox inbox (IMAP) | `app/services/smtp_inbox.py` | in, read-only | the mailbox's SMTP credentials | `smtp_inbox_reading_enabled`; per-mailbox `imap_last_error` |
 | WhatsApp Cloud | `app/integrations/whatsapp.py`, `app/api/webhooks_whatsapp.py` | both | `X-Hub-Signature-256` | opt-in + 24 h window enforced in adapter |
 | Calendly | `app/integrations/calendly.py`, `app/api/webhooks.py` | in | `Calendly-Webhook-Signature`, timestamp tolerance | |
 | Stripe | `app/integrations/stripe_billing.py`, `app/api/billing.py` | both | `Stripe-Signature` | |
@@ -167,6 +168,7 @@ flowchart TD
 | Anthropic key invalid / wrong model id | 401 in logs; health probe does not see a wrong model (F-AI-04 OPEN) | Pipeline and Help AI fail | `HELPAI-KEY` replaced 2026-10-18 |
 | Provider 5xx | `app/core/circuit_breaker.py`, tenacity retries | Step retried, then task error row | circuit breaker thresholds in env |
 | Bounce spike | `BOUNCE_RATE_PAUSE_THRESHOLD` | Campaign → `paused_bounce_rate` | automatic pause |
+| A custom mailbox's inbox cannot be read (IMAP login refused, no IMAP at all) | `custom_smtp_accounts.imap_last_error`; log `smtp_inbox_poll_failed` | That mailbox's replies, bounces and opt-out replies go unseen; sending continues | none: no alert and no UI yet (`docs/features/smtp-inbox-reading.md`) |
 | AI spend overrun | spend guard | `monthly_spend_cap_reached` / per-plan daily cap | `app/services/spend_guard.py` |
 | Second Alembic head | `quick_gate.sh` migrations step, `verify-backend-postgres` | deploy breaks at boot | gate |
 | Dependency drift image vs CI | `tests/test_dependency_pins.py` | image fails at import (structlog, psycopg incidents) | pins mirrored in `pyproject.toml` and `requirements.txt` |

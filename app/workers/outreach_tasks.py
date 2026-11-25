@@ -2204,6 +2204,18 @@ def poll_replies() -> int:
         session.close()
 
 
+@celery_app.task(name="leadpilot.outreach.poll_smtp_inboxes")
+def poll_smtp_inboxes() -> int:
+    """Read custom SMTP mailboxes over IMAP; apart from poll_replies so it cannot delay Gmail."""
+    from app.services import smtp_inbox  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        return smtp_inbox.poll_all(session)
+    finally:
+        session.close()
+
+
 # --------------------------------------------------------------------------
 # Engagement Hub, Feature 1 — automated follow-up
 # --------------------------------------------------------------------------
