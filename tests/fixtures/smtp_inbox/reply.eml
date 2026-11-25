@@ -1,0 +1,7 @@
+From: Lead Person <{LEAD}>
+To: {MAILBOX}
+Subject: Re: hello
+Message-ID: <{RID}@mail.example.com>
+{EXTRA}Content-Type: text/plain; charset="utf-8"
+
+{BODY}

@@ -1,0 +1,11 @@
+From: {LEAD}
+To: {MAILBOX}
+Subject: Re: hello
+Message-ID: <{RID}@mail.example.com>
+Content-Type: multipart/alternative; boundary="NEVER-CLOSED"
+Content-Transfer-Encoding: base64
+
+--NEVER-CLOSED
+Content-Type: text/html; charset="no-such-charset"
+
+<html><body><p>Happy to <b>talk</b></p><script>ignored()</script>
