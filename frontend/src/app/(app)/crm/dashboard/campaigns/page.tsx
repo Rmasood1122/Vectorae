@@ -73,7 +73,7 @@ export default function CrmCampaignsPage() {
         isLoading={isLoading}
         error={error}
         empty={!!data && totalSent === 0 && sequences.length === 0}
-        emptyLabel="Nothing sent yet. Start a sequence to see performance here."
+        emptyLabel="Nothing sent yet. Start an email plan to see performance here."
       >
         {data && bounce && (
           <>
@@ -122,7 +122,7 @@ export default function CrmCampaignsPage() {
                 value={formatRate(bounce.sent ? bounce.rate : null)}
                 sub={`Auto-pause at ${formatRate(bounce.pause_threshold, 0)}`}
                 tone={bounce.over_threshold ? "danger" : "positive"}
-                title="The sequence engine pauses a campaign automatically once this crosses the threshold."
+                title="Vectorae pauses a campaign automatically once this crosses the threshold."
               />
             </div>
 
@@ -274,7 +274,7 @@ export default function CrmCampaignsPage() {
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Sequences</CardTitle>
+                <CardTitle className="text-sm">Email plans</CardTitle>
               </CardHeader>
               <CardContent>
                 {sequences.length === 0 ? (
@@ -286,7 +286,7 @@ export default function CrmCampaignsPage() {
                     <table className="w-full text-sm">
                       <thead>
                         <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                          <th className="pb-2 font-medium">Sequence</th>
+                          <th className="pb-2 font-medium">Email plan</th>
                           <th className="pb-2 font-medium">Channel</th>
                           <th className="pb-2 font-medium">State</th>
                           <th className="pb-2 text-right font-medium">Sent</th>

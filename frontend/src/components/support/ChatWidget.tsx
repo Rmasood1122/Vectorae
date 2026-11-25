@@ -120,7 +120,7 @@ export function ChatWidget() {
         );
         setMode("ticket");
       } else if (err instanceof ApiError && err.status === 503) {
-        setError("Support chat is temporarily unavailable. Submit a ticket instead.");
+        setError("Vera is temporarily unavailable. Submit a ticket instead.");
         setMode("ticket");
       } else {
         setError(err instanceof ApiError ? err.detail : "Could not send that message.");
@@ -198,7 +198,7 @@ export function ChatWidget() {
       <button
         type="button"
         data-testid="support-widget-open"
-        aria-label="Open support chat"
+        aria-label="Open chat with Vera"
         onClick={() => setOpen(true)}
         className="no-print fixed bottom-20 right-4 z-20 flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg md:bottom-6"
       >
@@ -210,7 +210,7 @@ export function ChatWidget() {
   return (
     <section
       data-testid="support-widget"
-      aria-label="Vectorae support"
+      aria-label="Vera — Vectorae support"
       className="no-print fixed bottom-20 right-4 z-30 flex max-h-[70vh] w-[min(24rem,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-card shadow-xl md:bottom-6"
     >
       <header className="flex items-center justify-between border-b border-border p-3">
@@ -279,7 +279,9 @@ export function ChatWidget() {
             {messages.length === 0 && (
               <div className="space-y-2" data-testid="support-suggestions">
                 <p className="text-xs text-muted-foreground">
-                  Ask about Vectorae — setup, outreach, tutorials, your data.
+                  Hi, I&apos;m Vera. Ask me anything about Vectorae — setup,
+                  outreach, your leads — or tell me to do something, like
+                  &ldquo;stop today&apos;s sends&rdquo;.
                 </p>
                 {(faq.data?.faq ?? []).slice(0, 4).map((entry) => (
                   <button
@@ -331,7 +333,7 @@ export function ChatWidget() {
                 data-testid="support-input"
                 value={draft}
                 disabled={!chatEnabled}
-                placeholder={chatEnabled ? "Ask a question…" : "Chat unavailable"}
+                placeholder={chatEnabled ? "Ask Vera, or tell her what to do…" : "Chat unavailable"}
                 onChange={(e) => setDraft(e.target.value)}
               />
               <Button type="submit" size="sm"

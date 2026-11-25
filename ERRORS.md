@@ -54,7 +54,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py:104` |
 | `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
 | `lead_recovery_reason_not_recoverable` | 422 | `detail` (`error`, `message`) | no | `message` names the reason(s) | none | backend | `app/api/leads.py` (recover_dropped_leads) via `app/services/lead_recovery.py` |
-| `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py:405` (plan_limit_response) |
+| `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py` (plan_limit_response) |
 | `monthly_spend_cap_reached` | 429 | `detail` (`forecast_usd`, `remaining_usd`, `cap_usd`, `message`) | no | `message` | spend guard | billing | `app/services/spend_guard.py:458` via `app/api/spend_guard.py:73`; `app/api/bounce_shield.py:118` |
 | `nothing_to_resume` | 409 | `detail` (`message`) | no | `message` | none | backend | `app/api/leads.py:172` (`POST /strategies/{id}/leads/verify/resume`) |
 | `workspace_required` | 409 | `detail` | no | `message` | none | backend | `app/api/website_builder.py:213` |
@@ -64,7 +64,8 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `agent_failed` | 502 | `detail` | yes, once | "Agent failed, try again" | agent run | AI | `app/api/agents.py:66` |
 | `access_denied` | redirect | OAuth 2.1 (RFC 6749 §4.1.2.1) | no | consent screen | oauth | connector | `app/services/oauth_server.py:399` |
 | `insufficient_scope` | 403 | MCP step-up (RFC 6750 §3.1) | after step-up | connector UI | mcp | connector | `app/mcp/stepup.py:121` |
-| `sequence_has_sent_mail` | 409 | `detail={error,message,sent}` | no | `message` (names the count, says to pause instead) | none | backend | `app/api/sequences.py:781` (delete_sequence) |
+| `sequence_has_sent_mail` | 409 | `detail={error,message,sent}` | no | `message` (names the count, says to pause instead) | none | backend | `app/api/sequences.py` (sequence_has_sent_mail) |
+| `sequence_already_launched` | 409 | `detail={error,message}` | no for structural fields; content fields are editable | `message` (names the locked field and what is still editable) | none | backend | `app/api/sequences.py` (sequence_already_launched) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
 (`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
@@ -84,7 +85,7 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 | `AI_CONCEALMENT` | Call brief asks the AI to hide that it is an AI | remove that instruction | `app/services/phone_calls.py:508` |
 | `MISSING_UNSUBSCRIBE` | Email lacks unsubscribe (debug harness route) | — | `app/api/debug.py:270` |
 | `rfc8058_one_click_unsubscribe` | Bulk sender without RFC 8058 one-click header | fix sending domain config | `app/services/deliverability_autopilot.py:348` |
-| `unspecified` | Raise without `rule` (ERR-D4) | `message` | `app/services/local_business.py:1158`, `app/services/reply_copilot.py:1245` |
+| `unspecified` | Raise without `rule` (ERR-D4) | `message` | `app/services/local_business.py:1158`, `app/services/reply_copilot.py` (approved_copy) |
 
 ## 5. Rules for new errors
 

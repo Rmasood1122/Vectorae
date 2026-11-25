@@ -201,7 +201,11 @@ export function formatCount(value: number | null | undefined): string {
   return value.toLocaleString();
 }
 
-/** Human label for a LeadStatus. */
-export function stageLabel(stage: string): string {
-  return stage.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
+/**
+ * Human label for a LeadStatus.
+ *
+ * This used to capitalise the raw database value, which is how "Enriched"
+ * and "Dropped" reached the screen. It now re-exports the one shared list
+ * (lib/plainWords) rather than keeping a second copy of the wording.
+ */
+export { stageLabel } from "@/lib/plainWords";

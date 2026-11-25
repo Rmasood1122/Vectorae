@@ -169,7 +169,7 @@ export default function LearnPage() {
                     id="tutorial-search"
                     type="search"
                     className="pl-9"
-                    placeholder="Try “apollo”, “ICP”, “analytics”…"
+                    placeholder="Try “apollo”, “ideal customer”, “analytics”…"
                     value={rawSearch}
                     onChange={(e) => onSearchChange(e.target.value)}
                   />

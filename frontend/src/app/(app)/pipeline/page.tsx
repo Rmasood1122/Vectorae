@@ -16,22 +16,32 @@ import { ConfirmDialog, Modal } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { ScoreBadge } from "@/components/leads/ScoreBadge";
 import { FptaBadges } from "@/components/leads/FptaBadges";
+import { stageHelp, stageLabel } from "@/lib/plainWords";
 import { cn } from "@/lib/utils";
 
-const COLUMNS: { status: LeadStatus; label: string }[] = [
-  { status: "sourced",       label: "Sourced"  },
-  { status: "enriched",      label: "Enriched" },
-  { status: "email_found",   label: "Email found" },
-  { status: "verified",      label: "Verified" },
-  { status: "flagged",       label: "Flagged"  },
-  { status: "contacted",     label: "Contacted"},
-  { status: "replied",       label: "Replied"  },
-  { status: "meeting_booked",label: "Booked"   },
-  // Feature Group 7. closed_lost / disqualified are exits, like dropped,
-  // and get no column.
-  { status: "opportunity",   label: "Opportunity" },
-  { status: "closed_won",    label: "Won"      },
+// The wording lives in lib/plainWords so this board and the CRM table can
+// never say different things about the same stage.
+// Feature Group 7. closed_lost / disqualified are exits, like dropped, and
+// get no column.
+const COLUMN_STAGES: LeadStatus[] = [
+  "sourced",
+  "enriched",
+  "email_found",
+  "verified",
+  "flagged",
+  "contacted",
+  "replied",
+  "meeting_booked",
+  "opportunity",
+  "closed_won",
 ];
+
+const COLUMNS: { status: LeadStatus; label: string; help: string }[] =
+  COLUMN_STAGES.map((status) => ({
+    status,
+    label: stageLabel(status),
+    help: stageHelp(status),
+  }));
 
 // Pick the first strategy from a tiny listing query so the kanban works
 // without a strategy selector in MVP. A future iteration can scope per-strategy.
@@ -109,7 +119,7 @@ function LeadDrawer({ lead, onClose }: { lead: LeadOut; onClose: () => void }) {
           </p>
           {lead.enrichment_json && Object.keys(lead.enrichment_json).length > 0 && (
             <details className="rounded border border-border p-2">
-              <summary className="cursor-pointer font-medium">Enrichment data</summary>
+              <summary className="cursor-pointer font-medium">Extra details</summary>
               <pre className="mt-2 max-h-40 overflow-auto text-xs">
                 {JSON.stringify(lead.enrichment_json, null, 2)}
               </pre>

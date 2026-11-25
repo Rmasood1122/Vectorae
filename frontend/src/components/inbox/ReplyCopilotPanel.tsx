@@ -194,7 +194,7 @@ function AnswerEarlierToggle({ settings }: { settings: CopilotSettings | undefin
              onChange={(e) => toggle.mutate(e.target.checked)} />
       <span>
         When a prospect wrote twice, still send an approved answer to the later reply
-        (on by default). Off: only answers to the reply that stopped the sequence are sent.
+        (on by default). Off: only answers to the reply that stopped the email plan are sent.
       </span>
     </label>
   );

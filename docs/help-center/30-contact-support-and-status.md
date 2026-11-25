@@ -36,22 +36,31 @@ sources:
 
 # Contacting support and checking service status
 
-You can get help inside Vectorae in two ways: ask the support assistant, or send a ticket to the team. This article explains how both work, what limits apply, what happens to your conversations, and where to check whether Vectorae is running normally.
+You can get help inside Vectorae in two ways: ask Vera, the support agent, or send a ticket to the team. This article explains how both work, what limits apply, what happens to your conversations, and where to check whether Vectorae is running normally.
 
 ## Where do I find support in the app?
 
-On every page of the app after you sign in, there is a round button with a life-ring icon in the bottom-right corner ("Open support chat"). It opens a panel called **Vectorae support** with two modes, switched by the icons at the top of the panel:
+On every page of the app after you sign in, there is a round button with a life-ring icon in the bottom-right corner ("Open chat with Vera"). It opens a panel called **Vera — Vectorae support** with two modes, switched by the icons at the top of the panel:
 
-- **Chat** – ask the support assistant a question.
+- **Chat** – ask Vera a question, or tell her to do something.
 - **Submit a ticket** – write to the team directly.
 
 The ticket form can be opened at any time. You do not have to chat with the assistant first.
 
 You need a confirmed email address to use the chat.
 
-## What can the support assistant answer?
+## What can Vera answer, and what can she do?
 
-The assistant answers questions about Vectorae: how it works, setting up campaigns, outreach, the learning loop, tutorials, your data and getting support. It answers only from Vectorae's written help content, not from general knowledge.
+Vera answers questions about Vectorae: how it works, setting up campaigns, outreach, the learning loop, tutorials, your data and getting support. She answers only from Vectorae's written help content, not from general knowledge.
+
+She can also **do** a few things when you ask her to, using your own account:
+
+- tell you whether sending is approved right now, on which channels, and how many messages are waiting;
+- approve today's **email** sending (LinkedIn is not included — that one needs you to accept its risk warning yourself);
+- stop today's sends on every channel;
+- pause every running campaign until you resume it. Scheduled messages are held, not cancelled.
+
+She only does these when you clearly ask. She cannot start anything that spends money on finding or checking leads.
 
 - If you ask about something unrelated to Vectorae, it replies with a fixed message: "I can only help with questions about Vectorae — …". It does not offer a ticket for off-topic questions.
 - If it cannot find the answer, or is not confident enough, it does not guess. It says so and offers **Submit a ticket**. The ticket subject is then filled in for you, starting with "Question not in FAQ:" followed by your question.
@@ -63,7 +72,7 @@ A question can be up to 2,000 characters long.
 
 You can send 30 chat messages per day on Vectorae's hosted service. This is a deployment setting: the hosted service sets 30, and the built-in default is 20. When you reach the limit you see "You've reached today's message limit. You can still submit a ticket." and the panel switches to the ticket form.
 
-If the chat has been switched off on your deployment, you see "Support chat is temporarily unavailable. Submit a ticket instead." Tickets still work.
+If the chat has been switched off on your deployment, you see "Vera is temporarily unavailable. Submit a ticket instead." Tickets still work.
 
 ## How do I submit a ticket?
 

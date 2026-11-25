@@ -247,7 +247,7 @@ function ApprovalsPanel({ role }: { role: Role }) {
       <CardHeader>
         <CardTitle className="text-sm">Campaign launches</CardTitle>
         <p className="text-xs text-muted-foreground">
-          An SDR&apos;s first launch of a sequence waits here until a manager approves it.
+          An SDR&apos;s first launch of an email plan waits here until a manager approves it.
         </p>
       </CardHeader>
       <CardContent>
