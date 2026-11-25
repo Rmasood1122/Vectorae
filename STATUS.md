@@ -1,58 +1,53 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-22.** **Production is UP and healthy for the first time in a week**,
+**Last updated: 2026-11-24.** **Production is UP and healthy for the first time in a week**,
 and the pipeline is blocked on one thing: **the email verifier's provider quota**.
 
-`GET https://api.calendarharvest.com/health` → `{"status":"ok","database":"ok","redis":"ok",
-"celery":{"status":"ok","last_beat_seconds_ago":23}}` on `82b14c3`, Starter plan, deploy live
-07:10:47Z. `celery: ok` is the condition **GAP-LV-07** was held open for; the 24-hour clean
-clock starts 2026-11-22 07:10Z. GAP-OPS-02 (Render billing) is **closed** — api and worker are
-both `starter` and `not_suspended`; `leadpilot-workers` stays suspended and unpaid (M-35).
+`GET https://api.calendarharvest.com/health` → `status/database/redis: ok`,
+`celery: ok, last_beat_seconds_ago: 23` on `82b14c3`, Starter plan, live 2026-11-22 07:10:47Z.
+`celery: ok` is the condition **GAP-LV-07** was held open for; its 24-hour clean clock starts
+there. GAP-OPS-02 (Render billing) is **closed** — api and worker both `starter` and
+`not_suspended`; `leadpilot-workers` stays suspended and unpaid (M-35).
 
-**THE CURRENT BLOCKER — Hunter is out of quota.** Every `GET /email-verifier` call returns
-**HTTP 429** (zero successes, ~190 ms each), the breaker opens
-(`{"event":"circuit_opened","provider":"hunter","cooldown_seconds":300}`) and every
-`leadpilot.leads.verify` task dies with `CircuitOpenError`. Verification is the gate to
-`VERIFIED` and `ENROLLABLE_STATUSES` is exactly `{VERIFIED}`, so **one provider's billing
-stopped the product**: 21 leads sit at `email_found`, 0 at `verified`, nothing can enrol or
-send. This is **GAP-LV-01's "provider fault"**, open since 2026-11-17 as a hypothesis and now
-proven from the worker log. Mitigated by the Apollo verifier below; the Hunter account itself
-is founder-side.
+**THE CURRENT BLOCKER — Hunter is out of quota.** Every `GET /email-verifier` returns **HTTP
+429**, the breaker opens (`circuit_opened`, 300 s) and every `leadpilot.leads.verify` dies with
+`CircuitOpenError`. Verification gates `VERIFIED` and `ENROLLABLE_STATUSES` is exactly
+`{VERIFIED}`, so **one provider's billing stopped the product**: 21 leads at `email_found`, 0
+`verified`. **GAP-LV-01's "provider fault"**, now proven from the worker log; Hunter's account is
+founder-side, and GAP-OUT-04's gate PR (the waterfall's Apollo-first chain) is the code-side half.
 
-**Shipped 2026-11-21/22:** **#292** repaired master-red (GAP-OPS-03 recurred: 16 stray
-conflict-branch labels across 7 files, three Python files that did not parse — M-66). **#293**
-made a user's own LinkedIn connections mailable: the address is still discarded from the upload
-(`LinkedInConnection.email` stays NULL) but **found** by Apollo then Hunter with provenance
-naming the finder; Canada is excluded as `casl_no_consent`.
-**#294** registered `ApolloEmailVerifier` (Hunter was the ONLY one, so
-`EMAIL_VERIFIER_PROVIDER=apollo` was not a valid value) and made a resume re-point a batch to
-today's verifier — one pinned to a dead provider was otherwise unverifiable for ever.
+**Shipped 2026-11-21/22:** **#292** repaired master-red (GAP-OPS-03 recurred — M-66); **#293**
+made a user's own LinkedIn connections mailable (address found by Apollo then Hunter, Canada
+excluded as `casl_no_consent`); **#294** registered `ApolloEmailVerifier` — Hunter was the only
+one, so `EMAIL_VERIFIER_PROVIDER=apollo` was not even a valid value — and made a resume re-point
+a batch pinned to a dead provider.
 
-**CI IS RUNNING AGAIN** since 2026-11-22 ~16:56Z (run 537, `runner_id: 1000009482`), after ~27 h of
-an exhausted Actions budget (M-36). Six PRs (#283 to #293) merged with CI never executing, `master`
-included — how three unparseable Python files reached production. MERGE-B is operative again.
+**CI IS RUNNING AGAIN** since 2026-11-22 ~16:56Z (run 537), after ~27 h of an exhausted Actions
+budget (M-36); six PRs (#283–#293) had merged with CI never executing, `master` included.
 
 **The first real runs found `master` red on TWO counts**, both pre-existing (proven on a detached
-worktree of `origin/master`: 2 failed, 11 passed), so `eval-gate` BLOCKS every open PR on
-`full_suite_pass_rate` 0.999792: (1) `0116_merge_0115_heads` kept its three-parent `down_revision`
-after the chain below it was linearised — forked while `alembic heads` reports ONE head, so
-`quick_gate` passes and `downgrade -1` is an "Ambiguous walk", the only job #298's `verify` failed
-(M-68); (2) `test_recovering_twice_counts_twice` measured a one-day advance from a fixed `NOW`
-against a DB-written real-clock heartbeat, so it passed the day written and fails from 2026-11-22
-(M-69). Both fixed on **#295, merge that first**. Owner: Rehan.
+worktree of `origin/master`): the forked `0116_merge_0115_heads` (M-68) and
+`test_recovering_twice_counts_twice`'s fixed-clock-vs-real-clock comparison (M-69). **Both fixed
+and merged (#295, `61adc54`)**; the offline suite ran clean 2026-11-24 (9,746 passed, 855 s).
 
-**Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent.
-Open items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04 — the
-subprocessor list does not name Apollo or Hunter, which now process LinkedIn-connection data),
-and debt that makes failures silent (fail-open rate limits, uncoded errors, no live AI eval).
-**GAP-EVAL-01** still narrows the AI gate: 66 of 1,128 cases grade `verification_mode="legacy"`,
-which production does not run — T30 pass 4, the ship-blocker, among them.
+**Shipped 2026-11-24** (GAP-OUT-01..03, GAP-LV-05): Autopilot no longer enrols the whole pool at
+once (50 per sweep, 3 per employer, nothing dropped); `MAX_STEPS` 3 → 7 with a per-channel floor
+and a new-angle rule, which also un-capped every plan's `max_sequence_steps`; a Reply Copilot
+draft offers two real slots inside 48 h and may not name a time the calendar did not give it;
+company news no longer returns PyPI release pages. **GAP-OUT-04** could NOT ship here — the
+waterfall and Reply Copilot defaults are pinned OFF by sealed tests, so that is a gate PR.
+
+**Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent. Open
+items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04: the
+subprocessor list names neither Apollo nor Hunter, which now process LinkedIn-connection data),
+one gate PR (GAP-OUT-04), and debt that makes failures silent (fail-open limits, no live AI eval).
+**GAP-EVAL-01** still narrows the AI gate: 66 of 1,131 cases grade `verification_mode="legacy"`, which production does not run — T30 pass 4, the ship-blocker, among them.
 
 **Earlier rollups** (200-line budget; each register row is the source of truth): **2026-11-21**
-lead-pipeline repair (GAP-LV-16, GAP-LV-03, GAP-LV-04/17, recovery, both-ways scoring) plus
-GAP-GATE-01..04, GAP-ORG-01, GAP-QA-03, GAP-UI-01; **2026-11-18** cost-based pricing (M-48/M-49)
-and the $0 worker-memory fix (M-37/M-38); **2026-11-17** LeadValets audit (GAP-LV-01..07);
-**2026-11-15** route/job usage (GAP-RT-01..10) and GAP-EVAL-01. Owner: co-founders.
+lead-pipeline repair (GAP-LV-16/03/04/17, recovery, both-ways scoring) plus GAP-GATE-01..04,
+GAP-ORG-01, GAP-QA-03, GAP-UI-01; **2026-11-18** cost-based pricing (M-48/M-49) and the $0
+worker-memory fix (M-37/M-38); **2026-11-17** LeadValets audit (GAP-LV-01..07); **2026-11-15**
+route/job usage (GAP-RT-01..10) and GAP-EVAL-01. Owner: co-founders.
 
 Sources of truth (this file is a rollup; when they disagree, they win and this file is corrected):
 `evals/vectorae/gap_register.csv` (GAP-*), `docs/FINDINGS_REGISTER.md` (F-*), `docs/program/DECISIONS.md`,
@@ -99,7 +94,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-LV-02 | P1 | open | **Half fixed 2026-11-21 (this branch).** Was: coverage 1 of 542 (0.2%), the one scored lead at 38/weak with problem 25 and timing 30 -- the no-evidence floors, 0.50 of the rubric weight -- and nothing recording which numbers were measurements. **Fixed here:** every dimension carries `evidence: bool`, a floor's reason says it is a floor, and a run that is mostly floors logs a WARNING. **No score was changed** -- what an unscoreable lead should score is a product decision. Measured and pinned on the way: `lead_scoring.seniority` gives an **unknown** title 0.4 and a known junior one 0.3, so a lead with no title outranks one known to be junior, and Fit reaches **66, not 50**. **Still open:** the minimum viable signal set, and that `fit_signals` never reads location at all **Round 2 (same branch):** scoring records **both ways** — each dimension keeps the heuristic and the model side by side with `used`, where a model row used to overwrite the heuristic's reason outright. Rescoring is reachable from the connector as `rescore_leads`; the bulk route already existed (`only_unscored=false` rescores everything) | Rehan / Ahmad | |
 | GAP-LV-03 | P1 | closed-pending-merge | **Fixed 2026-11-21 (this branch).** `person_name` treated any comma as `LAST, FIRST`, so `TEXADIA HOME TECHNOLOGIES, LLC` became `Llc Texadia Home Technologies` -- and the `lead.first_name` merge token is `full_name.split(' ')[0]` (there is no first_name column), so `Mccarthy Building Companies Inc.` greeted **"Hi Mccarthy"**. Parsing moved to `app/services/person_names.py:88` (person_name): the legal form is **kept in place** rather than swapped or stripped -- stripping it left `Solar2sk` with no evidence of being a company, which then greeted "Hi Solar2sk" -- and `greeting_name` returns `""` for a company, which degrades to a model brief, so it fails closed and never renders "Hi ," | founders | |
 | GAP-LV-04 | P1 | closed-pending-merge | **Fixed 2026-11-21 (this branch).** `names_match` compares names and nothing compared places, so `jandmelectrical.co.uk` was accepted for a Dallas contractor. `geography_allows` now runs after the name match: another country's suffix is refused, and a lead with **no country on file is refused rather than assumed local**; ccTLDs sold as generic (.io .ai .co .me) and new gTLDs (.plumbing) stay allowed. The reason `country` was null is also fixed -- `scripts/tdlr_to_vectorae.py` stripped the state out of the city field and emitted no state column, so `country="US"` could never be inferred; it now emits `city_state_zip`. **Records imported earlier need a RE-IMPORT**: the state is not recoverable from `raw_json` **Amended by founder decision 2026-11-21** ("work according to Strategy", trust it fully): the order of authority is the lead, then the strategy's declared locations, then nothing — and *nothing now allows* where it refused. A US-only strategy still refuses a `.co.uk` for a lead with no country of its own. The basis used is written to the row so `basis: none` is auditable. Residual exposure filed as **GAP-LV-17** | founders + lawyer | |
-| GAP-LV-05 | P2 | open | **Open, filed 2026-11-17**: company-news enrichment keyed on `lead.company` alone returned PyPI package listings (`gges 0.0.12`, "Geography and Environmental Science") as a prospect's news. Feeds Timing scoring and personalization. **Not** an injection breach — `prompt_safety.block` wraps it (`app/services/fpta_scoring.py:419 (prompt_safety)`), so R-L5 holds; this is precision only | founders | |
+| GAP-LV-05 | P2 | closed-pending-merge | **Fixed 2026-11-24** (`app/integrations/newsapi.py`, `tests/test_news_precision.py`, 55 cases): four rules now stand between a name match and a hook — the source host (package registries and code hosts refused at the query AND again locally, since `excludeDomains` is advisory and aggregators re-host those pages), the title's shape (a name then a version, or release vocabulary), a 4-character floor on the name once legal suffixes are dropped (and the provider is not called at all for a shorter one), and a single-word name having to appear in the TITLE. `searchIn=title,description` stops body-only matches at source. The register's own proposed fix is **not** what shipped: no per-item match basis is recorded, so scoring and claim verification still cannot discount a weak match, and 'GGES' itself passes the name floor — it is caught by host and shape. No false-positive rate measured against live rows (R-S2). Was: company-news enrichment keyed on `lead.company` alone returned PyPI package listings (`gges 0.0.12`, "Geography and Environmental Science") as a prospect's news. Feeds Timing scoring and personalization. **Not** an injection breach — `prompt_safety.block` wraps it (`app/services/fpta_scoring.py:419 (prompt_safety)`), so R-L5 holds; this is precision only | founders | |
 | GAP-LV-06 | P1 | open | **Open, filed 2026-11-17, stop-gate for sending**: three `active` email sequences on one strategy, all named "Outreach", enroll the same lead — proven by three step-1 messages at an identical `2026-11-16T18:14:00+00:00` (all cancelled). Send approval is pre-authorized to **2026-12-12** across all four channels, so no human approval intervenes. Contradicts the strategy's own 2-per-area contact cap | Rehan / Ahmad | |
 | GAP-LV-07 | P1 | closed-pending-verification | **Fixed at zero cost 2026-11-18.** Was: 508.0 MiB of 512.0 MiB (99.2%) and **11 `server_failed` events** with `oomKilled.memoryLimit: 512Mi` in 20 h, while CPU sat at 0.027 of a 0.15 limit — every beat job dying partway. Now: beat runs in the API container (M-37), `worker_max_memory_per_child=120_000` recycles a bloated child instead of the container dying, and `CELERY_CONCURRENCY=1`. Render API read 2026-11-18: memory **flat at 227-235 MiB (44-46%)**, **zero** `server_failed` events since the 06:08Z deploy. The intermediate state (beat moved + child cap, concurrency 2) oscillated 225-392 MiB and still took ~1 kill per 2h10m — the **variance** was the killer, and the second fork was the variance. **Starter ($7) would have changed nothing**: same 512 MiB. Open until `/health` reads `celery: ok` and 24 h pass clean | Rehan / Ahmad | |
 | GAP-LV-08 | P2 | closed-pending-merge | **Fixed 2026-11-18, founder chose option (a).** `Sequence.status` gated nothing — `rg 'sequence.status'` over the dispatch and the engine returned **no hits**, and `enroll_leads` never read it. Now `STOPPED_SEQUENCE_STATUSES = {paused, completed}`: `enroll_leads` raises `SequenceStopped` first, and the send path returns `sequence_<status>` beside `campaign_paused`. `draft` is deliberately NOT stopped — Autopilot enrols into a DRAFT sequence and only then marks it ACTIVE. Pausing stays reversible (the gate leaves the message queued). **Scope correction:** this makes the GATE real, not the control — nothing writes a stopped status, so it is unreachable today (**GAP-LV-15**). Do not read it as "pausing a sequence now works" | founders | |
@@ -127,6 +122,11 @@ register needs updating (reported, not changed by this PR).
 | GAP-QA-03 | P3 | open | Filed 2026-11-21: `tests/integration/test_compliance.py:143` interpolates an undefined `campaigns` in an assertion's **failure message** (ruff F821). It runs only when the assertion fails, so a real bounce-rate compliance regression would die with `NameError` instead of reporting itself. `quick_gate`'s ruff set does not scan `tests/integration/` | founders | |
 
 | GAP-UI-01 | P2 | closed-pending-merge | **Filed and fixed 2026-11-21.** Neither recovery route could be reached by anyone: `grep -rn 'verify/resume' frontend/src` found **no caller**, `frontend/src/lib/api/fpta.ts:14` defined a rescore client function **no `.tsx` ever called**, and `app/mcp/` had no tool for either. That is why 21 leads sat unscored for ten days while the scorer itself was healthy (`tests/test_fpta_scoring.py` 54 passed) — nothing was broken, the controls did not exist, the same shape as GAP-LV-15 (a gate nothing can reach). Fixed both halves: the `resume_lead_verification` and `rescore_leads_fpta` connector tools, and a `LeadRecoveryCard` on the strategy page with both buttons, the count waiting at `email_found`, an explicit "both cost money" line and the server's own 409 `nothing_to_resume` text on refusal | founders | |
+| GAP-OUT-01 | P1 | closed-pending-merge | **Filed and fixed 2026-11-24.** `autopilot.advance` passed the WHOLE verified pool to `assign()` → `enroll_leads`: no per-sweep recipient cap, no per-company cap, no setting for either (grepped, not assumed). A strategy that sourced 1,000 leads sent a 1,000-recipient first touch from one domain in one sweep and mailed every contact the source held at one employer — the strategy's own "2 per area" cap is enforced nowhere on this path. Now `app/services/outreach_segment.py`: 3 per employer (`guardrails.normalize_company`; a lead with NO company is its own group, or dataset leads would starve), then 50 per sweep, ranked `fpta_overall` → `ai_booking_likelihood` → arrival order with unscored LAST. **Nothing is dropped** — held-back leads are not marked unreachable and `pool()` excludes the enrolled, so 120 leads reach everyone in 3 sweeps (asserted by running the loop). 0 = no cap, not -1: `_coerce` refuses negative ints, so -1 could never have been stored. Spec `docs/features/outreach-segments.md` | Rehan / Ahmad | |
+| GAP-OUT-02 | P1 | closed-pending-merge | **Filed and fixed 2026-11-24.** `autopilot.MAX_STEPS` was **3** and `_max_steps` returns `min(MAX_STEPS, plan_limit)`, so every plan's `max_sequence_steps` (5 free, 10 starter/growth, 15 scale) **collapsed to 3** — a paid upgrade bought no steps and nothing in `plans.py` said so. Now 7, with `MIN_STEPS` {email 4, linkedin 2, whatsapp 1} and `_angles_differ` (pairwise Jaccard > 0.6 = the same angle twice) refusing a short or padded answer into `FIXED_STEPS`, whose email briefs went 3 → 5 distinct angles. Length and non-repetition shipped together because raising a cap alone lets the model pad. Found on the way: the first draft of the third angle said "missed revenue" and `adversarial_review` correctly BLOCKED it as a claim about the prospect — now asserted directly instead of surfacing as `blocked` in an end-to-end test. T32 grew to 47 cases; nine that feed a BAD brief had to grow to four steps, or they would fall back before the reviewer ever saw it. Spec `docs/features/sequence-depth.md` | Rehan / Ahmad | |
+| GAP-OUT-03 | P2 | closed-pending-merge | **Filed and fixed 2026-11-24.** A Reply Copilot draft offered a booking LINK and nothing else, and no guard stopped it naming a time: "does 2pm Thursday work?" passed every check in `draft_problems` and may already be booked. Now `proposed_times()` returns up to 2 real free slots inside 48 h (via `calendar_service.available_slots`, so availability rules, bookings, `max_bookings_per_day` and minimum notice all apply), rendered in the LEAD's zone with the zone named; none available → the prompt says name no time at all. `draft_problems(offered_times=…)` refuses a clock time we did not offer, matched on hour, minute AND half of the day. The guard engages only when times were offered, which the **sealed** `test_reply_copilot_strictness_guards.py` requires. Residual: with no booking page a named time is still not refused (sealed → gate PR). Spec `docs/features/reply-proposed-times.md` | Rehan / Ahmad | |
+| GAP-OUT-04 | P1 | open | **Filed 2026-11-24 — the two "just flip a flag" wins cannot ship in a feature PR.** Measured by running it: the sealed `tests/test_reply_copilot.py:155` asserts `DEFAULTS['reply_copilot_enabled'][0] is False`; and flipping `waterfall_enrichment_enabled` to True on this branch turned the SEALED `test_bounce_shield.py::test_refresh_needs_a_flag` red (200, not 409 — `app/api/bounce_shield.py:103` refuses only while BOTH flags are off). The flip was **reverted** and the reason recorded beside the default. Cost: the single-provider email path found an address for 21 of 542 leads, and one provider's exhausted quota stopped the pipeline on 2026-11-22 — the chain exists for exactly that. Fix: one gate PR (R-G1) flipping both (NOT `bounce_shield_enabled`, which blocks every lead with no verdict on record) and making the four affected tests set their flag explicitly rather than lean on the default. Until then both are operator-settable in `/admin/settings` with no deploy | Rehan | |
+| GAP-OUT-05 | P1 | closed-pending-merge | **Filed and fixed 2026-11-25.** #301 added `PATCH /sequences/{id}/steps/{step_no}` — 118 lines, a status guard and an error code — with **zero tests**, no `ERRORS.md` row and no spec. The missing row turned `master` red inside a minute (eval-gate 731 on `be95e85` FAILED; 729/730 before it passed); #305 fixed that. Writing the tests found three more: (1) the body was `StepIn`, a **creation** model, and every field was assigned, so a `{template}`-only PATCH moved `delay_days` **0→3**, `followup_enabled` False→True and `followup_delay_hours` 200→72 — the last two owned by a different endpoint (executed against `69421f8`); (2) it refused every sequence past DRAFT and said "delete and create a new one instead", while `delete_sequence` refuses any sequence that has **sent** — so a cadence that had sent once was neither editable nor deletable, hit live on the attachment-claim brief; (3) `step.variable_mapping = …` wrote a non-existent attribute (column is `variable_mapping_json`), which SQLAlchemy accepts silently and never persists. Now `StepPatch` + `exclude_unset`, validation on the **merged** step, and the rule **content at any status, shape only before launch** — content is safe because bodies render at **send** time. 25 tests; spec `docs/features/sequence-step-editing.md`. The connector needed no change (it writes only `template`), which is what dissolved the two-writers inconsistency | Rehan / Ahmad | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 

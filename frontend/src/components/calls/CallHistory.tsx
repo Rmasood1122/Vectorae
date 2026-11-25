@@ -137,7 +137,7 @@ export function StrategyCalls({ strategyId }: { strategyId: string }) {
   return (
     <AsyncState isLoading={query.isLoading} error={query.error}
                 empty={!query.data?.length}
-                emptyLabel="No AI calls for this campaign yet. Add a phone step to a sequence, or use Call now on a lead.">
+                emptyLabel="No AI calls for this campaign yet. Add a phone step to an email plan, or use Call now on a lead.">
       <ul className="space-y-2">
         {(query.data ?? []).map((call) => <CallRow key={call.id} call={call} showLead />)}
       </ul>

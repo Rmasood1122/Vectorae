@@ -49,9 +49,9 @@ export function CompletionPanel({ strategyId }: { strategyId?: string }) {
   const worst = worstSequences(data?.by_sequence ?? []);
 
   return (
-    <Card aria-label="Sequence completion">
+    <Card aria-label="Email plans finished">
       <CardHeader>
-        <CardTitle className="text-sm">Sequence completion</CardTitle>
+        <CardTitle className="text-sm">Email plans finished</CardTitle>
         <p className="text-xs text-muted-foreground">{completionCaption(data)}</p>
       </CardHeader>
       <CardContent>

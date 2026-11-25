@@ -293,9 +293,35 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                                 "only the shared dataset. Drops leads that "
                                 "do not fully match the strategy's ICP before "
                                 "Hunter credits are spent."),
+    # Outreach segmentation (app/services/outreach_segment.py). Paces a
+    # launch; never drops a lead. 0 on either key = no cap (negative values
+    # are refused by _coerce, so 0 is the only sentinel available).
+    # 50 and 3 are the shipped defaults because the failure they prevent is
+    # the default one: Autopilot handed enrolment the WHOLE verified pool, so
+    # a strategy that sourced a thousand leads sent a thousand near-identical
+    # first touches from one domain in one sweep, and mailed every contact a
+    # directory held at the same employer.
+    "outreach_segment_max_recipients": (50, "Most leads Autopilot enrols in one "
+                                        "sweep. The rest are not dropped -- they "
+                                        "are the next sweep's pool. 0 = no cap."),
+    "outreach_max_contacts_per_company": (3, "Most people Autopilot enrols at "
+                                          "ONE employer in a sweep, best-scored "
+                                          "first. 0 = no cap."),
     # F01 -- waterfall enrichment + bounce shield. Both OFF by default; see
     # docs/features/f01-waterfall-enrichment.md. Turn the waterfall on FIRST:
     # the shield blocks every lead that has no waterfall verdict on record.
+    #
+    # STILL OFF, AND THAT IS NOT A JUDGEMENT ABOUT THE FEATURE (2026-11-24).
+    # The single-provider path found an address for 21 of 542 sourced leads,
+    # and the chain exists precisely so one provider's miss -- or one
+    # provider's exhausted quota -- is not the end of the lead, so this
+    # default is the wrong one for yield. It cannot be changed here: the
+    # SEALED tests/test_bounce_shield.py::TestApi::test_refresh_needs_a_flag
+    # asserts POST /leads/{id}/email-verdict/refresh answers 409 while both
+    # flags are off, and it reads that state from these defaults. Flipping it
+    # needs its own gate PR under R-G1, which is also the right place to prove
+    # the Apollo-first chain against the live quota. Until then an operator
+    # turns it on per deployment in /admin/settings, which needs no code.
     "waterfall_enrichment_enabled": (False, "Find each lead's email through the "
                                      "provider chain (Apollo, then Hunter), "
                                      "stop at the first address the verifier "

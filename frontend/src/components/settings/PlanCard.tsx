@@ -59,7 +59,7 @@ export function PlanCard() {
           <div className="space-y-1.5">
             <LimitRow label="Strategies" value={plan.max_strategies ?? 0} />
             <LimitRow label="Leads per strategy" value={plan.max_leads_per_strategy ?? 0} />
-            <LimitRow label="Sequence steps" value={plan.max_sequence_steps ?? 0} />
+            <LimitRow label="Steps in an email plan" value={plan.max_sequence_steps ?? 0} />
             <LimitRow label="Analytics history" value={plan.analytics_history_days === -1 ? "Unlimited" : `${plan.analytics_history_days} days`} />
           </div>
 

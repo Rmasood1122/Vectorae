@@ -59,11 +59,11 @@ export function DeleteSequenceDialog({
     <Modal open={open} onClose={close} title={`Delete "${sequenceName}"?`}>
       <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          This permanently removes the sequence, its steps, everyone enrolled in
+          This permanently removes the email plan, its steps, everyone enrolled in
           it and any messages still queued. It cannot be undone.
         </p>
         <p className="text-sm text-muted-foreground">
-          A sequence that has already sent messages cannot be deleted — pause it
+          An email plan that has already sent messages cannot be deleted — pause it
           instead, so the record of what was sent is kept.
         </p>
         {error && (

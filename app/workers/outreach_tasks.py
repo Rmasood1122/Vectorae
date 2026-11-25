@@ -52,6 +52,7 @@ from app.services.message_personalization import (
 )
 from app.services.reply_classification import classify_reply
 from app.services import compliance_rules, reengagement
+from app.services.custom_smtp_service import SEND_FAILED_PREFIX as _SMTP_SEND_FAILED
 from app.services import whatsapp_optin as optin_svc
 from app.services.whatsapp_window import window_state_for_lead
 from app.workers.celery_app import celery_app
@@ -69,26 +70,44 @@ def _now() -> datetime:
 # --------------------------------------------------------------------------
 
 
+class SenderPoolUnavailable(Exception):
+    """Active custom SMTP mailboxes exist but none can send right now. Not a
+    RuntimeError ("no sending account"): the send path defers, never Gmail."""
+
+
+_POOL_DEFERRED = "sending deferred: "   # message.error prefix while the pool cannot send
+
+
 def _account_for_strategy(
-    session: Session, strategy: Strategy
+    session: Session, strategy: Strategy, now: datetime | None = None
 ) -> GmailAccount | CustomSmtpAccount:
     """Return a sending account for this strategy's user.
 
-    Tries Gmail first (existing path). Falls back to the custom SMTP account
-    with the most remaining daily capacity so sends distribute evenly across
-    all connected accounts (up to 12 × 25 = 300/day).
+    Custom SMTP mailboxes come FIRST (founder decision 2026-11-24): the one
+    with the fewest sends today, under its cap and inside the client's
+    sending-domain pool. Gmail only when the user has NO active SMTP mailbox.
     """
+    from app.services import client_workspaces, custom_smtp_service  # noqa: PLC0415
+
     product = session.get(Product, strategy.product_id)
+    pool = custom_smtp_service.list_accounts(session, product.user_id)
+    if pool:
+        in_client_pool = [a for a in pool if client_workspaces.domain_allowed(
+            session, strategy, a.email_address) is None]
+        ids = {a.id for a in in_client_pool}
+        smtp_account = custom_smtp_service.pick_account(
+            session, product.user_id, now=now, allowed=lambda a: a.id in ids)
+        if smtp_account is not None:
+            return smtp_account
+        raise SenderPoolUnavailable(
+            "every custom SMTP mailbox is at its daily cap" if in_client_pool
+            else "no custom SMTP mailbox is in the client's sending-domain pool")
+
     gmail_account = session.execute(
         select(GmailAccount).where(GmailAccount.user_id == product.user_id)
     ).scalar_one_or_none()
     if gmail_account is not None:
         return gmail_account
-
-    from app.services.custom_smtp_service import pick_account as _pick_smtp
-    smtp_account = _pick_smtp(session, product.user_id)
-    if smtp_account is not None:
-        return smtp_account
 
     raise RuntimeError(
         f"no sending account for user of strategy {strategy.id} — "
@@ -118,12 +137,43 @@ def _get_whatsapp_channel(session: Session) -> OutreachChannel:
 # --------------------------------------------------------------------------
 
 
+def _stagger_window_seconds(now: datetime) -> int:
+    """Seconds from `now` until the next dispatch sweep, less a minute.
+
+    A staggered send has to land BEFORE the next sweep. A message still
+    SCHEDULED when that sweep runs is selected again and enqueued with
+    countdown 0, and that copy transmits at once -- the claim stops a double
+    send but not the collapse of the spacing.
+
+    Measured from `now` rather than assumed, because `dispatch_due_messages_impl`
+    is also called by hand: POST /strategies/{id}/run-outbound (the "Run
+    Pipeline" button) and the `run_outbound` connector tool. Raised by the
+    advisory review on #302: a manual run at :30 would otherwise schedule sends
+    out to :59 and the :34 sweep would re-enqueue every one of them at 0.
+
+    Beat fires dispatch on `_sweep(4)`, i.e. minutes range(4, 60,
+    beat_sweep_minutes).
+    """
+    marks = list(range(4, 60, settings.beat_sweep_minutes)) or [4]
+    ahead = next((m - now.minute for m in marks if m > now.minute),
+                 60 - now.minute + marks[0])
+    return max(ahead * 60 - now.second - 60, 0)
+
+
 def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
                                enqueue=None) -> list[str]:
     """Resume due paused enrollments, then enqueue every due SCHEDULED
-    message whose campaign is active. Returns the enqueued message ids."""
+    message whose campaign is active. Returns the enqueued message ids.
+
+    Sends are STAGGERED by `send_stagger_seconds` (docs/features/send-
+    stagger.md). The burst cadence is slow on purpose -- reply polling runs
+    four minutes ahead of dispatch so a "stop" is on record before the next
+    step goes out -- so without a stagger every message due in that half hour
+    transmits in the same second. `enqueue` therefore takes the countdown.
+    """
     now = now or _now()
-    enqueue = enqueue or (lambda mid: send_message.delay(mid))
+    enqueue = enqueue or (
+        lambda mid, countdown: send_message.apply_async((mid,), countdown=countdown))
 
     engine.resume_due_enrollments(session, now)
 
@@ -136,12 +186,47 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .order_by(Message.scheduled_at)
     ).all()
 
+    stagger = max(settings.send_stagger_seconds, 0)
+    # FIRST TOUCH ONLY, and this is the whole reason the stagger is safe.
+    #
+    # Reply polling runs at _sweep(0) and dispatch at _sweep(4) so that a reply
+    # which arrived before the burst -- "stop" included -- is on record before
+    # the next step is sent. Delaying a send inside the burst stretches the gap
+    # between that poll and the send from about 4 minutes to the whole window
+    # (29 at the defaults), which is the very regression this feature's own
+    # rationale gives for not dispatching every minute. Raised by the advisory
+    # review on #302.
+    #
+    # A step-1 message cannot be racing a reply: the lead has not been written
+    # to in this sequence, so there is nothing for them to have replied to.
+    # Follow-ups keep countdown 0 and the original ordering. The 2026-11-24
+    # incident was fifteen FIRST-TOUCH emails, so this covers it.
+    # A staggered burst must finish before the NEXT sweep (see the helper).
+    window = _stagger_window_seconds(now)
+
     enqueued: list[str] = []
+    staggered = 0          # first-touch messages given a countdown so far
+    held = 0               # first-touch messages deferred to the next burst
     for message, strategy in rows:
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
-        enqueue(str(message.id))
+        if message.step_no != 1:
+            enqueue(str(message.id), 0)   # follow-up: unchanged ordering
+            enqueued.append(str(message.id))
+            continue
+        countdown = staggered * stagger
+        if stagger and countdown > window:
+            held += 1     # counted below: only ELIGIBLE rows, never a
+            continue      # paused-campaign skip. A follow-up later in the
+                          # queue still goes out.
+        enqueue(str(message.id), countdown)
         enqueued.append(str(message.id))
+        staggered += 1
+    if held:
+        # The only backlog signal there is (docs/features/send-stagger.md).
+        logger.info("dispatch: %d first-touch message(s) held for the next "
+                    "burst (stagger %ds fills the %ds window)",
+                    held, stagger, window)
     return enqueued
 
 
@@ -719,7 +804,20 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             session.commit()
             return "deferred_cap"
     else:
-        account = _account_for_strategy(session, strategy)
+        try:
+            account = _account_for_strategy(session, strategy, now)
+        except SenderPoolUnavailable as exc:
+            # SMTP mailboxes exist but none can send now: wait for tomorrow's
+            # window. Deferred, never dropped, never failed, never Gmail.
+            tomorrow = now.astimezone(timezone.utc).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) + timedelta(days=1)
+            message.scheduled_at = engine.next_window_slot(tomorrow, tz, rules.window)
+            message.error = f"{_POOL_DEFERRED}{exc}"
+            session.commit()
+            return "deferred_cap"
+        if (message.error or "").startswith(_POOL_DEFERRED):
+            message.error = None   # an earlier deferral's reason no longer applies
         # Part 1 Feature 4: per-mailbox deliverability health. A PAUSED mailbox
         # defers the message to tomorrow's window -- deferred, never dropped,
         # the same rule the daily cap has always followed -- and a THROTTLED
@@ -812,11 +910,21 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             message.sender_ref = f"whatsapp:{settings.whatsapp_phone_number_id}"
         elif isinstance(account, CustomSmtpAccount):
             message.sender_ref = f"smtp:{account.id}"
+            if (message.error or "").startswith(_SMTP_SEND_FAILED):
+                message.error = None   # the earlier mailbox's failure; this is a new attempt
         else:
             message.sender_ref = str(account.id)
     session.commit()
 
     try:
+        # Set only on the path where a MODEL writes the words from a step
+        # brief. Every other render below carries the owner's own text (an
+        # approved reply, a saved opener, win-back copy), and a person may
+        # legitimately write or quote a phrase the guard treats as a refusal
+        # marker -- "please do not send me more" in a prospect's own words,
+        # for instance. Guarding those would hard-FAIL a human's message with
+        # no override and no retry.
+        model_written_email = False
         if is_linkedin:
             outbound = _render_linkedin_outbound(session, strategy, lead, message, li_action)
         elif is_phone:
@@ -852,11 +960,26 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 else:
                     outbound = _render_email_outbound(session, strategy, lead,
                                                       sequence, message, now=now)
+                    model_written_email = True
             # F03: an email without both RFC 8058 one-click unsubscribe
             # headers never transmits (ComplianceError -> FAILED below).
             if autopilot:
                 deliverability_autopilot.require_one_click_headers(outbound.headers)
         session.commit()  # rendered content persisted before the send
+
+        # ---- The generator must have produced an EMAIL --------------------
+        # BEFORE the review queue, deliberately: a refusal is a defect, not a
+        # judgement call, so it must never become a row a reviewer can approve.
+        # On 2026-11-23 one did reach the queue and was held only because the
+        # recipient happened to have an executive title. Raised -> FAILED.
+        #
+        # MODEL-WRITTEN EMAIL ONLY. The owner's own words are never checked --
+        # see model_written_email above for why. After the commit, so the
+        # refusal body is persisted and can be read when diagnosing the brief.
+        if model_written_email:
+            from app.services import generated_copy_guard  # noqa: PLC0415
+
+            generated_copy_guard.check(outbound.subject, outbound.body)
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -976,6 +1099,24 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             # call slot back.
             _phone_send_failed(session, strategy, message,
                                f"{type(exc).__name__}: {exc}", now)
+        from app.services.generated_copy_guard import (  # noqa: PLC0415
+            GeneratedCopyNotAnEmail,
+        )
+
+        # Only the model-written email path raises this, so the phone branch
+        # above cannot reach it and never writes status/error twice.
+        if isinstance(exc, GeneratedCopyNotAnEmail):
+            # Never retried: the same brief over the same data renders the same
+            # refusal. The owner fixes the brief (or the data), not the copy.
+            message.status = MessageStatus.FAILED
+            message.error = (
+                "generated copy is not an email (operator note or refusal): "
+                f"{', '.join(exc.markers)}"
+            )[:2000]
+            _audit(session, strategy, lead, message, "blocked_copy_not_an_email",
+                   extra={"markers": exc.markers[:20]})
+            session.commit()
+            return "blocked_copy_not_an_email"
         # Import from the canonical module, not from the adapter. whatsapp.py
         # used to declare its own ComplianceError and this caught THAT class;
         # now there is only one, which also means this branch would catch a
@@ -1010,6 +1151,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     if not result.ok:
         if is_phone:
             _phone_send_failed(session, strategy, message, result.error or "call failed", now)
+        if (result.raw or {}).get("mailbox_unusable") and isinstance(account, CustomSmtpAccount):
+            # Bad credentials are the MAILBOX's fault: take it out of rotation
+            # so it stops being the least-used pick; the message stays
+            # scheduled (transient below) and the next dispatch uses another.
+            account.is_active = False
+            logger.warning("smtp_mailbox_deactivated mailbox_id=%s reason=credentials_rejected",
+                           account.id)
         if result.permanent_failure:
             message.status = MessageStatus.FAILED
             message.error = result.error
@@ -1017,6 +1165,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return "failed_permanent"
         message.status = MessageStatus.SCHEDULED
         message.error = result.error
+        if not is_phone and isinstance(account, CustomSmtpAccount):
+            # Marked so pick_account ranks this mailbox after healthy ones
+            # until another mailbox takes the message (open_failures).
+            message.error = f"{_SMTP_SEND_FAILED}{result.error}"
         session.commit()
         return "failed_transient"
 

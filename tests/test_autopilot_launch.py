@@ -178,7 +178,10 @@ class TestEndToEnd:
         seq = db_session.get(m.Sequence, uuid.UUID(row.sequences_json["email"]))
         assert seq.status is m.SequenceStatus.ACTIVE and seq.name == "Autopilot — Email"
         steps = sorted(seq.steps, key=lambda s: s.step_no)
-        assert [s.delay_days for s in steps] == [0, 3, 4]
+        # Requirement changed 2026-11-24 (MIN_STEPS/MAX_STEPS, 3 -> 4..7): the
+        # fixed email briefs are five distinct angles, not three. Behaviour
+        # pinned in tests/test_sequence_depth.py.
+        assert [s.delay_days for s in steps] == [0, 3, 4, 4, 5]
         assert row.channels_json["email"]["state"] == "launched"
         assert row.channels_json["email"]["enrolled"] == 3
         scheduled = _messages(db_session, m.MessageStatus.SCHEDULED)
@@ -664,20 +667,31 @@ class TestOptIn:
 
 class TestBriefs:
     def test_a_valid_model_answer_is_used(self, db_session, test_user, strategy, monkeypatch):
+        # Requirement changed 2026-11-24: email needs MIN_STEPS (4) distinct
+        # angles, so a two-step answer is no longer a valid one. The refusal
+        # itself is pinned in tests/test_sequence_depth.py.
         class _Model:
             def complete_json(self, system, prompt, **kw):
                 assert "sequence planner" in system and "CHANNEL: email" in prompt
                 return {"steps": [{"brief": "Open on the inspection backlog they mention.",
                                    "delay_days": 5},
                                   {"brief": "Share the one-page ITM checklist idea.",
-                                   "delay_days": 2}]}
+                                   "delay_days": 2},
+                                  {"brief": "Offer the quarterly sprinkler audit template.",
+                                   "delay_days": 3},
+                                  {"brief": "Ask who signs off fire safety budgets there.",
+                                   "delay_days": 4}]}
 
         monkeypatch.setattr("app.services.anthropic_client.get_client", lambda: _Model())
         steps, source = autopilot.plan_steps(db_session, strategy, "email")
         assert source == "model"
         assert steps == [{"brief": "Open on the inspection backlog they mention.",
                           "delay_days": 0},
-                         {"brief": "Share the one-page ITM checklist idea.", "delay_days": 2}]
+                         {"brief": "Share the one-page ITM checklist idea.", "delay_days": 2},
+                         {"brief": "Offer the quarterly sprinkler audit template.",
+                          "delay_days": 3},
+                         {"brief": "Ask who signs off fire safety budgets there.",
+                          "delay_days": 4}]
 
     @pytest.mark.parametrize("answer", [{}, {"steps": []}, {"steps": [{"brief": "short"}]},
                                         {"steps": [{"brief": "A long enough brief here.",

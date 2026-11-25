@@ -16,6 +16,8 @@ WHAT IT RUNS (against the diff from the merge-base with origin/master)
   lint        ruff, critical rules only (E9,F63,F7,F82), on changed .py files
   migrations  Alembic has exactly one head
   registry    evals/tools/registry_lint.py
+  errors      every error code raised in app/ is registered in ERRORS.md
+              (scripts/agent/check_agent_config.py --only errors)
   brand       scripts/gate/brand_lint.py: no old product name outside
               .brand-allowlist, across the whole repository
   tests       changed test files + tests that import changed app modules +
@@ -43,7 +45,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-ALL_STEPS = ("secrets", "syntax", "lint", "migrations", "registry", "brand", "tests", "frontend")
+ALL_STEPS = ("secrets", "syntax", "lint", "migrations", "registry", "errors", "brand",
+             "tests", "frontend")
 RUFF_CRITICAL = "E9,F63,F7,F82"
 MAX_SELECTED_TEST_FILES = 60
 
@@ -205,6 +208,32 @@ def step_registry(root: Path) -> StepResult:
     return StepResult("registry", code == 0, _tail(out, 5))
 
 
+def step_errors(root: Path) -> StepResult:
+    """Every `{"error": "<code>"}` raised in app/ has an ERRORS.md row (R-C7).
+
+    WHY THIS IS IN THE QUICK GATE. On 2026-11-25 #301 added a handler raising
+    `sequence_already_launched` with no ERRORS.md row. quick_gate passed 8/8,
+    the PR merged, and `master` went red on tests/test_agent_config.py --
+    which blocks EVERY open PR, because eval-gate gates on
+    full_suite_pass_rate == 1.0. The information was already in the repo and
+    the only thing missing was a cheap place to read it before the push.
+
+    It runs the SAME scanner tests/test_agent_config.py runs, rather than a
+    second copy of the rule: `check_agent_config.py --only errors`, 1.3 s and
+    no network. A reimplementation here would drift from the test, and M-54
+    records what that costs -- the scanner has real edge cases (any dict
+    literal `{"error": "<snake_case>"}` anywhere in app/ counts, including a
+    non-API mapping that merely uses "error" as a key).
+
+    Repo-wide, not diff-scoped, deliberately: it is already fast, and a code
+    deleted from ERRORS.md by one branch while another still raises it is the
+    same failure seen from the other side.
+    """
+    code, out = _run(
+        [sys.executable, "scripts/agent/check_agent_config.py", "--only", "errors"], root)
+    return StepResult("errors", code == 0, _tail(out, 1) if code == 0 else _tail(out, 20))
+
+
 def step_brand(root: Path) -> StepResult:
     code, out = _run([sys.executable, "scripts/gate/brand_lint.py", "--root", str(root)], root)
     return StepResult("brand", code == 0, _tail(out, 1) if code == 0 else _tail(out, 20))
@@ -241,6 +270,7 @@ def run(root: Path, base: str, steps: list[str]) -> tuple[list[StepResult], str]
         "lint": lambda: step_lint(root, changed),
         "migrations": lambda: step_migrations(root),
         "registry": lambda: step_registry(root),
+        "errors": lambda: step_errors(root),
         "brand": lambda: step_brand(root),
         "tests": lambda: step_tests(root, changed),
         "frontend": lambda: step_frontend(root, changed),

@@ -60,7 +60,7 @@ export function DeleteStrategyDialog({
     <Modal open={open} onClose={close} title="Delete strategy">
       <form onSubmit={submit} className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          This permanently deletes the strategy with its research, leads, sequences and
+          This permanently deletes the strategy with its research, leads, email plans and
           campaign history. It cannot be undone.
         </p>
         <div className="space-y-1">
