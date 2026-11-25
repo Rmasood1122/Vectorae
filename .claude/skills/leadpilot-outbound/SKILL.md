@@ -89,8 +89,12 @@ conversation, and state exactly what will happen first:
 - `approve_message` releases one flagged message to the send queue; optionally
   edit subject or body before approving. State the message content and
   recipient so the user can confirm before it sends.
+- `approve_messages` releases up to 50 flagged messages in one call, as
+  written (no edits). Only pass ids the user has just seen in
+  `list_review_queue`; state how many messages and to whom, and that they are
+  real emails, before calling. Report the per-message results afterwards.
 - `reject_message` cancels the message; the sequence advances to the next step.
-  Nothing is sent.
+  Nothing is sent. A reason of at least 5 characters is required.
 
 **Send approval (daily gate)**
 - `approve_send` releases today's queued automatic messages on the listed
@@ -110,8 +114,8 @@ conversation, and state exactly what will happen first:
 Nothing is ever sent, scheduled or approved without the user explicitly
 confirming each tool call in this conversation — but some write tools DO
 result in messages being sent when confirmed. Before calling `approve_send`,
-`create_pre_auth`, `run_outbound`, `enroll_leads_in_sequence` or
-`approve_message`, always state what will send, on which channels, and for
+`create_pre_auth`, `run_outbound`, `enroll_leads_in_sequence`,
+`approve_message` or `approve_messages`, always state what will send, on which channels, and for
 how long, and confirm with the user. When a tool refuses (plan limit, spend
 cap, rate limit, deliverability block, LinkedIn ToS gate), relay its message
 as given; never look for a way around a limit.

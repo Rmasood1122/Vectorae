@@ -61,6 +61,11 @@ WRITE_TOOLS = {
     # calls). Listed here so the read-only assertions skip them; their own
     # behaviour is asserted in tests/mcp/test_lead_ops_tools.py.
     "resume_lead_verification", "rescore_leads_fpta",
+    # docs/features/review-approve-all.md: approve_messages approves an
+    # explicit list of up to 50 review-queue messages. New tool, so the
+    # complete inventory grows by one; its behaviour is asserted in
+    # tests/test_review_approve_batch.py.
+    "approve_messages",
 }
 
 

@@ -5,6 +5,7 @@ GET  /send-reviews/count           the pending count (for the nav badge)
 GET  /send-reviews/{id}            one held message, with its triggers
 POST /send-reviews/{id}/approve    send it — optionally with an edit
 POST /send-reviews/{id}/reject     never send it; a reason is required
+POST /send-reviews/approve-batch   approve an explicit list of up to 50
 
 These are new paths. `/sequences/{id}/review*` (Feature A7) reviews a
 sequence's CONTENT before launch and is untouched; this reviews one MESSAGE at
@@ -43,6 +44,13 @@ class RejectIn(BaseModel):
     note: str = Field(min_length=5, max_length=500)
 
 
+class ApproveBatchIn(BaseModel):
+    #: An explicit list the owner is looking at, never a filter. No edits: an
+    #: edit belongs to one message (docs/features/review-approve-all.md).
+    review_ids: list[uuid.UUID] = Field(min_length=1, max_length=send_review.BATCH_MAX)
+    note: str | None = Field(default=None, max_length=500)
+
+
 def _owned(db: Session, review_id: uuid.UUID, current_user: User) -> SendReview:
     """404 rather than 403 for another account's review, so its existence
     cannot be probed."""
@@ -71,6 +79,20 @@ def count_send_reviews(db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> dict:
     """Cheap enough for the nav badge to poll."""
     return {"pending": send_review.pending_count(db, current_user.id)}
+
+
+# Declared ABOVE every `{review_id}` route so the literal path can never be
+# read as a review id (M-58).
+@router.post("/send-reviews/approve-batch")
+def approve_send_review_batch(body: ApproveBatchIn, db: Session = Depends(get_db),
+                              current_user: User = Depends(get_current_user)) -> dict:
+    """Approve up to 50 named reviews. Not atomic: each item reports
+    `approved`, `already_decided`, `not_found` or `failed`, and one item's
+    failure leaves the rest approved. Nothing is sent by this call."""
+    enforce_rate_limit(str(current_user.id), "send_review_approve_batch",
+                       "RATE_LIMIT_REVIEW_APPROVE_BATCH")
+    return send_review.approve_batch(db, current_user, body.review_ids,
+                                     actor_user_id=current_user.id, note=body.note)
 
 
 @router.get("/send-reviews/{review_id}")

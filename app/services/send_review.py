@@ -379,6 +379,71 @@ def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | 
     return review
 
 
+#: The most reviews one batch approval may name. A batch is always an EXPLICIT
+#: list the owner is looking at -- one page of the queue -- never "everything
+#: matching a filter" (docs/features/review-approve-all.md).
+BATCH_MAX = 50
+BATCH_APPROVED_ACTION = "send_review.batch_approved"
+BATCH_RESULTS = ("approved", "already_decided", "not_found", "failed")
+
+
+def approve_batch(db: Session, user, review_ids, *, actor_user_id, note: str | None = None,
+                  audit_action: str = BATCH_APPROVED_ACTION,
+                  audit_details: dict | None = None) -> dict:
+    """Approve an explicit list of the user's own PENDING reviews, one by one.
+
+    Each id, in input order and once, goes through the same `approve()` a
+    single approval uses, so a message is only returned to SCHEDULED: nothing
+    is sent here, and every send-time gate (window, caps, suppression) still
+    decides whether and when it goes out.
+
+    Owner-scoped (R-C4): another account's id and an unknown id are both
+    `not_found`, and nothing is touched. A review that is no longer pending
+    is `already_decided` and is never flipped.
+
+    NOT ATOMIC, on purpose: each item commits on its own, with its audit row
+    (`security_audit_events`, one `batch_id` across the batch), so a failure
+    on item k is reported as `failed` and leaves the others approved. Raises
+    ValueError for an empty list or more than BATCH_MAX distinct ids.
+    """
+    from app.services import security_audit  # noqa: PLC0415
+
+    ids = list(dict.fromkeys(i if isinstance(i, uuid_module.UUID)
+                             else uuid_module.UUID(str(i)) for i in review_ids))
+    if not 1 <= len(ids) <= BATCH_MAX:
+        raise ValueError(f"a batch approval names 1 to {BATCH_MAX} reviews, got {len(ids)}")
+    owner_id, batch_id = user.id, uuid_module.uuid4()
+    items: list[dict] = []
+    for review_id in ids:
+        try:
+            review = db.execute(
+                select(SendReview).where(SendReview.id == review_id,
+                                         SendReview.user_id == owner_id).with_for_update()
+            ).scalar_one_or_none()
+            if review is None:
+                result = "not_found"
+            elif review.status != PENDING:
+                result = "already_decided"
+            else:
+                security_audit.record(
+                    db, action=audit_action, user_id=actor_user_id, owner_user_id=owner_id,
+                    target_type="send_review", target_id=review_id,
+                    details={**(audit_details or {}), "outcome": "approved",
+                             "batch_id": str(batch_id), "batch_size": len(ids)})
+                approve(db, review, actor_user_id=actor_user_id, note=note)  # commits both
+                result = "approved"
+            if result != "approved":
+                db.rollback()      # nothing was written; releases the row lock
+        except Exception:  # noqa: BLE001 -- one bad item must not undo the others
+            logger.exception("batch approval %s failed on review %s", batch_id, review_id)
+            db.rollback()
+            result = "failed"
+        items.append({"review_id": str(review_id), "result": result})
+    counts = {name: sum(1 for i in items if i["result"] == name) for name in BATCH_RESULTS}
+    return {"batch_id": str(batch_id), "requested": len(ids), "counts": counts,
+            "items": items}
+
+
 def reject(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
            now: datetime | None = None) -> SendReview:
     """Reject: this message is never sent.

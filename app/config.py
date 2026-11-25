@@ -872,6 +872,16 @@ class Settings(BaseSettings):
     env var, and nothing about it protects a paid resource.
     """
 
+    RATE_LIMIT_REVIEW_APPROVE_BATCH: int = 12
+    """Max batch approvals of the send-review queue per user per hour, shared
+    by POST /send-reviews/approve-batch and the connector's `approve_messages`.
+
+    One call approves up to 50 messages, so 12 x 50 = 600: the same number of
+    decisions an hour that RATE_LIMIT_CRM_WRITE allows one at a time. A batch
+    releases real email to the send queue, so it must not be a way to decide
+    faster than the single route permits.
+    """
+
     RATE_LIMIT_GET: int = 300
     """Max GET endpoint calls per user per minute. Default: 300."""
 
