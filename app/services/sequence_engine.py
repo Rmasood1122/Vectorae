@@ -782,20 +782,29 @@ def unsubscribe_lead(session: Session, lead: Lead, source: str,
     email_network.purge_address(session, lead.email)
 
 
+#: Outcome.meta_json["evidence"] of a bounce nothing ties to a send of ours except the
+#: failed recipient's address: it drops its lead and is never counted toward the pause.
+UNPROVEN_BOUNCE = "recipient_only"
+
+
 def record_bounce(session: Session, lead: Lead, message: Message | None = None,
-                  meta: dict | None = None, channel: str = "email") -> None:
-    """Bounce: outcome + stop + drop lead + campaign bounce-rate check."""
+                  meta: dict | None = None, channel: str = "email", *,
+                  unproven: bool = False) -> None:
+    """Bounce: outcome + stop + drop lead + campaign bounce-rate check. `unproven`
+    (see UNPROVEN_BOUNCE) still drops the lead but says nothing about the campaign."""
     if message is not None:
         message.status = MessageStatus.BOUNCED
     lead.status = LeadStatus.DROPPED
+    if unproven:
+        meta = {**(meta or {}), "evidence": UNPROVEN_BOUNCE}
     _outcome(session, lead, OutcomeEvent.BOUNCED,
              message.id if message else None, meta, channel=channel)
     session.commit()
     for enrollment in _enrollments_for_lead(session, lead.id):
         if enrollment.status is not EnrollmentStatus.STOPPED:
             stop_enrollment(session, enrollment, reason="bounced")
-    strategy = session.get(Strategy, lead.strategy_id)
-    check_bounce_rate(session, strategy)
+    if not unproven:
+        check_bounce_rate(session, session.get(Strategy, lead.strategy_id))
 
 
 def check_bounce_rate(session: Session, strategy: Strategy) -> bool:
@@ -809,11 +818,12 @@ def check_bounce_rate(session: Session, strategy: Strategy) -> bool:
     ).scalar_one()
     if sent < settings.bounce_min_sends:
         return False
-    bounced = session.execute(
-        select(func.count(Outcome.id))
+    metas = session.execute(
+        select(Outcome.meta_json)
         .join(Lead, Lead.id == Outcome.lead_id)
         .where(Lead.strategy_id == strategy.id, Outcome.event == OutcomeEvent.BOUNCED)
-    ).scalar_one()
+    ).scalars().all()
+    bounced = sum(1 for meta in metas if (meta or {}).get("evidence") != UNPROVEN_BOUNCE)
     rate = bounced / sent
     # Feature 8: the workspace's compliance rule may lower the threshold,
     # never raise it past the deployment baseline.

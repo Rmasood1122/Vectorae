@@ -1835,7 +1835,8 @@ def _score_authenticity(session: Session, reply: InboundReply, lead: Lead,
 def route_inbound_impl(session: Session, inbound, account, *,
                        matched_message: Message | None = None,
                        stored: InboundReply | None = None,
-                       forced_classification: str | None = None) -> str:
+                       forced_classification: str | None = None,
+                       unproven_bounce: bool = False) -> str:
     """Match an inbound message to a lead and apply the routing rules.
     Never auto-replies to humans.
 
@@ -1845,7 +1846,10 @@ def route_inbound_impl(session: Session, inbound, account, *,
     already committed by a run that died before routing finished -- `stored`.
     `forced_classification` replaces the model's verdict: the poller passes
     "bounce" for a structural delivery report, whose text is attacker-supplied
-    and must never be able to read as an opt-out or a reply.
+    and must never be able to read as an opt-out or a reply. A forced verdict
+    always wins: a `stored` row that says anything else is a different message
+    and is not resumed. `unproven_bounce` marks a report tied to a send only by
+    its failed recipient: the lead is dropped, the campaign's bounce rate untouched.
 
     P0-5b: the classifier calls are metered to the account whose inbox
     received the message -- counted, never capped (STOP / bounce / unsubscribe
@@ -1855,7 +1859,7 @@ def route_inbound_impl(session: Session, inbound, account, *,
     with usage_meter.user_scope(session, getattr(account, "user_id", None),
                                 "reply_handling"):
         return _route_inbound(session, inbound, account, matched_message, stored,
-                              forced_classification)
+                              forced_classification, unproven_bounce)
 
 
 #: The outcome each terminal routing branch writes; a resumed run that finds
@@ -1865,7 +1869,8 @@ _RESUME_DONE = {"unsubscribe_request": OutcomeEvent.UNSUBSCRIBED, "bounce": Outc
 
 def _route_inbound(session: Session, inbound, account, matched_message: Message | None = None,
                    stored: InboundReply | None = None,
-                   forced_classification: str | None = None) -> str:
+                   forced_classification: str | None = None,
+                   unproven_bounce: bool = False) -> str:
     # Every lookup below is scoped to the leads owned by the user whose Gmail
     # account received this message. Both used to be global: an inbound reply
     # was matched to the FIRST lead anywhere in the database with that address
@@ -1906,6 +1911,8 @@ def _route_inbound(session: Session, inbound, account, matched_message: Message 
                                Lead.id.in_(owned_lead_ids))
         ).scalars().first()
 
+    if stored is not None and forced_classification not in (None, stored.classification):
+        stored = None       # a row with another verdict is another message: never its resume
     if stored is not None:
         # Resume: the row and its classification stand. No second model call,
         # no second row, no second enqueue -- and no second outcome.
@@ -1918,7 +1925,8 @@ def _route_inbound(session: Session, inbound, account, matched_message: Message 
                 select(Outcome.id).where(Outcome.lead_id == lead.id, Outcome.event == event,
                                          Outcome.ts >= since)).first():
             return classification if lead else f"unmatched_{classification}"
-        return _apply_routing(session, inbound, lead, matched_message, classification)
+        return _apply_routing(session, inbound, lead, matched_message, classification,
+                              unproven_bounce)
 
     classification = forced_classification or classify_reply(
         inbound.from_address, inbound.subject, inbound.body, session=session)
@@ -1960,11 +1968,12 @@ def _route_inbound(session: Session, inbound, account, matched_message: Message 
 
     if lead is None:
         return f"unmatched_{classification}"
-    return _apply_routing(session, inbound, lead, matched_message, classification)
+    return _apply_routing(session, inbound, lead, matched_message, classification,
+                          unproven_bounce)
 
 
 def _apply_routing(session: Session, inbound, lead: Lead, matched_message: Message | None,
-                   classification: str) -> str:
+                   classification: str, unproven_bounce: bool = False) -> str:
     # Feature Group 9: a machine's "reply" is stored (above) but is not a
     # reply -- the sequence neither stops nor advances, nothing is counted.
     if classification == "automated_response":
@@ -1984,7 +1993,7 @@ def _apply_routing(session: Session, inbound, lead: Lead, matched_message: Messa
 
     if classification == "bounce":
         engine.record_bounce(session, lead, matched_message,
-                             meta={"from": inbound.from_address})
+                             meta={"from": inbound.from_address}, unproven=unproven_bounce)
         return classification
 
     if classification == "out_of_office":
