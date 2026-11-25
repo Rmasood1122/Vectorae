@@ -90,6 +90,7 @@ export function useVirtualRows(options: UseVirtualRowsOptions) {
   useEffect(() => {
     const maxScroll = Math.max(0, options.rowCount * options.rowHeight - viewportHeight);
     if (scrollTop > maxScroll) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setScrollTop(maxScroll);
       if (scrollRef.current) scrollRef.current.scrollTop = maxScroll;
     }
