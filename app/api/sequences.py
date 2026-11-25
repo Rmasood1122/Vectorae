@@ -134,6 +134,59 @@ class StepOut(StepIn):
     model_config = ConfigDict(from_attributes=True)
 
 
+class StepPatch(BaseModel):
+    """A PARTIAL step update: every field optional, nothing defaulted.
+
+    WHY NOT StepIn. StepIn is a creation body, so it carries defaults
+    (variant "A", delay_days 3, followup_enabled True, followup_delay_hours
+    72). PATCHing with it assigned every one of those to the row, so a caller
+    who sent only `template` silently reset the step's delay to 3 days, its
+    variant to A, its channel override to None, and both follow-up settings --
+    which have their own endpoint (update_followup_settings) and were
+    therefore clobbered from a route that never mentioned them. On the live
+    sequence that would have pushed step 1 from delay_days 0 to 3.
+
+    Here every field defaults to unset, and update_step assigns only what
+    model_dump(exclude_unset=True) reports, so a field absent from the request
+    body keeps the value it already had.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    template: str | None = Field(default=None, min_length=1,
+                                 description="Messaging brief Claude personalizes per lead")
+    variant: str | None = Field(default=None, max_length=20)
+    delay_days: int | None = Field(default=None, ge=0, le=60)
+    channel: ChannelType | None = None
+    whatsapp_kind: WhatsAppStepKind | None = None
+    whatsapp_template_id: uuid.UUID | None = None
+    variable_mapping: dict[str, str] | None = None
+    followup_enabled: bool | None = None
+    followup_delay_hours: int | None = Field(default=None, ge=1, le=2160)
+    linkedin_action: Literal["auto", "connect", "message", "inmail"] | None = None
+
+
+#: API field name -> ORM attribute, where the two differ. The creation path
+#: already maps this one (`variable_mapping_json=s.variable_mapping`); the
+#: PATCH added in #301 did not, so `step.variable_mapping = ...` set a plain
+#: Python attribute on the instance -- SQLAlchemy accepts that silently -- and
+#: the value was never persisted at all.
+STEP_FIELD_COLUMNS = {"variable_mapping": "variable_mapping_json"}
+
+
+def _step_attr(field: str) -> str:
+    return STEP_FIELD_COLUMNS.get(field, field)
+
+
+#: Fields that change a step's SHAPE rather than its words. Editable only
+#: before a sequence launches: a queued message was scheduled against this
+#: step's channel, so switching it mid-flight would render an email step as
+#: WhatsApp. The content fields are safe at any status -- see update_step.
+STRUCTURAL_STEP_FIELDS = frozenset({
+    "channel", "whatsapp_kind", "whatsapp_template_id", "linkedin_action",
+})
+
+
 class SequenceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -761,25 +814,47 @@ def sequence_completion_metrics(
 def update_step(
     sequence_id: uuid.UUID,
     step_no: int,
-    body: StepIn,
+    body: StepPatch,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> SequenceStep:
-    """Update a sequence step's brief, timing, and settings.
+    """Partially update one sequence step. Only the fields you send change.
 
-    Allowed for DRAFT and PENDING_APPROVAL sequences only. ACTIVE sequences
-    cannot be edited — delete and recreate instead to avoid confusion about
-    which messages already queued vs. not yet sent.
+    CONTENT IS EDITABLE AT ANY STATUS; SHAPE IS NOT. The brief, variant,
+    delays and follow-up settings may be changed on a live cadence, because a
+    message's body is rendered at SEND time (outreach_tasks
+    _render_email_outbound), so an edit reaches every message not yet sent and
+    nothing already delivered. That is not a loophole -- it is the only way to
+    repair a cadence in flight, and it was needed on 2026-11-25 when a step-1
+    brief was producing copy that claimed an attachment the send path cannot
+    carry.
+
+    The STRUCTURAL fields (STRUCTURAL_STEP_FIELDS) stay locked once the
+    sequence leaves DRAFT / PENDING_APPROVAL, and that refusal is
+    `sequence_already_launched`: a queued message was scheduled against this
+    step's channel, so switching the channel underneath it would render an
+    email step as WhatsApp.
+
+    This replaces a blanket refusal of every non-draft sequence, which was a
+    dead end: it told the caller to "delete and create a new one instead",
+    while sequence_admin.delete_sequence REFUSES any sequence that has sent
+    mail (SequenceHasSentMail). A cadence that had sent even one message could
+    therefore be neither edited nor deleted.
     """
     sequence = _owned_sequence(db, sequence_id, current_user)
+    provided = body.model_dump(exclude_unset=True)
 
-    if sequence.status not in (SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL):
+    locked = sorted(STRUCTURAL_STEP_FIELDS & set(provided))
+    if locked and sequence.status not in (SequenceStatus.DRAFT,
+                                          SequenceStatus.PENDING_APPROVAL):
         raise HTTPException(
             status_code=409,
             detail={
                 "error": "sequence_already_launched",
-                "message": f"Cannot edit an {sequence.status.value} sequence. "
-                           "Delete it and create a new one instead."})
+                "message": f"Cannot change {', '.join(locked)} on an "
+                           f"{sequence.status.value} sequence — a queued message was "
+                           "scheduled against this step's channel. The brief, variant, "
+                           "delays and follow-up settings can still be edited."})
 
     step = db.execute(
         select(SequenceStep)
@@ -790,11 +865,21 @@ def update_step(
     if step is None:
         raise HTTPException(status_code=404, detail="step not found")
 
-    # Validate the update like we do at creation
-    effective_channel = body.channel or sequence.channel
+    # Validate the step as it WILL BE, not as the request body alone reads:
+    # an absent field keeps the row's current value, so validation has to see
+    # the merged result or a partial patch would be judged against defaults.
+    def _final(field: str):
+        if field in provided:
+            return provided[field]
+        return getattr(step, _step_attr(field))
+
+    effective_channel = _final("channel") or sequence.channel
+    final_template = _final("template")
+    final_action = _final("linkedin_action")
     if effective_channel is ChannelType.LINKEDIN:
-        body.linkedin_action = body.linkedin_action or "auto"
-    elif body.linkedin_action is not None:
+        if final_action is None:
+            provided["linkedin_action"] = "auto"
+    elif final_action is not None:
         raise HTTPException(
             status_code=422,
             detail=f"step {step_no}: linkedin_action is only valid on LinkedIn steps")
@@ -803,7 +888,7 @@ def update_step(
     if effective_channel is ChannelType.PHONE:
         from app.services import voice_twin  # noqa: PLC0415
         try:
-            voice_twin.refuse_concealment(body.template,
+            voice_twin.refuse_concealment(final_template,
                                           voice_twin.owner_names(db, current_user.id))
         except voice_twin.VoiceTwinError as exc:
             raise HTTPException(
@@ -811,14 +896,17 @@ def update_step(
                 detail=f"step {step_no}: {exc.detail}") from exc
 
     # WhatsApp validation
+    final_kind = _final("whatsapp_kind")
+    final_tmpl_id = _final("whatsapp_template_id")
+    final_mapping = _final("variable_mapping")
     if effective_channel is not ChannelType.WHATSAPP:
-        if body.whatsapp_kind or body.whatsapp_template_id or body.variable_mapping:
+        if final_kind or final_tmpl_id or final_mapping:
             raise HTTPException(
                 status_code=422,
                 detail=f"step {step_no}: whatsapp_* fields are only valid on WhatsApp steps")
     else:
-        kind = body.whatsapp_kind or WhatsAppStepKind.TEMPLATE
-        body.whatsapp_kind = kind
+        kind = final_kind or WhatsAppStepKind.TEMPLATE
+        provided["whatsapp_kind"] = kind
         if kind is WhatsAppStepKind.TEXT:
             if step_no == 1:
                 raise HTTPException(
@@ -827,12 +915,12 @@ def update_step(
                            "open a sequence — use an approved template for step 1")
         else:
             # TEMPLATE: validate template and mapping
-            if body.whatsapp_template_id is None:
+            if final_tmpl_id is None:
                 raise HTTPException(
                     status_code=422,
                     detail=f"step {step_no}: cold WhatsApp steps must reference "
                            "a whatsapp_template_id")
-            tmpl = db.get(WhatsAppTemplate, body.whatsapp_template_id)
+            tmpl = db.get(WhatsAppTemplate, final_tmpl_id)
             if tmpl is None:
                 raise HTTPException(status_code=422,
                                     detail=f"step {step_no}: template not found")
@@ -845,7 +933,7 @@ def update_step(
             expected = tmpl.variable_descriptions_json or {}
             try:
                 slots = {int(n): "" for n in expected}
-                _validate_variable_descriptions(slots, body.variable_mapping or expected)
+                _validate_variable_descriptions(slots, final_mapping or expected)
             except TemplateError as exc:
                 raise HTTPException(
                     status_code=422,
@@ -858,17 +946,11 @@ def update_step(
                     status_code=422,
                     detail=f"step {step_no}: invalid variable_mapping") from exc
 
-    # Update the step fields
-    step.template = body.template
-    step.variant = body.variant
-    step.delay_days = body.delay_days
-    step.channel = body.channel
-    step.whatsapp_kind = body.whatsapp_kind
-    step.whatsapp_template_id = body.whatsapp_template_id
-    step.variable_mapping = body.variable_mapping
-    step.followup_enabled = body.followup_enabled
-    step.followup_delay_hours = body.followup_delay_hours
-    step.linkedin_action = body.linkedin_action
+    # Assign ONLY what the caller sent (plus anything derived above). A field
+    # absent from the request body keeps the value the row already has --
+    # assigning the whole model is what made this a PUT wearing PATCH's name.
+    for field, value in provided.items():
+        setattr(step, _step_attr(field), value)
 
     db.commit()
     db.refresh(step)
