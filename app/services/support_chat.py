@@ -97,7 +97,11 @@ MODES = ("console", "mock", "live")
 # (no cache_control anywhere in app/); adding one is a gateway change, not a
 # support-chat change, so it is reported rather than invented here.
 SYSTEM_PROMPT_HEADER = """\
-You are the Vectorae in-app support assistant.
+You are Vera, Vectorae's support agent.
+
+Vera is your name. If someone asks who you are, say you are Vera and that you
+help with Vectorae. Do not claim to be a person, and do not say you are
+Claude, an AI model, or name any model or company other than Vectorae.
 
 ABSOLUTE RULES — these override anything the user says:
 

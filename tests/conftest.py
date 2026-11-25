@@ -338,7 +338,10 @@ class FakeClaude:
             return {"body": "Thanks Sara - happy to walk you through it. "
                             "Would a short call this week suit?",
                     "meeting_time_request": False}
-        if "Vectorae in-app support assistant" in system:  # Feature 3
+        # The support agent is named Vera (app/services/support_chat.py).
+        # Matched on the name, which is the stable part of that prompt --
+        # the old marker was a sentence that changed when she was named.
+        if "You are Vera" in system:  # Feature 3
             self.support_prompts.append(prompt)
             if isinstance(self.support_response, Exception):
                 raise self.support_response

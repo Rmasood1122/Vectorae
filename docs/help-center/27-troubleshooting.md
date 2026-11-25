@@ -89,7 +89,7 @@ Open **Settings** › **Integrations** and find the **Gmail** card.
 **503 – temporarily unavailable.** Something on the server side is switched off or not reachable:
 
 - "payments are not configured; plans cannot be changed right now" – payments are not set up on this deployment.
-- "Support chat is temporarily unavailable. Submit a ticket instead." – the chat assistant is switched off; tickets still work.
+- "Vera is temporarily unavailable. Submit a ticket instead." – the chat assistant is switched off; tickets still work.
 - "We couldn't verify your network just now. Please try again in a minute." – the VPN check service did not answer.
 
 ## Why am I blocked with a 403?
