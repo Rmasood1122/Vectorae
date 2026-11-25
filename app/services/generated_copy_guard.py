@@ -1,4 +1,13 @@
-"""Refuse to send generated copy that is not an email.
+"""Refuse to send generated copy that is not an email, or that lies about an
+attachment.
+
+TWO CHECKS, TWO REMEDIES
+------------------------
+``check``            the copy is an operator note or a refusal, not an email.
+                     Terminal: the message is FAILED and never retried.
+``check_attachment`` the copy tells the recipient a file is attached. Held,
+                     not failed: the claim comes from the step brief and a
+                     brief edit makes the next render clean (M-78).
 
 WHY THIS EXISTS
 ---------------
@@ -25,6 +34,27 @@ outbound sales email does not contain but an operator note does. A hit raises
 retries it, because re-rendering the same brief against the same data produces
 the same refusal.
 
+WHY THE ATTACHMENT CHECK EXISTS
+-------------------------------
+``send_email(*, to, subject, html, text)`` has no attachment parameter, and
+neither does any adapter beneath it: there is no code path by which an
+outbound email can carry a file. So "open the attached audit" is always
+false, whatever the brief asked for.
+
+Nothing caught it. ``check`` asks "is this an email", and an email that lies
+about an attachment IS an email -- two of the four entries in this module's
+own negative-control corpus are real SENT copy making that claim, kept there
+with a comment saying exactly that. Three more were rendered on 2026-11-25
+and were about four hours from sending; a person reading them is what
+stopped it.
+
+The precision problem, stated plainly: this product sells to HVAC, plumbing
+and electrical contractors, for whom "an attached garage" is ordinary copy.
+A check that matched the word "attached" would block real mail. So
+``_ATTACHMENT_CLAIMS`` lists the claim CONSTRUCTIONS, ``_ATTACHED_INNOCENT``
+drops the architectural sense, and ``_ATTACHMENT_DENIED`` keeps an honest
+denial ("no attachment -- just reply and I'll send it") sendable.
+
 FAILS CLOSED, DELIBERATELY
 --------------------------
 Unlike ``guardrails.send_copy_block`` -- which returns [] when its feature flag
@@ -45,6 +75,7 @@ it does not fire on genuine copy.
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 #: Phrases that appear in an operator note or a refusal and effectively never
 #: in outbound sales copy. Matched case-insensitively against subject + body.
@@ -66,6 +97,51 @@ _MARKERS: tuple[tuple[str, str], ...] = (
 )
 
 
+#: A claim that THIS message carries a file. POSITIVE patterns only: the rule
+#: at the top of this module is that a marker must be wording real outbound
+#: copy does not use, so this deliberately does NOT match the bare word
+#: "attached". Each entry is (pattern, why it is a claim and not ordinary
+#: English), kept together for the same reason as _MARKERS.
+_ATTACHMENT_CLAIMS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:is|are|'s)\s+attached\b",
+     "'the screenshot is attached' -- states this message carries it"),
+    (r"\battached\s+(?:is|are|you)\b",
+     "'attached is the audit', 'attached you will find'"),
+    (r"\bthe\s+attached\b",
+     "'in the attached audit' -- refers to a file as if present"),
+    (r"\b(?:i|we)(?:'ve|'ll|'m|'re| have| will| am| are)?\s*attach(?:ed|ing)\b",
+     "'I attached an audit', 'I'm attaching' -- a first-person claim"),
+    (r"\b(?:see|find|open)\s+(?:the\s+)?attached\b",
+     "'see attached', 'open the attached' -- tells them to open a file"),
+    (r"\bplease\s+find\b",
+     "'please find attached' and its truncations"),
+    (r"\battachments?\b",
+     "the noun names a file on this message; nothing can be"),
+    (r"\benclos(?:ed|ing|ure|ures)\b",
+     "the postal form of the same claim"),
+)
+
+#: A DENIAL that this message carries a file is honest copy, not a claim:
+#: "no attachment -- just reply and I'll send it over" is exactly the shape
+#: the fixed briefs produce. Only the noun needs this; the verb forms are
+#: already first-person claims.
+_ATTACHMENT_DENIED = re.compile(
+    r"\b(?:no|not|never|without|isn't|aren't|none|zero|nothing)\b[^.!?]{0,24}$",
+    re.I)
+
+#: Words that make "attached" ARCHITECTURAL rather than epistolary. An
+#: attached garage is ordinary copy for an HVAC, plumbing or electrical
+#: prospect -- the exact trades this product sells to -- so none of these may
+#: trip the guard. "attached to" is excluded as a separate sense entirely
+#: ("attached to the ductwork", "attached to the idea").
+_ATTACHED_INNOCENT = re.compile(
+    r"attached\s+(?:to\b|"
+    r"garages?|carports?|dwellings?|units?|homes?|houses?|buildings?|"
+    r"structures?|sheds?|decks?|porch(?:es)?|rooms?|suites?|apartments?|"
+    r"sun\s*rooms?|workshops?)",
+    re.I)
+
+
 class GeneratedCopyNotAnEmail(Exception):
     """The rendered copy is an operator note or a refusal, not an email.
 
@@ -76,6 +152,30 @@ class GeneratedCopyNotAnEmail(Exception):
     def __init__(self, markers: list[str]) -> None:
         super().__init__(", ".join(markers))
         self.markers = markers
+
+
+#: Marks a held row so it is distinguishable from a transient send failure
+#: (M-72 counts those) and from daily_send_approval's hold.
+ATTACHMENT_ERROR_PREFIX = "copy_claims_attachment: "
+
+#: How long a held message waits. A day, not an hour: the same brief over the
+#: same data renders the same claim, so retrying sooner only spends model
+#: budget while nobody has had a chance to edit the brief.
+ATTACHMENT_RETRY = timedelta(hours=24)
+
+
+class GeneratedCopyClaimsAttachment(Exception):
+    """The copy tells the recipient a file is attached. None can be.
+
+    ``outreach_tasks`` catches this and HOLDS the message (still SCHEDULED,
+    pushed out) rather than failing it: the claim comes from the step brief,
+    and a brief edit makes the next render clean. Failing it would discard a
+    lead that one edit would have rescued.
+    """
+
+    def __init__(self, claims: list[str]) -> None:
+        super().__init__(", ".join(claims))
+        self.claims = claims
 
 
 def found_markers(subject: str | None, body: str | None) -> list[str]:
@@ -95,3 +195,49 @@ def check(subject: str | None, body: str | None) -> None:
     markers = found_markers(subject, body)
     if markers:
         raise GeneratedCopyNotAnEmail(markers)
+
+
+def attachment_claims(subject: str | None, body: str | None) -> list[str]:
+    """Every phrase claiming this message carries a file. [] when clean.
+
+    ``app/services/email_sender.py``'s ``send_email(*, to, subject, html,
+    text)`` has no attachment parameter, and neither does any adapter beneath
+    it -- there is no code path by which an outbound email can carry a file.
+    So a sentence telling the recipient to open an attachment is always
+    false, whatever the brief asked for.
+
+    An innocent occurrence is dropped before the claim is reported: see
+    ``_ATTACHED_INNOCENT``. That matters more here than it looks, because the
+    leads this product sells to are HVAC, plumbing and electrical
+    contractors, for whom "an attached garage" is ordinary copy.
+    """
+    haystack = re.sub(r"\s+", " ", f"{subject or ''}\n{body or ''}")
+    found: list[str] = []
+    for pattern, _why in _ATTACHMENT_CLAIMS:
+        for match in re.finditer(pattern, haystack, re.I):
+            # Judge the occurrence in context, not the pattern in isolation.
+            window = haystack[match.start():match.end() + 24]
+            if _ATTACHED_INNOCENT.search(window):
+                continue
+            before = haystack[max(0, match.start() - 32):match.start()]
+            if _ATTACHMENT_DENIED.search(before):
+                continue
+            phrase = " ".join(match.group(0).split()).lower()
+            if phrase not in found:
+                found.append(phrase)
+    return found
+
+
+def check_attachment(subject: str | None, body: str | None) -> None:
+    """Raise ``GeneratedCopyClaimsAttachment`` when the copy promises a file.
+
+    Separate from ``check`` because the REMEDY differs, and the send path
+    depends on that difference. A refusal is terminal -- the same brief over
+    the same data renders the same refusal, so the message is failed and
+    never retried. An attachment claim is not: it comes from the brief, and
+    editing the brief (``PATCH /sequences/{id}/steps/{step_no}``) makes the
+    next render clean. So this one HOLDS the message instead of failing it.
+    """
+    claims = attachment_claims(subject, body)
+    if claims:
+        raise GeneratedCopyClaimsAttachment(claims)
