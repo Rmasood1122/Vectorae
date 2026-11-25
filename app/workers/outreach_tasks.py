@@ -1834,7 +1834,8 @@ def _score_authenticity(session: Session, reply: InboundReply, lead: Lead,
 
 def route_inbound_impl(session: Session, inbound, account, *,
                        matched_message: Message | None = None,
-                       stored: InboundReply | None = None) -> str:
+                       stored: InboundReply | None = None,
+                       forced_classification: str | None = None) -> str:
     """Match an inbound message to a lead and apply the routing rules.
     Never auto-replies to humans.
 
@@ -1842,6 +1843,9 @@ def route_inbound_impl(session: Session, inbound, account, *,
     it. The IMAP poller (app/services/smtp_inbox.py) passes `matched_message`,
     the send it resolved from the RFC Message-ID, and -- when the reply row was
     already committed by a run that died before routing finished -- `stored`.
+    `forced_classification` replaces the model's verdict: the poller passes
+    "bounce" for a structural delivery report, whose text is attacker-supplied
+    and must never be able to read as an opt-out or a reply.
 
     P0-5b: the classifier calls are metered to the account whose inbox
     received the message -- counted, never capped (STOP / bounce / unsubscribe
@@ -1850,7 +1854,8 @@ def route_inbound_impl(session: Session, inbound, account, *,
 
     with usage_meter.user_scope(session, getattr(account, "user_id", None),
                                 "reply_handling"):
-        return _route_inbound(session, inbound, account, matched_message, stored)
+        return _route_inbound(session, inbound, account, matched_message, stored,
+                              forced_classification)
 
 
 #: The outcome each terminal routing branch writes; a resumed run that finds
@@ -1859,7 +1864,8 @@ _RESUME_DONE = {"unsubscribe_request": OutcomeEvent.UNSUBSCRIBED, "bounce": Outc
 
 
 def _route_inbound(session: Session, inbound, account, matched_message: Message | None = None,
-                   stored: InboundReply | None = None) -> str:
+                   stored: InboundReply | None = None,
+                   forced_classification: str | None = None) -> str:
     # Every lookup below is scoped to the leads owned by the user whose Gmail
     # account received this message. Both used to be global: an inbound reply
     # was matched to the FIRST lead anywhere in the database with that address
@@ -1914,8 +1920,8 @@ def _route_inbound(session: Session, inbound, account, matched_message: Message 
             return classification if lead else f"unmatched_{classification}"
         return _apply_routing(session, inbound, lead, matched_message, classification)
 
-    classification = classify_reply(inbound.from_address, inbound.subject, inbound.body,
-                                    session=session)
+    classification = forced_classification or classify_reply(
+        inbound.from_address, inbound.subject, inbound.body, session=session)
 
     reply_row = InboundReply(
         lead_id=lead.id if lead else None,

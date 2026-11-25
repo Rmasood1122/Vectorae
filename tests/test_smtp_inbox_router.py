@@ -135,3 +135,23 @@ def test_migration_0117_adds_exactly_the_model_columns_and_downgrades(tmp_path):
     for name in NEW_COLUMNS:
         assert after[name] == (str(table.c[name].type.compile(engine_.dialect)), True), name
     assert set(columns(migration.downgrade)) == set(table.c.keys()) - NEW_COLUMNS
+
+
+def test_a_forced_classification_bypasses_the_model_and_cannot_opt_out(
+        db_session, enrolled, verified_leads, fake_channel, fake_claude, gmail_account,
+        monkeypatch):
+    """A structural delivery report is a bounce whatever its text says: the
+    model is not asked, so the text cannot turn it into an opt-out or a reply."""
+    lead = verified_leads[0]
+    msg = _sent(db_session, lead, fake_channel)
+    account = _smtp_account(db_session, gmail_account.user_id)
+    monkeypatch.setattr(outreach_tasks, "classify_reply",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("model asked")))
+    report = _inbound("MAILER-DAEMON@mx.example.com")
+    report.body = "stop emailing me, unsubscribe, sounds great"
+    assert route_inbound_impl(db_session, report, account, matched_message=msg,
+                              forced_classification="bounce") == "bounce"
+    assert msg.status is m.MessageStatus.BOUNCED and lead.status is m.LeadStatus.DROPPED
+    assert _count(db_session, m.SuppressionEntry) == 0
+    assert _count(db_session, m.Outcome, lead_id=lead.id, event=m.OutcomeEvent.REPLIED) == 0
+    assert db_session.execute(select(m.InboundReply)).scalar_one().classification == "bounce"
