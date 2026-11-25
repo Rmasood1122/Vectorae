@@ -73,7 +73,13 @@ LEGITIMATE = [
         "HVAC company per service area. I never work with two competitors in the same "
         "market.\n\nReply and I'll send the audit over, then we can put 15 minutes on "
         "the calendar to go through it.",
-        id="post-fix-audit-on-reply",
+        # NOT clean copy, and the id used to imply it was. The attachment
+        # claim is gone, but "I ran that search ... and kept a screenshot"
+        # claims work nothing in app/ performs -- the defect check_research
+        # exists for, sitting in this corpus exactly as two attachment claims
+        # once did. Used by the marker and attachment checks only; it is a
+        # POSITIVE control for the research check (REAL_RESEARCH_CLAIMS).
+        id="post-fix-attachment-still-claims-research",
     ),
     pytest.param(
         "What shows up at 9 p.m. for Northwind",
@@ -394,8 +400,9 @@ class TestTheAttachmentCheckDoesNotBlockRealCopy:
 
     @pytest.mark.parametrize("subject,body", LEGITIMATE[2:])
     def test_the_post_fix_emails_this_sequence_really_sends_pass(self, subject, body):
-        """LEGITIMATE[2:] are the two real emails written AFTER the brief was
-        fixed. If the check fires on these it is unshippable."""
+        """LEGITIMATE[2:] are the two real emails written after the brief was
+        fixed FOR THE ATTACHMENT CLAIM. If the attachment check fires on these
+        it is unshippable. Note [2] still claims research -- see its id."""
         assert guard.attachment_claims(subject, body) == []
         guard.check_attachment(subject, body)
 
@@ -507,3 +514,285 @@ class TestTheSendPathHoldsAnAttachmentClaim:
 
         assert out not in ("held_copy_claims_attachment", "blocked_copy_not_an_email")
         assert len(fake_channel.sent) == 1, f"legitimate copy was blocked: {out}"
+
+
+# -----------------------------------------------------------------------------
+# THE RESEARCH CLAIM (GAP-OUT-07)
+#
+# WHY THIS BLOCK EXISTS. On 2026-11-25 the step-1 brief was rewritten to forbid
+# this claim in those exact words -- "NEVER say we have already run, pulled,
+# searched or checked this prospect's area, or that we hold a screenshot of it.
+# We have not." -- and the very next render broke it. Message a67c52f1 SENT at
+# 15:04:26Z saying "I searched that moment for your service area on Google,
+# Maps and an AI assistant, and kept the screenshots", while a sibling render
+# on the SAME brief obeyed the rule. A prohibition in a prompt is advisory;
+# this is the deterministic version.
+#
+# THE PRECISION PROBLEM, and it is harder than the attachment one: claiming to
+# have done research is not the harm. Personalization IS this product, and
+# "I saw you serve Dallas" is both true and the thing customers pay for. The
+# harm is claiming to POSSESS A DELIVERABLE about the prospect when the only
+# ask in the email is for them to reply and request it. So present and future
+# tense must stay sendable, and so must a contractor's own energy audits.
+# -----------------------------------------------------------------------------
+
+from app.services.generated_copy_guard import (  # noqa: E402
+    RESEARCH_ERROR_PREFIX,
+    GeneratedCopyClaimsResearch,
+)
+
+#: The real claims. The first was SENT at 15:04:26Z on 2026-11-25; the next two
+#: were rendered on the same brief and held before their window; the last is
+#: LEGITIMATE[2] from this file's own corpus, which carried an id calling it
+#: post-fix copy.
+REAL_RESEARCH_CLAIMS = [
+    pytest.param("I searched that moment for your service area on Google, Maps and "
+                 "an AI assistant, and kept the screenshots.",
+                 id="sent-searched-and-kept-the-screenshots"),
+    pytest.param("I ran that search for Idaho Refrigeration & HVAC's service area.",
+                 id="held-i-ran-that-search"),
+    pytest.param("I ran that search for Top Tech Mechanical Services. Google, Maps "
+                 "and an AI assistant, all for an after-hours emergency.",
+                 id="held-i-ran-that-search-2"),
+    pytest.param("I ran that search for your service area - Google, Maps and an AI "
+                 "assistant - and kept a screenshot of each one.",
+                 id="corpus-entry-mislabelled-as-post-fix"),
+]
+
+
+class TestTheResearchClaimIsCaught:
+    @pytest.mark.parametrize("body", REAL_RESEARCH_CLAIMS)
+    def test_real_claims_are_flagged(self, body):
+        assert guard.research_claims(None, body) != []
+        with pytest.raises(GeneratedCopyClaimsResearch):
+            guard.check_research(None, body)
+
+    @pytest.mark.parametrize("body", [
+        "I ran that search for your area.",
+        "I ran the audit this morning.",
+        "We performed a scan of the three channels.",
+        "I completed that analysis yesterday.",
+        "I already pulled yours.",
+        "We checked your service area overnight.",
+        "I audited yours last week.",
+        "I have the report ready for you.",
+        "We've got the screenshots from that search.",
+        "The audit is ready.",
+        "Your report is complete.",
+        "Here are the results.",
+        "Below is the audit.",
+        "The screenshots show which rivals come back.",
+        "That analysis reveals where you sit.",
+        "I took those screenshots on Tuesday.",
+        "I built the audit for your area.",
+    ])
+    def test_every_ordinary_phrasing_of_the_claim_is_flagged(self, body):
+        assert guard.research_claims(None, body) != [], body
+
+    def test_a_claim_in_the_subject_is_caught_too(self):
+        assert guard.research_claims("Your audit is ready", "Reply any time.") != []
+
+    def test_a_claim_split_across_a_line_break_is_caught(self):
+        assert guard.research_claims(None, "I ran that\nsearch for you.") != []
+
+    def test_the_claims_are_reported_on_the_exception(self):
+        with pytest.raises(GeneratedCopyClaimsResearch) as excinfo:
+            guard.check_research(None, "I ran that search for your area.")
+        assert "i ran that search" in excinfo.value.claims
+
+
+class TestTheResearchCheckDoesNotBlockRealCopy:
+    """The negative control. A false positive here silently stops a legitimate
+    email, and personalization is what this product sells."""
+
+    @pytest.mark.parametrize("body", [
+        # FUTURE tense -- the offer this product actually makes.
+        "I'll run your area this week and walk you through what comes back.",
+        "Reply with your main service area and I'll build the audit.",
+        "I will search that moment for your area once you reply.",
+        "I'd like 15 minutes to walk you through the audit.",
+        # PRESENT, general -- a true statement of the programme.
+        "I run a disclosed test with contractors in your trade.",
+        "I'm running this with electrical contractors right now.",
+        "I search an after-hours emergency on Google, Maps and an AI assistant.",
+        # DENIALS -- what the fixed brief requires.
+        "I haven't pulled yours yet, and I won't name rivals I haven't verified.",
+        "I have not run your area.",
+        "I never kept the screenshots.",
+        "No audit yet -- reply and I'll build it.",
+        "I didn't check yours.",
+        # The PROSPECT's own audits. These are the dangerous ones: HVAC,
+        # plumbing and electrical contractors sell energy and safety audits.
+        "You offer energy audits, and your customers report great results.",
+        "Your safety audit customers are the ones who call back.",
+        "Most contractors who sell an energy audit never get found at 9 p.m.",
+        "Customers report that nobody answers after hours.",
+        # Ordinary personalization from data we DO hold.
+        "I saw you serve the Dallas metro.",
+        "You've been licensed since 2004.",
+        "Your site lists emergency service.",
+    ])
+    def test_ordinary_copy_is_not_flagged(self, body):
+        assert guard.research_claims(None, body) == [], body
+
+    def test_the_real_honest_render_passes(self):
+        """GGES, rendered on the SAME brief that produced the sent claim. If
+        the check fires on this, the brief's own correct output is unsendable."""
+        body = ("Most electrical contractors never check what a stranger sees after "
+                "hours. I'd rather test it than assume.\n\nI'm running a disclosed "
+                "test with electrical contractors. I search an after-hours emergency "
+                "in the service area on Google, Maps and an AI assistant. Then I "
+                "screenshot what comes back and who shows up.\n\nI haven't pulled "
+                "yours yet, and I won't name rivals I haven't verified. If any of "
+                "your inbound comes from local or emergency search, I'll run it fresh "
+                "for your area and walk you through it.\n\nReply with your main "
+                "service area and I'll build the audit.")
+        assert guard.research_claims("What shows up at 9 p.m. for GGES", body) == []
+
+    def test_the_required_honesty_sentence_passes(self):
+        """The rewritten briefs REQUIRE one of these. The check must never fire
+        on the sentence that was added to satisfy it."""
+        for body in ["I haven't pulled yours yet.", "I haven't run your area.",
+                     "I still haven't pulled yours."]:
+            assert guard.research_claims(None, body) == [], body
+
+    def test_empty_copy_does_not_raise(self):
+        guard.check_research(None, None)
+        guard.check_research("", "")
+
+
+class TestThePremiseIsStillTrue:
+    def test_nothing_in_app_produces_a_visibility_audit(self):
+        """The check is PRODUCT-false, not structurally false.
+
+        Unlike an attachment claim -- which send_email's signature makes
+        impossible for ever -- this claim is false only because the audit is
+        built after the prospect replies. If a pre-send producer is ever
+        written, check_research becomes wrong and must change with it. This
+        test is how the next person finds that out.
+        """
+        import io
+        import pathlib
+        import tokenize
+
+        # CODE only. Comments and string literals are skipped deliberately:
+        # this module and the send-path call site both have to NAME the thing
+        # they forbid, and a prose mention is not a producer. What would be
+        # one is an identifier -- a model, column, service or task called
+        # screenshot/visibility_audit/serp_*.
+        wanted = ("screenshot", "visibility_audit", "serp_")
+        root = pathlib.Path(__file__).resolve().parents[1] / "app"
+        producers = []
+        for path in root.rglob("*.py"):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            try:
+                tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+            except (tokenize.TokenError, IndentationError, SyntaxError):  # pragma: no cover
+                continue
+            names = {t.string.lower() for t in tokens if t.type == tokenize.NAME}
+            if any(w in n for n in names for w in wanted):
+                producers.append(str(path.relative_to(root.parent)))
+        assert producers == [], (
+            "A producer of prospect-facing audit artifacts now exists: "
+            f"{producers}. check_research assumes none does -- re-read its "
+            "third-check comment and decide whether the claim is still false."
+        )
+
+
+class TestTheThreeChecksStaySeparate:
+    def test_a_research_claim_is_not_reported_as_not_an_email(self):
+        body = "I ran that search for your area."
+        assert guard.found_markers(None, body) == []
+        guard.check(None, body)  # it IS an email
+        assert guard.attachment_claims(None, body) == []  # and claims no file
+        with pytest.raises(GeneratedCopyClaimsResearch):
+            guard.check_research(None, body)
+
+    def test_a_body_can_carry_both_claims_and_each_check_sees_its_own(self):
+        """The real Idaho body did exactly this."""
+        body = ("I ran that search for Idaho Refrigeration & HVAC's service area. "
+                "The screenshot is attached.")
+        assert guard.attachment_claims(None, body) != []
+        assert guard.research_claims(None, body) != []
+
+    def test_an_attachment_claim_alone_is_not_a_research_claim(self):
+        body = "The audit and screenshot are attached."
+        assert guard.attachment_claims(None, body) != []
+        assert guard.research_claims(None, body) == []
+
+
+class TestTheSendPathHoldsAResearchClaim:
+    """The wiring. Calling the detector directly stays green if the call site
+    is removed, which is the failure mode this class exists to catch."""
+
+    def test_the_claim_is_held_not_transmitted(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your 9 p.m. results",
+                                    "I ran that search for your service area and "
+                                    "kept the screenshots."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out == "held_copy_claims_research"
+        assert fake_channel.sent == [], "an email claiming our own work was transmitted"
+
+    def test_it_is_held_and_retryable_not_failed(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        """send_message_impl sets SENDING before rendering, so a hold that only
+        moves scheduled_at strands the row in SENDING and it is never
+        dispatched again -- worse than failing it."""
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your results", "The audit is ready."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert msg.status is m.MessageStatus.SCHEDULED, "held must stay re-renderable"
+        assert msg.status is not m.MessageStatus.FAILED
+        assert msg.scheduled_at > NOW, "a hold that does not move the clock re-renders at once"
+
+    def test_the_row_says_what_to_fix(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your results", "The audit is ready."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert (msg.error or "").startswith(RESEARCH_ERROR_PREFIX)
+        assert "audit is ready" in (msg.error or ""), "the matched phrase is not on the row"
+        assert "brief" in (msg.error or ""), "the row must name the remedy"
+
+    def test_it_is_audited(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("Your results", "The audit is ready."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        decisions = [r.decision for r in _audit_rows(db_session, msg)]
+        assert "held_copy_claims_research" in decisions
+
+    def test_the_honest_copy_still_sends(
+            self, db_session, enrolled, verified_leads, verified_strategy,
+            fake_channel, monkeypatch):
+        """The negative control has to run through the send path too: all three
+        checks are wired in front of one real send."""
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound",
+                            _render("What shows up at 9 p.m.",
+                                    "I haven't pulled yours yet. Reply with your "
+                                    "main service area and I'll build the audit."))
+        msg = _message_for(db_session, verified_leads[0])
+
+        out = send_message_impl(db_session, msg.id, channel=fake_channel, now=NOW)
+
+        assert out not in ("held_copy_claims_research", "held_copy_claims_attachment",
+                           "blocked_copy_not_an_email")
+        assert len(fake_channel.sent) == 1, f"honest copy was blocked: {out}"

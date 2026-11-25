@@ -987,6 +987,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             # the step brief, and editing the brief makes the next render
             # clean (M-78).
             generated_copy_guard.check_attachment(outbound.subject, outbound.body)
+            # A third defect with the same remedy: copy claiming we already
+            # ran, pulled or hold a search/audit/screenshot OF THIS PROSPECT.
+            # Nothing in app/ produces one, so the claim is false -- and the
+            # brief that forbade it in those exact words was broken by the
+            # very next render (see the module's third-check comment).
+            generated_copy_guard.check_research(outbound.subject, outbound.body)
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -1109,7 +1115,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         from app.services.generated_copy_guard import (  # noqa: PLC0415
             ATTACHMENT_ERROR_PREFIX,
             ATTACHMENT_RETRY,
+            RESEARCH_ERROR_PREFIX,
+            RESEARCH_RETRY,
             GeneratedCopyClaimsAttachment,
+            GeneratedCopyClaimsResearch,
             GeneratedCopyNotAnEmail,
         )
 
@@ -1136,6 +1145,26 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                    extra={"claims": exc.claims[:20]})
             session.commit()
             return "held_copy_claims_attachment"
+
+        if isinstance(exc, GeneratedCopyClaimsResearch):
+            # HELD, not failed, for the same reasons as the attachment claim
+            # above: the brief is the root cause, a brief edit makes the next
+            # render clean, and failing it would discard a lead one edit
+            # rescues. Status back to SCHEDULED for the same reason too --
+            # send_message_impl sets SENDING before rendering, so moving only
+            # scheduled_at strands the row in SENDING and it is never
+            # dispatched again.
+            message.status = MessageStatus.SCHEDULED
+            message.scheduled_at = now + RESEARCH_RETRY
+            message.error = (
+                f"{RESEARCH_ERROR_PREFIX}the copy says we already ran or hold work on "
+                f"this prospect and nothing here produces it ({', '.join(exc.claims)}). "
+                "Edit the step brief so it offers the audit on reply instead."
+            )[:2000]
+            _audit(session, strategy, lead, message, "held_copy_claims_research",
+                   extra={"claims": exc.claims[:20]})
+            session.commit()
+            return "held_copy_claims_research"
 
         # Only the model-written email path raises this, so the phone branch
         # above cannot reach it and never writes status/error twice.
