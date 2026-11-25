@@ -179,12 +179,15 @@ class TestDispatcher:
         msgs[2].scheduled_at = NOW - timedelta(minutes=1)
         db_session.commit()
         queued: list[str] = []
-        out = dispatch_due_messages_impl(db_session, now=NOW, enqueue=queued.append)
+        # The seam takes the stagger countdown too (docs/features/send-stagger.md).
+        out = dispatch_due_messages_impl(
+            db_session, now=NOW, enqueue=lambda mid, countdown: queued.append(mid))
         assert set(out) == {str(msgs[0].id), str(msgs[2].id)}
 
     def test_dispatch_skips_paused_campaigns(self, db_session, enrolled, verified_strategy):
         verified_strategy.campaign_state = engine.CAMPAIGN_PAUSED_BOUNCE
         db_session.commit()
         queued: list[str] = []
-        dispatch_due_messages_impl(db_session, now=NOW, enqueue=queued.append)
+        dispatch_due_messages_impl(
+            db_session, now=NOW, enqueue=lambda mid, countdown: queued.append(mid))
         assert queued == []

@@ -118,12 +118,43 @@ def _get_whatsapp_channel(session: Session) -> OutreachChannel:
 # --------------------------------------------------------------------------
 
 
+def _stagger_window_seconds(now: datetime) -> int:
+    """Seconds from `now` until the next dispatch sweep, less a minute.
+
+    A staggered send has to land BEFORE the next sweep. A message still
+    SCHEDULED when that sweep runs is selected again and enqueued with
+    countdown 0, and that copy transmits at once -- the claim stops a double
+    send but not the collapse of the spacing.
+
+    Measured from `now` rather than assumed, because `dispatch_due_messages_impl`
+    is also called by hand: POST /strategies/{id}/run-outbound (the "Run
+    Pipeline" button) and the `run_outbound` connector tool. Raised by the
+    advisory review on #302: a manual run at :30 would otherwise schedule sends
+    out to :59 and the :34 sweep would re-enqueue every one of them at 0.
+
+    Beat fires dispatch on `_sweep(4)`, i.e. minutes range(4, 60,
+    beat_sweep_minutes).
+    """
+    marks = list(range(4, 60, settings.beat_sweep_minutes)) or [4]
+    ahead = next((m - now.minute for m in marks if m > now.minute),
+                 60 - now.minute + marks[0])
+    return max(ahead * 60 - now.second - 60, 0)
+
+
 def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
                                enqueue=None) -> list[str]:
     """Resume due paused enrollments, then enqueue every due SCHEDULED
-    message whose campaign is active. Returns the enqueued message ids."""
+    message whose campaign is active. Returns the enqueued message ids.
+
+    Sends are STAGGERED by `send_stagger_seconds` (docs/features/send-
+    stagger.md). The burst cadence is slow on purpose -- reply polling runs
+    four minutes ahead of dispatch so a "stop" is on record before the next
+    step goes out -- so without a stagger every message due in that half hour
+    transmits in the same second. `enqueue` therefore takes the countdown.
+    """
     now = now or _now()
-    enqueue = enqueue or (lambda mid: send_message.delay(mid))
+    enqueue = enqueue or (
+        lambda mid, countdown: send_message.apply_async((mid,), countdown=countdown))
 
     engine.resume_due_enrollments(session, now)
 
@@ -136,12 +167,47 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .order_by(Message.scheduled_at)
     ).all()
 
+    stagger = max(settings.send_stagger_seconds, 0)
+    # FIRST TOUCH ONLY, and this is the whole reason the stagger is safe.
+    #
+    # Reply polling runs at _sweep(0) and dispatch at _sweep(4) so that a reply
+    # which arrived before the burst -- "stop" included -- is on record before
+    # the next step is sent. Delaying a send inside the burst stretches the gap
+    # between that poll and the send from about 4 minutes to the whole window
+    # (29 at the defaults), which is the very regression this feature's own
+    # rationale gives for not dispatching every minute. Raised by the advisory
+    # review on #302.
+    #
+    # A step-1 message cannot be racing a reply: the lead has not been written
+    # to in this sequence, so there is nothing for them to have replied to.
+    # Follow-ups keep countdown 0 and the original ordering. The 2026-11-24
+    # incident was fifteen FIRST-TOUCH emails, so this covers it.
+    # A staggered burst must finish before the NEXT sweep (see the helper).
+    window = _stagger_window_seconds(now)
+
     enqueued: list[str] = []
+    staggered = 0          # first-touch messages given a countdown so far
+    held = 0               # first-touch messages deferred to the next burst
     for message, strategy in rows:
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
-        enqueue(str(message.id))
+        if message.step_no != 1:
+            enqueue(str(message.id), 0)   # follow-up: unchanged ordering
+            enqueued.append(str(message.id))
+            continue
+        countdown = staggered * stagger
+        if stagger and countdown > window:
+            held += 1     # counted below: only ELIGIBLE rows, never a
+            continue      # paused-campaign skip. A follow-up later in the
+                          # queue still goes out.
+        enqueue(str(message.id), countdown)
         enqueued.append(str(message.id))
+        staggered += 1
+    if held:
+        # The only backlog signal there is (docs/features/send-stagger.md).
+        logger.info("dispatch: %d first-touch message(s) held for the next "
+                    "burst (stagger %ds fills the %ds window)",
+                    held, stagger, window)
     return enqueued
 
 

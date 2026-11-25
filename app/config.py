@@ -148,6 +148,17 @@ class Settings(BaseSettings):
     # burst spreads its jobs over minutes +0..+4. Lower it for faster sends and
     # reply pickup on a database that does not bill for idle time.
     beat_sweep_minutes: int = Field(default=30, ge=5, le=60)
+    # Seconds between consecutive sends inside ONE dispatch burst. The burst
+    # cadence is deliberately slow (above) and reply polling runs four minutes
+    # ahead of it, so every message due in a half-hour landed in the same
+    # second: 15 first-touch emails left in one burst on 2026-11-24, which is
+    # the pattern a receiving provider reads as bulk. send_time.place already
+    # assigns per-minute times, but nothing honoured them. 0 = send the whole
+    # burst at once (the behaviour before 2026-11-24).
+    # Raising it lowers throughput: a burst only ever spans one sweep, so the
+    # ceiling is (beat_sweep_minutes * 60 - 60) / send_stagger_seconds
+    # messages per burst and the rest wait for the next one.
+    send_stagger_seconds: int = Field(default=60, ge=0, le=600)
     # GET /health and GET /status/public reuse a successful database check for
     # this long instead of running SELECT 1 again. Render probes /health every
     # few seconds; without this the probe alone kept the database awake around
