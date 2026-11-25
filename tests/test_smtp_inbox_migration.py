@@ -60,3 +60,14 @@ def test_migration_0117_adds_exactly_its_columns_nullable_and_downgrades(tmp_pat
     for name, sql_type in NEW_COLUMNS.items():
         assert after[name] == (sql_type, True), name
     assert set(columns(migration.downgrade)) == before, "downgrade drops them and nothing else"
+
+
+def test_the_model_declares_exactly_the_columns_migration_0117_added():
+    """Arrived with the model columns, one PR after the migration: the model and
+    the database must agree, or a send fails on a column that is not there."""
+    model = m.CustomSmtpAccount.__table__
+    assert set(NEW_COLUMNS) <= set(model.c.keys())
+    dialect = sa.create_engine("sqlite://").dialect
+    for name, sql_type in NEW_COLUMNS.items():
+        column = model.c[name]
+        assert (str(column.type.compile(dialect)), column.nullable) == (sql_type, True), name

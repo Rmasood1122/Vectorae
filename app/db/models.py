@@ -1849,6 +1849,17 @@ class CustomSmtpAccount(TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("1"), nullable=False
     )
+    # Migration 0117: inbox reading over IMAP (app/services/smtp_inbox.py).
+    # imap_host / imap_port override the endpoint derived from smtp_host; the
+    # rest is the poller's own state. All NULL = never polled.
+    imap_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    imap_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    imap_uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    imap_last_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A coarse code (auth_failed, timeout, ...), never the server's own text.
+    imap_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class SuppressionEntry(Base):

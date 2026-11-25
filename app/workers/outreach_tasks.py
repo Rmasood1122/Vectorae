@@ -1832,9 +1832,20 @@ def _score_authenticity(session: Session, reply: InboundReply, lead: Lead,
                                   sent_at=sent_at)
 
 
-def route_inbound_impl(session: Session, inbound, account: GmailAccount) -> str:
+def route_inbound_impl(session: Session, inbound, account, *,
+                       matched_message: Message | None = None,
+                       stored: InboundReply | None = None,
+                       forced_classification: str | None = None) -> str:
     """Match an inbound message to a lead and apply the routing rules.
     Never auto-replies to humans.
+
+    `account` is the GmailAccount or CustomSmtpAccount whose inbox received
+    it. The IMAP poller (app/services/smtp_inbox.py) passes `matched_message`,
+    the send it resolved from the RFC Message-ID, and -- when the reply row was
+    already committed by a run that died before routing finished -- `stored`.
+    `forced_classification` replaces the model's verdict: the poller passes
+    "bounce" for a structural delivery report, whose text is attacker-supplied
+    and must never be able to read as an opt-out or a reply.
 
     P0-5b: the classifier calls are metered to the account whose inbox
     received the message -- counted, never capped (STOP / bounce / unsubscribe
@@ -1843,10 +1854,18 @@ def route_inbound_impl(session: Session, inbound, account: GmailAccount) -> str:
 
     with usage_meter.user_scope(session, getattr(account, "user_id", None),
                                 "reply_handling"):
-        return _route_inbound(session, inbound, account)
+        return _route_inbound(session, inbound, account, matched_message, stored,
+                              forced_classification)
 
 
-def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
+#: The outcome each terminal routing branch writes; a resumed run that finds
+#: it already written (at or after the stored reply) has nothing left to do.
+_RESUME_DONE = {"unsubscribe_request": OutcomeEvent.UNSUBSCRIBED, "bounce": OutcomeEvent.BOUNCED}
+
+
+def _route_inbound(session: Session, inbound, account, matched_message: Message | None = None,
+                   stored: InboundReply | None = None,
+                   forced_classification: str | None = None) -> str:
     # Every lookup below is scoped to the leads owned by the user whose Gmail
     # account received this message. Both used to be global: an inbound reply
     # was matched to the FIRST lead anywhere in the database with that address
@@ -1863,8 +1882,10 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         .where(Product.user_id == account.user_id)
     )
 
-    matched_message: Message | None = None
-    if inbound.thread_ref:
+    if matched_message is not None and session.execute(     # R-C4: never trust the caller
+            owned_lead_ids.where(Lead.id == matched_message.lead_id)).first() is None:
+        matched_message = None
+    if matched_message is None and inbound.thread_ref:
         matched_message = session.execute(
             select(Message)
             .where(Message.thread_ref == inbound.thread_ref,
@@ -1885,13 +1906,28 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
                                Lead.id.in_(owned_lead_ids))
         ).scalars().first()
 
-    classification = classify_reply(inbound.from_address, inbound.subject, inbound.body,
-                                    session=session)
+    if stored is not None:
+        # Resume: the row and its classification stand. No second model call,
+        # no second row, no second enqueue -- and no second outcome.
+        classification = stored.classification
+        event = _RESUME_DONE.get(classification, OutcomeEvent.REPLIED)
+        # One second of slack: SQLite compares these as text, and a bound
+        # datetime carries microseconds where CURRENT_TIMESTAMP does not.
+        since = stored.created_at - timedelta(seconds=1)
+        if lead is None or session.execute(
+                select(Outcome.id).where(Outcome.lead_id == lead.id, Outcome.event == event,
+                                         Outcome.ts >= since)).first():
+            return classification if lead else f"unmatched_{classification}"
+        return _apply_routing(session, inbound, lead, matched_message, classification)
+
+    classification = forced_classification or classify_reply(
+        inbound.from_address, inbound.subject, inbound.body, session=session)
 
     reply_row = InboundReply(
         lead_id=lead.id if lead else None,
         message_id=matched_message.id if matched_message else None,
-        account_ref=str(account.id),
+        account_ref=(f"smtp:{account.id}" if isinstance(account, CustomSmtpAccount)
+                     else str(account.id)),
         channel="email",
         thread_ref=inbound.thread_ref,
         from_address=inbound.from_address,
@@ -1924,6 +1960,11 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
 
     if lead is None:
         return f"unmatched_{classification}"
+    return _apply_routing(session, inbound, lead, matched_message, classification)
+
+
+def _apply_routing(session: Session, inbound, lead: Lead, matched_message: Message | None,
+                   classification: str) -> str:
     # Feature Group 9: a machine's "reply" is stored (above) but is not a
     # reply -- the sequence neither stops nor advances, nothing is counted.
     if classification == "automated_response":
