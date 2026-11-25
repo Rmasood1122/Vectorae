@@ -34,21 +34,21 @@ export function CreateSequenceModal({
   const [steps, setSteps] = useState<Step[]>([
     {
       step_no: 1,
-      template: "Hi [name],\n\nI noticed you are at [company] in [industry]. Most companies like yours struggle to generate quality leads and measure marketing ROI.\n\nWe help mid-market [industry] companies generate qualified leads through data-driven digital marketing — with transparent pricing, 100% in-house execution, and no long-term lock-ins.\n\nWould you be open to a quick 15-minute conversation about how we are helping similar companies book more meetings?\n\nBest,\nTopLine Media",
+      template: "Hi [name],\n\nI noticed you are at [company] in [industry].\n\nWe work with mid-market [industry] companies on digital marketing with transparent pricing, 100% in-house execution, and no long-term lock-ins.\n\nWould you be open to a quick 15-minute conversation?\n\nBest,\nTopLine Media",
       delay_days: 0,
       followup_enabled: true,
       followup_delay_hours: 72,
     },
     {
       step_no: 2,
-      template: "Hi [name],\n\nJust wanted to follow up.\n\nMost [industry] companies we work with were spending money on marketing with little visibility into results. After working with us, they see more qualified leads per month and better ROI on their marketing spend.\n\nWe work month-to-month, so you can pause anytime. Worth a conversation?\n\nBest,\nTopLine Media",
+      template: "Hi [name],\n\nJust wanted to follow up.\n\nWe work with companies in [industry] who want to improve their marketing approach. We work month-to-month, so you can pause anytime.\n\nWorth a conversation?\n\nBest,\nTopLine Media",
       delay_days: 3,
       followup_enabled: true,
       followup_delay_hours: 72,
     },
     {
       step_no: 3,
-      template: "Hi [name],\n\nOne last thought — if you are open to improving your lead generation process, we would love to chat. No pressure if the timing is not right.\n\nFeel free to reach out anytime.\n\nBest,\nTopLine Media",
+      template: "Hi [name],\n\nOne last thought — if you are open to improving your marketing approach, we would love to chat. No pressure if the timing is not right.\n\nFeel free to reach out anytime.\n\nBest,\nTopLine Media",
       delay_days: 6,
       followup_enabled: true,
       followup_delay_hours: 46,
