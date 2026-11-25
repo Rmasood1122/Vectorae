@@ -129,6 +129,11 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "reply_fraud_detection_enabled": (True, "Second-pass check that drops "
                                       "automated replies (OOO, bots, spam "
                                       "traps) from engagement metrics."),
+    # app/services/smtp_inbox.py (docs/features/smtp-inbox-reading.md). OFF by founder
+    # decision 2026-11-25: the privacy wording for reading a custom mailbox is a
+    # founder + lawyer follow-up. An operator turns it on in /admin/settings.
+    "smtp_inbox_reading_enabled": (False, "Read custom SMTP mailboxes over IMAP so replies, "
+                                   "bounces and opt-outs stop sequences."),
     # F03 -- Deliverability Autopilot (docs/features/f03-deliverability-autopilot.md)
     "deliverability_autopilot_enabled": (False, "Block a campaign launch when "
                                          "SPF/DKIM/DMARC or one-click "
