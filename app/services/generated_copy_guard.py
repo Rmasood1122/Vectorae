@@ -1,13 +1,16 @@
-"""Refuse to send generated copy that is not an email, or that lies about an
-attachment.
+"""Refuse to send generated copy that is not an email, that lies about an
+attachment, or that claims work on the prospect we have not done.
 
-TWO CHECKS, TWO REMEDIES
-------------------------
+THREE CHECKS, TWO REMEDIES
+--------------------------
 ``check``            the copy is an operator note or a refusal, not an email.
                      Terminal: the message is FAILED and never retried.
 ``check_attachment`` the copy tells the recipient a file is attached. Held,
                      not failed: the claim comes from the step brief and a
                      brief edit makes the next render clean (M-78).
+``check_research``   the copy claims we already ran, pulled or hold a search,
+                     audit or screenshot OF THIS PROSPECT. Held, for the same
+                     reason as the attachment claim and with the same remedy.
 
 WHY THIS EXISTS
 ---------------
@@ -52,7 +55,7 @@ The precision problem, stated plainly: this product sells to HVAC, plumbing
 and electrical contractors, for whom "an attached garage" is ordinary copy.
 A check that matched the word "attached" would block real mail. So
 ``_ATTACHMENT_CLAIMS`` lists the claim CONSTRUCTIONS, ``_ATTACHED_INNOCENT``
-drops the architectural sense, and ``_ATTACHMENT_DENIED`` keeps an honest
+drops the architectural sense, and ``_DENIED_BEFORE`` keeps an honest
 denial ("no attachment -- just reply and I'll send it") sendable.
 
 FAILS CLOSED, DELIBERATELY
@@ -121,11 +124,13 @@ _ATTACHMENT_CLAIMS: tuple[tuple[str, str], ...] = (
      "the postal form of the same claim"),
 )
 
-#: A DENIAL that this message carries a file is honest copy, not a claim:
-#: "no attachment -- just reply and I'll send it over" is exactly the shape
-#: the fixed briefs produce. Only the noun needs this; the verb forms are
-#: already first-person claims.
-_ATTACHMENT_DENIED = re.compile(
+#: A DENIAL is honest copy, not a claim: "no attachment -- just reply and
+#: I'll send it over", "I never kept the screenshots", "no audit yet" are
+#: exactly the shape the fixed briefs produce. Looks BACKWARDS from a match
+#: for a negation still inside the same clause, so it is SHARED by the
+#: attachment and research checks rather than written twice -- the question
+#: it answers ("is this occurrence being denied?") is identical in both.
+_DENIED_BEFORE = re.compile(
     r"\b(?:no|not|never|without|isn't|aren't|none|zero|nothing)\b[^.!?]{0,24}$",
     re.I)
 
@@ -220,7 +225,7 @@ def attachment_claims(subject: str | None, body: str | None) -> list[str]:
             if _ATTACHED_INNOCENT.search(window):
                 continue
             before = haystack[max(0, match.start() - 32):match.start()]
-            if _ATTACHMENT_DENIED.search(before):
+            if _DENIED_BEFORE.search(before):
                 continue
             phrase = " ".join(match.group(0).split()).lower()
             if phrase not in found:
@@ -241,3 +246,139 @@ def check_attachment(subject: str | None, body: str | None) -> None:
     claims = attachment_claims(subject, body)
     if claims:
         raise GeneratedCopyClaimsAttachment(claims)
+
+
+# ---------------------------------------------------------------------------
+# THIRD CHECK: copy that claims work on the prospect we have not done.
+#
+# WHY. On 2026-11-25 a step-1 brief was rewritten to forbid exactly this,
+# in those words: "NEVER say we have already run, pulled, searched or checked
+# this prospect's area, or that we hold a screenshot of it. We have not."
+# The very next render broke it. Message a67c52f1 SENT at 15:04:26Z saying
+# "I searched that moment for your service area on Google, Maps and an AI
+# assistant, and kept the screenshots", and a sibling render on the SAME
+# brief obeyed the rule ("I haven't pulled yours yet"). Same brief, same
+# step, opposite behaviour -- which is the whole argument for a deterministic
+# check: a brief is a prompt, and a prohibition in a prompt is advisory.
+#
+# WHAT MAKES IT FALSE. Nothing in app/ produces, stores or sends a search,
+# audit or screenshot of a prospect's visibility. The only occurrence of
+# "screenshot" in app/ is this module's own comment, and the three *Audit*
+# models (ComplianceAuditLog, ActivityAuditEvent, SecurityAuditEvent) are
+# internal event logs, unrelated to anything a prospect would be shown.
+#
+# HOW THIS DIFFERS FROM THE ATTACHMENT CHECK -- read this before relaxing it.
+# The attachment claim is STRUCTURALLY false: send_email(*, to, subject,
+# html, text) has no parameter that could carry a file, so no product
+# decision can make "the audit is attached" true. This claim is only
+# PRODUCT-false: it is false because the audit is built after the prospect
+# replies, not before. If a pre-send audit step is ever built, this check
+# becomes wrong and must be changed with it --
+# tests/test_generated_copy_guard.py::test_the_premise_still_holds fails when
+# a producer appears, so the next person is told rather than left to find out.
+#
+# THE PRECISION PROBLEM. Claiming to have done research is not itself the
+# harm -- personalization IS this product, and "I saw you serve Dallas" is
+# both true (it is in the lead data) and the thing customers pay for. The
+# harm is narrower: claiming to POSSESS A DELIVERABLE about this prospect
+# when the email's only ask is for them to reply and request it. So every
+# pattern below requires a COMPLETED, FIRST-PERSON act, and all but the
+# "it is ready" forms require an ARTIFACT NOUN behind a determiner. Present
+# and future tense are left alone on purpose: "I run a disclosed test",
+# "I'll build the audit" and "I'm running this with contractors" are all
+# honest and all sendable.
+
+#: Artifact nouns: a thing we would have to produce and hand over. "audit"
+#: earns its place carefully -- these leads are HVAC, plumbing and electrical
+#: contractors who SELL energy and safety audits, so "you offer energy
+#: audits" must stay sendable. It does: every pattern below needs a
+#: first-person completed verb or an explicit "is ready", never the bare noun.
+_ARTIFACT = r"(?:screenshots?|audit|report|results?|findings?|analysis|scan|snapshot)"
+#: A determiner, so "customers report that ..." (noun-less verb) cannot match.
+_DET = r"(?:the|a|an|your|my|our|this|that|those|these|some)"
+#: Positive auxiliaries only. "haven't", "won't" and "didn't" are single
+#: tokens that cannot match `have\s+`, so a denial never reaches the verb --
+#: which is why "I haven't pulled yours yet" needs no exception here.
+_DONE = r"(?:(?:have|had|already|just|then)\s+)*"
+
+#: A claim that we hold, or already produced, a deliverable about THIS
+#: prospect. Each entry is (pattern, why it is a claim and not ordinary copy).
+_RESEARCH_CLAIMS: tuple[tuple[str, str], ...] = (
+    (rf"\b(?:i|we)\s+{_DONE}(?:ran|did|performed|completed|finished|conducted)\s+"
+     rf"{_DET}\s+(?:search|audit|test|scan|check|analysis|research)\b",
+     "'I ran that search' -- states the work is done; it is not"),
+    (rf"\b(?:i|we)\s+{_DONE}searched\b[^.!?]{{0,40}}\byour\b",
+     "'I searched ... for your service area' -- the real sent claim"),
+    (rf"\b(?:i|we)\s+{_DONE}(?:ran|pulled|checked|searched|audited|scanned)\s+"
+     r"(?:yours|your)\b",
+     "'I pulled yours', 'I ran your area' -- done, about them"),
+    (rf"(?<!you )\b(?:kept|took|grabbed|captured|saved|pulled|built|prepared)\s+"
+     rf"{_DET}\s+{_ARTIFACT}\b",
+     "'and kept the screenshots' -- claims possession of the deliverable"),
+    (rf"\b(?:i|we)\s*(?:'ve|'ve got)?\s*{_DONE}(?:have|got)\s+{_DET}\s+{_ARTIFACT}\b",
+     "'I have the report' -- same possession claim, stated directly"),
+    (rf"\b{_DET}\s+{_ARTIFACT}\s+(?:is|are|'s)\s+"
+     r"(?:ready|done|complete|completed|finished|waiting|below|here)\b",
+     "'the audit is ready' -- offers a deliverable that does not exist"),
+    (rf"\b(?:here|below)\s+(?:is|are)\s+(?:{_DET}\s+)?{_ARTIFACT}\b",
+     "'here are the results' -- presents it as supplied with this email"),
+    (rf"\b{_DET}\s+{_ARTIFACT}\s+(?:shows?|reveals?|confirms?)\b",
+     "'the screenshots show which rivals' -- describes a result we lack"),
+)
+
+
+#: Marks a held row, like ATTACHMENT_ERROR_PREFIX and for the same reason:
+#: so it is distinguishable from a transient send failure (M-72 counts those).
+RESEARCH_ERROR_PREFIX = "copy_claims_research: "
+
+#: A day, for the same reason as ATTACHMENT_RETRY: the same brief over the
+#: same data renders the same claim, so retrying sooner only spends model
+#: budget before anyone has had the chance to edit the brief.
+RESEARCH_RETRY = timedelta(hours=24)
+
+
+class GeneratedCopyClaimsResearch(Exception):
+    """The copy says we already ran or hold work on this prospect. We do not.
+
+    ``outreach_tasks`` catches this and HOLDS the message, exactly as it does
+    for an attachment claim: the claim comes from the step brief, and editing
+    the brief makes the next render clean.
+    """
+
+    def __init__(self, claims: list[str]) -> None:
+        super().__init__(", ".join(claims))
+        self.claims = claims
+
+
+def research_claims(subject: str | None, body: str | None) -> list[str]:
+    """Every phrase claiming completed work on this prospect. [] when clean.
+
+    Deliberately blind to present and future tense: the offer this product
+    actually makes ("I'll run your area and walk you through it") must stay
+    sendable, and so must a general statement of the programme ("I run a
+    disclosed test with contractors"). Only a COMPLETED first-person act, or
+    an artifact presented as ready, is a claim.
+    """
+    haystack = re.sub(r"\s+", " ", f"{subject or ''}\n{body or ''}")
+    found: list[str] = []
+    for pattern, _why in _RESEARCH_CLAIMS:
+        for match in re.finditer(pattern, haystack, re.I):
+            before = haystack[max(0, match.start() - 32):match.start()]
+            if _DENIED_BEFORE.search(before):
+                continue
+            phrase = " ".join(match.group(0).split()).lower()
+            if phrase not in found:
+                found.append(phrase)
+    return found
+
+
+def check_research(subject: str | None, body: str | None) -> None:
+    """Raise ``GeneratedCopyClaimsResearch`` when the copy claims our work.
+
+    Held rather than failed, like ``check_attachment``: the brief is the root
+    cause and one brief edit rescues the lead. See this module's third-check
+    comment for why this one is product-false rather than structurally false.
+    """
+    claims = research_claims(subject, body)
+    if claims:
+        raise GeneratedCopyClaimsResearch(claims)

@@ -1,6 +1,6 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-24.** **Production is UP and healthy for the first time in a week**,
+**Last updated: 2026-11-25.** **Production is UP and healthy for the first time in a week**,
 and the pipeline is blocked on one thing: **the email verifier's provider quota**.
 
 `GET https://api.calendarharvest.com/health` → `status/database/redis: ok`,
@@ -20,23 +20,23 @@ founder-side, and GAP-OUT-04's gate PR (the waterfall's Apollo-first chain) is t
 LinkedIn connections mailable (Canada excluded as `casl_no_consent`); **#294** registered
 `ApolloEmailVerifier` and made a resume re-point a batch pinned to a dead provider.
 
-**CI IS RUNNING AGAIN** since 2026-11-22 ~16:56Z (run 537), after ~27 h of an exhausted Actions
-budget (M-36); six PRs (#283–#293) had merged with CI never executing, `master` included.
+**CI ran 2026-11-22 ~16:56Z–2026-11-25 ~13:00Z**, between two exhausted Actions budgets (M-36);
+its first real runs found `master` red on two pre-existing counts, the forked
+`0116_merge_0115_heads` (M-68) and a fixed-clock-vs-real-clock test (M-69), both fixed in #295.
 
-**The first real runs found `master` red on TWO counts**, both pre-existing (proven on a detached
-worktree of `origin/master`): the forked `0116_merge_0115_heads` (M-68) and
-`test_recovering_twice_counts_twice`'s fixed-clock-vs-real-clock comparison (M-69). **Both fixed
-and merged (#295, `61adc54`)**; the offline suite ran clean 2026-11-24 (9,746 passed, 855 s).
+**Shipped 2026-11-24** (GAP-OUT-01..03, GAP-LV-05): Autopilot paces enrolment (50 per sweep, 3 per
+employer, nothing dropped); `MAX_STEPS` 3 → 7 with a per-channel floor and a new-angle rule, which
+un-capped every plan's `max_sequence_steps`; Reply Copilot offers two real slots inside 48 h;
+company news no longer returns PyPI pages. **GAP-OUT-04** is a gate PR (sealed flag defaults).
 
-**Shipped 2026-11-24** (GAP-OUT-01..03, GAP-LV-05): Autopilot no longer enrols the whole pool at
-once (50 per sweep, 3 per employer, nothing dropped); `MAX_STEPS` 3 → 7 with a per-channel floor
-and a new-angle rule, which also un-capped every plan's `max_sequence_steps`; a Reply Copilot
-draft offers two real slots inside 48 h and may not name a time the calendar did not give it;
-company news no longer returns PyPI release pages. **GAP-OUT-04** could NOT ship here — the
-waterfall and Reply Copilot defaults are pinned OFF by sealed tests, so that is a gate PR.
+**Shipped 2026-11-25** (GAP-OUT-05..07): the step PATCH route fixed and tested; two deterministic
+copy guards, `check_attachment` and `check_research`, because a brief forbidding both claims in
+those exact words was broken by the next render, which SENT one at 15:04:26Z. **CI has dispatched
+no runner since ~13:00Z** (M-36): seven PRs merged on local evidence; master's suite ran clean.
 
-**Verdict: in production, healthy, and NOT production-ready.** Nothing has ever been sent. Open
-items are founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04: the
+**Verdict: in production, healthy, and NOT production-ready.** Mail IS now sending (11 emails
+2026-11-24, one 2026-11-25) and three of those bodies carried false claims. Open items are
+founder-side spend (Hunter credits, Actions budget), legal text (GAP-LI-04: the
 subprocessor list names neither Apollo nor Hunter, which now process LinkedIn-connection data),
 one gate PR (GAP-OUT-04), and debt that makes failures silent (fail-open limits, no live AI eval).
 **GAP-EVAL-01** still narrows the AI gate: 66 of 1,131 cases grade `verification_mode="legacy"`, which production does not run — T30 pass 4, the ship-blocker, among them.
@@ -126,6 +126,7 @@ register needs updating (reported, not changed by this PR).
 | GAP-OUT-04 | P1 | open | **Filed 2026-11-24 — the two "just flip a flag" wins cannot ship in a feature PR.** Measured by running it: the sealed `tests/test_reply_copilot.py:155` asserts `DEFAULTS['reply_copilot_enabled'][0] is False`; and flipping `waterfall_enrichment_enabled` to True on this branch turned the SEALED `test_bounce_shield.py::test_refresh_needs_a_flag` red (200, not 409 — `app/api/bounce_shield.py:103` refuses only while BOTH flags are off). The flip was **reverted** and the reason recorded beside the default. Cost: the single-provider email path found an address for 21 of 542 leads, and one provider's exhausted quota stopped the pipeline on 2026-11-22 — the chain exists for exactly that. Fix: one gate PR (R-G1) flipping both (NOT `bounce_shield_enabled`, which blocks every lead with no verdict on record) and making the four affected tests set their flag explicitly rather than lean on the default. Until then both are operator-settable in `/admin/settings` with no deploy | Rehan | |
 | GAP-OUT-05 | P1 | closed-pending-merge | **Filed and fixed 2026-11-25.** #301 added `PATCH /sequences/{id}/steps/{step_no}` — 118 lines, a status guard and an error code — with **zero tests**, no `ERRORS.md` row and no spec. The missing row turned `master` red inside a minute (eval-gate 731 on `be95e85` FAILED; 729/730 before it passed); #305 fixed that. Writing the tests found three more: (1) the body was `StepIn`, a **creation** model, and every field was assigned, so a `{template}`-only PATCH moved `delay_days` **0→3**, `followup_enabled` False→True and `followup_delay_hours` 200→72 — the last two owned by a different endpoint (executed against `69421f8`); (2) it refused every sequence past DRAFT and said "delete and create a new one instead", while `delete_sequence` refuses any sequence that has **sent** — so a cadence that had sent once was neither editable nor deletable, hit live on the attachment-claim brief; (3) `step.variable_mapping = …` wrote a non-existent attribute (column is `variable_mapping_json`), which SQLAlchemy accepts silently and never persists. Now `StepPatch` + `exclude_unset`, validation on the **merged** step, and the rule **content at any status, shape only before launch** — content is safe because bodies render at **send** time. 25 tests; spec `docs/features/sequence-step-editing.md`. The connector needed no change (it writes only `template`), which is what dissolved the two-writers inconsistency | Rehan / Ahmad | |
 | GAP-OUT-06 | P1 | closed-pending-merge | **Filed and fixed 2026-11-25.** Nothing refused an email that told the recipient a file was attached, while `send_email(*, to, subject, html, text)` cannot carry one (zero matches for `attachment` across `email_sender.py`/`outreach_base.py`/`gmail.py`; zero for `attach` in any guard). #300's guard asks "is this an email" and a lying email is still an email — replayed against master, all three of 2026-11-25's bodies returned `found_markers == []` and **would have been sent**. **Two were already delivered on 2026-11-24**, sitting in the guard's own `LEGITIMATE` corpus with a comment calling the claim "a DIFFERENT defect"; three more were ~4 h from sending and were caught by a person reading them. Now `check_attachment`, **held not failed** (the brief is the root cause and a brief edit fixes the next render; status returns to SCHEDULED — the first version stranded the row in SENDING, caught by its own wiring test). The design problem was **precision**: these leads are HVAC/plumbing/electrical contractors, so "an attached garage" is ordinary copy — claim constructions are matched, not the word, with 11 trade-specific negative controls. 60 tests; spec `docs/features/attachment-claim-guard.md`. Founder-side: decide whether anything is owed to the two recipients already emailed | Rehan / Ahmad | |
+| GAP-OUT-07 | P1 | closed-pending-merge | **Filed and fixed 2026-11-25.** The step-1 brief said "NEVER say we have already run, pulled, searched or checked this prospect's area, or that we hold a screenshot of it" — and the **next render broke it**: `a67c52f1` **SENT 15:04:26Z** saying "I searched that moment for your service area ... and kept the screenshots", while a sibling render on the **same brief** obeyed it. Replayed on master the sent body returns `attachment_claims == []` and `found_markers == []`, so it would send again. Nothing in `app/` produces a prospect-facing audit (the only `screenshot` there is the guard's own comment). So a brief edit is never a fix for a copy defect: the briefs were separately rewritten from a bare ban to a **required positive sentence** ("say we have not run theirs yet"), which raises the pass rate but cannot make it 1. Now `check_research`, **held not failed**, same disposition as GAP-OUT-06. Precision was the hard part — personalization IS the product, so patterns need a completed first-person act plus an artifact noun behind a determiner; future tense and a contractor's own energy audits stay sendable (19 negative controls). **Unlike the attachment claim this one is product-false, not structurally false** — build a pre-send audit and the guard becomes wrong, so `test_nothing_in_app_produces_a_visibility_audit` pins the premise. 115 tests; spec `docs/features/research-claim-guard.md`. Founder-side: decide whether anything is owed to the contractor emailed at 15:04:26Z | Rehan / Ahmad | |
 
 ## 2. Findings still open (`docs/FINDINGS_REGISTER.md`, status table 2026-10-25)
 
