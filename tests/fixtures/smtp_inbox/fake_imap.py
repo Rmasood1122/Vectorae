@@ -30,6 +30,8 @@ def eml(name: str, **fields) -> bytes:
 class FakeImap:
     boxes: dict = {}
     log: list = []
+    max_literal = 0          # set by the poller before each fetch (see _Guard)
+    timed_out = False
 
     def __init__(self, host, port, ssl_context=None, timeout=None):
         self.log.append(("CONNECT", host, port))
@@ -79,6 +81,9 @@ class FakeImap:
 
     def logout(self):
         self.log.append(("LOGOUT",))
+
+    def shutdown(self):
+        self.log.append(("SHUTDOWN",))
 
     @classmethod
     def fetches(cls, kind: str) -> list:
