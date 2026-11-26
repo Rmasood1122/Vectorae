@@ -36,10 +36,10 @@ An annual plan costs 10 times the monthly price, billed once a year, so you pay 
 
 | Tier | Saving per year |
 |---|---|
-| Starter | $558 |
-| Growth | $1,098 |
-| Scale | $3,198 |
-| Leads Only | $518 |
+| Starter | $958 |
+| Growth | $1,498 |
+| Scale | $3,598 |
+| Leads Only | $918 |
 
 An annual plan has exactly the same limits as the monthly plan of the same tier, is charged when you subscribe, like a monthly plan, and renews automatically every year until you cancel. There is no annual version of Pay per meeting or Free. Vectorae never moves you to annual by itself; only you can choose it, at checkout. Before an annual plan renews, the account owner gets an email 30 days ahead with the amount and the date.
 

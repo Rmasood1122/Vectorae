@@ -98,11 +98,16 @@ DISCLOSURE_VERSION = "2026-11-10.1"
 # price. Raising a cap without raising the price here reopens that hole.
 # Change a price here and the pricing page, checkout, Stripe price_data and
 # the renewal notices all follow.
+#
+# FOUNDER PRICING DECISION (2026-11-26): every sold tier +$200/month on top of
+# the 2026-11-18 cost-based price, so gross margin per tier grows by $200
+# (leads_only +$309, starter +$349, growth +$415, scale +$759). The cap rule
+# (cap x 30 <= price) still holds with more room; the caps are unchanged.
 TIER_PRICE_CENTS: dict[str, int] = {
-    "starter": 27_900,         # $279
-    "growth": 54_900,          # $549
-    "scale": 159_900,          # $1,599
-    "leads_only": 25_900,      # $259
+    "starter": 47_900,         # $479 (was $279)
+    "growth": 74_900,          # $749 (was $549)
+    "scale": 179_900,          # $1,799 (was $1,599)
+    "leads_only": 45_900,      # $459 (was $259)
 }
 
 

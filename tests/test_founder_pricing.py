@@ -10,8 +10,9 @@ rate with its source, and the arithmetic per tier are in
 docs/features/cost-based-pricing.md.
 
 What must hold:
-  * every monthly price is the founders' cost-based price: Starter $279, Growth
-    $549, Scale $1,599, Leads Only $229; annual is 10x that;
+  * every monthly price is the founders' price: Starter $479, Growth $749,
+    Scale $1,799, Leads Only $459 (the 2026-11-18 cost-based prices plus the
+    founders' +$200/month of 2026-11-26); annual is 10x that;
   * pay per meeting costs $109 per booked meeting and is OPEN to new accounts;
   * the cap rule: on every sold tier, max_ai_spend_usd_per_day x 30 does not
     exceed that tier's monthly price, so an account pinned to its cap every day
@@ -42,10 +43,10 @@ CONSENT = {"accept_renewal_terms": True, "disclosure_version": catalog.DISCLOSUR
 
 class TestPrices:
     @pytest.mark.parametrize("tier_id, price", [
-        ("starter", 27_900),
-        ("growth", 54_900),
-        ("scale", 159_900),
-        ("leads_only", 25_900),
+        ("starter", 47_900),
+        ("growth", 74_900),
+        ("scale", 179_900),
+        ("leads_only", 45_900),
     ])
     def test_price_is_the_founders_fixed_price(self, tier_id, price):
         assert catalog.TIER_PRICE_CENTS[tier_id] == price
@@ -79,8 +80,8 @@ class TestPrices:
     def test_catalog_lists_the_four_sold_tiers(self, anon_client):
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [(t["name"], t["price_cents"]) for t in tiers] == [
-            ("Starter", 27_900), ("Growth", 54_900), ("Scale", 159_900),
-            ("Leads Only", 25_900)]
+            ("Starter", 47_900), ("Growth", 74_900), ("Scale", 179_900),
+            ("Leads Only", 45_900)]
 
 
 class TestLeadsOnly:
@@ -105,7 +106,7 @@ class TestLeadsOnly:
         resp = client.post("/billing/checkout",
                            json={"billing_model": "monthly", "tier": "leads_only", **CONSENT})
         assert resp.status_code == 200, resp.text
-        assert resp.json()["subscription"]["price_cents"] == 25_900
+        assert resp.json()["subscription"]["price_cents"] == 45_900
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.LEADS_ONLY
         with pytest.raises(PlanLimitExceeded):
@@ -179,13 +180,17 @@ class TestPayPerMeetingIsOpen:
         db_session.refresh(test_user)
         assert test_user.plan is m.PlanTier.PAY_PER_MEETING
 
-    def test_monthly_is_cheaper_from_three_meetings_a_month(self):
+    def test_monthly_is_cheaper_from_five_meetings_a_month(self):
         """The ladder the pricing page compares on: below the crossover the
         per-meeting plan wins, above it the monthly plan does, which is why
-        monthly stays the Recommended option."""
+        monthly stays the Recommended option.
+
+        REQUIREMENT CHANGE (2026-11-26, founders): every tier +$200/month while
+        the per-meeting price stays $109, so the crossover moved from three
+        meetings a month to five ($479 vs 4 x $109 = $436 and 5 x $109 = $545)."""
         per_meeting = catalog.meeting_price_cents()
         starter = catalog.TIER_PRICE_CENTS["starter"]
-        assert 2 * per_meeting < starter <= 3 * per_meeting
+        assert 4 * per_meeting < starter <= 5 * per_meeting
 
 
 class TestCapsFitThePrices:

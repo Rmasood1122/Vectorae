@@ -160,7 +160,7 @@ class TestCatalog:
         assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "leads_only"]
         assert [t["name"] for t in tiers] == ["Starter", "Growth", "Scale", "Leads Only"]
         assert {t["id"]: t["price_cents"] for t in tiers} == {
-            "starter": 27_900, "growth": 54_900, "scale": 159_900, "leads_only": 25_900}
+            "starter": 47_900, "growth": 74_900, "scale": 179_900, "leads_only": 45_900}
         prices = [t["price_cents"] for t in tiers[:3]]
         assert prices == sorted(prices) and len(set(prices)) == 3
         assert all(t["trial_days"] == catalog.TRIAL_DAYS for t in tiers)

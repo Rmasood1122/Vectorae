@@ -96,7 +96,7 @@ PLANS: dict[str, dict[str, Any]] = {
     },
     "starter": {
         "max_strategies": 10,
-        # $9/day x 30 = $270/mo, under the $279 price. Was 25.0 ($750/mo).
+        # $9/day x 30 = $270/mo, under the $479 price. Was 25.0 ($750/mo).
         "max_ai_spend_usd_per_day": 9.0,
         "max_leads_per_strategy": 500,
         "max_sequence_steps": 10,
@@ -115,7 +115,7 @@ PLANS: dict[str, dict[str, Any]] = {
     # stays so accounts already on it keep exactly what they have.
     "growth": {
         "max_strategies": 25,
-        # $18/day x 30 = $540/mo, under the $549 price. Was 60.0 ($1,800/mo).
+        # $18/day x 30 = $540/mo, under the $749 price. Was 60.0 ($1,800/mo).
         "max_ai_spend_usd_per_day": 18.0,
         "max_leads_per_strategy": 2500,
         "max_sequence_steps": 15,
@@ -131,7 +131,7 @@ PLANS: dict[str, dict[str, Any]] = {
     },
     "scale": {
         "max_strategies": -1,
-        # $53/day x 30 = $1,590/mo, under the $1,599 price. Was 150.0 ($4,500/mo).
+        # $53/day x 30 = $1,590/mo, under the $1,799 price. Was 150.0 ($4,500/mo).
         "max_ai_spend_usd_per_day": 53.0,
         "max_leads_per_strategy": 10000,
         "max_sequence_steps": SEQUENCE_STEP_CAP,
@@ -155,7 +155,7 @@ PLANS: dict[str, dict[str, Any]] = {
         # research, and one full Flow-2 strategy costs ~$8.29, so a cap below
         # that would make the plan unable to do the only thing it sells. $8.30
         # is the tightest cap that still completes one strategy a day, so its
-        # $259 price is set above 30 x that ($249). Was 25.0 ($750/mo).
+        # $459 price is set above 30 x that ($249). Was 25.0 ($750/mo).
         "max_ai_spend_usd_per_day": 8.3,
         "max_leads_per_strategy": 1000,
         "max_sequence_steps": 0,

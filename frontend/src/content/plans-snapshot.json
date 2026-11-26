@@ -1,5 +1,5 @@
 {
-  "source_url": "app/core/billing_catalog.py catalog(annual_enabled=False), the code GET /billing/catalog returns; generated 2026-11-18 from the module (the live API still serves the pre-re-price catalog until this deploys). Verify after deploy: node frontend/scripts/seo/snapshot_plans.mjs",
+  "source_url": "app/core/billing_catalog.py catalog(annual_enabled=False), the code GET /billing/catalog returns; updated 2026-11-26 for the +$200/month founder price change (the live API serves the previous prices until this deploys). Verify after deploy: node frontend/scripts/seo/snapshot_plans.mjs",
   "fetched_at": "2026-11-18T00:00:00+00:00",
   "catalog": {
     "currency": "usd",
@@ -15,7 +15,7 @@
         {
           "id": "starter",
           "name": "Starter",
-          "price_cents": 27900,
+          "price_cents": 47900,
           "tagline": "For a founder running outbound themselves.",
           "plan": "starter",
           "trial_days": 0,
@@ -38,7 +38,7 @@
         {
           "id": "growth",
           "name": "Growth",
-          "price_cents": 54900,
+          "price_cents": 74900,
           "tagline": "For a small team adding LinkedIn to email.",
           "plan": "growth",
           "trial_days": 0,
@@ -62,7 +62,7 @@
         {
           "id": "scale",
           "name": "Scale",
-          "price_cents": 159900,
+          "price_cents": 179900,
           "tagline": "For an agency running every channel at volume.",
           "plan": "scale",
           "trial_days": 0,
@@ -87,7 +87,7 @@
         {
           "id": "leads_only",
           "name": "Leads Only",
-          "price_cents": 25900,
+          "price_cents": 45900,
           "tagline": "Researched, scored leads. You run the outreach yourself.",
           "plan": "leads_only",
           "trial_days": 0,

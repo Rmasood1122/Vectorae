@@ -181,3 +181,26 @@ expected bookings (4 × $109) at the benchmark rate.
 6. **Existing subscribers are not re-priced by this change.** A live
    subscription carries its own `price_unit_amount_cents`; what happens to
    accounts already paying the old prices is a founder decision, not a code one.
+
+## 8. Founder change 2026-11-26: every tier +$200/month
+
+On 2026-11-26 the founders raised every sold monthly tier by a flat $200 on
+top of the cost-based prices above. The cost model in sections 1–6 did not
+change; the extra $200 is margin.
+
+| Tier | 2026-11-18 | 2026-11-26 | Annual (×10) | Cap × 30 |
+|---|---|---|---|---|
+| Leads Only | $259 | **$459** | $4,590 | $249 |
+| Starter | $279 | **$479** | $4,790 | $270 |
+| Growth | $549 | **$749** | $7,490 | $540 |
+| Scale | $1,599 | **$1,799** | $17,990 | $1,590 |
+
+The cap rule (section 6) still holds with more room, so the caps are
+unchanged. Pay per meeting stays at $0/month + $109 per meeting in code: a
+monthly fee on it is not implemented, because nothing in the billing path
+charges `monthly_fee_cents` (pay per meeting is a saved card charged per
+meeting, not a subscription), so showing one would advertise a charge the
+checkout never makes (D1/D4). Because the per-meeting price did not move, the
+point where Starter becomes cheaper than pay per meeting moved from three
+meetings a month to five. Gap 6 in section 7 applies again: existing
+subscribers keep their stored `price_unit_amount_cents`.
