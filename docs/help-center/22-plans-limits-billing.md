@@ -70,10 +70,10 @@ Prices are in US dollars. Each plan has a fixed monthly price.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $279 per month
-- Growth: $549 per month
-- Scale: $1,599 per month
-- Leads Only: $259 per month
+- Starter: $479 per month
+- Growth: $749 per month
+- Scale: $1,799 per month
+- Leads Only: $459 per month
 
 Leads Only gives you researched, scored leads without outreach: it includes no sending channels and no sequences, so every send is refused and you run the outreach yourself.
 
@@ -83,10 +83,10 @@ There is no free trial: a monthly plan is charged when you subscribe.
 
 **Annual subscription** (only where your deployment offers it; it is switched off by default): the same four tiers, paid once a year at the price of 10 months, so two months are free:
 
-- Starter: $2,790 per year
-- Growth: $5,490 per year
-- Scale: $15,990 per year
-- Leads Only: $2,590 per year
+- Starter: $4,790 per year
+- Growth: $7,490 per year
+- Scale: $17,990 per year
+- Leads Only: $4,590 per year
 
 An annual plan has exactly the same limits as the monthly plan of the same tier, and is charged when you subscribe, like a monthly plan. It renews automatically every year at the same price until you cancel.
 
