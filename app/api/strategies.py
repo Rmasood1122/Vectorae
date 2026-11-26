@@ -551,6 +551,52 @@ def run_outbound(
     }
 
 
+class BulkDeleteLeadsIn(BaseModel):
+    statuses: list[str] = Field(default=["dropped"])
+    delete_all: bool = Field(default=False)
+
+
+@router.post("/strategies/{strategy_id}/leads/bulk-delete", status_code=200)
+def bulk_delete_leads(
+    strategy_id: uuid.UUID,
+    body: BulkDeleteLeadsIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Permanently delete leads by status from a strategy.
+
+    Provides a way to clean up imported leads that don't match the ICP.
+    Statuses can be: sourced, enriched, email_found, flagged, dropped.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+
+    # Convert string status values to LeadStatus enum
+    valid_statuses = [LeadStatus(s) for s in body.statuses]
+
+    # Build the delete query
+    delete_stmt = delete(Lead).where(
+        Lead.strategy_id == strategy_id,
+        Lead.status.in_(valid_statuses)
+    )
+
+    # Execute and count
+    result = db.execute(delete_stmt)
+    deleted_count = result.rowcount
+    db.commit()
+
+    logger.info(
+        "bulk-delete-leads: strategy %s, deleted %d leads by statuses %s, user %s",
+        strategy_id, deleted_count, body.statuses, current_user.id,
+    )
+
+    return {
+        "strategy_id": str(strategy_id),
+        "deleted_count": deleted_count,
+        "statuses": body.statuses,
+        "message": f"Deleted {deleted_count} leads",
+    }
+
+
 @router.get("/strategies/{strategy_id}/campaign")
 def campaign_overview(
     strategy_id: uuid.UUID,

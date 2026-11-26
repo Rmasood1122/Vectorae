@@ -7,7 +7,7 @@ export const MAX_NAME = 120;
 export function validateName(raw: string): string | null {
   const v = raw.trim();
   if (v.length > MAX_NAME) return `Name must be ${MAX_NAME} characters or fewer.`;
-  // eslint-disable-next-line no-control-regex
+   
   if (/[\x00-\x1f\x7f]/.test(v)) return "Name contains invalid characters.";
   return null;
 }

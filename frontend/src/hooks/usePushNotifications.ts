@@ -135,10 +135,10 @@ export function usePushNotifications() {
     init();
 
     return () => {
-      /* eslint-disable */
+       
       (tokenRefreshListener as any)?.remove();
       (notificationListener as any)?.remove();
-      /* eslint-enable */
+       
     };
   }, []);
 }

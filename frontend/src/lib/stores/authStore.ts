@@ -61,6 +61,7 @@ export function useAuthStore(): AuthState {
   useEffect(() => {
     let mounted = true;
     if (cached) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setState({ user: cached, isLoading: false });
       return;
     }

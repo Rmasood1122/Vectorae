@@ -74,7 +74,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" suppressHydrationWarning>
       <head>
         {/* No-flash theme script must be the very first script in <head> */}
-        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        { }
         <script dangerouslySetInnerHTML={{ __html: noFlashScript }} />
       </head>
       <body className={inter.className}>

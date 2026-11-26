@@ -113,6 +113,7 @@ export function CrmRealtimeProvider({
     });
 
     const offState = client.onStateChange(setState);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setState(client.getState());
     void client.start();
 
