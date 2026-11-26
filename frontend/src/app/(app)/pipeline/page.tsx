@@ -5,8 +5,8 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listLeads, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
-import { getAccessTokenSync } from "@/lib/auth-session";
-import { BASE, api } from "@/lib/api/client";
+import { api } from "@/lib/api/client";
+import { listStrategies } from "@/lib/api/strategies";
 import type { LeadOut, LeadStatus } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -50,16 +50,11 @@ function useAllLeads() {
   return useQuery({
     queryKey: ["leads", "all"],
     queryFn: async () => {
-      const strats = await fetch(
-        // Reuse client.ts's BASE rather than re-deriving the origin here —
-        // a second copy of the fallback is a second way to ship localhost.
-        `${BASE}/strategies`,
-        // Was reading the old, removed localStorage key ("leadpilot.access")
-        // — a leftover from before client.ts was fixed to route tokens
-        // through auth-session.ts (sessionStorage on web / Preferences on
-        // native). This always sent an empty Bearer token in production.
-        { headers: { Authorization: `Bearer ${getAccessTokenSync() ?? ""}` } },
-      ).then(r => r.json()) as { id: string }[];
+      // Through api(), never a raw fetch: api() sends the selected workspace's
+      // X-Workspace-Id header, and the per-strategy lead calls below do too.
+      // A raw fetch listed one account's strategies while listLeads asked as
+      // another, so every id came back 404 "strategy not found".
+      const strats = await listStrategies();
       if (!strats.length) return [] as LeadOut[];
       const results = await Promise.all(
         strats.slice(0, 5).map(s =>
@@ -197,10 +192,8 @@ function useRunPipeline() {
   const run = useCallback(async () => {
     setRunning(true);
     try {
-      const strats = await fetch(
-        `${BASE}/strategies`,
-        { headers: { Authorization: `Bearer ${getAccessTokenSync() ?? ""}` } },
-      ).then(r => r.json()) as { id: string }[];
+      // Same workspace as the run-outbound calls below (see useAllLeads).
+      const strats = await listStrategies();
 
       if (!strats.length) {
         toast("No strategies found — create a campaign first", "error");
