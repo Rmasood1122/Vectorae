@@ -174,7 +174,7 @@ export function DeleteLeadsDialog({
 
               <div>
                 <label className="text-sm font-medium mb-1 block">
-                  Type "DELETE ALL LEADS" to confirm:
+                  Type &quot;DELETE ALL LEADS&quot; to confirm:
                 </label>
                 <Input
                   placeholder="DELETE ALL LEADS"
