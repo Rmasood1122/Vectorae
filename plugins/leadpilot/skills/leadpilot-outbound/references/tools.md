@@ -51,6 +51,11 @@ under `untrusted_content` in every result.
 | `decline_send` | `note?` | pauses today's automatic sends; messages already queued will not send until a fresh `approve_send`; idempotent |
 | `create_pre_auth` | `days` (1–30) | pre-authorizes daily email sends for up to 30 days (email only; LinkedIn is never pre-authorized); requires the `send_approval_pre_auth_enabled` system setting |
 | `cancel_pre_auth` | — | cancels the active send pre-authorization; daily sends revert to requiring `approve_send`; idempotent |
+| `list_smtp_accounts` | — | lists all custom SMTP mailboxes: id, email, host, port, display name, daily limit, is_active, sends_today, created_at |
+| `add_smtp_account` | `email_address`, `smtp_host`, `smtp_port` (1–65535), `smtp_username`, `smtp_password`, `display_name?`, `use_tls?` (default true), `daily_limit?` (1–500, default 25) | adds a custom SMTP mailbox; password is encrypted at rest; refused when the account limit (50) is reached |
+| `test_smtp_account` | `account_id` | verifies SMTP credentials by opening a live connection and returns `{ok: true}` or an error message |
+| `update_smtp_account_status` | `account_id`, `is_active` (true/false) | pauses (`is_active=false`) or resumes (`is_active=true`) a mailbox without deleting it |
+| `delete_smtp_account` | `account_id` | permanently removes a custom SMTP mailbox; messages already queued will not send from it |
 
 ## Errors
 
