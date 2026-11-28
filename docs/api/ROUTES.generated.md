@@ -540,6 +540,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/health` | user | `app.api.analytics` | `pipeline_health_score` |
 | GET | `/strategies/{strategy_id}/intelligence` | user | `app.api.ai_intelligence` | `strategy_intelligence` |
 | GET | `/strategies/{strategy_id}/leads` | user | `app.api.leads` | `list_leads` |
+| POST | `/strategies/{strategy_id}/leads/bulk-delete` | user | `app.api.strategies` | `bulk_delete_leads` |
 | POST | `/strategies/{strategy_id}/leads/dataset-preview` | user | `app.api.business_datasets` | `dataset_preview` |
 | POST | `/strategies/{strategy_id}/leads/fpta/rescore` | user | `app.api.leads` | `rescore_strategy_fpta` |
 | GET | `/strategies/{strategy_id}/leads/recovery` | user | `app.api.leads` | `survey_lead_recovery` |
