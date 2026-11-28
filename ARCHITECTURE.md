@@ -176,7 +176,7 @@ flowchart TD
 | ID | Debt | Evidence | Next step |
 |---|---|---|---|
 | AD-1 | Error envelope has three shapes; 564 of 575 `HTTPException` raises carry free text | `ERRORS.md` §1 | Register `validation_exception_handler`; migrate to coded details |
-| AD-2 | OpenAPI declares no security scheme; `/docs` and `/openapi.json` are public in every env | `app/main.py:189-191` | Gate docs behind `APP_ENV`, add `HTTPBearer` to schema |
+| AD-2 | OpenAPI declares no security scheme; `/docs` and `/openapi.json` are public in every env | `app/main.py` (docs_url, openapi_url) | Gate docs behind `APP_ENV`, add `HTTPBearer` to schema |
 | AD-3 | Worker runs on a free 512 MiB web service with thin headroom; beat was split into the API container to fit (GAP-LV-07) | BASELINE §6, `tests/test_worker_topology.py` | D2 decision; Standard (2 GB) is BASELINE §6 option B2 |
 | AD-4 | Python 3.11 in image, 3.12 in CI | `Dockerfile:14`, `eval-gate.yml` | Pin one version |
 | AD-5 | `docs/architecture.md`, `docs/api-reference.md`, `docs/api/endpoints.md` drift from code | §header, `API_CONTRACTS.md` | Regenerate or retire (`.claude/skills/doc-sync`) |
