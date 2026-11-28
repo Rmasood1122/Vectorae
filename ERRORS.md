@@ -49,6 +49,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 |---|---|---|---|---|---|---|---|
 | `internal_server_error` | 500 | top-level | GET only | fixed: "Something went wrong" + `request_id` | `unhandled_exception` | backend | `app/core/errors.py:83` |
 | `not_found` | 404 | top-level | no | `message` (app-written) | none | backend | `app/core/errors.py:60` |
+| `strategy_not_found` | 404 | `detail={error,message}` | no | `message` | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 | `forbidden` | 403 | top-level | no | `message` | none | backend | `app/core/errors.py:66` |
 | `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py:49` |
 | `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py:104` |

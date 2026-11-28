@@ -405,6 +405,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/meetings/{meeting_id}/recording-bot` | user | `app.api.recording` | `start_recording_bot` |
 | POST | `/meetings/{meeting_id}/start` | user | `app.api.meetings` | `start_meeting` |
 | POST | `/meetings/{meeting_id}/transcript` | signed | `app.api.meetings` | `append_transcript` |
+| POST | `/messages/reschedule` | user | `app.api.messages_admin` | `reschedule_messages` |
+| GET | `/messages/reschedule/preview` | user | `app.api.messages_admin` | `preview_reschedule` |
 | GET | `/oauth/authorize` | oauth | `app.api.oauth` | `authorize` |
 | POST | `/oauth/register` | oauth | `app.api.oauth` | `register` |
 | GET | `/oauth/requests/{request_id}` | user | `app.api.oauth` | `consent_request` |
