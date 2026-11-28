@@ -23,6 +23,8 @@ READ_TOOLS = {
     "get_send_approval_state", "get_pre_auth",
     # v3 read tools
     "list_review_queue", "list_sequences",
+    # SMTP accounts (M-70: custom SMTP account management)
+    "list_smtp_accounts",
 }
 
 
@@ -61,6 +63,11 @@ WRITE_TOOLS = {
     # calls). Listed here so the read-only assertions skip them; their own
     # behaviour is asserted in tests/mcp/test_lead_ops_tools.py.
     "resume_lead_verification", "rescore_leads_fpta",
+
+    # SMTP accounts (M-70: custom SMTP account management). These tools allow
+    # users to connect their own SMTP infrastructure for email delivery.
+    "add_smtp_account", "test_smtp_account",
+    "update_smtp_account_status", "delete_smtp_account",
 }
 
 
@@ -299,6 +306,8 @@ def _valid_calls(world):
         # v3 read tools
         ("list_review_queue", {}),
         ("list_sequences", {"strategy_id": str(mine.strategy.id)}),
+        # SMTP accounts (M-70: custom SMTP account management)
+        ("list_smtp_accounts", {}),
     ]
 
 

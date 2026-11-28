@@ -52,6 +52,7 @@ from app.mcp.tools import (
     review_queue,
     send_approval,
     sequence_ops,
+    smtp_accounts,
     strategies,
 )
 
@@ -98,7 +99,8 @@ def build_server() -> MCPServer:
         ),
     )
     for module in (leads, strategies, messages, insights, chatgpt, campaigns,
-                   pre_auth, send_approval, review_queue, sequence_ops, lead_ops):
+                   pre_auth, send_approval, review_queue, sequence_ops, lead_ops,
+                   smtp_accounts):
         module.register(server)
     return server
 

@@ -79,6 +79,21 @@ def add_account(
     return account
 
 
+def get_account_or_404(
+    session: Session, account_id: uuid.UUID, user_id: uuid.UUID
+) -> CustomSmtpAccount:
+    """Retrieve an account by id and owner, or raise SmtpServiceError if not found."""
+    account = session.execute(
+        select(CustomSmtpAccount).where(
+            CustomSmtpAccount.id == account_id,
+            CustomSmtpAccount.user_id == user_id,
+        )
+    ).scalar_one_or_none()
+    if account is None:
+        raise SmtpServiceError("SMTP account not found")
+    return account
+
+
 def list_accounts(session: Session, user_id: uuid.UUID) -> List[CustomSmtpAccount]:
     return list(
         session.execute(
