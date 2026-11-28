@@ -20,7 +20,7 @@ Contract gaps measured 2026-11-13 (reported, not fixed): the app routes **628** 
 them in OpenAPI (10 use `include_in_schema=False`: OAuth callbacks, tracking, Stripe/HubSpot/Salesforce
 webhooks, `/`). **489 of the 618**
 declare an untyped success body (`dict`); the schema declares **no security scheme** on any
-operation; `/docs` and `/openapi.json` are served in every environment (`app/main.py:189-191`).
+operation; `/docs` and `/openapi.json` are served in every environment (`app/main.py` docs_url, openapi_url).
 
 ## 2. Base URLs and versioning
 
