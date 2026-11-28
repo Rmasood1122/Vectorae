@@ -47,7 +47,7 @@ class RescheduleResponse(BaseModel):
 
 
 @router.post("/reschedule")
-async def reschedule_messages(
+def reschedule_messages(
     req: RescheduleRequest,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -143,7 +143,7 @@ async def reschedule_messages(
 
 
 @router.get("/reschedule/preview")
-async def preview_reschedule(
+def preview_reschedule(
     strategy_id: str = Query(...),
     sequence_id: Optional[str] = Query(None),
     user: User = Depends(get_current_user),
