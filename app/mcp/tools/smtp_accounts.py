@@ -44,7 +44,7 @@ def register(server) -> None:
     )
     async def list_smtp_accounts_handler() -> dict[str, Any]:
         """List SMTP accounts for the current user."""
-        with tool_call(scopes.READ, "list_smtp_accounts") as ctx:
+        with tool_call() as ctx:
             if ctx.call.user is None:
                 raise ToolError("authentication required")
             accounts = svc.list_accounts(ctx.db, ctx.call.user.id)
@@ -87,7 +87,7 @@ def register(server) -> None:
         daily_limit: Annotated[int, Field(description="Max sends per day from this account (1-500)", ge=1, le=500, default=25)] = 25,
     ) -> dict[str, Any]:
         """Add a new SMTP account."""
-        with tool_call(scopes.WRITE, "add_smtp_account") as ctx:
+        with tool_call() as ctx:
             if ctx.call.user is None:
                 raise ToolError("authentication required")
             try:
@@ -129,7 +129,7 @@ def register(server) -> None:
         account_id: Annotated[str, Field(description="SMTP account id (UUID)")],
     ) -> dict[str, Any]:
         """Test an SMTP account's credentials."""
-        with tool_call(scopes.READ, "test_smtp_account") as ctx:
+        with tool_call() as ctx:
             if ctx.call.user is None:
                 raise ToolError("authentication required")
             aid = parse_id(account_id, "account_id")
@@ -164,7 +164,7 @@ def register(server) -> None:
         is_active: Annotated[bool, Field(description="true to resume, false to pause")],
     ) -> dict[str, Any]:
         """Pause or resume an SMTP account."""
-        with tool_call(scopes.WRITE, "update_smtp_account_status") as ctx:
+        with tool_call() as ctx:
             if ctx.call.user is None:
                 raise ToolError("authentication required")
             aid = parse_id(account_id, "account_id")
@@ -196,7 +196,7 @@ def register(server) -> None:
         account_id: Annotated[str, Field(description="SMTP account id (UUID)")],
     ) -> dict[str, Any]:
         """Delete an SMTP account."""
-        with tool_call(scopes.WRITE, "delete_smtp_account") as ctx:
+        with tool_call() as ctx:
             if ctx.call.user is None:
                 raise ToolError("authentication required")
             aid = parse_id(account_id, "account_id")

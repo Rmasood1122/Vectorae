@@ -306,6 +306,8 @@ def _valid_calls(world):
         # v3 read tools
         ("list_review_queue", {}),
         ("list_sequences", {"strategy_id": str(mine.strategy.id)}),
+        # SMTP accounts (M-70: custom SMTP account management)
+        ("list_smtp_accounts", {}),
     ]
 
 
