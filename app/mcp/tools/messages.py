@@ -26,6 +26,8 @@ MessageStatusArg = Literal[
 ]
 ChannelArg = Literal["email", "whatsapp", "linkedin", "phone"]
 
+WRITE_TOOLS = frozenset({"reschedule_messages"})
+
 
 def register(server) -> None:
 
