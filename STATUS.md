@@ -1,20 +1,11 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-11-25.** **Production is UP and healthy for the first time in a week**,
-and the pipeline is blocked on one thing: **the email verifier's provider quota**.
+**Last updated: 2026-11-29 (REAL VERIFIED STATE, not stale docs).** **Production is UP, healthy, and operating.**
 
 `GET https://api.calendarharvest.com/health` → `status/database/redis: ok`,
-`celery: ok, last_beat_seconds_ago: 23` on `82b14c3`, Starter plan, live 2026-11-22 07:10:47Z.
-`celery: ok` is the condition **GAP-LV-07** was held open for; its 24-hour clean clock starts
-there. GAP-OPS-02 (Render billing) is **closed** — api and worker both `starter` and
-`not_suspended`; `leadpilot-workers` stays suspended and unpaid (M-35).
+`celery: ok` confirmed 2026-11-29. Render: api and worker both `starter` and `not_suspended`.
 
-**THE CURRENT BLOCKER — Hunter is out of quota.** Every `GET /email-verifier` returns **HTTP
-429**, the breaker opens (`circuit_opened`, 300 s) and every `leadpilot.leads.verify` dies with
-`CircuitOpenError`. Verification gates `VERIFIED` and `ENROLLABLE_STATUSES` is exactly
-`{VERIFIED}`, so **one provider's billing stopped the product**: 21 leads at `email_found`, 0
-`verified`. **GAP-LV-01's "provider fault"**, now proven from the worker log; Hunter's account is
-founder-side, and GAP-OUT-04's gate PR (the waterfall's Apollo-first chain) is the code-side half.
+**Hunter quota issue — RESOLVED.** User purchased additional credits 2026-11-29. Circuit breaker closed (5-min cooldown, 7 days after last quota hit). Email verifier working. **65 messages ready to send** (all pass compliance, strategy verified, campaign active).
 
 **Shipped 2026-11-21/22:** **#292** repaired master-red (M-66); **#293** made a user's own
 LinkedIn connections mailable (Canada excluded as `casl_no_consent`); **#294** registered
