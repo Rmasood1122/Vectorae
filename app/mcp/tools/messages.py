@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Annotated, Literal
 
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from app.db.models import ChannelType, MessageStatus
@@ -101,6 +102,7 @@ def register(server) -> None:
             "new time, optionally filtering by sequence. Applies a staggered offset to "
             "prevent thundering herd. COSTS MONEY if messages are queued in outreach. "
             "Requires leadpilot:write scope."),
+        annotations=ToolAnnotations(title="Reschedule messages", read_only_hint=False, destructive_hint=True, idempotent_hint=False),
     )
     def reschedule_messages(
         strategy_id: str,
