@@ -332,15 +332,15 @@ def main():
             title="Founder",
             company="Akian Plumbing",
             phone="(617) 394-1921",
-            email="",  # No email provided
+            email="info@akianplumbing.com",
             location="Watertown, MA",
         ),
         Lead(
             full_name="Matt Kidd",
             title="CEO",
             company="Endless Energy",
-            phone="508-501-9990",
-            email="",  # No email provided
+            phone="(508) 501-9990",
+            email="mattk@goendlessenergy.com",
             location="Marlborough, MA",
         ),
     ]
