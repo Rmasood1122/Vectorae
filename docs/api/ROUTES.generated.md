@@ -489,6 +489,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/sequences/{sequence_id}/review` | user | `app.api.sequence_reviews` | `get_review` |
 | POST | `/sequences/{sequence_id}/review` | user | `app.api.sequence_reviews` | `run_review` |
 | POST | `/sequences/{sequence_id}/review/override` | user | `app.api.sequence_reviews` | `override_review` |
+| POST | `/sequences/{sequence_id}/steps` | user | `app.api.sequences` | `append_steps` |
 | PATCH | `/sequences/{sequence_id}/steps/{step_no}` | user | `app.api.sequences` | `update_step` |
 | POST | `/sequences/{sequence_id}/steps/{step_no}/followup-settings` | user | `app.api.sequences` | `update_followup_settings` |
 | GET | `/share-links` | user | `app.api.share_links` | `list_links` |

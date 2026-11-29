@@ -36,9 +36,10 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import HTTPException
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.core.plans import PlanLimitExceeded
 from app.db.models import LeadStatus, Sequence, SequenceEnrollment, SequenceStep
 from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call
@@ -49,7 +50,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence", "unenroll_lead",
                           "update_step_brief", "set_lead_status",
-                          "delete_sequence"})
+                          "delete_sequence", "append_sequence_steps"})
+
+
+class StepBrief(BaseModel):
+    """One step for append_sequence_steps: content and timing only."""
+
+    brief: str = Field(min_length=10, max_length=4000,
+                       description="The AI's instruction for writing this step's messages")
+    delay_days: int = Field(default=3, ge=0, le=60,
+                            description="Days to wait after the previous step sends")
 
 
 def _owned_sequence(db, sequence_id, user) -> Sequence:
@@ -271,6 +281,63 @@ def register(server) -> None:
             "summary": (f"Deleted sequence {summary['name']} "
                         f"({summary['channel']}) and "
                         f"{summary['messages_deleted']} queued message(s)."),
+            **summary,
+        }
+
+    @server.tool(
+        name="append_sequence_steps",
+        title="Append sequence steps",
+        description=(
+            "Adds steps to the END of an existing sequence -- the way to lengthen "
+            "a cadence that is live or has already sent (it can be neither deleted "
+            "nor rebuilt). Append-only: nothing existing is moved, edited or "
+            "removed. Each step is a brief (the AI's instruction, NOT the message) "
+            "sent on the sequence's own channel `delay_days` after the step before "
+            "it. CAUSES SENDS: every enrollment still in flight receives the new "
+            "steps once its current last step has sent. Leads who already "
+            "COMPLETED the sequence are NOT re-activated and receive nothing "
+            "(`enrollments.completed_not_resumed`). Refused, adding nothing, past "
+            "the plan's step limit or when a brief trips a blocking rule of the "
+            "pre-send review. Read the existing briefs with list_sequences first. "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Append sequence steps", idempotent=False),
+    )
+    def append_sequence_steps(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+        steps: Annotated[list[StepBrief], Field(min_length=1, max_length=10,
+                                                description="The steps to add, in order")],
+    ) -> dict[str, Any]:
+        TOOL = "append_sequence_steps"
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                summary = sequence_admin.append_steps(
+                    call.db, sequence,
+                    [sequence_admin.NewStep(template=s.brief, delay_days=s.delay_days)
+                     for s in steps],
+                    owner=call.user, commit=False)
+            except (ValueError, PlanLimitExceeded) as exc:
+                # A step rule, the cap, the review or the plan limit: the guard
+                # doing its job, so it is audited as a refusal, not a 500.
+                call.db.rollback()
+                reason = getattr(exc, "message", None) or str(exc)
+                audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                      outcome="refused", detail=reason)
+                raise ToolError(reason) from None
+            except HTTPException as exc:
+                raise refused(call, TOOL, exc, target_type="sequence",
+                              target_id=sequence_uuid) from None
+            audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                  outcome="appended", detail=(f"steps={summary['added_step_nos']} "
+                                              f"enrollments={summary['enrollments']}"))
+        counts = summary["enrollments"]
+        return {
+            "summary": (f"Added step(s) {summary['added_step_nos']} to sequence "
+                        f"{summary['name']}; it now has {summary['step_count']}. "
+                        f"{counts['continuing']} enrollment(s) in flight will receive "
+                        f"them; {counts['completed_not_resumed']} completed and "
+                        f"{counts['stopped']} stopped enrollment(s) will not."),
             **summary,
         }
 
