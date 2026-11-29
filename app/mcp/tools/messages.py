@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Annotated, Literal
 
+from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import and_, select
 
@@ -91,8 +92,6 @@ def register(server) -> None:
             **out, **untrusted.envelope(text),
             "untrusted_content_notice": untrusted.NOTICE,
         }
- claude/epic-gates-2tcvgm
-
 
     @server.tool(
         name="reschedule_messages",
@@ -179,4 +178,3 @@ def register(server) -> None:
                 "first_scheduled_at": first_time.isoformat(),
                 "last_scheduled_at": last_time.isoformat(),
             }
- master
