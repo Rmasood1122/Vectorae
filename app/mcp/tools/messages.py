@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Annotated, Literal
 
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from app.db.models import ChannelType, MessageStatus
@@ -87,3 +88,87 @@ def register(server) -> None:
             **out, **untrusted.envelope(text),
             "untrusted_content_notice": untrusted.NOTICE,
         }
+ fix/reschedule-async-bug
+
+    @server.tool(
+        name="reschedule_messages",
+        title="Reschedule messages",
+        description=(
+            "Reschedule pending (scheduled, unsent) messages in a strategy to send at a "
+            "new time, optionally filtering by sequence. Applies a staggered offset to "
+            "prevent thundering herd. COSTS MONEY if messages are queued in outreach. "
+            "Requires leadpilot:write scope."),
+        annotations=ToolAnnotations(title="Reschedule messages", read_only_hint=False, destructive_hint=True, idempotent_hint=False),
+    )
+    def reschedule_messages(
+        strategy_id: str,
+        new_scheduled_at: str | None = None,
+        offset_seconds: Annotated[int, Field(ge=0)] = 300,
+        sequence_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reschedule pending messages in a strategy."""
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        sequence_uuid = optional_id(sequence_id, "sequence_id") if sequence_id else None
+
+        # Parse new scheduled time (ISO 8601 string)
+        new_time = None
+        if new_scheduled_at:
+            try:
+                new_time = datetime.fromisoformat(new_scheduled_at.replace('Z', '+00:00'))
+            except (ValueError, AttributeError):
+                return {"error": "Invalid datetime format. Use ISO 8601 (e.g., 2026-11-28T18:42:00Z)"}
+        else:
+            new_time = datetime.now(timezone.utc)
+
+        with tool_call() as call:
+            # Verify user owns this strategy
+            strategy = call.db.scalar(
+                select(Strategy)
+                .join(Product, Product.id == Strategy.product_id)
+                .where(and_(Strategy.id == strategy_uuid, Product.user_id == call.user.id))
+            )
+            if not strategy:
+                return {"error": f"Strategy {strategy_id} not found or not owned by user"}
+
+            # Build query for messages to reschedule
+            stmt = select(Message).where(
+                and_(
+                    Message.strategy_id == strategy_uuid,
+                    Message.status == MessageStatus.SCHEDULED,
+                    Message.sent_at.is_(None),
+                )
+            )
+
+            if sequence_uuid:
+                stmt = stmt.where(Message.sequence_id == sequence_uuid)
+
+            messages = call.db.scalars(stmt).all()
+
+            if not messages:
+                return {
+                    "summary": "No pending messages found to reschedule",
+                    "updated_count": 0,
+                    "strategy_id": strategy_id,
+                    "sequence_id": sequence_id,
+                }
+
+            # Update each message with staggered time
+            for idx, msg in enumerate(messages):
+                from datetime import timedelta
+                msg.scheduled_at = new_time + timedelta(seconds=idx * offset_seconds)
+
+            call.db.commit()
+
+            first_time = new_time
+            last_time = new_time + timedelta(seconds=(len(messages) - 1) * offset_seconds)
+
+            return {
+                "summary": f"Rescheduled {len(messages)} messages",
+                "updated_count": len(messages),
+                "strategy_id": strategy_id,
+                "sequence_id": sequence_id,
+                "first_scheduled_at": first_time.isoformat(),
+                "last_scheduled_at": last_time.isoformat(),
+            }
+
+ master
