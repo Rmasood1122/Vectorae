@@ -20,6 +20,7 @@ from app.db.base import get_db
 from app.db.models import CustomSmtpAccount, User
 from app.services.smtp_channel import SmtpChannel
 from app.services import custom_smtp_service as svc
+from app.services import smtp_diagnostics
 from app.services.custom_smtp_service import SmtpServiceError
 
 router = APIRouter(tags=["smtp-accounts"])
@@ -147,11 +148,12 @@ def test_smtp_account(
     current_user: User = Depends(get_current_user),
 ) -> dict:
     account = _get_account_or_404(account_id, current_user.id, db)
-    channel = SmtpChannel(account)
-    ok = channel.health_check()
-    if not ok:
+    check = smtp_diagnostics.run(SmtpChannel(account))
+    if not check.ok:
+        # `reason` is the closed vocabulary in smtp_diagnostics.MESSAGES; no
+        # server text, username or password is in it (ERRORS.md section 5).
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="SMTP connection failed — check host, port, credentials and TLS setting",
+            detail={"error": "smtp_test_failed", **check.as_dict()},
         )
     return {"ok": True}
