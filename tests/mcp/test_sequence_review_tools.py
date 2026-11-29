@@ -368,6 +368,19 @@ def test_unenroll_lead_stops_active_enrollment(world, enrollment, db_session):
     assert rows[0].details_json["outcome"] == "unenrolled"
 
 
+def test_unenroll_lead_reason_fits_the_stop_reason_column(world, enrollment, db_session):
+    # Postgres refuses a value wider than the column; SQLite does not, so the
+    # width is asserted here rather than left to the database.
+    out = data(call_tool(world.me, "unenroll_lead",
+                         {"lead_id": str(world.mine.leads[0].id),
+                          "reason": "r" * 500},
+                         scope=WRITE))
+    assert out["stopped"] == 1
+    db_session.expire_all()
+    enr = db_session.get(m.SequenceEnrollment, enrollment.id)
+    assert len(enr.stop_reason) <= m.SequenceEnrollment.stop_reason.type.length
+
+
 def test_unenroll_lead_idempotent_when_no_enrollments(world):
     out = data(call_tool(world.me, "unenroll_lead",
                          {"lead_id": str(world.mine.leads[1].id)},

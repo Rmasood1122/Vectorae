@@ -208,8 +208,10 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 lead = crm_service.owned_lead(call.db, lead_uuid, call.user)
+                # Postgres rejects a reason wider than the column; SQLite does not.
+                width = SequenceEnrollment.stop_reason.type.length
                 stopped = sequence_engine.stop_live_enrollments(
-                    call.db, lead.id, reason=reason[:200])
+                    call.db, lead.id, reason=reason[:width])
             except HTTPException as exc:
                 raise refused(call, "unenroll_lead", exc, target_type="lead",
                               target_id=lead_uuid) from None
