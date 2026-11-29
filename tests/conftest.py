@@ -95,6 +95,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base, get_db
 from app.db import models as m  # noqa: F401  (registers tables)
+from app.models import task_error as _task_error  # noqa: F401  (task_errors lives outside app/db/models.py)
 from app.services.anthropic_client import get_client as _REAL_GET_CLIENT
 
 

@@ -141,8 +141,16 @@ def started(client, db_session, qs_on, qs_jobs, fake_source, fake_verifier):
     fake_source.feed = [make_raw(i, email=f"person{i}@co{i}.example") for i in range(5)]
     fake_verifier.verdicts["person3@co3.example"] = EmailVerificationStatus.RISKY
     fake_verifier.verdicts["person4@co4.example"] = EmailVerificationStatus.UNDELIVERABLE
+ claude/zealous-cerf-j6hxfg
     # No second address exists for these two people (keyed on full_name +
     # company_domain, which is what the waterfall's finder step asks for).
+
+    # GAP-OUT-04 / #332 turned the provider chain on by default: when the
+    # source's own address does not verify, the chain now asks the next finder
+    # for another one, and FakeVerifier.find_email invents a deliverable
+    # address for anybody. These two people have no other address, so the pool
+    # stays the 3 / 1 / 1 this fixture promises -- on the default path.
+ master
     fake_verifier.findable[("Person 3", "acme3.com")] = None
     fake_verifier.findable[("Person 4", "acme4.com")] = None
     _run_chain(db_session, batch_id, fake_source, fake_verifier)
