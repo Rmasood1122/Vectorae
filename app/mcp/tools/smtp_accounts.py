@@ -7,27 +7,55 @@ directly from their own infrastructure. These tools let them:
   add_smtp_account           connect a new account (encrypts password at rest)
   test_smtp_account          verify credentials by opening a live connection
   update_smtp_account_status pause/resume an account without deleting it
-  delete_smtp_account        permanently remove an account
+  delete_smtp_account        deactivate an account (soft delete)
 
-Each write operation audits as `mcp.smtp_accounts` (CONN-AUDIT).
+Each write operation audits as `mcp.<tool>` (CONN-AUDIT) and needs the
+`leadpilot:write` scope -- at the tool, via `tool_call(scope=...)`, and in
+`app/mcp/server.py`'s `all_write_tools` union, which builds the HTTP scope
+challenge. Both halves are required: the union alone is what a read-scoped
+HTTP client is challenged on.
+
+`tool_call()` yields a `ToolCall` whose fields are (db, user, token) -- there
+is no `.call`. `campaigns.audit` / `campaigns.refused` take `(call, tool)`
+positionally and everything else by keyword. `refused` reads
+`exc.status_code`, so it cannot take the `SmtpServiceError` this module's
+service raises; `_refuse` below records the same audit row for it.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated, Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from app.mcp import scopes
-from app.mcp.context import tool_call
-from app.mcp.tools import MAX_LIMIT, parse_id, read_only
-from app.mcp.tools.campaigns import audit, destructive, refused
+from app.mcp.context import ToolCall, tool_call
+from app.mcp.tools import parse_id, read_only
+from app.mcp.tools.campaigns import audit, destructive
 from app.services import custom_smtp_service as svc
 from app.services.smtp_channel import SmtpChannel
 
 WRITE_TOOLS = frozenset({"add_smtp_account", "test_smtp_account",
                          "update_smtp_account_status", "delete_smtp_account"})
+
+#: `security_audit_events.target_type` for every row these tools write.
+TARGET = "smtp_account"
+
+
+def _refuse(call: ToolCall, tool: str, exc: Exception, *,
+            target_id: uuid.UUID | None) -> ToolError:
+    """Audit a refusal the service raised, then hand the model its message.
+
+    `campaigns.refused` is the equivalent for an HTTPException; it reads
+    `exc.status_code`, which `svc.SmtpServiceError` does not carry.
+    """
+    call.db.rollback()
+    audit(call, tool, target_type=TARGET, target_id=target_id,
+          outcome="refused", detail=str(exc))
+    return ToolError(str(exc) if target_id is None
+                     else f"{exc} (account_id={target_id})")
 
 
 def register(server) -> None:
@@ -44,10 +72,8 @@ def register(server) -> None:
     )
     async def list_smtp_accounts_handler() -> dict[str, Any]:
         """List SMTP accounts for the current user."""
-        with tool_call() as ctx:
-            if ctx.call.user is None:
-                raise ToolError("authentication required")
-            accounts = svc.list_accounts(ctx.db, ctx.call.user.id)
+        with tool_call() as call:
+            accounts = svc.list_accounts(call.db, call.user.id)
             return {
                 "accounts": [
                     {
@@ -59,7 +85,7 @@ def register(server) -> None:
                         "use_tls": a.use_tls,
                         "daily_limit": a.daily_limit,
                         "is_active": a.is_active,
-                        "sends_today": svc.sends_today(ctx.db, a.id),
+                        "sends_today": svc.sends_today(call.db, a.id),
                         "created_at": a.created_at.isoformat(),
                     }
                     for a in accounts
@@ -74,7 +100,7 @@ def register(server) -> None:
             "Connect a new SMTP mailbox to this workspace. The password is "
             "encrypted at rest. Returns the account id if successful."
         ),
-        annotations={"destructiveHint": True},
+        annotations=destructive("Add SMTP account", idempotent=False),
     )
     async def add_smtp_account_handler(
         email_address: Annotated[str, Field(description="Email address for this mailbox")],
@@ -87,13 +113,11 @@ def register(server) -> None:
         daily_limit: Annotated[int, Field(description="Max sends per day from this account (1-500)", ge=1, le=500, default=25)] = 25,
     ) -> dict[str, Any]:
         """Add a new SMTP account."""
-        with tool_call() as ctx:
-            if ctx.call.user is None:
-                raise ToolError("authentication required")
+        with tool_call(scope=scopes.WRITE) as call:
             try:
                 account = svc.add_account(
-                    session=ctx.db,
-                    user_id=ctx.call.user.id,
+                    session=call.db,
+                    user_id=call.user.id,
                     email_address=email_address,
                     smtp_host=smtp_host,
                     smtp_port=smtp_port,
@@ -103,18 +127,18 @@ def register(server) -> None:
                     use_tls=use_tls,
                     daily_limit=daily_limit,
                 )
-                ctx.db.commit()
-                audit(ctx.db, ctx.call.user.id, "mcp.add_smtp_account",
-                      {"email": email_address, "host": smtp_host})
-                return {
-                    "id": str(account.id),
-                    "email_address": account.email_address,
-                    "status": "added",
-                }
-            except svc.SmtpServiceError as e:
-                refused(ctx.db, ctx.call.user.id, "mcp.add_smtp_account",
-                        {"error": str(e)})
-                raise ToolError(str(e))
+                account_id = account.id
+                call.db.commit()
+            except svc.SmtpServiceError as exc:
+                # The password is never in the detail: only host and port.
+                raise _refuse(call, "add_smtp_account", exc, target_id=None) from None
+            audit(call, "add_smtp_account", target_type=TARGET, target_id=account_id,
+                  outcome="added", detail=f"host={smtp_host}:{smtp_port}")
+            return {
+                "id": str(account_id),
+                "email_address": email_address,
+                "status": "added",
+            }
 
     @server.tool(
         name="test_smtp_account",
@@ -123,32 +147,27 @@ def register(server) -> None:
             "Verify SMTP credentials by opening a live connection. Tests TLS "
             "if configured. Returns success or error details."
         ),
-        annotations={"destructiveHint": True},
+        annotations=destructive("Test SMTP account", idempotent=True),
     )
     async def test_smtp_account_handler(
         account_id: Annotated[str, Field(description="SMTP account id (UUID)")],
     ) -> dict[str, Any]:
         """Test an SMTP account's credentials."""
-        with tool_call() as ctx:
-            if ctx.call.user is None:
-                raise ToolError("authentication required")
-            aid = parse_id(account_id, "account_id")
+        aid = parse_id(account_id, "account_id")
+        with tool_call(scope=scopes.WRITE) as call:
             try:
-                account = svc.get_account_or_404(ctx.db, aid, ctx.call.user.id)
-            except svc.SmtpServiceError as e:
-                raise ToolError(f"account not found: {account_id}")
-            channel = SmtpChannel(account)
-            ok = channel.health_check()
-            if ok:
-                audit(ctx.db, ctx.call.user.id, "mcp.test_smtp_account",
-                      {"account_id": str(aid), "result": "success"})
+                account = svc.get_account_or_404(call.db, aid, call.user.id)
+            except svc.SmtpServiceError as exc:
+                raise _refuse(call, "test_smtp_account", exc, target_id=aid) from None
+            if SmtpChannel(account).health_check():
+                audit(call, "test_smtp_account", target_type=TARGET, target_id=aid,
+                      outcome="success")
                 return {"ok": True, "message": "SMTP connection successful"}
-            else:
-                refused(ctx.db, ctx.call.user.id, "mcp.test_smtp_account",
-                        {"account_id": str(aid), "result": "failed"})
-                raise ToolError(
-                    "SMTP connection failed — check host, port, credentials and TLS setting"
-                )
+            audit(call, "test_smtp_account", target_type=TARGET, target_id=aid,
+                  outcome="failed")
+            raise ToolError(
+                "SMTP connection failed — check host, port, credentials and TLS setting"
+            )
 
     @server.tool(
         name="update_smtp_account_status",
@@ -157,59 +176,61 @@ def register(server) -> None:
             "Pause an SMTP account temporarily (is_active=false) without deleting it, "
             "or resume a paused account. The account remains in the workspace."
         ),
-        annotations={"destructiveHint": True},
+        annotations=destructive("Pause or resume SMTP account", idempotent=True),
     )
     async def update_smtp_account_status_handler(
         account_id: Annotated[str, Field(description="SMTP account id (UUID)")],
         is_active: Annotated[bool, Field(description="true to resume, false to pause")],
     ) -> dict[str, Any]:
         """Pause or resume an SMTP account."""
-        with tool_call() as ctx:
-            if ctx.call.user is None:
-                raise ToolError("authentication required")
-            aid = parse_id(account_id, "account_id")
+        aid = parse_id(account_id, "account_id")
+        with tool_call(scope=scopes.WRITE) as call:
             try:
-                account = svc.get_account_or_404(ctx.db, aid, ctx.call.user.id)
-                account.is_active = is_active
-                ctx.db.commit()
-                audit(ctx.db, ctx.call.user.id, "mcp.update_smtp_account_status",
-                      {"account_id": str(aid), "is_active": is_active})
-                status = "resumed" if is_active else "paused"
-                return {
-                    "id": str(account.id),
-                    "email_address": account.email_address,
-                    "status": status,
-                }
-            except svc.SmtpServiceError as e:
-                raise ToolError(f"account not found: {account_id}")
+                account = svc.get_account_or_404(call.db, aid, call.user.id)
+            except svc.SmtpServiceError as exc:
+                raise _refuse(call, "update_smtp_account_status", exc,
+                              target_id=aid) from None
+            account.is_active = is_active
+            email_address = account.email_address
+            call.db.commit()
+            status = "resumed" if is_active else "paused"
+            audit(call, "update_smtp_account_status", target_type=TARGET,
+                  target_id=aid, outcome=status)
+            return {
+                "id": str(aid),
+                "email_address": email_address,
+                "status": status,
+            }
 
     @server.tool(
         name="delete_smtp_account",
         title="Delete SMTP account",
+        # Left exactly as merged: it says "Permanently remove" and then
+        # "soft-deleted", which contradict. The connector skill reference
+        # repeats the first half. Reported, not changed here -- a docs agent
+        # owns `.claude/skills/leadpilot-outbound/references/tools.md` and its
+        # filecmp-compared copy under `plugins/leadpilot/`, and the wording
+        # should move in one place with them (R-C1).
         description=(
             "Permanently remove an SMTP account from this workspace. "
             "The account is soft-deleted (marked inactive). Cannot be undone."
         ),
-        annotations={"destructiveHint": True},
+        annotations=destructive("Delete SMTP account", idempotent=True),
     )
     async def delete_smtp_account_handler(
         account_id: Annotated[str, Field(description="SMTP account id (UUID)")],
     ) -> dict[str, Any]:
         """Delete an SMTP account."""
-        with tool_call() as ctx:
-            if ctx.call.user is None:
-                raise ToolError("authentication required")
-            aid = parse_id(account_id, "account_id")
+        aid = parse_id(account_id, "account_id")
+        with tool_call(scope=scopes.WRITE) as call:
             try:
-                svc.remove_account(ctx.db, aid, ctx.call.user.id)
-                ctx.db.commit()
-                audit(ctx.db, ctx.call.user.id, "mcp.delete_smtp_account",
-                      {"account_id": str(aid)})
-                return {
-                    "id": str(aid),
-                    "status": "deleted",
-                }
-            except svc.SmtpServiceError as e:
-                refused(ctx.db, ctx.call.user.id, "mcp.delete_smtp_account",
-                        {"account_id": str(aid), "error": str(e)})
-                raise ToolError(str(e))
+                svc.remove_account(call.db, aid, call.user.id)
+                call.db.commit()
+            except svc.SmtpServiceError as exc:
+                raise _refuse(call, "delete_smtp_account", exc, target_id=aid) from None
+            audit(call, "delete_smtp_account", target_type=TARGET, target_id=aid,
+                  outcome="deleted")
+            return {
+                "id": str(aid),
+                "status": "deleted",
+            }
