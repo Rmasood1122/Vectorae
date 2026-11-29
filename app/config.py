@@ -129,7 +129,7 @@ class Settings(BaseSettings):
 
     # --- Outreach compliance & sending (M3) --------------------------------
     public_base_url: str = "http://localhost:8000"  # used in unsubscribe links
-    sender_identity: str = "Vectorae User, 123 Main St, City, Country"  # CAN-SPAM footer identity
+    sender_identity: str = "2897 N. Druid Hills Rd. #299, Atlanta, GA 30329"  # CAN-SPAM footer identity
     gmail_daily_cap: int = 100
     gmail_warmup_start_sends: int = 10
     gmail_warmup_daily_increment: int = 10
