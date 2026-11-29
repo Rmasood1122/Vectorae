@@ -45,7 +45,11 @@ import app.integrations.apollo  # noqa: F401
 import app.services.dataset_lead_source  # noqa: F401  (lead source "dataset", local DB only)
 import app.integrations.hunter  # noqa: F401
 from app.integrations.hunter import DataSubjectOptedOut, VerificationPending
+ claude/zealous-cerf-j6hxfg
+from app.integrations.plumbing import CircuitOpenError, ExternalAPIError
+
 from app.integrations.plumbing import CircuitOpenError, ExternalAPIError, RateLimitExceeded
+ master
 
 from app.workers.celery_app import celery_app
 
@@ -685,6 +689,40 @@ VERIFY_PROVIDER_FAILURE_LIMIT = 3
 _clock = time.monotonic  # tests replace this; no wall-clock waits
 
 
+def _verifier_stopped(session: Session, batch_id: uuid.UUID, counts: dict,
+                      exc: Exception) -> dict:
+    """Record WHY the verify stage stopped asking, and hand the counts back so
+    the chain goes on to finalize (docs/features/verify-circuit-recovery.md).
+
+    Every unanswered lead stays EMAIL_FOUND: the verification gate is NOT
+    relaxed here, and a lead with no verdict never becomes VERIFIED
+    (`ENROLLABLE_STATUSES` is exactly {VERIFIED}). What this protects is the
+    BATCH -- `auto_discover_leads_impl` skips a strategy that still holds a
+    batch outside `_TERMINAL_STAGES`, so a batch stranded at VERIFYING ends
+    that strategy's daily sourcing for ever, with nothing surfaced anywhere.
+
+    The stored text carries the provider's own words on purpose:
+    `doctor.classify_error` reads `batch.error`, and "circuit open" is what
+    makes the owner's report say `provider_paused` ("resumes by itself after
+    a short cool-down") instead of "an unexpected error".
+    """
+    batch = session.get(LeadBatch, batch_id)
+    paused = isinstance(exc, CircuitOpenError)
+    if paused:
+        batch.error = (f"email verification stopped: {batch.verifier_provider} is "
+                       f"paused by its circuit breaker ({exc}). Unverified leads "
+                       "were kept and scored; resume the batch once the provider "
+                       "answers again.")
+    else:
+        batch.error = (f"email verification stopped: {batch.verifier_provider} "
+                       f"returned errors (last HTTP status "
+                       f"{getattr(exc, 'status', None)}). Unverified leads "
+                       "were kept and scored; resume the batch to verify them.")
+    session.commit()
+    counts["stopped"] = "verifier_circuit_open" if paused else "verifier_errors"
+    return counts
+
+
 def verify_emails_impl(
     session: Session, batch_id: uuid.UUID, verifier: EmailVerifier | None = None,
     *, after: uuid.UUID | None = None,
@@ -743,6 +781,18 @@ def verify_emails_impl(
             counts["pending"] = counts.get("pending", 0) + 1
             failures_in_a_row = 0
             continue
+        except CircuitOpenError as exc:
+            # The breaker is open for the whole PROVIDER, not for this one
+            # address: every further call fails instantly for the cooldown
+            # (300 s), so stop at the first one. This branch exists because
+            # CircuitOpenError is not an ExternalAPIError -- without it the
+            # exception left the stage, `_run_stage` retried 3 x 30 s into a
+            # breaker open for 300 s, the task died, and the chain (no
+            # link_error) never reached finalize.
+            counts["unverified"] = counts.get("unverified", 0) + 1
+            logger.warning("batch %s: %s is paused by its circuit breaker; "
+                           "unverified leads kept", batch_id, exc)
+            return _verifier_stopped(session, batch_id, counts, exc)
         except ExternalAPIError as exc:
             # Quota used up, bad key, provider outage. The lead stays
             # EMAIL_FOUND. After a few in a row stop asking -- every further
@@ -752,14 +802,7 @@ def verify_emails_impl(
             logger.warning("batch %s: verifier error (status=%s), lead left unverified",
                            batch_id, getattr(exc, "status", None))
             if failures_in_a_row >= VERIFY_PROVIDER_FAILURE_LIMIT:
-                batch = session.get(LeadBatch, batch_id)
-                batch.error = (f"email verification stopped: {batch.verifier_provider} "
-                               f"returned errors (last HTTP status "
-                               f"{getattr(exc, 'status', None)}). Unverified leads "
-                               "were kept and scored; resume the batch to verify them.")
-                session.commit()
-                counts["stopped"] = "verifier_errors"
-                return counts
+                return _verifier_stopped(session, batch_id, counts, exc)
             continue
         if asked:
             # Only an ANSWER ends a run of failures. A verdict read off the
@@ -893,6 +936,24 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
         counts["stopped"] = stopped
     return counts
 
+ claude/zealous-cerf-j6hxfg
+def _verify_emails_waterfall(session: Session, batch: LeadBatch,
+                             verifier: EmailVerifier) -> dict:
+    """F01 verify stage: map the verdict the find stage stored. A lead with no
+    verdict for its current address (the flag was switched on mid-batch, or
+    the address was edited) is verified now -- once, ledgered.
+
+    This is the LIVE path: `waterfall_enrichment_enabled` defaults to True
+    (gate commit 7f26995, 2026-11-29). `wf.verify_address` re-raises every
+    provider exception after its ledger row, so the provider-failure
+    handling below has to mirror the legacy loop's: without it one 429, or a
+    breaker opened by a run of them, left the stage by exception and the
+    batch was stranded at VERIFYING (docs/features/verify-circuit-recovery.md).
+    """
+    from app.services import provenance  # noqa: PLC0415
+    from app.services import waterfall_enrichment as wf  # noqa: PLC0415
+
+ master
 
 def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
                           verifier: EmailVerifier) -> bool:
@@ -908,6 +969,79 @@ def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
     from app.services import lead_status as _lead_status  # noqa: PLC0415
     from app.services import provenance  # noqa: PLC0415
     from app.services import waterfall_enrichment as wf  # noqa: PLC0415
+
+ claude/zealous-cerf-j6hxfg
+    counts = {"verified": 0, "flagged": 0, "dropped": 0}
+    failures_in_a_row = 0
+    for lead in leads:
+        record = wf.verdict_for(lead)
+        if record is None:
+            if not lead.email or is_suppressed(session, email=lead.email):
+                lead.status = LeadStatus.DROPPED
+                lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                        "dropped_reason": ("suppressed" if lead.email
+                                                           else "no_email_found")}
+                session.commit()
+                counts["dropped"] += 1
+                continue
+            ctx = wf.context_for_lead(session, lead, batch)
+            try:
+                verified = wf.verify_address(session, lead, lead.email, verifier, ctx,
+                                             step="verify")
+            except DataSubjectOptedOut:
+                _opted_out_at_provider(session, lead)
+                counts["dropped"] += 1
+                continue
+            except VerificationPending:
+                # No answer yet for THIS address (HTTP 202 / 222). It stays
+                # EMAIL_FOUND and is asked again on a resume; one slow mail
+                # server must not end the batch. Caught BEFORE
+                # ExternalAPIError, which it subclasses.
+                counts["pending"] = counts.get("pending", 0) + 1
+                failures_in_a_row = 0
+                continue
+            except CircuitOpenError as exc:
+                # Provider-wide pause: asking again inside the cooldown
+                # cannot answer. Keep the leads, record the reason, finalize.
+                counts["unverified"] = counts.get("unverified", 0) + 1
+                logger.warning("batch %s: %s is paused by its circuit breaker; "
+                               "unverified leads kept", batch.id, exc)
+                return _verifier_stopped(session, batch.id, counts, exc)
+            except ExternalAPIError as exc:
+                counts["unverified"] = counts.get("unverified", 0) + 1
+                failures_in_a_row += 1
+                logger.warning("batch %s: verifier error (status=%s), lead left unverified",
+                               batch.id, getattr(exc, "status", None))
+                if failures_in_a_row >= VERIFY_PROVIDER_FAILURE_LIMIT:
+                    return _verifier_stopped(session, batch.id, counts, exc)
+                continue
+            failures_in_a_row = 0
+            record = wf.store_verdict(
+                lead, verdict=verified.verdict, email=lead.email,
+                provider=lead.source, verifier=verified.verifier, score=verified.score,
+                legacy_status=verified.legacy_status, checked_at=verified.checked_at)
+
+        verdict = record["verdict"]
+        # Same named-role gate as the legacy stage, so turning the waterfall
+        # on cannot bypass it (docs/features/verified-requires-named-role.md).
+        raw_status = wf.LEAD_STATUS_FOR[verdict]
+        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
+        lead.enrichment_json = {
+            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+            # The legacy key, still read by older consumers.
+            "verification": {"status": record.get("legacy_status") or verdict,
+                             "score": record.get("score")},
+        }
+        provenance.record_email_verification(session, lead, wf.PROVENANCE_STATUS_FOR[verdict],
+                                             record.get("score"), commit=False)
+        session.commit()
+        if lead.status is LeadStatus.VERIFIED:
+            counts["verified"] += 1
+        elif lead.status is LeadStatus.FLAGGED:
+            counts["flagged"] += 1
+        else:
+            counts["dropped"] += 1
+    return counts
 
     record = wf.verdict_for(lead)
     asked = False
@@ -943,6 +1077,7 @@ def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
                                          record.get("score"), commit=False)
     session.commit()
     return asked
+ master
 
 
 def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,

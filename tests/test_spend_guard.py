@@ -550,7 +550,15 @@ class TestDataGate:
 
     def test_legacy_hunter_calls_are_metered_when_the_waterfall_is_off(self, on, test_user,
                                                                        fake_redis):
+ claude/zealous-cerf-j6hxfg
+        """REQUIREMENT CHANGED: `waterfall_enrichment_enabled` defaults to True
+        since GAP-OUT-04's gate PR #332 (`7f269950`), so the condition in this
+        test's own name has to be set rather than inherited -- with the
+        waterfall ON, F01 ledgers the call itself (the test above). The
+        assertion is unchanged (R-G2)."""
+
         # "Off" is no longer the default (GAP-OUT-04 / #332), so say it.
+ master
         system_settings.set(on, "waterfall_enrichment_enabled", False)
         batch = make_batch(on, make_strategy(on, test_user), verifier="hunter")
         adapter, _ = _hunter(fake_redis)
