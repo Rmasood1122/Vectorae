@@ -1,4 +1,4 @@
-"""Message tools: list_messages, get_message.
+"""Message tools: list_messages, get_message, reschedule_messages.
 
 Through message_read (tenant filter on the lead's Product.user_id). A list
 carries structured fields only; get_message adds subject/body -- model
@@ -7,12 +7,14 @@ output written from prospect data -- under untrusted_content.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, Annotated, Literal
 
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from sqlalchemy import and_, select
 
-from app.db.models import ChannelType, MessageStatus
+from app.db.models import ChannelType, Message, MessageStatus, Product, Strategy
 from app.mcp import untrusted
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, optional_id, parse_id, read_only
@@ -88,7 +90,6 @@ def register(server) -> None:
             **out, **untrusted.envelope(text),
             "untrusted_content_notice": untrusted.NOTICE,
         }
- fix/reschedule-async-bug
 
     @server.tool(
         name="reschedule_messages",
@@ -154,7 +155,6 @@ def register(server) -> None:
 
             # Update each message with staggered time
             for idx, msg in enumerate(messages):
-                from datetime import timedelta
                 msg.scheduled_at = new_time + timedelta(seconds=idx * offset_seconds)
 
             call.db.commit()
@@ -170,5 +170,3 @@ def register(server) -> None:
                 "first_scheduled_at": first_time.isoformat(),
                 "last_scheduled_at": last_time.isoformat(),
             }
-
- master
