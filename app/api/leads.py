@@ -281,7 +281,8 @@ def survey_lead_recovery(
     Reads only: no writes, no provider call, no spend. This is the question
     that was previously answerable only by querying the database by hand --
     which is why 451 of 542 leads (83%) sat dropped for a week unnoticed
-    (GAP-LV-01)."""
+    (GAP-LV-01). `stranded` counts leads left at `enriched` with no email
+    whose batch is no longer running (GAP-LV-18)."""
     strategy = _owned_strategy(db, strategy_id, current_user)
     return {"strategy_id": str(strategy_id), **lead_recovery.survey(db, strategy)}
 
@@ -403,7 +404,9 @@ def recover_dropped_leads(
     find_emails -> verify -> finalize for their batches, which costs provider
     calls -- so it is rate limited and metered like the other paid lead
     actions. Leads dropped by a DECISION (suppression, an exclusion list, a
-    data-subject objection, a duplicate) are never recovered.
+    data-subject objection, a duplicate) are never recovered. Leads stranded
+    at `enriched` with no email (their chain died) are re-run with them and
+    reported as `stranded`; a batch still running is left alone.
     """
     strategy = _owned_strategy(db, strategy_id, current_user)
     wanted = None

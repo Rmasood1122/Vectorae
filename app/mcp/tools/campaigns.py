@@ -411,7 +411,11 @@ def register(server) -> None:
             "Recovers only leads dropped by a FAILURE -- no domain found, the "
             "domain-lookup provider erred, a domain that did not match the company, "
             "a geography refusal, a missing or mangled contact name, or an email "
-            "search that found nothing. It NEVER touches a lead dropped by a "
+            "search that found nothing, or a provider that rejected that one "
+            "lead's request. It also re-runs STRANDED leads -- left at 'enriched' "
+            "with no email because their pipeline run died (a provider outage) -- "
+            "reported separately as `stranded`; they are not filtered by "
+            "`reasons`, and a batch still running is never touched. It NEVER touches a lead dropped by a "
             "decision: suppression, this account's exclusion list, a data-subject "
             "objection at the provider, or a duplicate address. An unrecognised "
             "drop reason is left alone too. "
@@ -457,12 +461,14 @@ def register(server) -> None:
             if not dry_run:
                 audit(call, "recover_leads", target_type="strategy",
                       target_id=strategy_uuid, outcome="recovered",
-                      detail=f"recovered={out['recovered']} by_reason={out['by_reason']}")
+                      detail=(f"recovered={out['recovered']} stranded={out['stranded']} "
+                              f"by_reason={out['by_reason']}"))
         verb = "Would recover" if dry_run else "Recovered"
         return {
             "summary": (
                 f"{verb} {out['recovered']} of {survey['dropped_total']} dropped "
-                f"lead(s) on strategy {strategy_uuid}. "
+                f"lead(s) on strategy {strategy_uuid}, plus {out['stranded']} stranded "
+                f"at 'enriched' with no email. "
                 f"By reason: {out['by_reason'] or 'none'}. "
                 + ("Nothing was written -- call again with dry_run=false to apply."
                    if dry_run else
