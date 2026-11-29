@@ -11,6 +11,10 @@ Covers:
     (three 0115 revisions and the 0116 merge have since moved it on)
 
     (it was the head until the three 0115 revisions landed)
+  * GAP-LV-09: cancelling a pre-auth REVOKES the daily approvals the beat
+    minted from it, and a decline is not undone by the next morning's beat
+    run -- the stop survives the day boundary
+    (docs/features/send-stop-revocation.md)
 """
 
 from __future__ import annotations
@@ -22,8 +26,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.db import models as m
+from app.services import daily_send_approval as dsa
 from app.services import send_approval_pre_auth as svc
 from tests.conftest import auth_headers
+
+#: Captured at import, before conftest's autouse `daily_send_approval_off`
+#: replaces it for the test run (the same trick the sealed suite uses).
+_REAL_ENABLED = dsa.enabled
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +56,37 @@ def _enable_feature(monkeypatch):
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _settings_on(monkeypatch, keys: set[str]) -> None:
+    """Turn the named system settings ON, leaving every other setting at its
+    real value (so no other send gate changes behaviour under these tests)."""
+    import app.services.system_settings as ss
+
+    orig_get = ss.get
+
+    def _patched_get(db, key):
+        if key in keys:
+            return True
+        return orig_get(db, key)
+
+    monkeypatch.setattr(ss, "get", _patched_get)
+
+
+# GAP-LV-09 clocks. Every instant a test compares against is pinned here and
+# passed in explicitly -- nothing is read from the real clock and nothing is
+# left to a DB default (MEMORY.md M-69).
+DAY1_SET = datetime(2026, 8, 11, 7, 0, tzinfo=timezone.utc)     # owner pre-authorizes
+DAY1_BEAT = datetime(2026, 8, 11, 7, 30, tzinfo=timezone.utc)   # the 07:30 UTC beat
+DAY1_NOON = datetime(2026, 8, 11, 12, 0, tzinfo=timezone.utc)   # owner revokes
+DAY1_EVENING = datetime(2026, 8, 11, 18, 0, tzinfo=timezone.utc)
+DAY2_BEAT = datetime(2026, 8, 12, 7, 30, tzinfo=timezone.utc)   # the NEXT morning
+DAY2_NOON = datetime(2026, 8, 12, 12, 0, tzinfo=timezone.utc)   # inside the send window
+DAY3_BEAT = datetime(2026, 8, 13, 7, 30, tzinfo=timezone.utc)
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -365,3 +405,188 @@ class TestPreAuthorizeAPI:
         )
         # API key hits _require_person → 403
         assert resp.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# GAP-LV-09: the stop must survive the day boundary
+# ---------------------------------------------------------------------------
+
+
+def _pre_authorized_and_approved(db_session, user, monkeypatch):
+    """Production shape of GAP-LV-09: monthly approval mode is ON, the owner
+    pre-authorizes 30 days, and the 07:30 beat has minted a DailySendApproval
+    row valid for 30 days."""
+    _settings_on(monkeypatch, {svc.SETTING_KEY, dsa.MONTHLY_APPROVAL_FLAG})
+    svc.create_or_replace(db_session, user.id, actor_id=user.id, days=30, now=DAY1_SET)
+    db_session.commit()
+    out = svc.run_scheduled_approvals(db_session, now=DAY1_BEAT)
+    assert out["approved"] == 1, out
+    row = db_session.query(m.DailySendApproval).one()
+    assert row.status == dsa.APPROVED
+    # The long-dated instant that outlived the revocation in production.
+    assert _aware(row.valid_until) == DAY1_BEAT + timedelta(days=30)
+    return row
+
+
+class TestCancelRevokesTheApprovalsItMinted:
+    def test_the_following_day_is_not_approved_after_a_cancel(
+            self, db_session, test_user, monkeypatch):
+        """THE decisive test. Pre-auth active, the beat has minted a long-dated
+        approval, the owner cancels -- and the NEXT DAY nothing is approved."""
+        minted = _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+
+        assert svc.cancel(db_session, test_user.id, now=DAY1_NOON) is True
+        db_session.commit()
+        assert svc.get_active(db_session, test_user.id, now=DAY1_NOON) is None
+
+        # Same day: the decision the owner revoked is no longer in force.
+        assert dsa.effective_decision(db_session, test_user.id, DAY1_NOON) is None
+        assert dsa.state(db_session, test_user.id, DAY1_NOON)["status"] == dsa.PENDING
+
+        # ACROSS THE DAY BOUNDARY -- the exact failure mode (GAP-LV-09 step 5).
+        assert dsa.effective_decision(db_session, test_user.id, DAY2_NOON) is None
+        tomorrow = dsa.state(db_session, test_user.id, DAY2_NOON)
+        assert tomorrow["status"] == dsa.PENDING
+        assert tomorrow["approved_channels"] == []
+        # ... and the day after that.
+        assert dsa.effective_decision(db_session, test_user.id, DAY3_BEAT) is None
+
+        # The decision itself is kept as a record; only its validity is cut
+        # back to the revocation instant.
+        db_session.refresh(minted)
+        assert minted.status == dsa.APPROVED
+        assert _aware(minted.valid_until) == DAY1_NOON
+
+    def test_the_revocation_is_audited(self, db_session, test_user, monkeypatch):
+        _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+        svc.cancel(db_session, test_user.id, now=DAY1_NOON)
+        db_session.commit()
+        rows = (db_session.query(m.ComplianceAuditLog)
+                .filter_by(decision=svc.AUDIT_REVOKED).all())
+        assert len(rows) == 1
+        assert rows[0].user_id == test_user.id
+        assert rows[0].checks_json["approvals_revoked"] == 1
+        assert rows[0].checks_json["reason"] == svc.REASON_CANCELLED
+        assert rows[0].checks_json["revoked_at"] == DAY1_NOON.isoformat()
+
+    def test_cancel_is_idempotent_and_still_reports_whether_one_existed(
+            self, db_session, test_user, monkeypatch):
+        _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+        assert svc.cancel(db_session, test_user.id, now=DAY1_NOON) is True
+        db_session.commit()
+        assert svc.cancel(db_session, test_user.id, now=DAY1_NOON + timedelta(minutes=1)) is False
+        db_session.commit()
+        assert dsa.effective_decision(db_session, test_user.id, DAY2_NOON) is None
+
+    def test_cancel_revokes_even_when_the_pre_auth_has_already_expired(
+            self, db_session, test_user, monkeypatch):
+        """The pre-auth row can expire on its own while a 30-day approval it
+        minted is still in force; `cancel` returns False and still stops it."""
+        _settings_on(monkeypatch, {svc.SETTING_KEY, dsa.MONTHLY_APPROVAL_FLAG})
+        svc.create_or_replace(db_session, test_user.id, actor_id=test_user.id,
+                              days=1, now=DAY1_SET)
+        db_session.commit()
+        svc.run_scheduled_approvals(db_session, now=DAY1_BEAT)
+        svc.cancel(db_session, test_user.id)            # row gone, no `now` passed
+        db_session.commit()
+        later = DAY1_BEAT + timedelta(days=3)
+        assert svc.cancel(db_session, test_user.id, now=later) is False
+        db_session.commit()
+        assert dsa.effective_decision(db_session, test_user.id, later) is None
+
+    def test_another_accounts_approval_is_untouched(self, db_session, test_user, monkeypatch):
+        other = m.User(email="other-preauth-revoke@leadpilot.dev", password_hash="x")
+        db_session.add(other)
+        db_session.commit()
+        _settings_on(monkeypatch, {svc.SETTING_KEY, dsa.MONTHLY_APPROVAL_FLAG})
+        for user in (test_user, other):
+            svc.create_or_replace(db_session, user.id, actor_id=user.id, days=30, now=DAY1_SET)
+            db_session.commit()
+        assert svc.run_scheduled_approvals(db_session, now=DAY1_BEAT)["approved"] == 2
+
+        svc.cancel(db_session, test_user.id, now=DAY1_NOON)
+        db_session.commit()
+        assert dsa.effective_decision(db_session, test_user.id, DAY2_NOON) is None
+        kept = dsa.effective_decision(db_session, other.id, DAY2_NOON)
+        assert kept is not None and kept.status == dsa.APPROVED
+
+    def test_the_send_path_defers_the_next_day_after_a_cancel(
+            self, db_session, test_user, monkeypatch, enrolled, verified_leads, fake_channel):
+        """End to end through the real gate: after the cancel, the next day's
+        automatic message is DEFERRED (still SCHEDULED, never sent)."""
+        from app.workers import outreach_tasks
+
+        monkeypatch.setattr(dsa, "enabled", _REAL_ENABLED)
+        monkeypatch.setattr(outreach_tasks, "_get_channel", lambda s, a: fake_channel)
+        _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+        svc.cancel(db_session, test_user.id, now=DAY1_NOON)
+        db_session.commit()
+
+        message = (db_session.query(m.Message)
+                   .filter_by(status=m.MessageStatus.SCHEDULED)
+                   .order_by(m.Message.created_at, m.Message.id).first())
+        result = outreach_tasks.send_message_impl(db_session, message.id, now=DAY2_NOON)
+        db_session.refresh(message)
+        assert result == dsa.SEND_RESULT_AWAITING
+        assert message.status is m.MessageStatus.SCHEDULED
+        assert fake_channel.sent == []
+
+
+class TestADeclineSurvivesTheNextBeatRun:
+    def test_the_beat_does_not_re_approve_after_a_decline(
+            self, db_session, test_user, monkeypatch):
+        _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+        dsa.decline(db_session, test_user.id, actor_id=test_user.id,
+                    note="stop", now=DAY1_EVENING)
+
+        out = svc.run_scheduled_approvals(db_session, now=DAY2_BEAT)
+        assert out["approved"] == 0
+        assert out["declined"] == 1
+        assert out["errors"] == []
+
+        assert dsa.effective_decision(db_session, test_user.id, DAY2_NOON) is None
+        assert dsa.state(db_session, test_user.id, DAY2_NOON)["status"] == dsa.PENDING
+        # And the next morning too: nothing resumes on its own.
+        assert svc.run_scheduled_approvals(db_session, now=DAY3_BEAT)["approved"] == 0
+        assert dsa.effective_decision(
+            db_session, test_user.id, DAY3_BEAT + timedelta(hours=4)) is None
+
+    def test_a_decline_on_a_later_day_revokes_the_long_dated_approval_too(
+            self, db_session, test_user, monkeypatch):
+        """The production sequence: the approval was decided on one day with a
+        far-off `valid_until`, and the owner declines on a LATER day -- a
+        different row. The decline covers that day only, so unless the old
+        approval is revoked it is back in force the morning after."""
+        minted = _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+        dsa.decline(db_session, test_user.id, actor_id=test_user.id, now=DAY2_NOON)
+
+        db_session.refresh(minted)
+        assert _aware(minted.valid_until) == DAY2_NOON
+        in_force = dsa.effective_decision(db_session, test_user.id,
+                                          DAY2_NOON + timedelta(hours=1))
+        assert in_force is not None and in_force.status == dsa.DECLINED
+        # The day after, once the decline itself has expired.
+        assert dsa.effective_decision(db_session, test_user.id, DAY3_BEAT) is None
+        assert dsa.state(db_session, test_user.id, DAY3_BEAT)["status"] == dsa.PENDING
+
+    def test_a_decline_before_the_pre_auth_does_not_block_it(
+            self, db_session, test_user, monkeypatch):
+        """Precision: the owner declined, then DELIBERATELY pre-authorized
+        afterwards. The later authorization is the owner's current word."""
+        _settings_on(monkeypatch, {svc.SETTING_KEY, dsa.MONTHLY_APPROVAL_FLAG})
+        dsa.decline(db_session, test_user.id, actor_id=test_user.id, now=DAY1_SET)
+        svc.create_or_replace(db_session, test_user.id, actor_id=test_user.id,
+                              days=30, now=DAY1_NOON)
+        db_session.commit()
+        out = svc.run_scheduled_approvals(db_session, now=DAY2_BEAT)
+        assert out["approved"] == 1
+        assert out["declined"] == 0
+
+    def test_a_later_approval_lets_the_beat_resume(self, db_session, test_user, monkeypatch):
+        _pre_authorized_and_approved(db_session, test_user, monkeypatch)
+        dsa.decline(db_session, test_user.id, actor_id=test_user.id, now=DAY1_EVENING)
+        assert svc.run_scheduled_approvals(db_session, now=DAY2_BEAT)["approved"] == 0
+        # The owner approves by hand: that is a newer decision than the decline.
+        dsa.approve(db_session, test_user.id, actor_id=test_user.id,
+                    channels=["email"], now=DAY2_NOON)
+        assert svc.run_scheduled_approvals(db_session, now=DAY3_BEAT)["approved"] == 1

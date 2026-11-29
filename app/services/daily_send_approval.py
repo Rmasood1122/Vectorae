@@ -620,9 +620,18 @@ def decline(db: Session, user_id, *, actor_id, note: str | None = None,
             now: datetime | None = None) -> dict:
     """Record a decline: no automatic sending today (anything approved earlier
     today stops too, and its LinkedIn acknowledgement is cleared). Approving
-    later the same day is still possible -- with a fresh acknowledgement."""
+    later the same day is still possible -- with a fresh acknowledgement.
+
+    A decline covers TODAY. So any longer-dated approval still in force -- the
+    30-day row monthly approval mode mints, or one the send-approval pre-auth
+    beat minted -- is revoked first: without that, this decline won today on
+    `decided_at DESC`, expired at midnight, and the old approval was back in
+    force tomorrow (GAP-LV-09, docs/features/send-stop-revocation.md)."""
+    from app.services import send_approval_pre_auth as pre_auth  # noqa: PLC0415
+
     now = _aware(now or _now())
     uid = _uuid(user_id)
+    pre_auth.revoke_standing_approvals(db, uid, reason=pre_auth.REASON_DECLINED, now=now)
     tz_name, source = account_timezone(db, uid)
     today, _start, end = local_day(now, tz_name)
     gated = gated_channels(db)

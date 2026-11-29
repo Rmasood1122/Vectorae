@@ -32,6 +32,10 @@ def run_pre_auth_approvals(self) -> dict:
         logger.info("pre_auth_approvals_complete",
                     approved=result["approved"],
                     skipped=result["skipped"],
+                    # Accounts left alone because the owner declined since
+                    # pre-authorizing (GAP-LV-09): the only signal an operator
+                    # has that a pre-auth is dormant on purpose.
+                    declined=result["declined"],
                     errors=len(result["errors"]))
         return result
     except Exception as exc:  # noqa: BLE001
