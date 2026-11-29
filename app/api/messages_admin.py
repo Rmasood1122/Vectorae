@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.db.base import get_db
-from app.db.models import Message, MessageStatus, Strategy, Product, User
+from app.db.models import Message, MessageStatus, Strategy, Product, User, Sequence
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -66,11 +67,17 @@ def reschedule_messages(
         Count of updated messages and their new scheduled times
     """
 
+    # Parse strategy_id as UUID
+    try:
+        strategy_uuid = uuid.UUID(req.strategy_id)
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=400, detail={"error": "invalid_strategy_id"})
+
     # Verify user owns this strategy (R-C4: tenant isolation)
     strategy = db.scalar(
         select(Strategy)
         .join(Product, Product.id == Strategy.product_id)
-        .where(and_(Strategy.id == req.strategy_id, Product.user_id == user.id))
+        .where(and_(Strategy.id == strategy_uuid, Product.user_id == user.id))
     )
 
     if not strategy:
@@ -79,18 +86,27 @@ def reschedule_messages(
             detail={"error": "strategy_not_found", "message": "Strategy not found or not owned by user"},
         )
 
+    # Parse sequence_id if provided
+    sequence_uuid = None
+    if req.sequence_id:
+        try:
+            sequence_uuid = uuid.UUID(req.sequence_id)
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=400, detail={"error": "invalid_sequence_id"})
+
     # Build query for messages to reschedule
-    stmt = select(Message).where(
+    # Note: Message doesn't have strategy_id; must join through Sequence
+    stmt = select(Message).join(Sequence).where(
         and_(
-            Message.strategy_id == req.strategy_id,
+            Sequence.strategy_id == strategy_uuid,
             Message.status == MessageStatus.SCHEDULED,
             Message.sent_at.is_(None),
         )
     )
 
     # Optional: filter by sequence
-    if req.sequence_id:
-        stmt = stmt.where(Message.sequence_id == req.sequence_id)
+    if sequence_uuid:
+        stmt = stmt.where(Message.sequence_id == sequence_uuid)
 
     messages = db.scalars(stmt).all()
 

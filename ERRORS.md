@@ -67,6 +67,8 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `insufficient_scope` | 403 | MCP step-up (RFC 6750 §3.1) | after step-up | connector UI | mcp | connector | `app/mcp/stepup.py:121` |
 | `sequence_has_sent_mail` | 409 | `detail={error,message,sent}` | no | `message` (names the count, says to pause instead) | none | backend | `app/api/sequences.py` (sequence_has_sent_mail) |
 | `sequence_already_launched` | 409 | `detail={error,message}` | no for structural fields; content fields are editable | `message` (names the locked field and what is still editable) | none | backend | `app/api/sequences.py` (sequence_already_launched) |
+| `invalid_strategy_id` | 400 | `detail={error}` | no | "Invalid strategy ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
+| `invalid_sequence_id` | 400 | `detail={error}` | no | "Invalid sequence ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
 (`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
