@@ -700,8 +700,14 @@ def verify_emails_impl(
 
     from app.services import waterfall_enrichment  # noqa: PLC0415
 
-    if waterfall_enrichment.enabled(session):
-        return _verify_emails_waterfall(session, batch, verifier)
+    # F01: with the waterfall on, a lead normally arrives carrying the verdict
+    # the find stage paid for, and this stage only maps it. A lead WITHOUT one
+    # (an import, a resume, a flag switched on mid-batch) is asked about here,
+    # so both paths share one loop: the handover and the provider-error rules
+    # below must hold whichever path makes the call. They did not -- the
+    # waterfall path had its own loop with neither, so one 202 or a used-up
+    # quota failed the whole stage and a large import could not finish.
+    use_waterfall = waterfall_enrichment.enabled(session)
 
     query = (select(Lead).where(Lead.batch_id == batch_id,
                                 Lead.status == LeadStatus.EMAIL_FOUND)
@@ -712,7 +718,10 @@ def verify_emails_impl(
     more_after_chunk = len(leads) > VERIFY_CHUNK
     leads = leads[:VERIFY_CHUNK]
 
-    from app.services import lead_status as _lead_status  # noqa: PLC0415
+    # One lead, on whichever path is on. Each maps its own verdict and calls
+    # the named-role gate itself (tests/test_verified_requires_named_role.py
+    # scans for exactly that), so the loop below never sees a verdict.
+    verify_one = _verify_one_waterfall if use_waterfall else _verify_one_legacy
 
     deadline = _clock() + settings.pipeline_step_timeout_seconds * VERIFY_TIME_SHARE
     counts = {"verified": 0, "flagged": 0, "dropped": 0}
@@ -723,7 +732,7 @@ def verify_emails_impl(
             raise StageIncomplete(last_id, counts)
         last_id = lead.id
         try:
-            result = verifier.verify(lead.email)
+            asked = verify_one(session, batch, lead, verifier)
         except DataSubjectOptedOut:
             _opted_out_at_provider(session, lead)
             counts["dropped"] += 1
@@ -752,24 +761,11 @@ def verify_emails_impl(
                 counts["stopped"] = "verifier_errors"
                 return counts
             continue
-        failures_in_a_row = 0
-        # An automatic VERIFIED needs a named role to address
-        # (docs/features/verified-requires-named-role.md). `raw` is kept so the
-        # hold reason can be recorded when the gate narrows the verdict.
-        raw_status = result.lead_status
-        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
-        lead.enrichment_json = {
-            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
-            "verification": {"status": result.status.value, "score": result.score},
-        }
-        # Part 1 Feature 10: the verifier's three verdicts are three different
-        # SOURCES, not one source with three scores -- deliverable is a checked
-        # fact, risky is a warning, unknown was never checked at all.
-        from app.services import provenance  # noqa: PLC0415
-
-        provenance.record_email_verification(session, lead, result.status.value,
-                                             result.score, commit=False)
-        session.commit()  # per-lead: resume-safe
+        if asked:
+            # Only an ANSWER ends a run of failures. A verdict read off the
+            # lead proves nothing about the provider, and letting it reset the
+            # count would keep a dead provider being asked all batch long.
+            failures_in_a_row = 0
         if lead.status is LeadStatus.VERIFIED:
             counts["verified"] += 1
         elif lead.status is LeadStatus.FLAGGED:
@@ -779,6 +775,33 @@ def verify_emails_impl(
     if more_after_chunk:
         raise StageIncomplete(last_id, counts)
     return counts
+
+
+def _verify_one_legacy(session: Session, batch: LeadBatch, lead: Lead,
+                       verifier: EmailVerifier) -> bool:
+    """Legacy verify stage, one lead: ask the verifier, store the answer.
+    Provider exceptions propagate to verify_emails_impl before anything is
+    written. Returns True: the provider was asked and answered."""
+    from app.services import lead_status as _lead_status  # noqa: PLC0415
+    from app.services import provenance  # noqa: PLC0415
+
+    result = verifier.verify(lead.email)
+    # An automatic VERIFIED needs a named role to address
+    # (docs/features/verified-requires-named-role.md). `raw` is kept so the
+    # hold reason can be recorded when the gate narrows the verdict.
+    raw_status = result.lead_status
+    lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
+    lead.enrichment_json = {
+        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+        "verification": {"status": result.status.value, "score": result.score},
+    }
+    # Part 1 Feature 10: the verifier's three verdicts are three different
+    # SOURCES, not one source with three scores -- deliverable is a checked
+    # fact, risky is a warning, unknown was never checked at all.
+    provenance.record_email_verification(session, lead, result.status.value,
+                                         result.score, commit=False)
+    session.commit()  # per-lead: resume-safe
+    return True
 
 
 def _find_emails_waterfall(session: Session, batch: LeadBatch,
@@ -871,66 +894,55 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
     return counts
 
 
-def _verify_emails_waterfall(session: Session, batch: LeadBatch,
-                             verifier: EmailVerifier) -> dict:
-    """F01 verify stage: map the verdict the find stage stored. A lead with no
-    verdict for its current address (the flag was switched on mid-batch, or
-    the address was edited) is verified now -- once, ledgered."""
+def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
+                          verifier: EmailVerifier) -> bool:
+    """F01 verify stage, one lead: map the verdict the find stage stored. A
+    lead with no verdict for its current address (the flag was switched on
+    mid-batch, an import, or the address was edited) is verified now -- once,
+    ledgered.
+
+    Provider exceptions propagate (after wf.verify_address has ledgered the
+    failed call, and before anything is written to the lead) to
+    verify_emails_impl, which treats them exactly as on the legacy path.
+    Returns whether the provider was asked and answered."""
+    from app.services import lead_status as _lead_status  # noqa: PLC0415
     from app.services import provenance  # noqa: PLC0415
     from app.services import waterfall_enrichment as wf  # noqa: PLC0415
 
-    leads = session.execute(
-        select(Lead).where(Lead.batch_id == batch.id, Lead.status == LeadStatus.EMAIL_FOUND)
-    ).scalars().all()
+    record = wf.verdict_for(lead)
+    asked = False
+    if record is None:
+        if not lead.email or is_suppressed(session, email=lead.email):
+            lead.status = LeadStatus.DROPPED
+            lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                    "dropped_reason": ("suppressed" if lead.email
+                                                       else "no_email_found")}
+            session.commit()
+            return False
+        ctx = wf.context_for_lead(session, lead, batch)
+        verified = wf.verify_address(session, lead, lead.email, verifier, ctx,
+                                     step="verify")
+        asked = not verified.reused
+        record = wf.store_verdict(
+            lead, verdict=verified.verdict, email=lead.email,
+            provider=lead.source, verifier=verified.verifier, score=verified.score,
+            legacy_status=verified.legacy_status, checked_at=verified.checked_at)
 
-    from app.services import lead_status as _lead_status  # noqa: PLC0415
-
-    counts = {"verified": 0, "flagged": 0, "dropped": 0}
-    for lead in leads:
-        record = wf.verdict_for(lead)
-        if record is None:
-            if not lead.email or is_suppressed(session, email=lead.email):
-                lead.status = LeadStatus.DROPPED
-                lead.enrichment_json = {**(lead.enrichment_json or {}),
-                                        "dropped_reason": ("suppressed" if lead.email
-                                                           else "no_email_found")}
-                session.commit()
-                counts["dropped"] += 1
-                continue
-            ctx = wf.context_for_lead(session, lead, batch)
-            try:
-                verified = wf.verify_address(session, lead, lead.email, verifier, ctx,
-                                             step="verify")
-            except DataSubjectOptedOut:
-                _opted_out_at_provider(session, lead)
-                counts["dropped"] += 1
-                continue
-            record = wf.store_verdict(
-                lead, verdict=verified.verdict, email=lead.email,
-                provider=lead.source, verifier=verified.verifier, score=verified.score,
-                legacy_status=verified.legacy_status, checked_at=verified.checked_at)
-
-        verdict = record["verdict"]
-        # Same named-role gate as the legacy stage, so turning the waterfall
-        # on cannot bypass it (docs/features/verified-requires-named-role.md).
-        raw_status = wf.LEAD_STATUS_FOR[verdict]
-        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
-        lead.enrichment_json = {
-            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
-            # The legacy key, still read by older consumers.
-            "verification": {"status": record.get("legacy_status") or verdict,
-                             "score": record.get("score")},
-        }
-        provenance.record_email_verification(session, lead, wf.PROVENANCE_STATUS_FOR[verdict],
-                                             record.get("score"), commit=False)
-        session.commit()
-        if lead.status is LeadStatus.VERIFIED:
-            counts["verified"] += 1
-        elif lead.status is LeadStatus.FLAGGED:
-            counts["flagged"] += 1
-        else:
-            counts["dropped"] += 1
-    return counts
+    verdict = record["verdict"]
+    # Same named-role gate as the legacy stage, so turning the waterfall
+    # on cannot bypass it (docs/features/verified-requires-named-role.md).
+    raw_status = wf.LEAD_STATUS_FOR[verdict]
+    lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
+    lead.enrichment_json = {
+        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+        # The legacy key, still read by older consumers.
+        "verification": {"status": record.get("legacy_status") or verdict,
+                         "score": record.get("score")},
+    }
+    provenance.record_email_verification(session, lead, wf.PROVENANCE_STATUS_FOR[verdict],
+                                         record.get("score"), commit=False)
+    session.commit()
+    return asked
 
 
 def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
