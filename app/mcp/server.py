@@ -163,7 +163,11 @@ async def running() -> AsyncIterator[None]:
     # Write tools without leadpilot:write get the MCP scope challenge (403).
     all_write_tools = (campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
                        | review_queue.WRITE_TOOLS | sequence_ops.WRITE_TOOLS
+ claude/epic-gates-2tcvgm
                        | lead_ops.WRITE_TOOLS | smtp_accounts.WRITE_TOOLS)
+
+                       | lead_ops.WRITE_TOOLS | messages.WRITE_TOOLS)
+ master
     endpoint.http_app = ScopeChallenge(build_http_app(server), all_write_tools)
     try:
         async with server.session_manager.run():
