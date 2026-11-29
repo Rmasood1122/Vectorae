@@ -375,7 +375,9 @@ class TestApi:
         assert body["override"] is None
         assert body["send_decision"]["would_allow"] is False
 
-    def test_refresh_needs_a_flag(self, client, verified_leads, scripted):
+    def test_refresh_needs_a_flag(self, client, verified_leads, scripted, db_session):
+        # Both flags must be off for the endpoint to refuse (now that waterfall is on by default)
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
         r = client.post(f"/leads/{verified_leads[0].id}/email-verdict/refresh")
         assert r.status_code == 409
         assert scripted.verified == []

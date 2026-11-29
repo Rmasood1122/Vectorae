@@ -276,6 +276,12 @@ class TestSendTimeGuard:
 
 
 class TestSourcing:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Sourcing tests are testing guardrails on the legacy email finding, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_excluded_raw_leads_are_never_created(self, db_session, guards_on, lead_batch,
                                                   verified_strategy, fake_source):
         owner = _owner(db_session, verified_strategy)

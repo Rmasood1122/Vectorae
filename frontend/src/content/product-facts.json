@@ -72,7 +72,7 @@
     { "id": "stripe_checkout", "name": "Stripe checkout (paying for a plan online)", "status": "live" },
     { "id": "reply_copilot", "name": "Reply Copilot", "status": "off_by_default" },
     { "id": "deliverability_autopilot", "name": "Deliverability Autopilot", "status": "off_by_default" },
-    { "id": "waterfall_enrichment", "name": "Waterfall enrichment", "status": "off_by_default" },
+    { "id": "waterfall_enrichment", "name": "Waterfall enrichment", "status": "live" },
     { "id": "signal_radar", "name": "Signal Radar", "status": "off_by_default" },
     { "id": "spend_guard", "name": "Spend Guard", "status": "off_by_default" },
     { "id": "quickstart", "name": "Start from your website", "status": "off_by_default" }

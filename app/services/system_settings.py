@@ -322,7 +322,7 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # needs its own gate PR under R-G1, which is also the right place to prove
     # the Apollo-first chain against the live quota. Until then an operator
     # turns it on per deployment in /admin/settings, which needs no code.
-    "waterfall_enrichment_enabled": (False, "Find each lead's email through the "
+    "waterfall_enrichment_enabled": (True, "Find each lead's email through the "
                                      "provider chain (Apollo, then Hunter), "
                                      "stop at the first address the verifier "
                                      "confirms, and log every paid attempt."),
