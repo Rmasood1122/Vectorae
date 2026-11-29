@@ -15,6 +15,10 @@ limit that applied the first time applies again (Spend Guard, suppression,
 Guardrails exclusions, the named-role gate): recovery re-opens the question,
 it does not answer it.
 
+STRANDED LEADS. A chain that dies can leave leads ENRICHED with no email and
+nothing running (424 of them, GAP-LV-18). They are counted as `stranded` and
+their batches re-run the same way. Spec: docs/features/stranded-lead-recovery.md.
+
 WHAT IT NEVER DOES. A lead dropped because of a PERSON'S decision or an
 operator's is left alone -- suppression, an exclusion list, a data-subject
 objection, a duplicate. Those are not failures to retry.
@@ -26,7 +30,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -45,6 +49,9 @@ RECOVERABLE: frozenset[str] = frozenset({
     "geography_mismatch",   # refused on country; the ICP may have changed since
     "no_person_name",       # the name was absent or mangled (GAP-LV-03)
     "no_email_found",       # the finder searched and found nothing
+    # The email provider refused the request for this one lead with a 4xx
+    # (lead_tasks.FINDER_REJECTED) -- its data or ours, never the person's choice.
+    "email_provider_rejected",
 })
 
 #: Never recovered, and the reason each one is final. Spelled out so that a
@@ -90,6 +97,40 @@ def _aware(value: datetime | None) -> datetime | None:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def _is_running(batch: LeadBatch, now: datetime) -> bool:
+    """The ONE "is this batch still running" rule this module uses, shared by
+    dropped and stranded leads (M-46: do not add another)."""
+    heartbeat = _aware(batch.updated_at)
+    return (batch.stage in _RUNNING_STAGES and heartbeat is not None
+            and now - heartbeat < _active_window())
+
+
+def _stranded(db: Session, strategy: Strategy, now: datetime) -> tuple[dict, list]:
+    """ENRICHED leads with no email, counted per batch that is NOT running.
+
+    Returns ({batch_id: count}, [running batch ids holding such leads]). The
+    batch is the unit: find_emails re-runs every ENRICHED lead it holds. A
+    lead with no batch has nothing to re-run and is not counted.
+    """
+    rows = db.execute(
+        select(Lead.batch_id, func.count(Lead.id))
+        .where(Lead.strategy_id == strategy.id, Lead.batch_id.is_not(None),
+               Lead.status == LeadStatus.ENRICHED, Lead.email.is_(None))
+        .group_by(Lead.batch_id)
+    ).all()
+    stranded: dict = {}
+    running: list = []
+    for batch_id, count in rows:
+        batch = db.get(LeadBatch, batch_id)
+        if batch is None or batch.strategy_id != strategy.id:
+            continue
+        if _is_running(batch, now):
+            running.append(batch_id)
+        else:
+            stranded[batch_id] = int(count)
+    return stranded, running
+
+
 def classify(reason: str | None) -> str:
     """"recoverable" | "terminal" | "unknown" for one drop reason.
 
@@ -104,7 +145,7 @@ def classify(reason: str | None) -> str:
     return "unknown"
 
 
-def survey(db: Session, strategy: Strategy) -> dict:
+def survey(db: Session, strategy: Strategy, *, now: datetime | None = None) -> dict:
     """What could be recovered, by reason. Reads only -- no writes, no spend.
 
     This is what makes the operation answerable before it is run: the 83%
@@ -129,6 +170,9 @@ def survey(db: Session, strategy: Strategy) -> dict:
         "recoverable_total": sum(counts["recoverable"].values()),
         "erased": erased,
         "by_reason": counts,
+        # Not dropped at all: `enriched`, no email, and no chain running.
+        "stranded": sum(_stranded(db, strategy, now or datetime.now(timezone.utc))[0]
+                        .values()),
     }
 
 
@@ -141,6 +185,10 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
     an unknown one raises rather than silently recovering nothing).
     `dry_run=True` (the default) reports what it would do and writes nothing.
     Commits once, then dispatches one chain per batch.
+
+    Stranded leads (ENRICHED, no email, batch not running) ride along as
+    `stranded`; `reasons` does not filter them. `limit` caps the dropped leads
+    moved; a stranded-only batch is added while budget remains, re-run whole.
     """
     from app.workers import lead_tasks  # noqa: PLC0415
 
@@ -181,21 +229,32 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
     # survey()/recover() only look at DROPPED, so nothing can ever see it
     # again. A lead with no batch at all has the same problem -- there is
     # nothing to re-run for it.
+    stranded_by_batch, stranded_running = _stranded(db, strategy, now)
     runnable: set = set()
-    skipped_running: list[str] = []
+    skipped_running: list[str] = [str(batch_id) for batch_id in stranded_running]
     for batch_id in {lead.batch_id for lead in candidates if lead.batch_id}:
         batch = db.get(LeadBatch, batch_id)
         if batch is None or batch.strategy_id != strategy.id:
             continue
-        heartbeat = _aware(batch.updated_at)
-        if (batch.stage in _RUNNING_STAGES and heartbeat is not None
-                and now - heartbeat < _active_window()):
-            skipped_running.append(str(batch.id))
+        if _is_running(batch, now):
+            if str(batch.id) not in skipped_running:
+                skipped_running.append(str(batch.id))
             continue
         runnable.add(batch_id)
 
     picked = [lead for lead in candidates if lead.batch_id in runnable]
     held = [lead for lead in candidates if lead.batch_id not in runnable]
+    # Stranded leads in a batch already being re-run go with it. A
+    # stranded-only batch spends what is left of `limit`.
+    budget = limit - len(picked)
+    stranded = 0
+    for batch_id, count in stranded_by_batch.items():
+        if batch_id not in runnable:
+            if budget <= 0:
+                continue
+            runnable.add(batch_id)
+            budget -= count
+        stranded += count
     by_reason: dict[str, int] = {}
     for lead in picked:
         reason = str((lead.enrichment_json or {}).get("dropped_reason"))
@@ -217,19 +276,24 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
             batch = db.get(LeadBatch, batch_id)
             batch.stage = BatchStage.QUALIFYING   # next step is find_emails
             batch.error = None
+            # Heartbeat, written explicitly: a stranded lead does not change
+            # status, so this alone stops a second call starting a second
+            # chain (a batch already at QUALIFYING would not be UPDATEd).
+            batch.updated_at = now
             batches.append(str(batch.id))
         db.commit()
         for batch_id in batches:
             start_chain(batch_id)
 
     result = {"strategy_id": str(strategy.id), "dry_run": dry_run,
-              "recovered": len(picked), "by_reason": by_reason,
+              "recovered": len(picked), "by_reason": by_reason, "stranded": stranded,
               "batches": batches, "skipped_running": skipped_running,
               # Left DROPPED on purpose: their batch is still running, or
               # they have no batch to re-run. Reported so they are visible
               # rather than silently absent from `recovered`.
               "held": len(held)}
-    logger.info("lead_recovery strategy=%s dry_run=%s recovered=%d held=%d by_reason=%s "
-                "batches=%d skipped_running=%d", strategy.id, dry_run, len(picked),
-                len(held), by_reason, len(batches), len(skipped_running))
+    logger.info("lead_recovery strategy=%s dry_run=%s recovered=%d stranded=%d held=%d "
+                "by_reason=%s batches=%d skipped_running=%d", strategy.id, dry_run,
+                len(picked), stranded, len(held), by_reason, len(batches),
+                len(skipped_running))
     return result

@@ -45,7 +45,7 @@ import app.integrations.apollo  # noqa: F401
 import app.services.dataset_lead_source  # noqa: F401  (lead source "dataset", local DB only)
 import app.integrations.hunter  # noqa: F401
 from app.integrations.hunter import DataSubjectOptedOut, VerificationPending
-from app.integrations.plumbing import ExternalAPIError
+from app.integrations.plumbing import CircuitOpenError, ExternalAPIError, RateLimitExceeded
 
 from app.workers.celery_app import celery_app
 
@@ -477,6 +477,7 @@ def find_missing_emails_impl(
     guard_owner = guardrails.active_owner(session, batch.strategy_id)
 
     found = already_had = dropped = 0
+    stopped: str | None = None
     #: Why each dropped lead was dropped. Three different events used to
     #: write the single string "no_email_found", one of them without making
     #: a provider call at all, so 83% of a batch dying was unreadable
@@ -519,6 +520,16 @@ def find_missing_emails_impl(
             dropped += 1
             by_reason["opted_out"] = by_reason.get("opted_out", 0) + 1
             continue
+        except (ExternalAPIError, CircuitOpenError) as exc:
+            verdict = _finder_failure(exc)
+            if verdict == _REJECTED_THIS_LEAD:
+                _drop(lead, FINDER_REJECTED, provider_status=exc.status)
+                continue
+            if verdict == _PROVIDER_PAUSED:
+                # This lead and every one after it stay ENRICHED.
+                stopped = _stop_finding(session, batch_id, exc)
+                break
+            raise
 
         if not email or is_suppressed(session, email=email):
             # A real search. "no_email_found" now means only this.
@@ -551,6 +562,8 @@ def find_missing_emails_impl(
 
     counts = {"found": found, "already_had": already_had, "dropped": dropped,
               "dropped_by_reason": by_reason, "domains": domain_counts}
+    if stopped:
+        counts["stopped"] = stopped
     _log_email_stage(batch_id, len(leads), counts)
     return counts
 
@@ -571,6 +584,48 @@ _DOMAIN_DROP_REASONS = {
     "geography_mismatch": "geography_mismatch",
     "rejected": "domain_rejected",
 }
+
+
+#: Drop reason for a lead whose email search the provider REFUSED with a 4xx
+#: (Hunter: 400 `invalid_domain` for a disposable-mail domain). Deterministic
+#: for that lead, so a stage retry only failed every other lead again too.
+FINDER_REJECTED = "email_provider_rejected"
+#: counts["stopped"] when the find stage stopped asking a paused provider.
+FINDER_STOPPED = "finder_errors"
+_REJECTED_THIS_LEAD, _PROVIDER_PAUSED = "rejected", "paused"
+
+
+def _finder_failure(exc: Exception) -> str | None:
+    """Whose fault a failed email search is (GAP-LV-18).
+
+    An open breaker or a 429 means the PROVIDER is paused, and the breaker
+    stays open (300 s) longer than the task's retries last (3 x 30 s). Any
+    other 4xx is about THIS lead's request. Everything else (5xx, network, an
+    unfinished 202) is neither, and still fails the stage as before.
+    """
+    if isinstance(exc, (CircuitOpenError, RateLimitExceeded)):
+        return _PROVIDER_PAUSED
+    status = getattr(exc, "status", None)
+    if not isinstance(exc, ExternalAPIError) or status is None:
+        return None
+    if status == 429:
+        return _PROVIDER_PAUSED
+    return _REJECTED_THIS_LEAD if 400 <= status < 500 else None
+
+
+def _stop_finding(session: Session, batch_id: uuid.UUID, exc: Exception) -> str:
+    """Stop the find stage cleanly, as the verify stage does for its own
+    provider errors: say why on the batch and let the chain go on. Leads not
+    yet searched stay ENRICHED, which lead_recovery picks up as `stranded`."""
+    batch = session.get(LeadBatch, batch_id)
+    batch.error = (f"email search stopped: {batch.verifier_provider} is not taking "
+                   f"requests ({type(exc).__name__}, last HTTP status "
+                   f"{getattr(exc, 'status', None)}). Leads not yet searched were kept "
+                   "at 'enriched'; recover the strategy's leads to search them.")
+    session.commit()
+    logger.warning("batch %s: email search stopped (%s); remaining leads left enriched",
+                   batch_id, type(exc).__name__)
+    return FINDER_STOPPED
 
 
 def _no_domain_reason(lead: Lead) -> str:
@@ -747,6 +802,7 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
     ).scalars().all()
 
     found = already_had = dropped = 0
+    stopped: str | None = None
     for lead in leads:
         ctx = wf.context_for_lead(session, lead, batch)
         original = (lead.email or "").strip().lower()
@@ -756,6 +812,21 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
             _opted_out_at_provider(session, lead)
             dropped += 1
             continue
+        except (ExternalAPIError, CircuitOpenError) as exc:
+            # Same two cases as the legacy stage: see _finder_failure.
+            verdict = _finder_failure(exc)
+            if verdict == _REJECTED_THIS_LEAD:
+                lead.status = LeadStatus.DROPPED
+                lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                        "dropped_reason": FINDER_REJECTED,
+                                        "provider_status": exc.status}
+                session.commit()
+                dropped += 1
+                continue
+            if verdict == _PROVIDER_PAUSED:
+                stopped = _stop_finding(session, batch.id, exc)
+                break
+            raise
 
         if result.verdict in (wf.NOT_FOUND, wf.SUPPRESSED):
             lead.status = LeadStatus.DROPPED
@@ -794,7 +865,10 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
             session.commit()
             dropped += 1
 
-    return {"found": found, "already_had": already_had, "dropped": dropped}
+    counts = {"found": found, "already_had": already_had, "dropped": dropped}
+    if stopped:
+        counts["stopped"] = stopped
+    return counts
 
 
 def _verify_emails_waterfall(session: Session, batch: LeadBatch,
@@ -928,6 +1002,15 @@ def _emit_lead_sourced(session: Session, batch: LeadBatch) -> None:
 # --------------------------------------------------------------------------
 
 
+def _retries_exhausted(task) -> bool:
+    """Is this the task's last attempt? Celery's Task.retry re-raises the
+    original exception instead of scheduling once request.retries has reached
+    max_retries, so that is the run after which nothing follows."""
+    retries = getattr(getattr(task, "request", None), "retries", None)
+    max_retries = getattr(task, "max_retries", None)
+    return isinstance(retries, int) and isinstance(max_retries, int) and retries >= max_retries
+
+
 def _run_stage(impl, batch_id: str, task) -> dict | int:
     from app.services import spend_guard  # noqa: PLC0415  (F07)
 
@@ -949,10 +1032,18 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
     except Exception as exc:
         session.rollback()
         batch = session.get(LeadBatch, uuid.UUID(batch_id))
+        exhausted = _retries_exhausted(task)
         if batch is not None:
             batch.error = f"{type(exc).__name__}: {exc}"
+            if exhausted:
+                # Nothing will run this chain again. A non-terminal stage
+                # would make auto_discover_leads_impl skip the strategy for
+                # ever (GAP-LV-18); recovery and resume both accept FAILED.
+                batch.stage = BatchStage.FAILED
             session.commit()
-        logger.exception("lead stage failed for batch %s — will retry/resume", batch_id)
+        logger.exception("lead stage failed for batch %s — %s", batch_id,
+                         "retries exhausted, batch FAILED" if exhausted
+                         else "will retry/resume")
         raise task.retry(exc=exc, countdown=30)
     finally:
         session.close()

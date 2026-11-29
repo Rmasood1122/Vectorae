@@ -68,6 +68,10 @@ to do must not look like a fault.
   raises and fails the stage, deliberately: catching it per lead would mark
   every lead in the batch `DROPPED`, and dropped is where leads go to die.
   Failing the stage keeps the batch resumable. A test pins this.
+  *Amended by GAP-LV-18:* an open circuit breaker or a 429 now stops the
+  stage cleanly with the remaining leads left `ENRICHED`, and a 4xx drops
+  only that lead (`docs/features/stranded-lead-recovery.md`). Any other
+  failure still raises.
 - The F01 waterfall path and the bulk-import path keep their own existing
   reasons; only the domain-lookup counts are added to the waterfall's
   return. Giving those paths the same breakdown is a separate change (R-C1).
