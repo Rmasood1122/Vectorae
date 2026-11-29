@@ -129,7 +129,7 @@ def reschedule_messages(
     for idx, msg in enumerate(messages):
         new_scheduled_at = base_time + timedelta(seconds=idx * req.offset_seconds)
         msg.scheduled_at = new_scheduled_at
-        message_ids.append(msg.id)
+        message_ids.append(str(msg.id))
 
     # Commit changes
     db.commit()
