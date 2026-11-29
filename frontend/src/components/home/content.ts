@@ -257,7 +257,7 @@ export const FEATURES: Feature[] = [
   {
     name: "Waterfall enrichment",
     body: "Find a lead's email through several providers in turn.",
-    status: "on_request",
+    status: "available",
     flag: "waterfall_enrichment_enabled",
   },
   {

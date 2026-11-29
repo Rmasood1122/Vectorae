@@ -93,6 +93,12 @@ def _reason(db_session, lead):
 
 
 class TestTheDropReason:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Email stage visibility tests are testing the legacy domain lookup, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_no_domain_says_no_domain(self, db_session, verified_strategy):
         batch = _batch(db_session, verified_strategy)
         lead = _lead(db_session, verified_strategy, batch, ext="V1")
@@ -146,6 +152,12 @@ class TestTheDropReason:
 
 
 class TestTheReturnedCounts:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Email stage visibility tests are testing the legacy domain lookup, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_the_original_keys_are_unchanged(self, db_session, verified_strategy):
         """Callers and existing tests read found / already_had / dropped."""
         batch = _batch(db_session, verified_strategy)
@@ -199,6 +211,12 @@ class TestTheReturnedCounts:
 
 
 class TestTheLogs:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Email stage visibility tests are testing the legacy domain lookup, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_a_clean_run_logs_at_info(self, db_session, verified_strategy, caplog):
         batch = _batch(db_session, verified_strategy)
         _lead(db_session, verified_strategy, batch, ext="L1", domain="coolair.com")
@@ -286,6 +304,12 @@ class TestWhyThereWasNoDomain:
     the lead, so a seeded one proves nothing (it fooled an earlier draft of
     this test).
     """
+
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Email stage visibility tests are testing the legacy domain lookup, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
 
     COMPANY = "Cool Air Services LLC"
 
