@@ -239,13 +239,19 @@ def _allowed_countries(session: Session, batch: LeadBatch) -> set[str]:
     return strategy_countries(stored_icp(strategy))
 
 
-def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
+def resolve_domains(session: Session, batch: LeadBatch, verifier, *,
+                    only: list[Lead] | None = None) -> dict:
     """Give this batch's dataset leads a company domain where one can be found.
 
     Runs before the email search. Touches only leads that are ENRICHED, from
     the dataset, with no email and no domain. Never raises for one lead: a
     provider error leaves that lead as it was (it is then dropped as
-    `no_email_found`, exactly as before this step existed)."""
+    `no_email_found`, exactly as before this step existed).
+
+    `only` narrows the pass to those leads, under the same conditions. The
+    find-emails stage passes one lead at a time, so a lead is looked up and
+    searched together: a pass over the whole batch could use the task's time
+    limit before a single email was searched for (GAP-LV-19)."""
     from app.config import settings  # noqa: PLC0415
 
     counts = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}
@@ -255,10 +261,15 @@ def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
     from app.services import provenance  # noqa: PLC0415
 
     allowed = _allowed_countries(session, batch)
-    leads = session.execute(
-        select(Lead).where(Lead.batch_id == batch.id, Lead.source == SOURCE,
-                           Lead.status == LeadStatus.ENRICHED, Lead.email.is_(None))
-    ).scalars().all()
+    if only is None:
+        leads = session.execute(
+            select(Lead).where(Lead.batch_id == batch.id, Lead.source == SOURCE,
+                               Lead.status == LeadStatus.ENRICHED, Lead.email.is_(None))
+        ).scalars().all()
+    else:
+        leads = [lead for lead in only
+                 if lead.batch_id == batch.id and lead.source == SOURCE
+                 and lead.status is LeadStatus.ENRICHED and not lead.email]
     for lead in leads:
         stored = dict(lead.enrichment_json or {})
         if stored.get("company_domain") or not lead.company:
@@ -298,6 +309,6 @@ def resolve_domains(session: Session, batch: LeadBatch, verifier) -> dict:
             counts["rejected"] += 1
         lead.enrichment_json = stored
         session.commit()
-    if counts["looked_up"]:
+    if counts["looked_up"] and only is None:   # a per-lead caller logs its own total
         logger.info("batch %s domain lookup: %s", batch.id, counts)
     return counts

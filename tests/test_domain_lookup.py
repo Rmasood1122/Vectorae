@@ -170,11 +170,17 @@ class TestEmailStage:
                                                     monkeypatch):
         from app.services import waterfall_enrichment
 
+        # GAP-LV-19 moved the lookup from "the whole batch, before the chain" to
+        # "this lead, immediately before its own chain", so the requirement is
+        # read where it matters: the lead has its domain when the chain runs.
         seen = {}
         monkeypatch.setattr(waterfall_enrichment, "enabled", lambda session: True)
-        monkeypatch.setattr(lead_tasks, "_find_emails_waterfall", lambda s, b, v: seen.update(
-            domain=s.execute(select(m.Lead).where(m.Lead.batch_id == b.id)).scalar_one()
-            .enrichment_json.get("company_domain")) or {})
+
+        def chain(db, lead, verifier, ctx, steps, **_):
+            seen["domain"] = (lead.enrichment_json or {}).get("company_domain")
+            return waterfall_enrichment.ChainResult(verdict=waterfall_enrichment.NOT_FOUND)
+
+        monkeypatch.setattr(waterfall_enrichment, "run_for_lead", chain)
         batch, _ = _dataset_lead(db_session, verified_strategy)
         verifier = DomainVerifier({"Cool Air Services LLC": ("coolair.com", "Cool Air")})
         lead_tasks.find_missing_emails_impl(db_session, batch.id, verifier)
