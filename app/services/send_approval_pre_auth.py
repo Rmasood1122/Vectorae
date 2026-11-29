@@ -186,6 +186,13 @@ def revoke_standing_approvals(db: Session, user_id, *, reason: str,
                 DailySendApproval.valid_until > now,
             )
         )
+        # Row-locked in a fixed order (SQLite ignores the lock, the read is
+        # still fresh): this serialises with daily_send_approval's own
+        # approve / decline / confirm_hold, which lock the same rows, so a
+        # send cannot be cleared by a decision this revocation is cancelling.
+        .order_by(DailySendApproval.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalars().all()
     if not rows:
         return 0
