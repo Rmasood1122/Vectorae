@@ -131,6 +131,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
+  // One handler for both controls: the sidebar's (md and up) and the top
+  // bar's (below md, where the sidebar is not rendered at all).
+  const signOut = () => {
+    void logout().then(() => router.replace("/login"));
+  };
+
   if (!ready) return null;
 
   return (
@@ -179,9 +185,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <Button
             variant="ghost"
             className="w-full justify-start gap-3"
-            onClick={() => {
-              void logout().then(() => router.replace("/login"));
-            }}
+            onClick={signOut}
           >
             <LogOut size={18} aria-hidden="true" />
             {!collapsed && "Log out"}
@@ -199,7 +203,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <span className="hidden text-sm text-muted-foreground md:block">
             {NAV.find((n) => pathname.startsWith(n.href))?.label ?? ""}
           </span>
-          <WorkspaceSwitcher />
+          <div className="flex items-center gap-1">
+            <WorkspaceSwitcher />
+            {/* The sidebar is hidden below md and the bottom bar is all
+                destinations, so without this a phone -- and the Capacitor
+                wrapper -- has no way to sign out. Kept out of the scrolling
+                tab bar so it is always on screen, and at the far edge of
+                the header so it is not next to anything tapped often. */}
+            <Button
+              variant="ghost"
+              className="h-11 w-11 p-0 md:hidden"
+              aria-label="Log out"
+              onClick={signOut}
+            >
+              <LogOut size={20} aria-hidden="true" />
+            </Button>
+          </div>
         </header>
         <main className="flex-1 p-gutter pb-20 md:pb-gutter">
           {/* Daily send approval: shown on every page while today's automatic
