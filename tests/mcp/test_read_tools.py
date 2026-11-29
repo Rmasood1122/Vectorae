@@ -68,6 +68,13 @@ WRITE_TOOLS = {
     # users to connect their own SMTP infrastructure for email delivery.
     "add_smtp_account", "test_smtp_account",
     "update_smtp_account_status", "delete_smtp_account",
+
+    # reschedule_messages moves a strategy's queued, unsent messages to a new
+    # send time with a per-message stagger. It CAUSES SENDS (pulling a queue
+    # forward makes those messages due), so it is a write tool. Listed here so
+    # the read-only assertions skip it; its own behaviour is asserted in
+    # tests/mcp/test_reschedule_messages.py.
+    "reschedule_messages",
 }
 
 
