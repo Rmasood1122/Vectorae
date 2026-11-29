@@ -78,6 +78,12 @@ class TestMatching:
 
 
 class TestEmailStage:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Domain lookup tests are testing the legacy email finding, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_a_found_domain_lets_the_email_be_found(self, db_session, verified_strategy):
         batch, lead = _dataset_lead(db_session, verified_strategy)
         assert lead.full_name == "John A Smith"  # registry "SMITH, JOHN A"

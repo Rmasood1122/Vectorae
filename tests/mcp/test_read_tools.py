@@ -64,10 +64,6 @@ WRITE_TOOLS = {
     # behaviour is asserted in tests/mcp/test_lead_ops_tools.py.
     "resume_lead_verification", "rescore_leads_fpta",
 
-    # reschedule_messages: reschedule pending messages to a new time with
-    # optional staggered offset to prevent thundering herd.
-    "reschedule_messages",
-
     # SMTP accounts (M-70: custom SMTP account management). These tools allow
     # users to connect their own SMTP infrastructure for email delivery.
     "add_smtp_account", "test_smtp_account",
