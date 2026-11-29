@@ -4,7 +4,7 @@
 `_stranded`) · `app/workers/lead_tasks.py` (`_finder_failure`,
 `_stop_finding`, `_retries_exhausted`, `_run_stage`) · **Tests**
 `tests/test_stranded_lead_recovery.py`, `tests/mcp/test_lead_repair_tools.py`
-· **Gap** GAP-LV-18 · **Memory** M-88 · builds on `docs/features/lead-recovery.md`
+· **Gap** GAP-LV-18 · **Memory** M-90 · builds on `docs/features/lead-recovery.md`
 
 ## The problem (worker log and code, 2026-11-23)
 
