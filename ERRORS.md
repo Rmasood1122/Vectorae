@@ -69,6 +69,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `sequence_already_launched` | 409 | `detail={error,message}` | no for structural fields; content fields are editable | `message` (names the locked field and what is still editable) | none | backend | `app/api/sequences.py` (sequence_already_launched) |
 | `invalid_strategy_id` | 400 | `detail={error}` | no | "Invalid strategy ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 | `invalid_sequence_id` | 400 | `detail={error}` | no | "Invalid sequence ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
+| `smtp_test_failed` | 422 | `detail={error,reason,message,smtp_code,mailbox_unusable}` | only after the named cause is fixed | `message` (one sentence per `reason`; the closed `reason` list is `smtp_diagnostics.MESSAGES`; never the server's text) | `smtp_test_failed` | backend | `app/api/smtp_accounts.py` (smtp_test_failed) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
 (`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)

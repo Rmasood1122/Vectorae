@@ -135,20 +135,39 @@ class SmtpChannel(OutreachChannel):
     def status(self, provider_message_id: str) -> dict:
         return {}
 
+    last_check = None   # the SmtpCheck behind the most recent health_check()
+
     def health_check(self) -> bool:
+        self.last_check = self.diagnose()
+        return self.last_check.ok
+
+    def diagnose(self):
+        """Connect and log in, sending nothing; on failure say WHY, as a
+        `smtp_diagnostics.SmtpCheck`. Exception text is never returned or logged."""
+        from app.services import smtp_diagnostics as diag  # noqa: PLC0415
+
+        account = self._account
         try:
-            password = decrypt_str(self._account.smtp_password_ciphertext)
-            if self._account.use_tls:
-                ctx = ssl.create_default_context()
-                with smtplib.SMTP(self._account.smtp_host, self._account.smtp_port,
-                                  timeout=10) as conn:
-                    conn.starttls(ctx)
-                    conn.login(self._account.smtp_username, password)
-            else:
-                with smtplib.SMTP_SSL(self._account.smtp_host, self._account.smtp_port,
-                                      timeout=10) as conn:
-                    conn.login(self._account.smtp_username, password)
-            return True
+            password = decrypt_str(account.smtp_password_ciphertext)
         except Exception as exc:
-            logger.debug("smtp health_check failed: %s", exc)
-            return False
+            return self._failed(diag.failure("password_undecryptable"), "decrypt", exc)
+        phase = "connect"
+        try:
+            with (smtplib.SMTP(account.smtp_host, account.smtp_port, timeout=10)
+                  if account.use_tls else
+                  smtplib.SMTP_SSL(account.smtp_host, account.smtp_port, timeout=10)) as conn:
+                if account.use_tls:
+                    phase = "starttls"
+                    conn.starttls(context=ssl.create_default_context())
+                phase = "login"
+                conn.login(account.smtp_username, password)
+                phase = "done"
+        except Exception as exc:
+            if phase != "done":     # after "done" the login was accepted; only QUIT failed
+                return self._failed(diag.classify(exc, phase), phase, exc)
+        return diag.OK
+
+    def _failed(self, check, phase: str, exc: Exception):
+        logger.warning("smtp_test_failed mailbox_id=%s %s phase=%s error_type=%s",
+                       self._account.id, check.summary(), phase, type(exc).__name__)
+        return check

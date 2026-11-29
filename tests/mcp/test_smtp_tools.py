@@ -109,6 +109,28 @@ def test_test_reports_ok_without_a_real_connection(world, boxes, db_session, mon
     assert len(_audits(db_session, "test_smtp_account")) == 2
 
 
+def test_test_names_the_reason_and_audits_the_code_only(world, boxes, db_session,
+                                                        monkeypatch):
+    """The server's own text, the username and the password appear in neither."""
+    import smtplib
+    from unittest.mock import MagicMock
+
+    raw = b"5.7.8 RAWSERVERTEXT not accepted for live@leadpilot.dev"
+    conn = MagicMock()
+    conn.__enter__.return_value.login.side_effect = smtplib.SMTPAuthenticationError(535, raw)
+    monkeypatch.setattr(smtplib, "SMTP", lambda *args, **kwargs: conn)
+    message = error_text(call_tool(
+        world.me, "test_smtp_account", {"account_id": str(boxes["live"].id)}, scope=WRITE))
+    assert "credentials_rejected" in message and "535" in message
+    assert "app-specific password" in message
+    (row,) = _audits(db_session, "test_smtp_account")
+    assert row.details_json["outcome"] == "failed"
+    assert row.details_json["detail"] == "reason=credentials_rejected smtp_code=535"
+    for secret in ("RAWSERVERTEXT", "not-a-real-secret", "live@leadpilot.dev"):
+        assert secret not in message and secret not in str(row.details_json)
+    assert _row(db_session, boxes["live"].id).is_active is True     # a test changes nothing
+
+
 def test_update_status_resumes_a_paused_mailbox(world, boxes, db_session):
     out = data(call_tool(world.me, "update_smtp_account_status",
                          {"account_id": str(boxes["paused"].id), "is_active": True},
