@@ -111,49 +111,21 @@ def run_chain(db, batch, source, verifier):
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture()
-def waterfall_off(db_session):
-    """REQUIREMENT CHANGED: `waterfall_enrichment_enabled` defaults to True
-    since GAP-OUT-04's gate PR #332 (`7f269950`), so "flag off" is no longer
-    the ambient state and a test about the legacy path has to ask for it.
-    GAP-OUT-04's own prescribed fix is this: the tests affected by the flip set
-    their flag explicitly instead of leaning on the default (R-G2 -- no
-    assertion below is loosened)."""
-    system_settings.set(db_session, "waterfall_enrichment_enabled", False)
-
-
 class TestFlagOff:
- claude/zealous-cerf-j6hxfg
-    def test_the_shipped_defaults(self, db_session):
-        """The waterfall ships ON (#332 / GAP-OUT-04: the single-provider path
-        found an address for 21 of 542 leads and one exhausted quota stopped
-        the pipeline). The shield still ships OFF, and that ORDER matters: it
-        blocks every lead with no waterfall verdict on record."""
-
     def test_the_waterfall_defaults_on_and_the_shield_off(self, db_session):
         # Was test_defaults_are_off. Requirement changed by GAP-OUT-04 / #332
         # (7f26995, a founder-approved gate change): the provider chain is ON
         # by default. The shield stays off -- on, it blocks every lead that
         # has no verdict on record.
- master
         assert system_settings.get(db_session, "waterfall_enrichment_enabled") is True
         assert system_settings.get(db_session, "bounce_shield_enabled") is False
         assert system_settings.get(db_session, "bounce_shield_catch_all_policy") == "block"
         assert system_settings.get(db_session, "waterfall_provider_order") == "apollo,hunter"
 
- claude/zealous-cerf-j6hxfg
-    @pytest.mark.usefixtures("waterfall_off")
-    def test_legacy_stages_unchanged_and_no_ledger(self, db_session, lead_batch, fake_source,
-                                                   fake_verifier):
-
     def test_legacy_stages_unchanged_and_no_ledger(self, db_session, waterfall_off, lead_batch,
                                                    fake_source, fake_verifier):
- master
         """Same inputs and assertions as the legacy stage tests: a bad source
-        address is DROPPED without trying the finder, and nothing is ledgered.
-
-        Turning the flag off is what this test is ABOUT, so it sets it (#332
-        made True the default -- see the `waterfall_off` fixture)."""
+        address is DROPPED without trying the finder, and nothing is ledgered."""
         fake_source.feed = [make_raw(1, email="bad@acme1.com"), make_raw(2)]
         fake_verifier.verdicts["bad@acme1.com"] = U
         found, verified = run_chain(db_session, lead_batch, fake_source, fake_verifier)

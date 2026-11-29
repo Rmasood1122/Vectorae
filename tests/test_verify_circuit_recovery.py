@@ -75,7 +75,9 @@ class TestAnOpenBreakerIsAProviderFailure:
 
     def test_a_breaker_that_opens_mid_batch_keeps_the_verdicts_already_won(
             self, db_session, lead_batch):
-        leads = add_leads(db_session, lead_batch, 3)
+        # The stage reads leads in id order (its handover cursor), so "mid
+        # batch" is the second lead by id, not the second one inserted.
+        leads = sorted(add_leads(db_session, lead_batch, 3), key=lambda lead: lead.id)
         verifier = Scripted(errors={leads[1].email: breaker_open(),
                                     leads[2].email: breaker_open()})
 
