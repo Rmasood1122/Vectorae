@@ -118,7 +118,21 @@ def _run_chain(db, batch_id, source, verifier):
 @pytest.fixture()
 def started(client, db_session, qs_on, qs_jobs, fake_source, fake_verifier):
     """A run created through the API, its ICP + batch done, the lead chain run
-    over 5 people: 3 deliverable, 1 risky (FLAGGED), 1 undeliverable (DROPPED)."""
+    over 5 people: 3 deliverable, 1 risky (FLAGGED), 1 undeliverable (DROPPED).
+
+    REQUIREMENT CHANGED: `waterfall_enrichment_enabled` defaults to True since
+    GAP-OUT-04's gate PR #332 (`7f269950`), and F01's whole point is that a bad
+    source address falls through to the next finder instead of dropping a
+    reachable person. So scripting a bad verdict for the SOURCE address is no
+    longer enough to script a flagged or a dropped lead: the chain asked
+    Hunter's finder for Person 3 / Person 4 at their company domain, got the
+    pattern address `person.3@acme3.com`, and FakeVerifier (no verdict scripted
+    for an address it invented) called it deliverable -- so all 5 leads
+    verified and 5 drafts were written where this file expects 3. Nobody else
+    is reachable at those two employers, which is what the fixture always meant
+    by "risky" and "undeliverable", so the finder is scripted to say so and the
+    population below is unchanged. No expected count in this file moved (R-G2);
+    the flag stays at its live default, so these tests run the LIVE path."""
     response = _post(client)
     assert response.status_code == 202, response.text
     run = db_session.get(m.QuickstartRun, uuid.UUID(response.json()["id"]))
@@ -127,11 +141,16 @@ def started(client, db_session, qs_on, qs_jobs, fake_source, fake_verifier):
     fake_source.feed = [make_raw(i, email=f"person{i}@co{i}.example") for i in range(5)]
     fake_verifier.verdicts["person3@co3.example"] = EmailVerificationStatus.RISKY
     fake_verifier.verdicts["person4@co4.example"] = EmailVerificationStatus.UNDELIVERABLE
+ claude/zealous-cerf-j6hxfg
+    # No second address exists for these two people (keyed on full_name +
+    # company_domain, which is what the waterfall's finder step asks for).
+
     # GAP-OUT-04 / #332 turned the provider chain on by default: when the
     # source's own address does not verify, the chain now asks the next finder
     # for another one, and FakeVerifier.find_email invents a deliverable
     # address for anybody. These two people have no other address, so the pool
     # stays the 3 / 1 / 1 this fixture promises -- on the default path.
+ master
     fake_verifier.findable[("Person 3", "acme3.com")] = None
     fake_verifier.findable[("Person 4", "acme4.com")] = None
     _run_chain(db_session, batch_id, fake_source, fake_verifier)
