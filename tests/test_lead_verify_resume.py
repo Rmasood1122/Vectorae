@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.db import models as m
 from app.integrations.hunter import VerificationPending
 from app.integrations.plumbing import ExternalAPIError
-from app.services import lead_batch_resume
+from app.services import lead_batch_resume, system_settings
 from app.workers import lead_tasks
 from tests.conftest import FakeVerifier, auth_headers
 
@@ -117,6 +117,27 @@ class TestVerifierErrors:
 
 
 class TestLongBatches:
+    """The chunk + time-share handover, which exists only on the LEGACY verify
+    path (`docs/features/lead-verify-resume.md`: "Behaviour now (legacy verify
+    path; the F01 waterfall path is unchanged)").
+
+    REQUIREMENT CHANGED: `waterfall_enrichment_enabled` defaults to True since
+    GAP-OUT-04's gate PR #332 (`7f269950`), so `verify_emails_impl` now
+    delegates to `_verify_emails_waterfall` unless the flag is set off --
+    that branch reads every EMAIL_FOUND lead at once, never raises
+    StageIncomplete and ignores `after`, so these four tests stopped reaching
+    the code they are about. Each assertion below is unchanged (R-G2); only
+    the path is selected explicitly, per GAP-OUT-04's own prescribed fix.
+
+    This does NOT mean the handover is covered on the live path: it is not,
+    and nothing else covers it either. Reported with these fixes, not fixed
+    here (the branch lives in `app/workers/lead_tasks.py`, out of scope).
+    """
+
+    @pytest.fixture(autouse=True)
+    def legacy_verify_path(self, db_session):
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_the_time_share_hands_over_and_the_next_run_continues(
             self, db_session, lead_batch, monkeypatch):
         add_leads(db_session, lead_batch, 5)
