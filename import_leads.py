@@ -235,19 +235,18 @@ def create_csv(leads: list[Lead]) -> str:
     output = io.StringIO()
     writer = csv.DictWriter(
         output,
-        fieldnames=["full_name", "title", "company", "phone", "email", "location"],
+        fieldnames=["client_name", "email", "company", "title", "phone"],
     )
 
     writer.writeheader()
     for lead in leads:
         writer.writerow(
             {
-                "full_name": lead.full_name,
-                "title": lead.title,
-                "company": lead.company,
-                "phone": lead.phone,
+                "client_name": lead.full_name,
                 "email": lead.email,
-                "location": lead.location,
+                "company": lead.company,
+                "title": lead.title,
+                "phone": lead.phone,
             }
         )
 
