@@ -78,6 +78,13 @@ def waterfall_on(db_session):
     system_settings.set(db_session, "waterfall_enrichment_enabled", True)
 
 
+@pytest.fixture()
+def waterfall_off(db_session):
+    """The legacy single-provider path. On is the default since GAP-OUT-04 /
+    #332, so a test of the legacy path sets the flag instead of leaning on it."""
+    system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
+
 def leads_of(db, batch):
     return {l.external_id: l for l in db.execute(
         select(m.Lead).where(m.Lead.batch_id == batch.id)).scalars()}
@@ -105,14 +112,18 @@ def run_chain(db, batch, source, verifier):
 
 
 class TestFlagOff:
-    def test_defaults_are_off(self, db_session):
-        assert system_settings.get(db_session, "waterfall_enrichment_enabled") is False
+    def test_the_waterfall_defaults_on_and_the_shield_off(self, db_session):
+        # Was test_defaults_are_off. Requirement changed by GAP-OUT-04 / #332
+        # (7f26995, a founder-approved gate change): the provider chain is ON
+        # by default. The shield stays off -- on, it blocks every lead that
+        # has no verdict on record.
+        assert system_settings.get(db_session, "waterfall_enrichment_enabled") is True
         assert system_settings.get(db_session, "bounce_shield_enabled") is False
         assert system_settings.get(db_session, "bounce_shield_catch_all_policy") == "block"
         assert system_settings.get(db_session, "waterfall_provider_order") == "apollo,hunter"
 
-    def test_legacy_stages_unchanged_and_no_ledger(self, db_session, lead_batch, fake_source,
-                                                   fake_verifier):
+    def test_legacy_stages_unchanged_and_no_ledger(self, db_session, waterfall_off, lead_batch,
+                                                   fake_source, fake_verifier):
         """Same inputs and assertions as the legacy stage tests: a bad source
         address is DROPPED without trying the finder, and nothing is ledgered."""
         fake_source.feed = [make_raw(1, email="bad@acme1.com"), make_raw(2)]
