@@ -86,3 +86,38 @@ both can act at once instead of waiting out the heartbeat window.
 - **The 424 leads are not moved by this change.** After deploy, read the
   survey's `stranded`, then apply the recovery once the provider is taking
   requests again — otherwise the chain stops cleanly and strands them again.
+
+## Addendum 2026-11-29: a large batch could not finish the find stage (GAP-LV-19)
+
+Found by running the recovery above in production: seven of nine batches
+finished, and the two largest (about 140 dataset leads each) hit
+`SoftTimeLimitExceeded` in `leadpilot.leads.find_emails` on every attempt.
+
+**Cause.** The stage looked up a company domain for every lead of the batch
+before it searched for one email. On a large batch the lookups alone used
+the 300 s limit (`pipeline_step_timeout_seconds`). A lookup that finds
+nothing stores no domain, so each retry asked the provider about the same
+leads again: no progress, and the same calls paid for three times.
+
+**Behaviour now.**
+
+- One lead at a time: its domain is looked up immediately before its own
+  email search, so every lead a run touches is settled (found or dropped)
+  and no provider call is repeated. `domain_lookup.resolve_domains` takes an
+  optional `only=` for this; without it it behaves as before.
+- A run reads at most `FIND_CHUNK` (200) leads and stops at `FIND_TIME_SHARE`
+  (0.6) of the time limit, raising `StageIncomplete`. The task replaces
+  itself with a fresh one and keeps the rest of the chain, exactly as the
+  verify stage does. No cursor is needed: handled leads have left `enriched`.
+- The first lead of a run is always processed, so a handover cannot loop
+  without progress. A provider pause (`stopped`) does not hand over.
+- The stage refreshes the batch heartbeat at every run, like verify.
+- Both paths (waterfall, the default, and legacy) share the chunk, the clock
+  and the handover.
+
+**Not changed.** The enrich, qualify and finalize stages have no handover.
+One provider call that itself outlasts the remaining 40% of the limit still
+fails the run. Counts are reported per run, not summed across handovers.
+
+Tests: `tests/test_find_emails_handover.py`.
+

@@ -448,29 +448,60 @@ def find_missing_emails_impl(
     _set_stage(session, batch, BatchStage.FINDING_EMAILS)
     verifier = verifier or _get_verifier(batch)
 
-    # Shared-dataset leads arrive with a business name but usually no domain:
-    # look the domain up by name first (app/services/domain_lookup.py), so
-    # BOTH paths below can search for an email. Never sets an email itself.
+    # Heartbeat, as in the verify stage: recovery and resume treat a batch
+    # that wrote nothing for a while as dead. Refreshed at every handover.
+    batch.updated_at = datetime.now(timezone.utc)
+    session.commit()
+
     from app.services import domain_lookup  # noqa: PLC0415
+
+    # One chunk per run. Every lead this run touches leaves ENRICHED (found or
+    # dropped), so the next run's query continues where this one stopped and
+    # needs no cursor.
+    leads = session.execute(
+        select(Lead).where(Lead.batch_id == batch_id, Lead.status == LeadStatus.ENRICHED)
+        .order_by(Lead.id).limit(FIND_CHUNK + 1)
+    ).scalars().all()
+    more_after_chunk = len(leads) > FIND_CHUNK
+    leads = leads[:FIND_CHUNK]
+    deadline = _clock() + settings.pipeline_step_timeout_seconds * FIND_TIME_SHARE
 
     # The counts matter: `errors` in here is the difference between a
     # provider outage and a clean run of negatives, and this return value
     # used to be thrown away (GAP-LV-01).
-    domain_counts = domain_lookup.resolve_domains(session, batch, verifier)
+    domain_counts = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}
+
+    def _resolve_domain(lead: Lead) -> None:
+        """Shared-dataset leads arrive with a business name but usually no
+        domain: look it up by name (app/services/domain_lookup.py) so BOTH
+        paths below can search for an email. Never sets an email itself.
+
+        ONE lead, immediately before its own search. Looking up the whole
+        batch first used the task's time limit on a large batch before any
+        email was searched for, and a lookup that found nothing was repeated
+        on every retry (GAP-LV-19)."""
+        for key, value in domain_lookup.resolve_domains(
+                session, batch, verifier, only=[lead]).items():
+            domain_counts[key] += value
+
+    def _hand_over_if_unfinished(counts: dict, last_id: uuid.UUID | None,
+                                 out_of_time: bool) -> None:
+        # A provider pause is not unfinished work: asking again now fails the
+        # same way, so the chain goes on and the rest stay recoverable.
+        if (out_of_time or more_after_chunk) and not counts.get("stopped"):
+            raise StageIncomplete(last_id, counts)
 
     # F01: with the waterfall on, this stage walks the provider chain instead
     # (find AND verify, stop at the first verified address). Off = the code
-    # below, unchanged.
+    # below.
     from app.services import waterfall_enrichment  # noqa: PLC0415
 
     if waterfall_enrichment.enabled(session):
-        counts = _find_emails_waterfall(session, batch, verifier)
+        counts, last_id, out_of_time = _find_emails_waterfall(
+            session, batch, verifier, leads, deadline, _resolve_domain)
         counts.setdefault("domains", domain_counts)
+        _hand_over_if_unfinished(counts, last_id, out_of_time)
         return counts
-
-    leads = session.execute(
-        select(Lead).where(Lead.batch_id == batch_id, Lead.status == LeadStatus.ENRICHED)
-    ).scalars().all()
 
     from app.services import guardrails  # noqa: PLC0415
 
@@ -493,13 +524,20 @@ def find_missing_emails_impl(
         dropped += 1
         by_reason[reason] = by_reason.get(reason, 0) + 1
 
-    for lead in leads:
+    out_of_time = False
+    last_id: uuid.UUID | None = None
+    for index, lead in enumerate(leads):
+        if index and _clock() >= deadline:
+            out_of_time = True
+            break
+        last_id = lead.id
         if lead.email:
             lead.status = LeadStatus.EMAIL_FOUND
             session.commit()
             already_had += 1
             continue
 
+        _resolve_domain(lead)
         domain = (lead.enrichment_json or {}).get("company_domain")
         if not domain:
             # No domain, so nothing was asked of the email finder. WHY there
@@ -565,6 +603,7 @@ def find_missing_emails_impl(
     if stopped:
         counts["stopped"] = stopped
     _log_email_stage(batch_id, len(leads), counts)
+    _hand_over_if_unfinished(counts, last_id, out_of_time)
     return counts
 
 
@@ -665,7 +704,7 @@ class StageIncomplete(Exception):
     Not a failure: the task wrapper runs the stage again from `after`."""
 
     def __init__(self, after: uuid.UUID, counts: dict) -> None:
-        super().__init__(f"more leads to verify after {after}")
+        super().__init__(f"more leads to process after {after}")
         self.after = after
         self.counts = counts
 
@@ -681,6 +720,12 @@ VERIFY_CHUNK = 500
 #: stage stops asking: the rest stay EMAIL_FOUND and the chain goes on to
 #: finalize, so they are still scored and can be verified later.
 VERIFY_PROVIDER_FAILURE_LIMIT = 3
+
+#: The same two limits for the find-emails stage. It makes up to three
+#: provider calls a lead (domain, email, verdict), so a batch of a hundred or
+#: so dataset leads does not fit one task either (GAP-LV-19).
+FIND_TIME_SHARE = 0.6
+FIND_CHUNK = 200
 
 _clock = time.monotonic  # tests replace this; no wall-clock waits
 
@@ -804,14 +849,19 @@ def _verify_one_legacy(session: Session, batch: LeadBatch, lead: Lead,
     return True
 
 
-def _find_emails_waterfall(session: Session, batch: LeadBatch,
-                           verifier: EmailVerifier) -> dict:
-    """F01 find stage: run the provider chain per ENRICHED lead.
+def _find_emails_waterfall(session: Session, batch: LeadBatch, verifier: EmailVerifier,
+                           leads: list[Lead], deadline: float,
+                           resolve_domain) -> tuple[dict, uuid.UUID | None, bool]:
+    """F01 find stage: run the provider chain for each of `leads`.
 
     Same counts and the same statuses as the legacy stage: a lead with an
     address moves to EMAIL_FOUND carrying its waterfall verdict (the verify
     stage maps that verdict and never pays for it again); no address, or a
     suppressed one, drops the lead.
+
+    Returns (counts, the last lead reached, whether `deadline` cut it short).
+    The caller owns the chunk, the clock and the handover, so both paths
+    share them.
     """
     from app.services import provenance  # noqa: PLC0415
     from app.services import waterfall_enrichment as wf  # noqa: PLC0415
@@ -820,13 +870,16 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
     if disabled:
         logger.info("batch %s: waterfall steps skipped: %s", batch.id, disabled)
 
-    leads = session.execute(
-        select(Lead).where(Lead.batch_id == batch.id, Lead.status == LeadStatus.ENRICHED)
-    ).scalars().all()
-
     found = already_had = dropped = 0
     stopped: str | None = None
-    for lead in leads:
+    out_of_time = False
+    last_id: uuid.UUID | None = None
+    for index, lead in enumerate(leads):
+        if index and _clock() >= deadline:
+            out_of_time = True
+            break
+        last_id = lead.id
+        resolve_domain(lead)
         ctx = wf.context_for_lead(session, lead, batch)
         original = (lead.email or "").strip().lower()
         try:
@@ -891,7 +944,7 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
     counts = {"found": found, "already_had": already_had, "dropped": dropped}
     if stopped:
         counts["stopped"] = stopped
-    return counts
+    return counts, last_id, out_of_time
 
 
 def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
@@ -1078,7 +1131,13 @@ def qualify_leads(self, _prev=None, *, batch_id: str):
 
 @celery_app.task(name="leadpilot.leads.find_emails", bind=True, max_retries=3)
 def find_missing_emails(self, _prev=None, *, batch_id: str):
-    return _run_stage(find_missing_emails_impl, batch_id, self)
+    try:
+        return _run_stage(find_missing_emails_impl, batch_id, self)
+    except StageIncomplete:
+        # Hand the rest to a fresh task (fresh time limit, fresh retries).
+        # No cursor: every lead already handled has left ENRICHED. replace()
+        # keeps the rest of the chain, so verify and finalize still follow.
+        raise self.replace(find_missing_emails.s(batch_id=batch_id))
 
 
 @celery_app.task(name="leadpilot.leads.verify", bind=True, max_retries=3)
