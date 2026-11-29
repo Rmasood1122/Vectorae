@@ -17,7 +17,18 @@ lead-scoring call. Three things ended the chain before finalize:
 
 The leads then sat at `email_found`: not verified, so not enrollable.
 
-## Behaviour now (legacy verify path; the F01 waterfall path is unchanged)
+## Behaviour now (both verify paths)
+
+These rules hold whether `waterfall_enrichment_enabled` is on or off. Until
+2026-11-29 they held on the legacy path only: the F01 path had its own loop
+with none of them, which stopped mattering as a footnote when GAP-OUT-04 / #332
+made the waterfall the default. With it on, a lead normally carries the verdict
+the find stage stored and no call is made here; a lead with **no** stored
+verdict (an import, a resume, a flag switched mid-batch) is asked about in this
+stage, and that call now gets the same treatment. A stored verdict does not
+reset the errors-in-a-row count: it says nothing about the provider.
+`verify_emails_impl` is one loop for both
+(`tests/test_lead_verify_resume.py`, the `OnTheDefaultPath` classes).
 
 - **Pending answer** (202/222): that lead stays `email_found`, the rest go on.
 - **Provider error**: the lead stays `email_found`. After 3 errors in a row

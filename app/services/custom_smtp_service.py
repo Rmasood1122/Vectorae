@@ -94,17 +94,15 @@ def get_account_or_404(
     return account
 
 
-def list_accounts(session: Session, user_id: uuid.UUID) -> List[CustomSmtpAccount]:
-    return list(
-        session.execute(
-            select(CustomSmtpAccount)
-            .where(
-                CustomSmtpAccount.user_id == user_id,
-                CustomSmtpAccount.is_active == True,  # noqa: E712
-            )
-            .order_by(CustomSmtpAccount.created_at)
-        ).scalars()
-    )
+def list_accounts(session: Session, user_id: uuid.UUID, *,
+                  include_inactive: bool = False) -> List[CustomSmtpAccount]:
+    """The user's ACTIVE mailboxes -- the send path picks from this list, so
+    that stays the default. `include_inactive=True` is for management views:
+    a paused or failure-deactivated mailbox must be findable to re-enable."""
+    stmt = select(CustomSmtpAccount).where(CustomSmtpAccount.user_id == user_id)
+    if not include_inactive:
+        stmt = stmt.where(CustomSmtpAccount.is_active == True)  # noqa: E712
+    return list(session.execute(stmt.order_by(CustomSmtpAccount.created_at)).scalars())
 
 
 def remove_account(

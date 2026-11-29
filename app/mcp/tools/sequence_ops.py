@@ -37,10 +37,10 @@ from typing import Annotated, Any
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from app.db.models import LeadStatus, Sequence, SequenceStep
-from app.mcp import scopes
+from app.db.models import LeadStatus, Sequence, SequenceEnrollment, SequenceStep
+from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
@@ -67,8 +67,10 @@ def register(server) -> None:
         title="List sequences",
         description=(
             "Lists the sequences for a strategy (email/LinkedIn/WhatsApp channels, "
-            "step count, enrolment count, status, created_at), NEWEST FIRST. "
-            "Use strategy_id from list_strategies."),
+            "step count, enrollment_count, status, created_at), NEWEST FIRST, "
+            "with each step's step_no, delay_days and its current brief (under "
+            "untrusted_content) -- read the brief here before update_step_brief "
+            "replaces it. Use strategy_id from list_strategies."),
         annotations=read_only("List sequences"),
     )
     def list_sequences(
@@ -86,13 +88,22 @@ def register(server) -> None:
             ).scalars().all()
             total = call.db.query(Sequence).filter(
                 Sequence.strategy_id == strategy_uuid).count()
+            # Keyed on the page's own sequence ids, all of them already under
+            # the owned strategy (R-C4).
+            enrolled = dict(call.db.execute(
+                select(SequenceEnrollment.sequence_id, func.count())
+                .where(SequenceEnrollment.sequence_id.in_([s.id for s in rows]))
+                .group_by(SequenceEnrollment.sequence_id)).all())
             items = [
                 {"id": str(s.id), "channel": s.channel.value, "name": s.name,
                  "status": s.status.value,
                  "created_at": s.created_at.isoformat() if s.created_at else None,
                  "step_count": len(s.steps),
-                 "steps": [{"step_no": st.step_no, "id": str(st.id)}
-                            for st in s.steps]}
+                 "enrollment_count": enrolled.get(s.id, 0),
+                 "steps": [{"step_no": st.step_no, "id": str(st.id),
+                            "delay_days": st.delay_days,
+                            **untrusted.envelope({"brief": st.template})}
+                           for st in sorted(s.steps, key=lambda st: st.step_no)]}
                 for s in rows
             ]
         return {
@@ -197,8 +208,10 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 lead = crm_service.owned_lead(call.db, lead_uuid, call.user)
+                # Postgres rejects a reason wider than the column; SQLite does not.
+                width = SequenceEnrollment.stop_reason.type.length
                 stopped = sequence_engine.stop_live_enrollments(
-                    call.db, lead.id, reason=reason[:200])
+                    call.db, lead.id, reason=reason[:width])
             except HTTPException as exc:
                 raise refused(call, "unenroll_lead", exc, target_type="lead",
                               target_id=lead_uuid) from None
@@ -220,7 +233,9 @@ def register(server) -> None:
             "cadence; `list_sequences` returns newest first with created_at so "
             "you can tell them apart. REFUSED if the sequence has already sent "
             "anything: those message rows are the record of what was mailed and "
-            "an unsubscribe complaint is answered from them, so pause it instead. "
+            "an unsubscribe complaint is answered from them. A sequence cannot be "
+            "paused; to stop one that has sent, use pause_campaign (stops the "
+            "whole strategy's sending) or unenroll_lead (one lead). "
             "Deleting also clears the sequence from Autopilot's per-channel map, "
             "so Autopilot builds a fresh one rather than reusing a dead id. "
             "This cannot be undone. Requires leadpilot:write scope."),

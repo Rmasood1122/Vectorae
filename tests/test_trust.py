@@ -274,7 +274,13 @@ def test_every_send_is_audited_with_its_regime(db_session, enrolled, verified_le
 def test_casl_notice_names_the_sender():
     lead = m.Lead(enrichment_json={"country": "Canada"})
     notice = compliance_audit.region_notice(lead)
-    assert "unsubscribe" in notice and "123 Main St" in notice
+    # The notice must name whoever the deployment says the sender is. This
+    # used to pin the old placeholder default ("123 Main St"); 6885e39 (GAP-
+    # OPS-01, CAN-SPAM postal address) replaced that default, and the
+    # requirement was always "names the sender", never "names a placeholder".
+    from app.config import settings
+    assert settings.sender_identity.strip()
+    assert "unsubscribe" in notice and settings.sender_identity in notice
     assert compliance_audit.region_notice(m.Lead(enrichment_json={"country": "US"})) is None
 
 

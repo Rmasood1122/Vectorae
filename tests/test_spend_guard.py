@@ -550,6 +550,8 @@ class TestDataGate:
 
     def test_legacy_hunter_calls_are_metered_when_the_waterfall_is_off(self, on, test_user,
                                                                        fake_redis):
+        # "Off" is no longer the default (GAP-OUT-04 / #332), so say it.
+        system_settings.set(on, "waterfall_enrichment_enabled", False)
         batch = make_batch(on, make_strategy(on, test_user), verifier="hunter")
         adapter, _ = _hunter(fake_redis)
         with sg.batch_scope(on, batch.id):

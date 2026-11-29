@@ -45,7 +45,7 @@ import app.integrations.apollo  # noqa: F401
 import app.services.dataset_lead_source  # noqa: F401  (lead source "dataset", local DB only)
 import app.integrations.hunter  # noqa: F401
 from app.integrations.hunter import DataSubjectOptedOut, VerificationPending
-from app.integrations.plumbing import ExternalAPIError
+from app.integrations.plumbing import CircuitOpenError, ExternalAPIError, RateLimitExceeded
 
 from app.workers.celery_app import celery_app
 
@@ -477,6 +477,7 @@ def find_missing_emails_impl(
     guard_owner = guardrails.active_owner(session, batch.strategy_id)
 
     found = already_had = dropped = 0
+    stopped: str | None = None
     #: Why each dropped lead was dropped. Three different events used to
     #: write the single string "no_email_found", one of them without making
     #: a provider call at all, so 83% of a batch dying was unreadable
@@ -519,6 +520,16 @@ def find_missing_emails_impl(
             dropped += 1
             by_reason["opted_out"] = by_reason.get("opted_out", 0) + 1
             continue
+        except (ExternalAPIError, CircuitOpenError) as exc:
+            verdict = _finder_failure(exc)
+            if verdict == _REJECTED_THIS_LEAD:
+                _drop(lead, FINDER_REJECTED, provider_status=exc.status)
+                continue
+            if verdict == _PROVIDER_PAUSED:
+                # This lead and every one after it stay ENRICHED.
+                stopped = _stop_finding(session, batch_id, exc)
+                break
+            raise
 
         if not email or is_suppressed(session, email=email):
             # A real search. "no_email_found" now means only this.
@@ -551,6 +562,8 @@ def find_missing_emails_impl(
 
     counts = {"found": found, "already_had": already_had, "dropped": dropped,
               "dropped_by_reason": by_reason, "domains": domain_counts}
+    if stopped:
+        counts["stopped"] = stopped
     _log_email_stage(batch_id, len(leads), counts)
     return counts
 
@@ -571,6 +584,48 @@ _DOMAIN_DROP_REASONS = {
     "geography_mismatch": "geography_mismatch",
     "rejected": "domain_rejected",
 }
+
+
+#: Drop reason for a lead whose email search the provider REFUSED with a 4xx
+#: (Hunter: 400 `invalid_domain` for a disposable-mail domain). Deterministic
+#: for that lead, so a stage retry only failed every other lead again too.
+FINDER_REJECTED = "email_provider_rejected"
+#: counts["stopped"] when the find stage stopped asking a paused provider.
+FINDER_STOPPED = "finder_errors"
+_REJECTED_THIS_LEAD, _PROVIDER_PAUSED = "rejected", "paused"
+
+
+def _finder_failure(exc: Exception) -> str | None:
+    """Whose fault a failed email search is (GAP-LV-18).
+
+    An open breaker or a 429 means the PROVIDER is paused, and the breaker
+    stays open (300 s) longer than the task's retries last (3 x 30 s). Any
+    other 4xx is about THIS lead's request. Everything else (5xx, network, an
+    unfinished 202) is neither, and still fails the stage as before.
+    """
+    if isinstance(exc, (CircuitOpenError, RateLimitExceeded)):
+        return _PROVIDER_PAUSED
+    status = getattr(exc, "status", None)
+    if not isinstance(exc, ExternalAPIError) or status is None:
+        return None
+    if status == 429:
+        return _PROVIDER_PAUSED
+    return _REJECTED_THIS_LEAD if 400 <= status < 500 else None
+
+
+def _stop_finding(session: Session, batch_id: uuid.UUID, exc: Exception) -> str:
+    """Stop the find stage cleanly, as the verify stage does for its own
+    provider errors: say why on the batch and let the chain go on. Leads not
+    yet searched stay ENRICHED, which lead_recovery picks up as `stranded`."""
+    batch = session.get(LeadBatch, batch_id)
+    batch.error = (f"email search stopped: {batch.verifier_provider} is not taking "
+                   f"requests ({type(exc).__name__}, last HTTP status "
+                   f"{getattr(exc, 'status', None)}). Leads not yet searched were kept "
+                   "at 'enriched'; recover the strategy's leads to search them.")
+    session.commit()
+    logger.warning("batch %s: email search stopped (%s); remaining leads left enriched",
+                   batch_id, type(exc).__name__)
+    return FINDER_STOPPED
 
 
 def _no_domain_reason(lead: Lead) -> str:
@@ -645,8 +700,14 @@ def verify_emails_impl(
 
     from app.services import waterfall_enrichment  # noqa: PLC0415
 
-    if waterfall_enrichment.enabled(session):
-        return _verify_emails_waterfall(session, batch, verifier)
+    # F01: with the waterfall on, a lead normally arrives carrying the verdict
+    # the find stage paid for, and this stage only maps it. A lead WITHOUT one
+    # (an import, a resume, a flag switched on mid-batch) is asked about here,
+    # so both paths share one loop: the handover and the provider-error rules
+    # below must hold whichever path makes the call. They did not -- the
+    # waterfall path had its own loop with neither, so one 202 or a used-up
+    # quota failed the whole stage and a large import could not finish.
+    use_waterfall = waterfall_enrichment.enabled(session)
 
     query = (select(Lead).where(Lead.batch_id == batch_id,
                                 Lead.status == LeadStatus.EMAIL_FOUND)
@@ -657,7 +718,10 @@ def verify_emails_impl(
     more_after_chunk = len(leads) > VERIFY_CHUNK
     leads = leads[:VERIFY_CHUNK]
 
-    from app.services import lead_status as _lead_status  # noqa: PLC0415
+    # One lead, on whichever path is on. Each maps its own verdict and calls
+    # the named-role gate itself (tests/test_verified_requires_named_role.py
+    # scans for exactly that), so the loop below never sees a verdict.
+    verify_one = _verify_one_waterfall if use_waterfall else _verify_one_legacy
 
     deadline = _clock() + settings.pipeline_step_timeout_seconds * VERIFY_TIME_SHARE
     counts = {"verified": 0, "flagged": 0, "dropped": 0}
@@ -668,7 +732,7 @@ def verify_emails_impl(
             raise StageIncomplete(last_id, counts)
         last_id = lead.id
         try:
-            result = verifier.verify(lead.email)
+            asked = verify_one(session, batch, lead, verifier)
         except DataSubjectOptedOut:
             _opted_out_at_provider(session, lead)
             counts["dropped"] += 1
@@ -697,24 +761,11 @@ def verify_emails_impl(
                 counts["stopped"] = "verifier_errors"
                 return counts
             continue
-        failures_in_a_row = 0
-        # An automatic VERIFIED needs a named role to address
-        # (docs/features/verified-requires-named-role.md). `raw` is kept so the
-        # hold reason can be recorded when the gate narrows the verdict.
-        raw_status = result.lead_status
-        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
-        lead.enrichment_json = {
-            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
-            "verification": {"status": result.status.value, "score": result.score},
-        }
-        # Part 1 Feature 10: the verifier's three verdicts are three different
-        # SOURCES, not one source with three scores -- deliverable is a checked
-        # fact, risky is a warning, unknown was never checked at all.
-        from app.services import provenance  # noqa: PLC0415
-
-        provenance.record_email_verification(session, lead, result.status.value,
-                                             result.score, commit=False)
-        session.commit()  # per-lead: resume-safe
+        if asked:
+            # Only an ANSWER ends a run of failures. A verdict read off the
+            # lead proves nothing about the provider, and letting it reset the
+            # count would keep a dead provider being asked all batch long.
+            failures_in_a_row = 0
         if lead.status is LeadStatus.VERIFIED:
             counts["verified"] += 1
         elif lead.status is LeadStatus.FLAGGED:
@@ -724,6 +775,33 @@ def verify_emails_impl(
     if more_after_chunk:
         raise StageIncomplete(last_id, counts)
     return counts
+
+
+def _verify_one_legacy(session: Session, batch: LeadBatch, lead: Lead,
+                       verifier: EmailVerifier) -> bool:
+    """Legacy verify stage, one lead: ask the verifier, store the answer.
+    Provider exceptions propagate to verify_emails_impl before anything is
+    written. Returns True: the provider was asked and answered."""
+    from app.services import lead_status as _lead_status  # noqa: PLC0415
+    from app.services import provenance  # noqa: PLC0415
+
+    result = verifier.verify(lead.email)
+    # An automatic VERIFIED needs a named role to address
+    # (docs/features/verified-requires-named-role.md). `raw` is kept so the
+    # hold reason can be recorded when the gate narrows the verdict.
+    raw_status = result.lead_status
+    lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
+    lead.enrichment_json = {
+        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+        "verification": {"status": result.status.value, "score": result.score},
+    }
+    # Part 1 Feature 10: the verifier's three verdicts are three different
+    # SOURCES, not one source with three scores -- deliverable is a checked
+    # fact, risky is a warning, unknown was never checked at all.
+    provenance.record_email_verification(session, lead, result.status.value,
+                                         result.score, commit=False)
+    session.commit()  # per-lead: resume-safe
+    return True
 
 
 def _find_emails_waterfall(session: Session, batch: LeadBatch,
@@ -747,6 +825,7 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
     ).scalars().all()
 
     found = already_had = dropped = 0
+    stopped: str | None = None
     for lead in leads:
         ctx = wf.context_for_lead(session, lead, batch)
         original = (lead.email or "").strip().lower()
@@ -756,6 +835,21 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
             _opted_out_at_provider(session, lead)
             dropped += 1
             continue
+        except (ExternalAPIError, CircuitOpenError) as exc:
+            # Same two cases as the legacy stage: see _finder_failure.
+            verdict = _finder_failure(exc)
+            if verdict == _REJECTED_THIS_LEAD:
+                lead.status = LeadStatus.DROPPED
+                lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                        "dropped_reason": FINDER_REJECTED,
+                                        "provider_status": exc.status}
+                session.commit()
+                dropped += 1
+                continue
+            if verdict == _PROVIDER_PAUSED:
+                stopped = _stop_finding(session, batch.id, exc)
+                break
+            raise
 
         if result.verdict in (wf.NOT_FOUND, wf.SUPPRESSED):
             lead.status = LeadStatus.DROPPED
@@ -794,69 +888,61 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch,
             session.commit()
             dropped += 1
 
-    return {"found": found, "already_had": already_had, "dropped": dropped}
+    counts = {"found": found, "already_had": already_had, "dropped": dropped}
+    if stopped:
+        counts["stopped"] = stopped
+    return counts
 
 
-def _verify_emails_waterfall(session: Session, batch: LeadBatch,
-                             verifier: EmailVerifier) -> dict:
-    """F01 verify stage: map the verdict the find stage stored. A lead with no
-    verdict for its current address (the flag was switched on mid-batch, or
-    the address was edited) is verified now -- once, ledgered."""
+def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
+                          verifier: EmailVerifier) -> bool:
+    """F01 verify stage, one lead: map the verdict the find stage stored. A
+    lead with no verdict for its current address (the flag was switched on
+    mid-batch, an import, or the address was edited) is verified now -- once,
+    ledgered.
+
+    Provider exceptions propagate (after wf.verify_address has ledgered the
+    failed call, and before anything is written to the lead) to
+    verify_emails_impl, which treats them exactly as on the legacy path.
+    Returns whether the provider was asked and answered."""
+    from app.services import lead_status as _lead_status  # noqa: PLC0415
     from app.services import provenance  # noqa: PLC0415
     from app.services import waterfall_enrichment as wf  # noqa: PLC0415
 
-    leads = session.execute(
-        select(Lead).where(Lead.batch_id == batch.id, Lead.status == LeadStatus.EMAIL_FOUND)
-    ).scalars().all()
+    record = wf.verdict_for(lead)
+    asked = False
+    if record is None:
+        if not lead.email or is_suppressed(session, email=lead.email):
+            lead.status = LeadStatus.DROPPED
+            lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                    "dropped_reason": ("suppressed" if lead.email
+                                                       else "no_email_found")}
+            session.commit()
+            return False
+        ctx = wf.context_for_lead(session, lead, batch)
+        verified = wf.verify_address(session, lead, lead.email, verifier, ctx,
+                                     step="verify")
+        asked = not verified.reused
+        record = wf.store_verdict(
+            lead, verdict=verified.verdict, email=lead.email,
+            provider=lead.source, verifier=verified.verifier, score=verified.score,
+            legacy_status=verified.legacy_status, checked_at=verified.checked_at)
 
-    from app.services import lead_status as _lead_status  # noqa: PLC0415
-
-    counts = {"verified": 0, "flagged": 0, "dropped": 0}
-    for lead in leads:
-        record = wf.verdict_for(lead)
-        if record is None:
-            if not lead.email or is_suppressed(session, email=lead.email):
-                lead.status = LeadStatus.DROPPED
-                lead.enrichment_json = {**(lead.enrichment_json or {}),
-                                        "dropped_reason": ("suppressed" if lead.email
-                                                           else "no_email_found")}
-                session.commit()
-                counts["dropped"] += 1
-                continue
-            ctx = wf.context_for_lead(session, lead, batch)
-            try:
-                verified = wf.verify_address(session, lead, lead.email, verifier, ctx,
-                                             step="verify")
-            except DataSubjectOptedOut:
-                _opted_out_at_provider(session, lead)
-                counts["dropped"] += 1
-                continue
-            record = wf.store_verdict(
-                lead, verdict=verified.verdict, email=lead.email,
-                provider=lead.source, verifier=verified.verifier, score=verified.score,
-                legacy_status=verified.legacy_status, checked_at=verified.checked_at)
-
-        verdict = record["verdict"]
-        # Same named-role gate as the legacy stage, so turning the waterfall
-        # on cannot bypass it (docs/features/verified-requires-named-role.md).
-        raw_status = wf.LEAD_STATUS_FOR[verdict]
-        lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
-        lead.enrichment_json = {
-            **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
-            # The legacy key, still read by older consumers.
-            "verification": {"status": record.get("legacy_status") or verdict,
-                             "score": record.get("score")},
-        }
-        provenance.record_email_verification(session, lead, wf.PROVENANCE_STATUS_FOR[verdict],
-                                             record.get("score"), commit=False)
-        session.commit()
-        if lead.status is LeadStatus.VERIFIED:
-            counts["verified"] += 1
-        elif lead.status is LeadStatus.FLAGGED:
-            counts["flagged"] += 1
-        else:
-            counts["dropped"] += 1
-    return counts
+    verdict = record["verdict"]
+    # Same named-role gate as the legacy stage, so turning the waterfall
+    # on cannot bypass it (docs/features/verified-requires-named-role.md).
+    raw_status = wf.LEAD_STATUS_FOR[verdict]
+    lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
+    lead.enrichment_json = {
+        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+        # The legacy key, still read by older consumers.
+        "verification": {"status": record.get("legacy_status") or verdict,
+                         "score": record.get("score")},
+    }
+    provenance.record_email_verification(session, lead, wf.PROVENANCE_STATUS_FOR[verdict],
+                                         record.get("score"), commit=False)
+    session.commit()
+    return asked
 
 
 def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
@@ -928,6 +1014,15 @@ def _emit_lead_sourced(session: Session, batch: LeadBatch) -> None:
 # --------------------------------------------------------------------------
 
 
+def _retries_exhausted(task) -> bool:
+    """Is this the task's last attempt? Celery's Task.retry re-raises the
+    original exception instead of scheduling once request.retries has reached
+    max_retries, so that is the run after which nothing follows."""
+    retries = getattr(getattr(task, "request", None), "retries", None)
+    max_retries = getattr(task, "max_retries", None)
+    return isinstance(retries, int) and isinstance(max_retries, int) and retries >= max_retries
+
+
 def _run_stage(impl, batch_id: str, task) -> dict | int:
     from app.services import spend_guard  # noqa: PLC0415  (F07)
 
@@ -949,10 +1044,18 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
     except Exception as exc:
         session.rollback()
         batch = session.get(LeadBatch, uuid.UUID(batch_id))
+        exhausted = _retries_exhausted(task)
         if batch is not None:
             batch.error = f"{type(exc).__name__}: {exc}"
+            if exhausted:
+                # Nothing will run this chain again. A non-terminal stage
+                # would make auto_discover_leads_impl skip the strategy for
+                # ever (GAP-LV-18); recovery and resume both accept FAILED.
+                batch.stage = BatchStage.FAILED
             session.commit()
-        logger.exception("lead stage failed for batch %s — will retry/resume", batch_id)
+        logger.exception("lead stage failed for batch %s — %s", batch_id,
+                         "retries exhausted, batch FAILED" if exhausted
+                         else "will retry/resume")
         raise task.retry(exc=exc, countdown=30)
     finally:
         session.close()

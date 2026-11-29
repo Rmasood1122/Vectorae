@@ -116,6 +116,14 @@ class TestEnrichment:
 
 
 class TestEmailFindingAndVerification:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """These pin the LEGACY single-provider stages. GAP-OUT-04 / #332 made
+        the provider chain the default, so the flag is set here rather than
+        leaned on (M-81); the chain is covered by tests/test_waterfall_enrichment.py."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def _through_enrichment(self, db, batch, source):
         source_leads_impl(db, batch.id, source=source)
         enrich_leads_impl(db, batch.id, source=source)
