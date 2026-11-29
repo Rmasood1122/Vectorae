@@ -93,6 +93,12 @@ def _reason(db_session, lead):
 
 
 class TestTheDropReason:
+    @pytest.fixture(autouse=True)
+    def _disable_waterfall(self, db_session):
+        """Email stage visibility tests are testing the legacy domain lookup, not waterfall."""
+        from app.services import system_settings
+        system_settings.set(db_session, "waterfall_enrichment_enabled", False)
+
     def test_no_domain_says_no_domain(self, db_session, verified_strategy):
         batch = _batch(db_session, verified_strategy)
         lead = _lead(db_session, verified_strategy, batch, ext="V1")
