@@ -129,7 +129,7 @@ def test_add_beyond_the_account_cap_is_refused_and_audited(world, db_session,
             m.CustomSmtpAccount.email_address == "second@example.com")
     ).scalar_one_or_none() is None
     events = _audit(db_session, "mcp.add_smtp_account")
-    assert [e.details_json["outcome"] for e in events] == ["refused"]
+    assert [e.details_json["outcome"] for e in events] == ["refused_400"]
 
 
 def test_test_smtp_account_reports_a_working_connection(world, db_session, healthy):
@@ -140,7 +140,7 @@ def test_test_smtp_account_reports_a_working_connection(world, db_session, healt
 
     assert out["ok"] is True
     events = _audit(db_session, "mcp.test_smtp_account")
-    assert [e.details_json["outcome"] for e in events] == ["success"]
+    assert [e.details_json["outcome"] for e in events] == ["ok"]
 
 
 def test_test_smtp_account_reports_a_failing_connection(world, db_session, unhealthy):
@@ -186,15 +186,17 @@ def test_delete_smtp_account_soft_deletes_the_row(world, db_session):
     out = data(call_tool(world.me, "delete_smtp_account",
                          {"account_id": str(account.id)}, scope=WRITE))
 
-    assert out["status"] == "deleted"
+    assert out["status"] == "deactivated"
     db_session.expire_all()
     row = db_session.get(m.CustomSmtpAccount, account.id)
     assert row is not None, "remove_account is a soft delete, not a row delete"
     assert row.is_active is False
     assert [e.details_json["outcome"]
-            for e in _audit(db_session, "mcp.delete_smtp_account")] == ["deleted"]
-    # A deactivated mailbox drops out of the list tool.
-    assert data(call_tool(world.me, "list_smtp_accounts", {}))["count"] == 0
+            for e in _audit(db_session, "mcp.delete_smtp_account")] == ["deactivated"]
+    # A deactivated mailbox stays listed, marked inactive, so it can be found
+    # and re-enabled (it used to vanish from the list for good).
+    listed = data(call_tool(world.me, "list_smtp_accounts", {}))
+    assert listed["count"] == 1 and listed["active_count"] == 0
 
 
 @pytest.mark.parametrize("tool,args", [
