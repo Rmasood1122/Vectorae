@@ -88,7 +88,9 @@ def build_server() -> MCPServer:
         description=("Read and manage the Vectorae account: leads, strategies, sequences, "
                      "outreach, attribution; create strategies; pause/resume campaigns; "
                      "approve/decline sends; manage send pre-authorization; "
-                     "approve/reject review-queue messages; enroll/unenroll leads."),
+                     "approve/reject review-queue messages; enroll/unenroll leads; "
+                     "set a lead's status; delete a sequence; recover dropped leads; "
+                     "resume verification; rescore leads; manage custom SMTP mailboxes."),
         website_url=settings.frontend_url,
         token_verifier=McpTokenVerifier(lambda: context.session_factory()),
         auth=AuthSettings(
@@ -161,7 +163,7 @@ async def running() -> AsyncIterator[None]:
     # Write tools without leadpilot:write get the MCP scope challenge (403).
     all_write_tools = (campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
                        | review_queue.WRITE_TOOLS | sequence_ops.WRITE_TOOLS
-                       | lead_ops.WRITE_TOOLS)
+                       | lead_ops.WRITE_TOOLS | smtp_accounts.WRITE_TOOLS)
     endpoint.http_app = ScopeChallenge(build_http_app(server), all_write_tools)
     try:
         async with server.session_manager.run():

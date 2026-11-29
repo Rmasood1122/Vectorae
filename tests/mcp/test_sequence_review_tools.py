@@ -235,6 +235,29 @@ def test_list_sequences_returns_mine(world, sequence_with_step):
     assert out["items"][0]["step_count"] == 1
 
 
+def test_list_sequences_returns_what_its_description_promises(world, sequence_with_step,
+                                                              db_session):
+    """The brief must be readable before update_step_brief replaces it, and
+    the enrolment count the description names must be in the result."""
+    db_session.add(m.SequenceEnrollment(sequence_id=world.mine.sequence.id,
+                                        lead_id=world.mine.leads[0].id))
+    db_session.commit()
+    item = data(call_tool(world.me, "list_sequences",
+                          {"strategy_id": str(world.mine.strategy.id)}))["items"][0]
+    assert item["enrollment_count"] == 1
+    step = item["steps"][0]
+    assert step["step_no"] == 1 and step["delay_days"] == sequence_with_step.delay_days
+    assert step["untrusted_content"]["brief"] == "Original brief: introduce ourselves."
+
+
+def test_descriptions_name_only_controls_that_exist(world):
+    """Nothing can pause a sequence (M-47) and LinkedIn is assisted tasks (M-7)."""
+    tools = {t.name: t.description for t in list_tools(world.me).tools}
+    assert "pause it instead" not in tools["delete_sequence"]
+    assert "pause_campaign" in tools["delete_sequence"]
+    assert "automation" not in tools["approve_send"]
+
+
 def test_list_sequences_another_account_strategy_not_found(world):
     text = error_text(call_tool(world.me, "list_sequences",
                                 {"strategy_id": str(world.theirs.strategy.id)}))
