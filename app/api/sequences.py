@@ -33,6 +33,7 @@ from app.db.models import (
     WhatsAppTemplate,
     WhatsAppTemplateStatus,
 )
+from app.services import sequence_admin
 from app.services import sequence_engine as engine
 from app.services.whatsapp_templates import TemplateError, _validate_variable_descriptions
 
@@ -166,6 +167,10 @@ class StepPatch(BaseModel):
     linkedin_action: Literal["auto", "connect", "message", "inmail"] | None = None
 
 
+class StepsAppend(BaseModel):
+    steps: list[sequence_admin.NewStep] = Field(min_length=1, max_length=SEQUENCE_STEP_CAP)
+
+
 #: API field name -> ORM attribute, where the two differ. The creation path
 #: already maps this one (`variable_mapping_json=s.variable_mapping`); the
 #: PATCH added in #301 did not, so `step.variable_mapping = ...` set a plain
@@ -264,96 +269,22 @@ def create_sequence(
     current_user: User = Depends(get_current_user),
 ) -> Sequence:
     strategy = _owned_strategy(db, strategy_id, current_user)
-    # Feature Group 5: LinkedIn steps are available. linkedin_action belongs
-    # on LinkedIn steps only, and defaults to `auto` there.
-    for s in body.steps:
-        if (s.channel or body.channel) is ChannelType.LINKEDIN:
-            s.linkedin_action = s.linkedin_action or "auto"
-        elif s.linkedin_action is not None:
-            raise HTTPException(
-                status_code=422,
-                detail=f"step {s.step_no}: linkedin_action is only valid on "
-                       "LinkedIn steps")
-    # Voice twin guard 2: an AI-call step brief may not tell the assistant to
-    # hide that it is an AI (refused here, on save, with the reason).
-    from app.services import voice_twin  # noqa: PLC0415
-
-    for s in body.steps:
-        if (s.channel or body.channel) is ChannelType.PHONE:
-            try:
-                voice_twin.refuse_concealment(s.template,
-                                              voice_twin.owner_names(db, current_user.id))
-            except voice_twin.VoiceTwinError as exc:
-                raise HTTPException(status_code=422,
-                                    detail=f"step {s.step_no}: {exc.detail}") from exc
+    # The per-step shape rules live in sequence_admin, so a step appended
+    # later (append_steps) is held to exactly what one created here is.
+    try:
+        sequence_admin.validate_step_channels(
+            db, body.steps, sequence_channel=body.channel, owner_id=current_user.id)
+    except sequence_admin.StepInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     step_nos = [s.step_no for s in body.steps]
     if sorted(step_nos) != list(range(1, len(step_nos) + 1)):
         raise HTTPException(status_code=422,
                             detail="steps must be numbered 1..n with no gaps")
 
-    # M4 Chunk 3: validate every WhatsApp step at creation time.
-    for s in body.steps:
-        effective = s.channel or body.channel
-        if effective is not ChannelType.WHATSAPP:
-            if s.whatsapp_kind or s.whatsapp_template_id or s.variable_mapping:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"step {s.step_no}: whatsapp_* fields are only "
-                           "valid on WhatsApp steps")
-            continue
-        kind = s.whatsapp_kind or WhatsAppStepKind.TEMPLATE
-        s.whatsapp_kind = kind
-        if kind is WhatsAppStepKind.TEXT:
-            if s.step_no == 1:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"step {s.step_no}: a free-form WhatsApp step "
-                           "cannot open a sequence — free-form only sends "
-                           "inside a 24h customer-service window the LEAD "
-                           "opens by messaging first. Use an approved "
-                           "template for the first WhatsApp touch.")
-            continue
-        # kind == TEMPLATE: must reference a known, non-rejected template
-        # with a complete variable mapping. Approval is re-verified at
-        # send time (and by the adapter guard) — a template still under
-        # review may be referenced, it just won't send until approved.
-        if s.whatsapp_template_id is None:
-            raise HTTPException(
-                status_code=422,
-                detail=f"step {s.step_no}: cold WhatsApp steps must "
-                       "reference a whatsapp_template_id")
-        tmpl = db.get(WhatsAppTemplate, s.whatsapp_template_id)
-        if tmpl is None:
-            raise HTTPException(status_code=422,
-                                detail=f"step {s.step_no}: template not found")
-        if tmpl.status is WhatsAppTemplateStatus.REJECTED:
-            reason = tmpl.rejection_reason or "no reason given"
-            raise HTTPException(
-                status_code=422,
-                detail=f"step {s.step_no}: template '{tmpl.name}' was "
-                       f"REJECTED by Meta ({reason}) — edit and resubmit "
-                       "it first")
-        expected = tmpl.variable_descriptions_json or {}
-        try:
-            slots = {int(n): "" for n in expected}
-            _validate_variable_descriptions(slots, s.variable_mapping or expected)
-        except TemplateError as exc:
-            # The validator's own sentence (written for the user): echoed.
-            raise HTTPException(
-                status_code=422,
-                detail=f"step {s.step_no}: variable_mapping must cover "
-                       f"exactly the template's variables "
-                       f"{sorted(expected)} — {exc}")
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            # int() / shape errors: Python's own text ("invalid literal for
-            # int() with base 10 ...") is logged, never echoed (gaps-sweep-2
-            # review L7).
-            logger.warning("sequence step %s: variable mapping check failed: %r",
-                           s.step_no, exc)
-            raise HTTPException(
-                status_code=422,
-                detail=f"step {s.step_no}: variable_mapping must cover "
-                       f"exactly the template's variables {sorted(expected)}") from exc
+    try:
+        sequence_admin.validate_whatsapp_steps(db, body.steps, sequence_channel=body.channel)
+    except sequence_admin.StepInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Local business mode, Part B -- LEGAL GUARD: a customer (win-back)
     # sequence needs the flag and a non-healthcare local business; it sends by
@@ -957,6 +888,37 @@ def update_step(
     return step
 
 
+@router.post("/sequences/{sequence_id}/steps", status_code=201)
+def append_steps(
+    sequence_id: uuid.UUID,
+    body: StepsAppend,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Add steps to the END of a sequence, at any status -- including one
+    that is ACTIVE and has already sent (docs/features/sequence-append-steps.md).
+
+    Append-only: new steps are numbered after the current last one; nothing
+    existing is moved, edited or removed. An enrollment still in flight
+    receives them when its current last step sends. One that already
+    COMPLETED is not re-activated (`enrollments.completed_not_resumed`).
+    """
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    try:
+        return sequence_admin.append_steps(db, sequence, body.steps, owner=current_user)
+    except sequence_admin.StepInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except sequence_admin.StepCapExceeded as exc:
+        raise HTTPException(status_code=422, detail={
+            "error": "sequence_step_cap_exceeded", "message": str(exc)}) from None
+    except PlanLimitExceeded as exc:
+        raise HTTPException(status_code=402, detail=plan_limit_response(exc)) from None
+    except sequence_admin.StepReviewBlocked as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_step_review_blocked", "message": str(exc),
+            "findings": exc.findings}) from None
+
+
 @router.delete("/sequences/{sequence_id}", status_code=204)
 def delete_sequence(
     sequence_id: uuid.UUID,
@@ -972,8 +934,6 @@ def delete_sequence(
     instead. Deleting also clears the sequence from Autopilot's per-channel
     map, so the next sweep builds a fresh one rather than resolving a dead id.
     """
-    from app.services import sequence_admin  # noqa: PLC0415
-
     sequence = _owned_sequence(db, sequence_id, current_user)
     try:
         sequence_admin.delete_sequence(db, sequence)
