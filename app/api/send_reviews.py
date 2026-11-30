@@ -103,8 +103,10 @@ def reject_send_review(review_id: uuid.UUID, body: RejectIn,
                        current_user: User = Depends(get_current_user)) -> dict:
     """Never send this message.
 
-    The message is cancelled; the enrollment keeps running. Rejecting one
-    badly-timed email should not end the relationship."""
+    The message is cancelled. After a first touch was sent the enrollment
+    keeps running and the sequence advances; when the rejected message WAS the
+    first touch the enrollment is stopped, so no follow-up goes to someone who
+    was never written to. `reject_outcome` in the response says which."""
     enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
     review = _owned(db, review_id, current_user)
     if review.status != send_review.PENDING:

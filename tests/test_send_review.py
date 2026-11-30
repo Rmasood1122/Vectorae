@@ -316,8 +316,20 @@ class TestDecisions:
 
     def test_rejecting_cancels_the_message_but_leaves_the_relationship_running(
             self, db_session, lead, email_sequence):
+        """Requirement changed 2026-11-29 (first-touch rejection, see
+        docs/features/send-review-queue.md "Rejecting"): this holds only once
+        the prospect HAS received a step of the sequence. The held message
+        used to be step 1 with nothing sent, which is now the case that stops
+        the enrollment (tests/test_first_touch_reject.py). The assertions are
+        unchanged; the setup now has a sent step 1 and holds step 2."""
         message, review = self._held(db_session, lead, email_sequence)
-        enrollment = m.SequenceEnrollment(sequence_id=email_sequence.id, lead_id=lead.id)
+        message.step_no = 2
+        db_session.add(m.Message(
+            sequence_id=email_sequence.id, lead_id=lead.id, channel=m.ChannelType.EMAIL,
+            step_no=1, template="t", subject="s", body="b",
+            status=m.MessageStatus.SENT, sent_at=NOW))
+        enrollment = m.SequenceEnrollment(sequence_id=email_sequence.id, lead_id=lead.id,
+                                          current_step=1, steps_sent=1)
         db_session.add(enrollment)
         db_session.commit()
         send_review.reject(db_session, review, note="Not now for this one", now=NOW)

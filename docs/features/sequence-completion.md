@@ -39,6 +39,7 @@ exists to make impossible to hide.
 | `crm_closed` | ✅ | a HubSpot/Salesforce close (`crm_<provider>`), or a lead moved to closed won / closed lost / disqualified inside Vectorae (`crm_<status>`, `sequence_engine.stop_for_status`; added 2026-10-11, gaps-sweep-2 #3) |
 | `call_outcome` | ✅ | an AI call that ended the conversation |
 | `meeting_outcome` | ✅ | "Log Meeting Outcome" (`meeting_outcome_<kind>`; was counted as `other` until 2026-10-11, gaps-sweep-2 #4) |
+| `review_rejected` | ✅ | a reviewer rejected the sequence's **first touch** in the send review queue before anything was sent (`review_rejected_first_touch`, `send_review.advance_after_reject`; added 2026-11-29). A later step's rejection advances and stops nothing |
 | `system_kill` | ❌ | `kill_signal:*` (the conversion-probability sweep) |
 | `all_steps_skipped` | ❌ | every step skipped, e.g. WhatsApp with no opt-in |
 | `other` | ❌ | **an unrecognised reason — always a bug or a new call site** |
