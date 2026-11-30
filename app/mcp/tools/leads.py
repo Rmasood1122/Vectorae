@@ -151,6 +151,9 @@ def register(server) -> None:
         sort: SortArg = "fpta",
         limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
     ) -> dict[str, Any]:
         strategy_uuid = optional_id(strategy_id, "strategy_id")
         filters: dict = {}
@@ -158,7 +161,7 @@ def register(server) -> None:
             filters["status"] = {"op": "eq", "value": status}
         if min_fpta is not None:
             filters["fpta_overall"] = {"op": "gte", "value": min_fpta}
-        with tool_call() as call:
+        with tool_call(workspace_id=workspace_id) as call:
             if strategy_uuid is not None:
                 crm_service.owned_strategy(call.db, strategy_uuid, call.user)
             page = crm_service.grid_page(

@@ -92,9 +92,12 @@ def register(server) -> None:
         strategy_id: Annotated[str, Field(description="Strategy UUID from list_strategies")],
         limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
     ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
-        with tool_call() as call:
+        with tool_call(workspace_id=workspace_id) as call:
             crm_service.owned_strategy(call.db, strategy_uuid, call.user)
             rows = call.db.execute(
                 select(Sequence).where(Sequence.strategy_id == strategy_uuid)
