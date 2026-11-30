@@ -3,7 +3,8 @@
 THE PROMISE. A sequence stops early ONLY for a reason a person would recognise
 as a decision: the prospect replied and the reply was routed, they
 unsubscribed, the address bounced, they booked, compliance suppressed them,
-someone closed them in the CRM, or a person logged the meeting's outcome. Everything else means a prospect quietly
+someone closed them in the CRM, a person logged the meeting's outcome, or a
+reviewer rejected the first message before anything had gone out. Everything else means a prospect quietly
 stopped being contacted halfway through a campaign that was still running --
 which is the failure this feature exists to make impossible to hide.
 
@@ -58,11 +59,12 @@ SYSTEM_KILL = "system_kill"
 ALL_STEPS_SKIPPED = "all_steps_skipped"
 LEAD_REMOVED = "lead_removed"
 NO_ADDRESS = "no_address"
+REVIEW_REJECTED = "review_rejected"
 OTHER = "other"
 
 CATEGORIES = (REPLIED, UNSUBSCRIBED, BOUNCED, MEETING_BOOKED, SUPPRESSED,
               OPTED_OUT, CRM_CLOSED, CALL_OUTCOME, MEETING_OUTCOME, SYSTEM_KILL,
-              ALL_STEPS_SKIPPED, LEAD_REMOVED, NO_ADDRESS, OTHER)
+              ALL_STEPS_SKIPPED, LEAD_REMOVED, NO_ADDRESS, REVIEW_REJECTED, OTHER)
 
 #: Early stops a person would recognise as a decision. Everything outside this
 #: set is reported as an unauthorised drop, however sensible it looked at the
@@ -70,7 +72,7 @@ CATEGORIES = (REPLIED, UNSUBSCRIBED, BOUNCED, MEETING_BOOKED, SUPPRESSED,
 #: worth seeing the volume of.
 AUTHORISED = frozenset({REPLIED, UNSUBSCRIBED, BOUNCED, MEETING_BOOKED,
                         SUPPRESSED, OPTED_OUT, CRM_CLOSED, CALL_OUTCOME,
-                        MEETING_OUTCOME, LEAD_REMOVED})
+                        MEETING_OUTCOME, LEAD_REMOVED, REVIEW_REJECTED})
 
 #: Human-readable labels for the breakdown, so the UI never renders a slug.
 LABELS = {
@@ -87,6 +89,7 @@ LABELS = {
     ALL_STEPS_SKIPPED: "Every step was skipped",
     LEAD_REMOVED: "Lead removed by you",
     NO_ADDRESS: "No address for the step's channel",
+    REVIEW_REJECTED: "First message rejected in review",
     OTHER: "Unrecognised reason",
 }
 
@@ -111,6 +114,10 @@ _PREFIXES: tuple[tuple[str, str], ...] = (
     ("completed_all_skipped", ALL_STEPS_SKIPPED),
     ("lead_removed", LEAD_REMOVED),
     ("no_address", NO_ADDRESS),
+    # send_review.FIRST_TOUCH_REJECTED_REASON: a reviewer rejected the first
+    # message of the sequence and nothing had been sent, so there is nothing
+    # for a later step to follow up. A person decided -- authorised.
+    ("review_rejected", REVIEW_REJECTED),
 )
 
 
