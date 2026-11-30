@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from app.db import models as m
 from app.services import send_review
-from tests.mcp.conftest import call_tool, data
+from tests.mcp.conftest import call_tool, data, error_text
 
 WRITE = "leadpilot:read leadpilot:write"
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
@@ -36,15 +36,16 @@ def steps(db_session, world):
     db_session.commit()
 
 
-def _held(db, world, lead, step_no, user):
+def _held(db, world, lead, step_no, user, *, review_status="pending",
+          message_status=m.MessageStatus.AWAITING_REVIEW):
     message = m.Message(sequence_id=world.mine.sequence.id, lead_id=lead.id,
                         channel=m.ChannelType.EMAIL, step_no=step_no, template="brief",
-                        subject="s", body="b", status=m.MessageStatus.AWAITING_REVIEW,
+                        subject="s", body="b", status=message_status,
                         scheduled_at=NOW - timedelta(hours=1))
     db.add(message)
     db.flush()
     review = m.SendReview(user_id=user.id, message_id=message.id, lead_id=lead.id,
-                          status="pending", subject_snapshot="s", body_snapshot="b")
+                          status=review_status, subject_snapshot="s", body_snapshot="b")
     db.add(review)
     db.commit()
     return review
@@ -104,3 +105,34 @@ def test_rejecting_a_later_step_still_reports_advancing(world, steps, db_session
     rows = _audit_rows(db_session, "mcp.reject_message")
     assert send_review.OUTCOME_ADVANCING in rows[0].details_json["detail"]
     assert "wrong moment" in rows[0].details_json["detail"]
+
+
+@pytest.mark.parametrize("tool, review_status, message_status", [
+    ("reject_message", "approved", m.MessageStatus.SCHEDULED),   # would stop the enrollment
+    ("reject_message", "approved", m.MessageStatus.SENT),        # "cancelled" a sent message
+    ("approve_message", "rejected", m.MessageStatus.CANCELLED),  # "released" a cancelled one
+])
+def test_a_decided_review_is_refused_and_audited(world, steps, db_session, tool,
+                                                 review_status, message_status):
+    """Security S-4: the REST routes answered 409 for a decided review and
+    the tools went straight to the service. One rule now, in the service."""
+    lead = world.mine.leads[0]
+    earlier = world.mine.messages[0]         # nothing sent: a first touch
+    earlier.status = m.MessageStatus.FAILED
+    earlier.sent_at = None
+    db_session.commit()
+    enrollment = _enrol(db_session, world, lead, current_step=0)
+    review = _held(db_session, world, lead, 1, world.me, review_status=review_status,
+                   message_status=message_status)
+
+    text = error_text(call_tool(world.me, tool, {"review_id": str(review.id),
+                                                 "note": "second thoughts"}, scope=WRITE))
+
+    assert f"already {review_status}" in text
+    db_session.expire_all()
+    assert db_session.get(m.SendReview, review.id).status == review_status
+    assert db_session.get(m.Message, review.message_id).status is message_status
+    assert db_session.get(m.SequenceEnrollment, enrollment.id).status is \
+        m.EnrollmentStatus.ACTIVE
+    rows = _audit_rows(db_session, f"mcp.{tool}")
+    assert [r.details_json["outcome"] for r in rows] == ["refused_409"]

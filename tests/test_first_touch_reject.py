@@ -1,14 +1,11 @@
 """Rejecting an enrollment's FIRST touch in the send review queue must not
 schedule a follow-up (docs/features/send-review-queue.md, "Rejecting").
 
-THE DEFECT. `send_review.reject` advanced every rejected sequence step to the
-next one. For step 1 that scheduled step 2 -- a "follow-up" -- to a person who
-had never received a first email; its body opened "I still haven't pulled
-yours". Now: when nothing in that sequence has been SENT to the lead, the
-enrollment is stopped with a recognised reason instead. A rejection of a later
-step, after a first touch was sent, advances exactly as before (controls).
-
-Offline and deterministic. Every clock value is pinned (M-69).
+THE DEFECT. `send_review.reject` advanced every rejected step, so rejecting
+step 1 scheduled step 2 -- a "follow-up" opening "I still haven't pulled
+yours" -- to a person never written to. Now the enrollment is stopped instead;
+a later step, after a first touch was sent, advances as before (controls).
+Offline and deterministic; every clock value is pinned (M-69).
 """
 
 from __future__ import annotations
@@ -17,7 +14,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import event, select
 
 from app.db import models as m
 from app.services import send_review, sequence_completion
@@ -125,21 +123,41 @@ class TestRejectingTheFirstTouch:
         assert tasks.send_followup_impl(db_session, enrollment.id, 2, now=NOW) == \
             "skipped_stopped"
 
-    def test_rejecting_twice_changes_nothing(self, db_session, email_sequence, lead,
-                                             first_touch):
+    def test_a_second_rejection_is_refused_and_changes_nothing(
+            self, db_session, email_sequence, lead, first_touch):
+        """Requirement changed (security S-4): the service refuses a decided
+        review with 409 where this was a silent no-op; the rest still holds."""
         enrollment, _held, review = first_touch
-        send_review.reject(db_session, review, note="A refusal stored as the email", now=NOW)
+        assert send_review.reject(db_session, review, note="A refusal stored as the email",
+                                  now=NOW) == send_review.OUTCOME_STOPPED_NO_FIRST_TOUCH
         db_session.refresh(enrollment)
         stopped_at = enrollment.stopped_at
-        send_review.reject(db_session, review, note="A refusal stored as the email",
-                           now=NOW + timedelta(hours=1))
+        with pytest.raises(HTTPException) as refusal:
+            send_review.reject(db_session, review, note="A refusal stored as the email",
+                               now=NOW + timedelta(hours=1))
+        assert refusal.value.status_code == 409
+        assert refusal.value.detail["error"] == "review_already_decided"
+        with pytest.raises(HTTPException):
+            send_review.approve(db_session, review, now=NOW)
+        assert review.status == send_review.REJECTED
         db_session.refresh(enrollment)
         assert enrollment.status is m.EnrollmentStatus.STOPPED
         assert enrollment.stop_reason == send_review.FIRST_TOUCH_REJECTED_REASON
         assert enrollment.stopped_at == stopped_at
         assert len(_messages(db_session, email_sequence, lead)) == 1
-        assert send_review.reject_outcome(db_session, review) == \
-            send_review.OUTCOME_STOPPED_NO_FIRST_TOUCH
+
+    def test_a_paused_enrollment_is_stopped_too(self, db_session, first_touch):
+        """An out-of-office hold: left PAUSED it resumes to ACTIVE with
+        nothing scheduled and the follow-up sweep skips it for ever."""
+        enrollment, _held, review = first_touch
+        enrollment.status = m.EnrollmentStatus.PAUSED
+        enrollment.paused_until = NOW + timedelta(days=5)
+        db_session.commit()
+        assert send_review.reject(db_session, review, note="A refusal, not an email",
+                                  now=NOW) == send_review.OUTCOME_STOPPED_NO_FIRST_TOUCH
+        db_session.refresh(enrollment)
+        assert enrollment.status is m.EnrollmentStatus.STOPPED
+        assert enrollment.stop_reason == send_review.FIRST_TOUCH_REJECTED_REASON
 
     def test_a_skipped_step_one_is_not_a_first_touch(
             self, db_session, email_sequence, lead, test_user):
@@ -163,7 +181,8 @@ class TestRejectingTheFirstTouch:
         held.status = m.MessageStatus.CANCELLED
         held.error = f"{send_review.REJECTED_ERROR_PREFIX}no"
         db_session.commit()
-        assert send_review.advance_after_reject(db_session, held, NOW) is False
+        assert send_review.advance_after_reject(db_session, held, NOW) == \
+            send_review.OUTCOME_STOPPED_NO_FIRST_TOUCH
         db_session.refresh(enrollment)
         assert enrollment.status is m.EnrollmentStatus.STOPPED
         assert len(_messages(db_session, email_sequence, lead)) == 1
@@ -223,11 +242,10 @@ class TestALaterStepKeepsTodaysBehaviour:
         held = _msg(db_session, email_sequence, lead, 1, m.MessageStatus.AWAITING_REVIEW,
                     origin="reply_copilot")
         review = _review(db_session, held, lead, test_user)
-        send_review.reject(db_session, review, note="Not this answer", now=NOW)
+        assert send_review.reject(db_session, review, note="Not this answer", now=NOW) == \
+            send_review.OUTCOME_MESSAGE_ONLY
         db_session.refresh(enrollment)
         assert enrollment.status is m.EnrollmentStatus.ACTIVE
-        assert send_review.reject_outcome(db_session, review) == \
-            send_review.OUTCOME_MESSAGE_ONLY
 
 
 class TestTheOutcomeIsVisible:
@@ -261,3 +279,53 @@ class TestTheOutcomeIsVisible:
         out = send_review.review_out(db_session, review)
         assert out["reject_outcome"] is None
         assert out["reject_outcome_detail"] is None
+
+
+class TestTheOutcomeIsRecordedNotInferred:
+    """It was re-derived from the rows on every read (code review Minor 4)."""
+
+    def test_a_message_already_being_sent_is_not_reported_cancelled(
+            self, db_session, email_sequence, lead, test_user):
+        enrollment = _enrol(db_session, email_sequence, lead, current_step=1)
+        _msg(db_session, email_sequence, lead, 1, m.MessageStatus.SENT)
+        held = _msg(db_session, email_sequence, lead, 2, m.MessageStatus.SENDING)
+        review = _review(db_session, held, lead, test_user)
+        outcome = send_review.reject(db_session, review, note="Too late for this", now=NOW)
+        db_session.refresh(held)
+        assert held.status is m.MessageStatus.SENDING
+        assert outcome == send_review.OUTCOME_NOT_CANCELLED
+        assert "cancelled nothing" in send_review.OUTCOME_TEXT[outcome]
+        assert enrollment.current_step == 1
+
+    @pytest.mark.parametrize("status, reason, expected", [
+        (m.EnrollmentStatus.STOPPED, "replied", "enrollment_unchanged"),
+        (m.EnrollmentStatus.PAUSED, None, "enrollment_paused"),
+    ])
+    def test_an_enrollment_the_rejection_did_not_touch_is_reported_as_such(
+            self, db_session, email_sequence, lead, test_user, status, reason, expected):
+        enrollment = _enrol(db_session, email_sequence, lead, current_step=1)
+        enrollment.status, enrollment.stop_reason = status, reason
+        _msg(db_session, email_sequence, lead, 1, m.MessageStatus.SENT)
+        held = _msg(db_session, email_sequence, lead, 2, m.MessageStatus.AWAITING_REVIEW)
+        review = _review(db_session, held, lead, test_user)
+        assert send_review.reject(db_session, review, note="Wrong moment", now=NOW) == expected
+        db_session.refresh(enrollment)
+        assert (enrollment.status, enrollment.stop_reason) == (status, reason)
+        assert len(_messages(db_session, email_sequence, lead)) == 2
+
+    def test_listing_the_queue_reads_no_enrollment(self, db_session, first_touch,
+                                                   test_user):
+        _enrollment, _held, review = first_touch
+        send_review.reject(db_session, review, note="A refusal stored as the email", now=NOW)
+        db_session.expire_all()
+        seen, bind = [], db_session.get_bind()
+
+        def record(_conn, _cursor, statement, *_rest):
+            seen.append(statement)
+        event.listen(bind, "before_cursor_execute", record)
+        try:
+            page = send_review.queue(db_session, test_user.id, status="rejected")
+        finally:
+            event.remove(bind, "before_cursor_execute", record)
+        assert page["items"][0]["reject_outcome"] is None, "set by the reject call only"
+        assert seen and not [s for s in seen if "sequence_enrollments" in s]
