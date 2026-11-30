@@ -1117,6 +1117,10 @@ class TestProviderTextNeverPassesThrough:
           ip_intelligence.py -- IpIntelligenceError is only logged / written
             to the admin security audit by network_guard.
           meeting_followup.py str(exc) of GmailScopeMissing -- our own text.
+          sequence_admin.py {exc} of TemplateError ALONE -- our own text too:
+            whatsapp_templates writes that sentence for the user, and the
+            router echoed it as a 422 before step validation moved into the
+            service. Any other exception type in that file is still caught.
         """
         allowed = {"app/services/email_sender.py", "app/integrations/sms.py",
                    "app/integrations/stripe_billing.py", "app/services/notifications.py",
@@ -1132,6 +1136,8 @@ class TestProviderTextNeverPassesThrough:
                         continue
                     caught = ast.unparse(handler.type) if handler.type else ""
                     if rel == "app/services/meeting_followup.py" and "GmailScopeMissing" in caught:
+                        continue
+                    if rel == "app/services/sequence_admin.py" and caught == "TemplateError":
                         continue
                     for stmt in handler.body:
                         for sub in ast.walk(stmt):

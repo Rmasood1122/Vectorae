@@ -4,11 +4,13 @@ new step and who does not. Offline and deterministic (R-G6)."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import select
 
+from app.config import settings
 from app.core.plans import PLANS, SEQUENCE_STEP_CAP
 from app.db import models as m
 from app.services import adversarial_review, autopilot, sequence_admin, sequence_completion
@@ -211,3 +213,56 @@ class TestWhoReceivesTheNewStep:
         due = outreach_tasks.check_followup_due_impl(
             db_session, now=datetime(2027, 3, 1, tzinfo=timezone.utc), enqueue=lambda *a: None)
         assert str(rows[0].id) not in {enrollment_id for enrollment_id, _ in due}
+
+
+class TestAbuseAndRaces:
+    """Review round 2 (S-7, S-9, Minor 1). Deterministic: the limiter runs
+    on the suite's fakeredis and the race is forced, not timed (R-G6)."""
+
+    def test_a_brief_is_capped_at_the_connectors_own_length(
+            self, client, db_session, email_sequence):
+        cap = sequence_admin.STEP_BRIEF_MAX_CHARS
+        assert _post(client, email_sequence, {"template": "x" * (cap + 1)}).status_code == 422
+        assert len(_steps(db_session, email_sequence)) == 3
+        assert _post(client, email_sequence, {"template": "x" * cap}).status_code == 201
+
+    def test_the_route_is_rate_limited_and_a_malformed_body_costs_nothing(
+            self, client, db_session, email_sequence, monkeypatch):
+        monkeypatch.setattr(settings, "RATE_LIMIT_CRM_WRITE", 1)
+        assert _post(client, email_sequence, {"template": ""}).status_code == 422
+        assert _post(client, email_sequence, {"template": BRIEF}).status_code == 201
+        r = _post(client, email_sequence, {"template": BRIEF})
+        assert r.status_code == 429, r.text
+        assert r.json()["detail"]["error"] == "rate_limit_exceeded"
+        assert len(_steps(db_session, email_sequence)) == 4
+
+    def test_losing_a_race_for_the_step_number_is_a_409_and_a_retry_works(
+            self, client, db_session, email_sequence, monkeypatch):
+        """Two appends read the same last step. The unique constraint stops
+        the duplicate; the loser must be told so, not handed a 500."""
+        real = sequence_admin.validate_step_channels
+
+        def a_rival_takes_step_4_first(db, steps, **kwargs):
+            real(db, steps, **kwargs)
+            db.add(m.SequenceStep(sequence_id=email_sequence.id, step_no=4,
+                                  template="the rival's step", delay_days=3))
+            db.flush()
+
+        monkeypatch.setattr(sequence_admin, "validate_step_channels", a_rival_takes_step_4_first)
+        r = _post(client, email_sequence, {"template": BRIEF})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["error"] == "sequence_step_conflict"
+        monkeypatch.setattr(sequence_admin, "validate_step_channels", real)
+        assert _post(client, email_sequence, {"template": BRIEF}).status_code == 201
+
+    def test_another_accounts_sequence_answers_exactly_like_a_missing_one(
+            self, client, db_session, email_sequence):
+        """S-9: a different 404 message told a caller which ids exist."""
+        other = m.User(email="other@leadpilot.dev", email_verified=True)
+        db_session.add(other)
+        db_session.commit()
+        theirs = _post(client, email_sequence, {"template": BRIEF}, headers=auth_headers(other))
+        missing = client.post(f"/sequences/{uuid.uuid4()}/steps",
+                              json={"steps": [{"template": BRIEF}]})
+        assert theirs.status_code == missing.status_code == 404
+        assert theirs.json() == missing.json()
