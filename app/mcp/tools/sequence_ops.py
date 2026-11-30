@@ -1,9 +1,10 @@
-"""Sequence operation tools: list_sequences, enroll_leads, update_step_brief,
-unenroll_lead, set_lead_status.
+"""Sequence operation tools: list_sequences, create_sequence, enroll_leads,
+update_step_brief, unenroll_lead, set_lead_status.
 
 list_sequences and enroll_leads give Claude control over which leads enter
-the outreach pipeline for a strategy. update_step_brief lets Claude edit
-the messaging brief on a sequence step -- the template field that the AI
+the outreach pipeline for a strategy. create_sequence lets Claude build a
+new multi-step email/LinkedIn/WhatsApp cadence. update_step_brief lets Claude
+edit the messaging brief on a sequence step -- the template field that the AI
 renderer reads to personalize each message.
 
 unenroll_lead stops a lead's enrollment (all live enrollments for that
@@ -17,8 +18,8 @@ also makes the send path refuse it. Reaching for unenroll_lead when the lead
 must never be contacted again is the mistake this tool exists to prevent.
 
 Security posture:
-  - enroll_leads and unenroll_lead are destructive (they schedule or cancel
-    messages) and require write scope.
+  - create_sequence, enroll_leads and unenroll_lead are destructive and
+    require write scope.
   - update_step_brief is destructive: changing the brief changes what the
     AI will write for every future message on that step.
   - set_lead_status is destructive: `dropped` stops live enrollments and
@@ -41,7 +42,7 @@ from sqlalchemy import func, select
 
 from app.core.plans import PlanLimitExceeded
 from app.core.rate_limiting import enforce_rate_limit
-from app.db.models import LeadStatus, Sequence, SequenceEnrollment, SequenceStep
+from app.db.models import ChannelType, LeadStatus, Sequence, SequenceEnrollment, SequenceStep, SequenceStatus
 from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
@@ -49,8 +50,8 @@ from app.mcp.tools.campaigns import audit, destructive, refused
 from app.services import crm_service, lead_status, sequence_admin, sequence_engine
 from mcp.server.mcpserver.exceptions import ToolError
 
-WRITE_TOOLS = frozenset({"enroll_leads_in_sequence", "unenroll_lead",
-                          "update_step_brief", "set_lead_status",
+WRITE_TOOLS = frozenset({"create_sequence", "enroll_leads_in_sequence",
+                          "unenroll_lead", "update_step_brief", "set_lead_status",
                           "delete_sequence", "append_sequence_steps"})
 
 
@@ -75,7 +76,104 @@ def _owned_sequence(db, sequence_id, user) -> Sequence:
     raise HTTPException(status_code=404, detail="sequence not found")
 
 
+class SequenceStepCreate(BaseModel):
+    """One step for create_sequence: messaging brief, timing, and channel."""
+
+    step_no: int = Field(ge=1, le=20, description="Step number (1-based, no gaps)")
+    template: str = Field(min_length=1, max_length=sequence_admin.STEP_BRIEF_MAX_CHARS,
+                          description="The AI's instruction for writing this step's messages")
+    delay_days: int = Field(default=3, ge=0, le=60,
+                            description="Days to wait after the previous step sends")
+
+
 def register(server) -> None:
+
+    @server.tool(
+        name="create_sequence",
+        title="Create sequence",
+        description=(
+            "Creates a new multi-step email sequence for a strategy. The sequence "
+            "starts in DRAFT status and must be approved/launched before it enrolls "
+            "leads. Steps are numbered 1..n with no gaps. Each step has a messaging "
+            "brief (the AI's instruction for personalizing messages on that step, "
+            "not the message itself), a channel (email/LinkedIn/WhatsApp), and a "
+            "delay in days after the previous step sends. Requires leadpilot:write scope."),
+        annotations=destructive("Create sequence", idempotent=False),
+    )
+    def create_sequence(
+        strategy_id: Annotated[str, Field(description="Strategy UUID from list_strategies")],
+        name: Annotated[str, Field(min_length=1, max_length=200,
+                                  description="Sequence name (e.g. 'Outreach — Email')")],
+        steps: Annotated[list[SequenceStepCreate], Field(
+            min_length=1, max_length=20,
+            description="Steps in order (step_no, template, delay_days)")],
+        channel: Annotated[str, Field(
+            default="email",
+            description="Default channel: 'email', 'linkedin' or 'whatsapp'")] = "email",
+        booking_url: Annotated[str | None, Field(
+            default=None, max_length=500,
+            description="Optional calendar/booking link for step templates")] = None,
+    ) -> dict[str, any]:
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        # Map string channel to enum
+        try:
+            channel_enum = ChannelType(channel.lower())
+        except ValueError:
+            raise ToolError(f"unknown channel {channel!r}; one of: "
+                           f"{', '.join(c.value for c in ChannelType)}") from None
+
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+                # Verify step_nos are 1..n with no gaps
+                step_nos = [s.step_no for s in steps]
+                if sorted(step_nos) != list(range(1, len(step_nos) + 1)):
+                    raise ValueError("steps must be numbered 1..n with no gaps")
+
+                # Create the sequence
+                sequence = Sequence(
+                    strategy_id=strategy_uuid,
+                    name=name,
+                    channel=channel_enum,
+                    booking_url=booking_url,
+                    status=SequenceStatus.DRAFT,
+                    audience="prospects",
+                )
+                call.db.add(sequence)
+                call.db.flush()
+
+                # Add steps
+                for step in steps:
+                    call.db.add(SequenceStep(
+                        sequence_id=sequence.id,
+                        step_no=step.step_no,
+                        template=step.template,
+                        delay_days=step.delay_days,
+                        channel=None,
+                        variant="A",
+                    ))
+                call.db.flush()
+            except (ValueError, HTTPException) as exc:
+                call.db.rollback()
+                if isinstance(exc, ValueError):
+                    raise ToolError(str(exc)) from None
+                raise refused(call, "create_sequence", exc, target_type="strategy",
+                             target_id=strategy_uuid) from None
+
+            audit(call, "create_sequence", target_type="sequence",
+                  target_id=sequence.id, outcome="created",
+                  detail=f"name={name} channel={channel} steps={len(steps)}")
+
+        return {
+            "summary": f"Created sequence '{name}' with {len(steps)} step(s) in DRAFT status.",
+            "sequence_id": str(sequence.id),
+            "name": name,
+            "channel": channel,
+            "status": "draft",
+            "step_count": len(steps),
+            "steps": [{"step_no": s.step_no, "delay_days": s.delay_days}
+                     for s in sorted(steps, key=lambda x: x.step_no)],
+        }
 
     @server.tool(
         name="list_sequences",
