@@ -18,7 +18,7 @@ READ_TOOLS = {
     "list_leads", "get_lead", "list_strategies", "get_strategy",
     "get_pipeline_status", "list_messages", "get_message",
     "get_attribution_summary", "get_claim_verification", "search", "fetch",
-    "list_products",
+    "list_products", "list_workplaces",
     # v2 read tools
     "get_send_approval_state", "get_pre_auth",
     # v3 read tools
@@ -307,6 +307,7 @@ def _valid_calls(world):
         ("get_claim_verification", {"lead_id": str(mine.leads[0].id)}),
         ("search", {"query": "Lead"}), ("fetch", {"id": f"lead:{mine.leads[0].id}"}),
         ("list_products", {}),
+        ("list_workplaces", {}),
         # v2 read tools
         ("get_send_approval_state", {}),
         ("get_pre_auth", {}),

@@ -60,8 +60,11 @@ def register(server) -> None:
     def list_strategies(
         limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
     ) -> dict[str, Any]:
-        with tool_call() as call:
+        with tool_call(workspace_id=workspace_id) as call:
             page = strategy_read.list_owned(call.db, call.user, limit=limit, offset=offset)
         items = [{**row, "url": strategy_url(row["id"])} for row in page["items"]]
         has_more = offset + len(items) < page["total"]
@@ -81,9 +84,14 @@ def register(server) -> None:
             "the strategy and GTM documents are ready."),
         annotations=read_only("Get strategy"),
     )
-    def get_strategy(strategy_id: str) -> dict[str, Any]:
+    def get_strategy(
+        strategy_id: str,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
+    ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
-        with tool_call() as call:
+        with tool_call(workspace_id=workspace_id) as call:
             out = strategy_out(
                 call.db, crm_service.owned_strategy(call.db, strategy_uuid, call.user))
         return {
@@ -103,9 +111,14 @@ def register(server) -> None:
             "and budget versus spend."),
         annotations=read_only("Get pipeline status"),
     )
-    def get_pipeline_status(strategy_id: str) -> dict[str, Any]:
+    def get_pipeline_status(
+        strategy_id: str,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
+    ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
-        with tool_call() as call:
+        with tool_call(workspace_id=workspace_id) as call:
             strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
             status = strategy_read.pipeline_status(call.db, strategy)
         verification = []

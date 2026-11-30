@@ -48,10 +48,13 @@ def register(server) -> None:
         lead_id: str | None = None,
         limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
     ) -> dict[str, Any]:
         strategy_uuid = optional_id(strategy_id, "strategy_id")
         lead_uuid = optional_id(lead_id, "lead_id")
-        with tool_call() as call:
+        with tool_call(workspace_id=workspace_id) as call:
             if strategy_uuid is not None:
                 crm_service.owned_strategy(call.db, strategy_uuid, call.user)
             if lead_uuid is not None:
