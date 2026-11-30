@@ -49,7 +49,9 @@ show the plan in the PR description. A human may always say "plan first".
 1. Local: targeted tests executed (R-G4) and `scripts/gate/quick_gate.sh` stamp (hook-enforced, R-G3).
 2. Agent review: `reviewer` verdict READY (plus `security-reviewer` / `perf-reviewer` when flagged).
 3. CI: every job in `scripts/gate/required_checks.txt` green on the PR head. The advisory
-   `claude-ai-review` workflow, if installed, is never a required check.
+   `claude-ai-review` workflow, if installed, is never a required check. `verify-doc-sync` is
+   diff-scoped (`docs/features/doc-sync-gate.md`) and does NOT substitute for `eval-gate`'s
+   `full_suite_pass_rate` (GAP-GATE-04).
 4. Merge: a human runs `scripts/gate/safe_merge.sh <PR> --dry-run`, then without `--dry-run` (R-S4).
 5. After merge: co-founder review (MERGE-B); `post-merge-alarm` opens a `master-broken` issue if master goes red.
 6. Deploy: manual on Render (auto-deploy observed off) and Vercel; smoke `GET /health` → `status: ok`.

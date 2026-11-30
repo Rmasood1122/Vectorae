@@ -72,6 +72,7 @@ alembic revision -m "<what>"                               # new migration (R-C5
 python3 scripts/agent/api_inventory.py                     # regenerate API_CONTRACTS.md §8 after route changes
 python3 scripts/agent/check_agent_config.py                # agent-config consistency (also in the suite)
 python3 scripts/agent/check_doc_citations.py               # doc path:line citations resolve (also in the suite)
+python3 scripts/agent/check_doc_sync.py                     # diff-scoped doc-sync (CI: verify-doc-sync); NOT a substitute for eval-gate's full_suite_pass_rate
 npx --yes repomix@1 --config repomix.config.json           # map pack → .repomix/vectorae-map.xml (~100k tokens, 2026-11-13)
 npx --yes repomix@1 --config repomix.config.json --include "app/api/crm.py,app/services/crm_*.py" -o .repomix/crm.xml  # map + one area
 # frontend (cd frontend)
