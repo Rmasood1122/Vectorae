@@ -34,10 +34,21 @@ One rule per category; every other diff is a no-op (zero subprocess calls, prove
 
 - **`ARCHITECTURE.md` §6 for a migration/model change** is a judgment call (does this migration change an *aggregate* the doc describes, or just add an index/column a reader would not expect documented separately?) that a regex cannot make without false positives drowning the real signal. The gate prints a reminder and never fails on it.
 - **`render.yaml` for a new setting** is a warning, not a block: most settings are code-only defaults that no deployment needs to override, and a hard block here would fail PRs with nothing wrong.
-- **The sealed-path rule's file list is a subset** of `protect_sealed.py`'s real `SEALED_FILES`/`SEALED_DIRS`: it deliberately excludes `evals/registry.yaml`, `evals/compliance_testset.yaml`, `evals/baseline.json` and the compliance-sealed test files listed inside the last of those. Those are already enforced by `protect_sealed.py` itself plus R-G5/R-G7, and are not part of the "CI, hooks, gate, baseline" row this gate implements.
+- **The sealed-path rule's file list is a subset** of `protect_sealed.py`'s real `SEALED_FILES`/`SEALED_DIRS`: it deliberately excludes `evals/registry.yaml`, `evals/compliance_testset.yaml`, `evals/baseline.json` and the compliance-sealed test files listed inside the last of those. Today those are enforced only by `protect_sealed.py`'s local, session-scoped PreToolUse hook (which, by its own docstring, a shell `sed -i` outside Claude Code bypasses) plus the R-G5/R-G7 review requirement -- **not by any CI check**, this gate included. They are not part of the "CI, hooks, gate, baseline" row this gate implements; closing that gap is a separate, not-yet-filed piece of work.
 - **The migration rule does not distinguish an added migration from a modified one.** R-C5 already forbids modifying a migration already on `master` outside a reviewed exception (M-67/M-68), so in practice every migration file in a feature PR's diff is new; adding git-status-based `A`/`M` detection was judged unneeded complexity for that reason.
 - **The config rule's field regex is a shape heuristic** (`name: type = default` inside the `Settings` class's own line range), not a full Pydantic-aware parse. It matches every real field in `app/config.py` as of this PR; a field written in an unusual style (e.g. split across lines, or using `Field(...)` with no inline `=`) could be missed. A missed detection means the rule does not trigger -- it never produces a false block.
 - **This gate is diff-scoped by design**, unlike `quick_gate`'s repo-wide `errors` step. A code path deleted from a doc by one branch while another branch still relies on it is the same failure seen from the other side, and this gate cannot see it; `check_agent_config.py`'s repo-wide checks (run in both `quick_gate` and the offline suite) are the backstop for that.
+
+## Why one PR (R-C2)
+
+This diff is 696 changed lines, over R-C2's 400-line "why one PR" threshold. R-G5 requires the new
+test's sealing (adding `tests/test_doc_sync_gate.py` to `evals/compliance_testset.yaml`) to land in
+the **same commit** that introduces the test file -- which, together with editing
+`.github/workflows/verify.yml` and `scripts/gate/required_checks.txt`, already makes this one gate
+change under R-G1, all on one `claude/gate-` branch. Splitting further would ship an unprovable or a
+non-blocking half: the script with no CI job to prove it fires in a real process, or a job that
+exists but isn't in `required_checks.txt` so no PR is actually held to it. So the script, its sealed
+test, the workflow job and the required-check registration ship together, in one PR.
 
 ## What this is not
 

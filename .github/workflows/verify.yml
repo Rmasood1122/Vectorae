@@ -325,9 +325,11 @@ jobs:
       - name: Doc sync
         if: steps.scope.outputs.run == 'true'
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_REF: ${{ github.head_ref }}
-        run: python3 scripts/agent/check_doc_sync.py
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then base="${{ github.event.before }}"; else base="${{ github.event.pull_request.base.sha }}"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
+          BASE_SHA="$base" python3 scripts/agent/check_doc_sync.py
 
   verify-security:
     runs-on: ubuntu-latest
