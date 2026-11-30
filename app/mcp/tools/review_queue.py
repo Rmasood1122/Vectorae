@@ -145,13 +145,12 @@ def register(server) -> None:
                                HTTPException(status_code=404, detail="review not found"),
                                target_type="send_review", target_id=review_uuid)
             try:
-                send_review.reject(call.db, review,
-                                   actor_user_id=call.user.id,
-                                   note=note)
+                outcome = send_review.reject(call.db, review,
+                                             actor_user_id=call.user.id,
+                                             note=note)
             except HTTPException as exc:
                 raise refused(call, "reject_message", exc, target_type="send_review",
                               target_id=review_uuid) from None
-            outcome = send_review.reject_outcome(call.db, review)
             # The outcome leads the detail: audit() keeps 300 characters and a
             # long note must not push it out.
             audit(call, "reject_message", target_type="send_review",

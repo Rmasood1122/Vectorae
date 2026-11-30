@@ -27,6 +27,7 @@ import {
   hasEdits,
   isStale,
   rejectNoteError,
+  rejectToast,
   reviewHeadline,
   sortTriggers,
   triggerTone,
@@ -102,7 +103,7 @@ function ReviewRow({ item }: { item: SendReviewItem }) {
   });
   const reject = useMutation({
     mutationFn: () => rejectSendReview(item.id, note),
-    onSuccess: () => { done(); toast("Rejected — this message will not be sent", "info"); },
+    onSuccess: (result) => { done(); toast(rejectToast(result), "info"); },
     onError: (e) => toast((e as Error).message, "error"),
   });
 

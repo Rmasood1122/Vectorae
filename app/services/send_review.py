@@ -47,6 +47,7 @@ import re
 import uuid as uuid_module
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -347,14 +348,24 @@ def _notify(db: Session, review: SendReview, lead: Lead) -> None:
 # --------------------------------------------------------------------------
 
 
+def _require_pending(review: SendReview) -> None:
+    """A review is decided once. Refused HERE: the routes checked and the
+    connector tools did not, so a tool could reject an approved review."""
+    if review.status != PENDING:
+        raise HTTPException(status_code=409, detail={
+            "error": "review_already_decided",
+            "message": f"this review was already {review.status}"})
+
+
 def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
             subject: str | None = None, body: str | None = None,
             now: datetime | None = None) -> SendReview:
     """Approve, optionally with an edit, and return the message to the queue.
 
     Editing re-hashes: what the reviewer read and changed is what the send
-    path will check against before transmitting.
+    path will check against before transmitting. 409 unless pending.
     """
+    _require_pending(review)
     now = now or _now()
     review.status = APPROVED
     review.decided_at = now
@@ -380,31 +391,23 @@ def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | 
 
 
 def reject(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
-           now: datetime | None = None) -> SendReview:
-    """Reject: this message is never sent.
+           now: datetime | None = None) -> str:
+    """Reject: this message is never sent. 409 unless the review is pending.
+    Returns what this call did, one of the OUTCOME_* codes.
 
-    The message is CANCELLED, not skipped. What happens to the enrollment
-    depends on whether the prospect has received anything from this sequence
-    (advance_after_reject):
-
-      * A LATER step, after a first touch was sent: the enrollment is left
-        running -- rejecting one badly-timed email should not end the
-        relationship -- and the sequence ADVANCES to its next step exactly as
-        a skipped step does (sequence_engine.schedule_next_step with
-        counts_as_sent=False: the prospect never received it), or completes
-        when it was the last step. Before this, nothing scheduled the next
-        step, the enrollment stalled with nothing pending, and the follow-up
-        sweep re-created the very step the reviewer had just rejected.
-      * The FIRST touch (nothing in this sequence was ever SENT to the lead):
-        the enrollment is STOPPED (FIRST_TOUCH_REJECTED_REASON). Every later
-        step is written as a follow-up to the one before it, so advancing
-        sent "I still haven't pulled yours" to a person who had never been
-        written to.
-
-    Messages that are not sequence steps (Reply Copilot answers,
-    re-engagement touches) advance nothing. reject_outcome() reports which of
-    these happened.
+    The message is CANCELLED, not skipped. For a sequence step,
+    advance_after_reject then decides the enrollment: after a first touch was
+    sent it is left running -- rejecting one badly-timed email should not end
+    the relationship -- and the sequence ADVANCES exactly as a skipped step
+    does (schedule_next_step with counts_as_sent=False), or completes on the
+    last step, so the follow-up sweep cannot re-create the rejected step. When
+    the rejected step WAS the first touch the enrollment is STOPPED: every
+    later step is written as a follow-up to the one before it. Messages that
+    are not sequence steps (Reply Copilot answers, re-engagement touches)
+    advance nothing, and a message no longer waiting or scheduled is left as
+    it is (OUTCOME_NOT_CANCELLED).
     """
+    _require_pending(review)
     now = now or _now()
     review.status = REJECTED
     review.decided_at = now
@@ -414,16 +417,17 @@ def reject(db: Session, review: SendReview, *, actor_user_id=None, note: str | N
     review.decision_note = (note or "")[:500] or None
 
     message = db.get(Message, review.message_id)
-    advance = False
-    if message is not None and message.status in (MessageStatus.AWAITING_REVIEW,
-                                                  MessageStatus.SCHEDULED):
+    cancelled = message is not None and message.status in (MessageStatus.AWAITING_REVIEW,
+                                                           MessageStatus.SCHEDULED)
+    if cancelled:
         message.status = MessageStatus.CANCELLED
         message.error = f"{REJECTED_ERROR_PREFIX}{review.decision_note or 'no reason given'}"
-        advance = message.origin is None
     db.commit()
-    if advance:
-        advance_after_reject(db, message, now)
-    return review
+    if not cancelled:
+        return OUTCOME_NOT_CANCELLED
+    if message.origin is not None:
+        return OUTCOME_MESSAGE_ONLY
+    return advance_after_reject(db, message, now)
 
 
 #: message.error prefix of a step a reviewer rejected. The follow-up sweep
@@ -468,13 +472,16 @@ def close_for_cancelled(db: Session, message_ids, *, note: str,
     return len(rows)
 
 
-def advance_after_reject(db: Session, message: Message, now: datetime) -> bool:
+def advance_after_reject(db: Session, message: Message, now: datetime) -> str:
     """Move an ACTIVE enrollment past a rejected step (see reject()). Returns
-    True when it advanced.
+    the OUTCOME_* code of what it did, decided here and not re-derived later.
 
     When the rejected step was the FIRST touch -- nothing in this sequence
-    was ever SENT to the lead (_first_touch_sent) -- it does not advance: the
-    enrollment is stopped instead and this returns False.
+    was ever SENT to the lead (_first_touch_sent) -- the enrollment is stopped
+    instead, PAUSED ones included: an out-of-office hold resumes to ACTIVE
+    with nothing scheduled, the stranded state the stop exists to prevent. A
+    paused enrollment that HAS been written to stays paused; the follow-up
+    sweep walks past the rejected step when it resumes.
 
     NOT when the sequence is already past this step -- advancing again would
     schedule the next step a second time (a double send) and rewind
@@ -493,10 +500,12 @@ def advance_after_reject(db: Session, message: Message, now: datetime) -> bool:
     enrollment = db.execute(select(SequenceEnrollment).where(
         SequenceEnrollment.sequence_id == message.sequence_id,
         SequenceEnrollment.lead_id == message.lead_id)).scalar_one_or_none()
-    if enrollment is None or enrollment.status is not EnrollmentStatus.ACTIVE:
-        return False
+    if enrollment is None:
+        return OUTCOME_MESSAGE_ONLY
+    if enrollment.status not in (EnrollmentStatus.ACTIVE, EnrollmentStatus.PAUSED):
+        return OUTCOME_UNCHANGED
     if (enrollment.current_step or 0) >= message.step_no:
-        return False
+        return OUTCOME_UNCHANGED
     later = db.execute(select(Message.id).where(
         Message.sequence_id == message.sequence_id,
         Message.lead_id == message.lead_id,
@@ -505,7 +514,7 @@ def advance_after_reject(db: Session, message: Message, now: datetime) -> bool:
             send_holds.held_clause()),
     ).limit(1)).scalars().first()
     if later is not None:
-        return False
+        return OUTCOME_UNCHANGED
     if not (enrollment.steps_sent or 0) and not _first_touch_sent(db, message):
         # Not "leave it ACTIVE with nothing scheduled": that strands the
         # enrollment where no screen reports it and the completion metric
@@ -513,9 +522,12 @@ def advance_after_reject(db: Session, message: Message, now: datetime) -> bool:
         sequence_engine.stop_enrollment(db, enrollment, FIRST_TOUCH_REJECTED_REASON, now=now)
         logger.info("enrollment %s stopped: first touch (step %s) rejected in review",
                     enrollment.id, message.step_no)
-        return False
+        return OUTCOME_STOPPED_NO_FIRST_TOUCH
+    if enrollment.status is EnrollmentStatus.PAUSED:
+        return OUTCOME_PAUSED
     sequence_engine.schedule_next_step(db, message, now=now, counts_as_sent=False)
-    return True
+    return (OUTCOME_COMPLETED if enrollment.status is EnrollmentStatus.COMPLETED
+            else OUTCOME_ADVANCING)
 
 
 #: stop_reason of an enrollment whose first touch a reviewer rejected.
@@ -527,12 +539,10 @@ FIRST_TOUCH_REJECTED_REASON = "review_rejected_first_touch"
 def _first_touch_sent(db: Session, message: Message) -> bool:
     """Has this lead received ANY step of this message's sequence?
 
-    Per SEQUENCE, not per lead: a later step is written as a follow-up to
-    this sequence's earlier steps, so contact through another sequence or
-    channel does not make it one. SENT only -- a skipped, failed, cancelled
-    or bounced step was never received. The caller also accepts the
-    enrollment's own steps_sent count, which survives a message row that was
-    later erased."""
+    Per SEQUENCE, not per lead: contact through another sequence does not
+    make a later step a follow-up. SENT only -- a skipped, failed or cancelled
+    step was never received. The caller also accepts the enrollment's own
+    steps_sent, which survives a message row that was later erased."""
     return db.execute(select(Message.id).where(
         Message.sequence_id == message.sequence_id,
         Message.lead_id == message.lead_id,
@@ -541,50 +551,27 @@ def _first_touch_sent(db: Session, message: Message) -> bool:
     ).limit(1)).scalars().first() is not None
 
 
-# --- What a rejection did, for the route, the connector tool and the audit row
+# --- What a rejection did: returned by reject(), never re-derived on a read
 OUTCOME_STOPPED_NO_FIRST_TOUCH = "enrollment_stopped_no_first_touch"
 OUTCOME_ADVANCING = "sequence_advancing"
 OUTCOME_COMPLETED = "sequence_completed"
-OUTCOME_STOPPED = "enrollment_stopped"
+OUTCOME_UNCHANGED = "enrollment_unchanged"
 OUTCOME_PAUSED = "enrollment_paused"
 OUTCOME_MESSAGE_ONLY = "message_cancelled"
+OUTCOME_NOT_CANCELLED = "message_not_cancelled"
 
 OUTCOME_TEXT = {
     OUTCOME_STOPPED_NO_FIRST_TOUCH: ("message cancelled; enrollment stopped: no first touch "
                                      "was sent, so no follow-up will go out"),
     OUTCOME_ADVANCING: "message cancelled; sequence advancing to its next step",
     OUTCOME_COMPLETED: "message cancelled; it was the last step, sequence completed",
-    OUTCOME_STOPPED: "message cancelled; the enrollment is stopped",
+    OUTCOME_UNCHANGED: ("message cancelled; the enrollment had already ended or moved past "
+                        "this step and was not changed"),
     OUTCOME_PAUSED: "message cancelled; the enrollment is paused and was not advanced",
     OUTCOME_MESSAGE_ONLY: "message cancelled; no sequence enrollment was changed",
+    OUTCOME_NOT_CANCELLED: ("the message was no longer waiting to send (already sending, sent or "
+                            "cancelled), so this call cancelled nothing and changed no enrollment"),
 }
-
-
-def reject_outcome(db: Session, review: SendReview) -> str | None:
-    """What rejecting this review did to the enrollment, read from the rows
-    rather than remembered -- so it is the same answer on the reject call, on
-    a later GET and on a repeated reject. None while the review is not
-    rejected."""
-    from app.db.models import EnrollmentStatus, SequenceEnrollment  # noqa: PLC0415
-
-    if review.status != REJECTED:
-        return None
-    message = db.get(Message, review.message_id)
-    if message is None or message.origin is not None:
-        return OUTCOME_MESSAGE_ONLY
-    enrollment = db.execute(select(SequenceEnrollment).where(
-        SequenceEnrollment.sequence_id == message.sequence_id,
-        SequenceEnrollment.lead_id == message.lead_id)).scalar_one_or_none()
-    if enrollment is None:
-        return OUTCOME_MESSAGE_ONLY
-    if enrollment.status is EnrollmentStatus.STOPPED:
-        return (OUTCOME_STOPPED_NO_FIRST_TOUCH
-                if enrollment.stop_reason == FIRST_TOUCH_REJECTED_REASON else OUTCOME_STOPPED)
-    if enrollment.status is EnrollmentStatus.COMPLETED:
-        return OUTCOME_COMPLETED
-    if enrollment.status is EnrollmentStatus.ACTIVE:
-        return OUTCOME_ADVANCING
-    return OUTCOME_PAUSED
 
 
 # --------------------------------------------------------------------------
@@ -592,7 +579,9 @@ def reject_outcome(db: Session, review: SendReview) -> str | None:
 # --------------------------------------------------------------------------
 
 
-def review_out(db: Session, review: SendReview) -> dict:
+def review_out(db: Session, review: SendReview, *, reject_outcome: str | None = None) -> dict:
+    """`reject_outcome` is what reject() just returned; a GET or a listing has
+    none, and nothing is queried to guess one."""
     lead = db.get(Lead, review.lead_id) if review.lead_id else None
     message = db.get(Message, review.message_id)
     return {
@@ -615,9 +604,9 @@ def review_out(db: Session, review: SendReview) -> dict:
         # Closed by the system when the sequence stopped -- not a person's
         # rejection (close_for_cancelled).
         "closed_by_system": closed_by_system(review),
-        # What the rejection did to the enrollment (None unless rejected).
-        "reject_outcome": (outcome := reject_outcome(db, review)),
-        "reject_outcome_detail": OUTCOME_TEXT.get(outcome),
+        # What the rejection did -- in the reject call's own response only.
+        "reject_outcome": reject_outcome,
+        "reject_outcome_detail": OUTCOME_TEXT.get(reject_outcome),
         "created_at": review.created_at.isoformat() if review.created_at else None,
     }
 

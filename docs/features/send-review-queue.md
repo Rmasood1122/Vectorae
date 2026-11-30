@@ -74,60 +74,55 @@ a human gate is that the human can improve the message, not only veto it.
 rejected message is never sent; the next person to read the queue needs to know
 why, and so does the campaign post-mortem.
 
-The **message** is cancelled. What happens to the **enrollment** depends on
-whether the prospect has received anything from that sequence:
+The **message** is cancelled. What happens to the **enrollment** is decided
+once, in `send_review.advance_after_reject`, and returned as `reject_outcome`:
 
 | Rejected message | Enrollment | `reject_outcome` |
 |---|---|---|
-| A later step, after a step of this sequence was **sent** | keeps running; the sequence advances to its next step exactly as a skipped step does (not counted as sent) | `sequence_advancing` |
+| A later step, after a step of this sequence was **sent** | keeps running; advances to its next step exactly as a skipped step does (not counted as sent) | `sequence_advancing` |
 | The last step, after a step was sent | completed | `sequence_completed` |
-| The **first touch** — nothing in this sequence was ever sent to the lead | **stopped**, `stop_reason = review_rejected_first_touch`, category `review_rejected` (authorised) | `enrollment_stopped_no_first_touch` |
-| Not a sequence step (Reply Copilot answer, re-engagement touch) | untouched | `message_cancelled` |
+| The **first touch** — nothing in this sequence was ever sent to the lead (active **or paused**) | **stopped**, `stop_reason = review_rejected_first_touch`, category `review_rejected` (authorised) | `enrollment_stopped_no_first_touch` |
+| A later step of a **paused** enrollment (out-of-office hold) | stays paused, not advanced; the follow-up sweep walks past the rejected step | `enrollment_paused` |
+| Enrollment already stopped or completed, already past the step, or a later step already queued or sent | untouched | `enrollment_unchanged` |
+| Not a sequence step (Reply Copilot answer, re-engagement touch), or no enrollment | untouched | `message_cancelled` |
+| Message no longer waiting or scheduled (already sending, sent, cancelled) | untouched; **nothing is cancelled** | `message_not_cancelled` |
 
-Rejecting one badly-timed email should not end the relationship, so a later
-step advances. The follow-up sweep never re-creates a rejected step, and a
-message waiting in the queue counts as the step's pending message
-(send-path-gaps fix, 2026-10-11).
+The follow-up sweep never re-creates a rejected step, and a message waiting in
+the queue counts as the step's pending message (send-path-gaps fix, 2026-10-11).
 
 ### Rejecting the first touch stops the enrollment (2026-11-29)
 
 Until this fix every rejected step advanced, step 1 included. Every later step
 is written as a follow-up to the one before it, so rejecting step 1 scheduled
-a "follow-up" to a person who had never been written to. Seen live: step 1's
-body was a model refusal stored as the email, a reviewer correctly rejected
-it, and step 2 was scheduled with a body opening "I still haven't pulled
-yours".
+a "follow-up" to a person who had never been written to (seen live: step 2
+went out opening "I still haven't pulled yours").
 
 - **First touch** means: the enrollment's `steps_sent` is 0 **and** no
   `SENT` sequence message exists for that lead in that sequence. A skipped,
   failed or cancelled step was never received and does not count.
-- **Per sequence, not per lead.** A lead already contacted through another
-  sequence (say LinkedIn) is still a first touch in this one; the other
-  enrollment is not touched.
-- **Stopped, not left active with nothing scheduled.** An active enrollment
-  with no pending message is reported nowhere, is counted as "running" by the
-  completion metric for ever, and has no last sent message for the follow-up
-  sweep to work from. A stop is categorised and visible in
-  `GET /strategies/{id}/completion`.
-- **The rule lives in `send_review.advance_after_reject`**, which both
-  `reject()` and the send chokepoint's rejected-in-review branch call, so the
-  two paths cannot disagree. Its existing guards run first: an enrollment that
-  is not active, is already past the step, or already has a later step queued
-  or sent is left exactly as before.
+- **Per sequence, not per lead.** Contact through another sequence does not
+  make this one a follow-up; the other enrollment is not touched.
+- **Stopped, not left with nothing scheduled** — active or paused (a paused
+  one resumes into that state). Such an enrollment is reported nowhere and
+  counted as "running" for ever; a stop shows in `GET /strategies/{id}/completion`.
+- **One rule for both paths**: `reject()` and the send chokepoint both call it.
 - **It is final for that sequence.** `sequence_enrollments` is unique on
-  (sequence, lead) and a stopped enrollment never sends again, so the lead
-  cannot be re-enrolled into the same sequence. There is **no regenerate or
-  resubmit path** for a held message: a rejected step is never re-created.
-  The way to fix bad copy without ending the cadence is to **approve with an
-  edit** (`subject` / `body` on approve) instead of rejecting.
-- **Rejecting twice** changes nothing: the message is already cancelled and
-  the enrollment already stopped; `stopped_at` is not rewritten.
+  (sequence, lead) and a stopped enrollment never sends again. There is no
+  regenerate or resubmit path for a held message. To fix bad copy without
+  ending the cadence, **approve with an edit** instead of rejecting.
 
-`reject_outcome` and a one-sentence `reject_outcome_detail` are returned by
-every send-review response (both `null` until the review is rejected). They
-are read from the rows, not remembered, so a later `GET` gives the same
-answer. The connector's `reject_message` returns the same value as `outcome`,
-puts the sentence in its summary, and leads the audit row's `detail` with it.
+`reject_outcome` and its sentence `reject_outcome_detail` are a record of what
+the reject call did, so they appear **only in that call's response**; a `GET`
+or a listing returns `null` for both and runs no query to guess one (nothing
+stores the outcome — a column would need a migration). The connector's
+`reject_message` returns it as `outcome`, puts the sentence in its summary and
+leads the audit row's `detail` with it, which is the durable copy.
+
+**Only a pending review can be decided.** `send_review.approve` and `reject`
+raise 409 `review_already_decided` otherwise. The rule is in the service
+because the routes checked and the connector tools did not: a tool could
+reject an approved review (stopping its enrollment) or "release" a cancelled
+message. The tools audit the refusal as `refused_409`.
 
 ## Failure behaviour
 
@@ -146,7 +141,8 @@ compliance layer itself.
 | `POST` | `/send-reviews/{id}/approve` | Optional `subject`/`body` edit and `note` |
 | `POST` | `/send-reviews/{id}/reject` | `note` required (≥ 5 chars) |
 
-Deciding an already-decided review is a **409**, never a silent overwrite.
+Deciding an already-decided review is a **409** (`review_already_decided`), never
+a silent overwrite.
 
 ## A note on the test suite
 
@@ -163,8 +159,8 @@ narrowness of the VIP list, the queue-not-lost property, approve-with-edit,
 the approved-snapshot-is-authoritative rule, reject leaving the enrollment
 running, fail-open, and the API including the 409 and the cross-account 404.
 `tests/test_first_touch_reject.py` and `tests/mcp/test_reject_first_touch.py`
-— a rejected first touch stops the enrollment and schedules nothing, per
-sequence, idempotently, through both decision paths, with the outcome in the
-route response, the tool summary and the audit row; later-step controls.
+— a rejected first touch stops the enrollment (paused included) and schedules
+nothing, per sequence, through both decision paths; the recorded outcome; the
+409 for a decided review through the service and both tools; later-step controls.
 `tests/test_send_reviews_migration.py` (6) — including that the new message
 status needs no column change. `frontend/src/tests/sendReview.test.ts` (18).

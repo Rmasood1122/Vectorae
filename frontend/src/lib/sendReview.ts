@@ -29,7 +29,17 @@ export interface SendReviewItem {
   /** Closed by the system when the sequence stopped -- not a person's
    *  rejection (backend send_review.close_for_cancelled). */
   closed_by_system?: boolean;
+  /** What a rejection did to the sequence. Present only in the response to
+   *  the reject call itself (backend send_review.OUTCOME_TEXT). */
+  reject_outcome?: string | null;
+  reject_outcome_detail?: string | null;
   created_at: string | null;
+}
+
+/** The toast after a reject: the server's own account of what happened --
+ *  rejecting a first message ends the enrollment, a later one moves on. */
+export function rejectToast(result: Pick<SendReviewItem, "reject_outcome_detail">): string {
+  return `Rejected — ${result.reject_outcome_detail || "this message will not be sent"}`;
 }
 
 /** "Closed by the system" for a review the system closed, else null. */
