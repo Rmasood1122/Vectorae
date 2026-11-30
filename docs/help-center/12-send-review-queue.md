@@ -83,10 +83,10 @@ Click **Reject**, type a note, then click **Confirm reject**. The note must be a
 
 A rejected message is never sent, and the rejected step is never tried again, including by automatic follow-ups. What happens to the rest of the sequence depends on whether the prospect has already received a message from that sequence:
 
-- **You reject a later message.** An earlier step of the same sequence was already sent to the prospect. Only the rejected message is cancelled. The prospect stays enrolled and the sequence moves on: the next step is scheduled as if the rejected step had been skipped (it does not count as sent), or, if it was the last step, the sequence is marked completed. If the sequence is on hold for that prospect, it stays on hold and is not moved on by the rejection. To stop contacting the person, stop or pause them separately.
-- **You reject the first message.** Nothing from that sequence has been sent to the prospect yet. Rejecting ends that prospect's enrollment in that sequence, and no follow-up is sent. The enrollment does not start again. Other sequences the prospect is enrolled in are not changed.
+- **You reject a later message.** An earlier step of the same sequence was already sent to the prospect. Only the rejected message is cancelled. The prospect stays enrolled and the sequence moves on: the next step is scheduled as if the rejected step had been skipped (it does not count as sent), or, if it was the last step, the sequence is marked completed for that prospect. If the sequence is on hold for that prospect, it stays on hold and is not moved on by the rejection. Rejecting a later message does not stop outreach to the person. To stop it, remove the lead, or pause the campaign; see [Pause, stop and the kill switch](25-pause-stop-kill-switch.md).
+- **You reject the first message.** Nothing from that sequence has been sent to the prospect yet. Rejecting ends that prospect's enrollment in that sequence (including one that is on hold), and no follow-up is sent. The enrollment does not start again. Other sequences the prospect is enrolled in are not changed.
 
-If the wording is the problem and you still want the prospect to hear from you, do not reject: edit the subject or message and click **Approve edit & send**. After you reject, the confirmation message says what the rejection did to the sequence.
+If the wording is the problem and you still want the prospect to hear from you, do not reject: edit the subject or message and click **Approve edit & send**. After you reject, a confirmation message appears briefly and says what the rejection did to the sequence.
 
 While a message waits in the queue, Vectorae does not create another copy of that step, so approving it later sends it once.
 
