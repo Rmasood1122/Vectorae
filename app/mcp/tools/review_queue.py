@@ -9,8 +9,10 @@ Security posture:
     releasing the message to the next dispatch burst. This is the action that
     was deliberately held out of the v1 connector (CONN-WRITES). It is now
     enabled with full guards: destructiveHint, write scope, audit row.
-  - reject_message cancels the message and advances the enrollment to its
-    next sequence step. It never sends anything.
+  - reject_message cancels the message. After a first touch was sent the
+    enrollment advances to its next sequence step; when the rejected message
+    was the first touch the enrollment is stopped instead. The summary, the
+    `outcome` field and the audit row say which. It never sends anything.
   - Both require tenant ownership checked via send_review.queue() / review_for().
   - subject/body edits in approve_message are stored verbatim in the
     SendReview row and re-hashed -- the send path verifies the hash before
@@ -121,8 +123,13 @@ def register(server) -> None:
         title="Reject review-queue message",
         description=(
             "Rejects a pending review-queue message. The message is cancelled "
-            "(never sent) and the sequence advances to the next step, keeping "
-            "the enrollment running. Use list_review_queue to find pending ids."),
+            "(never sent). If an earlier step of the sequence was sent to this "
+            "lead, the sequence advances to the next step and the enrollment "
+            "keeps running. If it was the first touch (nothing sent yet), the "
+            "enrollment is STOPPED and no follow-up goes out; to fix the copy "
+            "instead, use approve_message with an edited subject/body. The "
+            "result's `outcome` and summary say which happened. Use "
+            "list_review_queue to find pending ids."),
         annotations=destructive("Reject review-queue message", idempotent=False),
     )
     def reject_message(
@@ -138,17 +145,21 @@ def register(server) -> None:
                                HTTPException(status_code=404, detail="review not found"),
                                target_type="send_review", target_id=review_uuid)
             try:
-                send_review.reject(call.db, review,
-                                   actor_user_id=call.user.id,
-                                   note=note)
+                outcome = send_review.reject(call.db, review,
+                                             actor_user_id=call.user.id,
+                                             note=note)
             except HTTPException as exc:
                 raise refused(call, "reject_message", exc, target_type="send_review",
                               target_id=review_uuid) from None
+            # The outcome leads the detail: audit() keeps 300 characters and a
+            # long note must not push it out.
             audit(call, "reject_message", target_type="send_review",
                   target_id=review_uuid, outcome="rejected",
-                  detail=note or "")
+                  detail=f"{outcome}: {note}" if note else outcome)
+            message_id = str(review.message_id)
         return {
-            "summary": f"Review {review_uuid} rejected; message cancelled, sequence advancing.",
+            "summary": f"Review {review_uuid} rejected; {send_review.OUTCOME_TEXT[outcome]}.",
             "review_id": str(review_uuid),
-            "message_id": str(review.message_id),
+            "message_id": message_id,
+            "outcome": outcome,
         }

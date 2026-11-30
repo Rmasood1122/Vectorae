@@ -88,10 +88,7 @@ def approve_send_review(review_id: uuid.UUID, body: ApproveIn,
     An edit re-hashes the approved copy, so what the reviewer read and changed
     is exactly what the send path checks against before transmitting."""
     enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
-    review = _owned(db, review_id, current_user)
-    if review.status != send_review.PENDING:
-        raise HTTPException(status_code=409,
-                            detail=f"this review was already {review.status}")
+    review = _owned(db, review_id, current_user)   # the service answers 409 if decided
     send_review.approve(db, review, actor_user_id=current_user.id, note=body.note,
                         subject=body.subject, body=body.body)
     return send_review.review_out(db, review)
@@ -103,12 +100,11 @@ def reject_send_review(review_id: uuid.UUID, body: RejectIn,
                        current_user: User = Depends(get_current_user)) -> dict:
     """Never send this message.
 
-    The message is cancelled; the enrollment keeps running. Rejecting one
-    badly-timed email should not end the relationship."""
+    The message is cancelled. After a first touch was sent the enrollment
+    keeps running and the sequence advances; when the rejected message WAS the
+    first touch the enrollment is stopped, so no follow-up goes to someone who
+    was never written to. `reject_outcome` in the response says which."""
     enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
-    review = _owned(db, review_id, current_user)
-    if review.status != send_review.PENDING:
-        raise HTTPException(status_code=409,
-                            detail=f"this review was already {review.status}")
-    send_review.reject(db, review, actor_user_id=current_user.id, note=body.note)
-    return send_review.review_out(db, review)
+    review = _owned(db, review_id, current_user)   # the service answers 409 if decided
+    outcome = send_review.reject(db, review, actor_user_id=current_user.id, note=body.note)
+    return send_review.review_out(db, review, reject_outcome=outcome)

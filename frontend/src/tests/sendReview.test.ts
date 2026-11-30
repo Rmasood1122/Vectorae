@@ -7,6 +7,7 @@ import {
   hasEdits,
   isStale,
   rejectNoteError,
+  rejectToast,
   reviewHeadline,
   sortTriggers,
   triggerTone,
@@ -151,5 +152,20 @@ describe("system-closed reviews (gaps-sweep-2 review L6)", () => {
       .toMatch(/Closed by the system/);
     expect(decisionLabel(item({ status: "rejected", closed_by_system: false,
                                 decided_by_user_id: "u1" }))).toBeNull();
+  });
+});
+
+describe("rejectToast (first-touch rejection)", () => {
+  it("shows what the server says the rejection did", () => {
+    const detail = "message cancelled; enrollment stopped: no first touch was sent, "
+      + "so no follow-up will go out";
+    expect(rejectToast(item({ status: "rejected", reject_outcome_detail: detail })))
+      .toBe(`Rejected — ${detail}`);
+  });
+  it("falls back to the plain sentence when the server gives no outcome", () => {
+    expect(rejectToast(item({ status: "rejected", reject_outcome_detail: null })))
+      .toBe("Rejected — this message will not be sent");
+    expect(rejectToast(item({ status: "rejected" })))
+      .toBe("Rejected — this message will not be sent");
   });
 });

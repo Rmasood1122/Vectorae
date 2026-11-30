@@ -51,6 +51,8 @@ WRITE_TOOLS = {
     # here so the read-only assertions skip it; its own behaviour is asserted
     # in tests/mcp/test_write_tools.py.
     "delete_sequence",
+    # Lengthens a cadence that has sent; tests/mcp/test_append_sequence_steps.py.
+    "append_sequence_steps",
     # GAP-LV-01 / GAP-LV-02: rescore_leads re-runs F-P-T-A, recover_leads
     # gives failure-dropped leads another pass instead of paying to source
     # them again. Listed here so the read-only assertions skip them; their
@@ -68,9 +70,6 @@ WRITE_TOOLS = {
     # users to connect their own SMTP infrastructure for email delivery.
     "add_smtp_account", "test_smtp_account",
     "update_smtp_account_status", "delete_smtp_account",
-
-    # Message rescheduling (M-71: reschedule_messages allows users to defer
-    # pending messages with staggered timing). Requires leadpilot:write scope.
 
     # reschedule_messages moves a strategy's queued, unsent messages to a new
     # send time with a per-message stagger. It CAUSES SENDS (pulling a queue
