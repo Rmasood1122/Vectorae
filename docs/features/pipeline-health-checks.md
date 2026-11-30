@@ -181,6 +181,75 @@ so `CATEGORY_LABELS` and `doctor.CATEGORIES` need no change. No top-level
 report key was renamed or removed. `tests/test_doctor_pipeline_health.py
 ::TestContract` asserts both against a live `GET /doctor` response.
 
+## PR3 of 4: MCP connector exposure
+
+**Module** `app/mcp/tools/health_check.py` · **Tools**
+`get_pipeline_health_report` (read), `apply_pipeline_health_fix` (write,
+`leadpilot:write`) · **Tests** `tests/mcp/test_health_check_tools.py`
+
+Both tools are thin wrappers over the exact services PR1/PR2's REST routes
+call (CONN-SERVICES, M-5) — nothing here re-implements a query or a write:
+
+| Tool | Calls | Same as |
+|---|---|---|
+| `get_pipeline_health_report` | `doctor.examine_account(db, user_id)` | `GET /doctor` |
+| `apply_pipeline_health_fix` | `doctor_fixes.apply_fix(db, user, finding_code, strategy_id=..., dry_run=..., limit=...)` | `POST /doctor/fix/{finding_code}` |
+
+**Rate limiting and the daily AI cap are inherited, not re-implemented.**
+`doctor_fixes.apply_fix` already rate-limits and meters its own non-dry-run
+paths (PR2's module docstring says this is deliberate, for exactly this
+PR), so `apply_pipeline_health_fix` does not call the `_metered_ai` helper
+`campaigns.rescore_leads`/`recover_leads` need — those call services that
+do not meter themselves. Calling `apply_fix` directly is what makes the
+connector tool get the same guard without drifting from it.
+
+**Error mapping mirrors the REST route exactly:** `NoFixForFinding` → 422
+`finding_has_no_fix`; `UnknownFindingCode` → 404 `unknown_finding_code`;
+`StrategyRequired` → 422 `strategy_id_required`; any other `HTTPException`
+(ownership 404, rate limit or spend-cap 429) is relayed as the connector's
+established refusal text. Tenant isolation is unchanged: `strategy_id`,
+when given, is ownership-checked before the finding code is classified at
+all (same as `tests/test_doctor_fixes.py::TestTenantIsolation`), so another
+tenant's `strategy_id` paired with a report-only or unknown code 404s
+exactly as a fixable one does — a probe learns nothing about which codes
+exist for a strategy it does not own.
+
+**`limit` is `max_leads` on the tool**, not `limit`: every MCP tool
+property literally named `limit` must cap at 50 (`tests/mcp/test_read_tools
+.py::test_list_tools_paging_params_are_capped_at_50`), because there it
+means a page size. `apply_pipeline_health_fix` passes its own `max_leads`
+(1–5000, default 1000) through to `apply_fix`'s `limit` keyword — the same
+naming choice `campaigns.rescore_leads`/`recover_leads` already made.
+
+**Every call is audited**, applied/previewed or refused, as
+`mcp.apply_pipeline_health_fix` with `actor_channel: "mcp"`
+(DECISIONS.md CONN-AUDIT) — on every branch, per M-91 (a write tool whose
+tests exercise only its refusal paths can still crash or skip the audit on
+success). `tests/mcp/test_health_check_tools.py::TestAudit` asserts the row
+content for both a successful apply and a refusal, not only that `audit()`
+did not raise.
+
+**The M-59/M-89 checklist**, all five places: the tool and
+`health_check.WRITE_TOOLS`; `tests/mcp/test_read_tools.py`'s `READ_TOOLS`/
+`WRITE_TOOLS` sets (and `_valid_calls`, which must list every read tool
+exactly once for the suspended-account test); both copies of
+`references/tools.md` (`tests/test_connector_skill.py`'s `filecmp` and
+tool-inventory cross-check); and `app/mcp/server.py`'s `build_server()` loop
+plus the `all_write_tools` union, both grepped for `health_check` after
+the edit and confirmed present in both places.
+
+`get_pipeline_health_report` takes no arguments and is read-only
+(`read_only_hint=True`); its data is identical to `GET /doctor`'s, minus
+the `can_fix` field, which depends on `request.state.workspace_role` — a
+REST-only concept with no equivalent on `ToolCall` (`app/mcp/context.py`)
+today. No other write tool in this connector checks a manager-or-owner
+workspace role either (`rg -n "rbac" app/mcp/tools/` finds nothing); every
+one of them, including this one, acts as the token's resolved account
+owner, consistent with the rest of the connector. Reported, not fixed here
+(R-C1): there is currently no connector-level equivalent of the REST
+route's `rbac.at_least(role, "manager")` gate for a shared workspace where
+the signed-in member is a viewer or sdr.
+
 ## Isolation (R-C4) and failure handling
 
 Every check is proven, not assumed: each test fires the check on one

@@ -27,7 +27,7 @@ operation; `/docs` and `/openapi.json` are served in every environment (`app/mai
 | Surface | URL | Evidence |
 |---|---|---|
 | Production API | `https://api.calendarharvest.com` | DECISIONS CONN-HOST |
-| MCP resource | `https://api.calendarharvest.com/mcp`; metadata `/.well-known/oauth-protected-resource/mcp` (RFC 9728) | `app/mcp/server.py:64-70` |
+| MCP resource | `https://api.calendarharvest.com/mcp`; metadata `/.well-known/oauth-protected-resource/mcp` (RFC 9728) | `app/mcp/server.py:65` (resource_path) |
 | Local | `http://localhost:8000` | `docker-compose.yml` |
 
 There is **no version prefix** in paths. The OpenAPI `info.version` is `1.0.0`. Consumers:
