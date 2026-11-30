@@ -77,6 +77,12 @@ WRITE_TOOLS = {
     # the read-only assertions skip it; its own behaviour is asserted in
     # tests/mcp/test_reschedule_messages.py.
     "reschedule_messages",
+
+    # source_dataset_leads queues a new lead-sourcing run from the shared
+    # business dataset (no Apollo/Hunter credits). Listed here so the read-only
+    # assertions skip it; its own behaviour is asserted in
+    # tests/mcp/test_dataset_lead_sourcing.py.
+    "source_dataset_leads",
 }
 
 
