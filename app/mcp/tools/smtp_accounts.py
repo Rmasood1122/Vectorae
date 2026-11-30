@@ -29,7 +29,6 @@ from app.mcp.context import tool_call
 from app.mcp.tools import iso, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
 from app.services import custom_smtp_service as svc
-from app.services import smtp_diagnostics
 from app.services.smtp_channel import SmtpChannel
 
 WRITE_TOOLS = frozenset({"add_smtp_account", "test_smtp_account",
@@ -120,10 +119,7 @@ def register(server) -> None:
             "Opens a live connection to one of the user's SMTP mailboxes and "
             "logs in with the stored credentials (up to 10 seconds). Sends no "
             "email and changes nothing on the mailbox. Returns ok=true, or a "
-            "tool error that names WHY it failed -- a reason code such as "
-            "credentials_rejected (with the SMTP status, e.g. 535), "
-            "host_not_found, connection_refused, timeout or tls_failed -- "
-            "and what the user should check. "
+            "tool error when the connection or login fails. "
             "Requires leadpilot:write scope."),
         annotations=destructive("Test SMTP account", idempotent=True),
     )
@@ -136,14 +132,12 @@ def register(server) -> None:
                 account = svc.get_account_or_404(call.db, aid, call.user.id)
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "test_smtp_account", exc, aid, 404) from None
-            check = smtp_diagnostics.run(SmtpChannel(account))
-            # The audit row carries the reason CODE only, never server text.
+            ok = SmtpChannel(account).health_check()
             audit(call, "test_smtp_account", target_type=TARGET, target_id=aid,
-                  outcome="ok" if check.ok else "failed",
-                  detail=None if check.ok else check.summary())
-        if not check.ok:
-            code = f", SMTP {check.smtp_code}" if check.smtp_code is not None else ""
-            raise ToolError(f"SMTP connection failed ({check.reason}{code}): {check.message}")
+                  outcome="ok" if ok else "failed")
+        if not ok:
+            raise ToolError(
+                "SMTP connection failed — check host, port, credentials and TLS setting")
         return {"summary": f"SMTP mailbox {aid} accepted the login.",
                 "id": str(aid), "ok": True}
 
