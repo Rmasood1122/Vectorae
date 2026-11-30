@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.db import models as m
 from app.integrations.hunter import VerificationPending
 from app.integrations.plumbing import ExternalAPIError
-from app.services import lead_batch_resume
+from app.services import lead_batch_resume, system_settings
 from app.workers import lead_tasks
 from tests.conftest import FakeVerifier, auth_headers
 
@@ -71,6 +71,15 @@ def quota():
 
 
 class TestVerifierErrors:
+    #: The LEGACY single-provider stage. GAP-OUT-04 / #332 made the provider
+    #: chain the default, so the flag is set here, not leaned on (M-81). The
+    #: OnTheDefaultPath subclass below runs every test again with it on.
+    WATERFALL = False
+
+    @pytest.fixture(autouse=True)
+    def _verify_path(self, db_session):
+        system_settings.set(db_session, "waterfall_enrichment_enabled", self.WATERFALL)
+
     def test_a_pending_answer_skips_that_lead_only(self, db_session, lead_batch):
         add_leads(db_session, lead_batch, 3)
         verifier = Scripted(errors={"p1@example.com": pending()})
@@ -117,6 +126,15 @@ class TestVerifierErrors:
 
 
 class TestLongBatches:
+    #: The LEGACY single-provider stage. GAP-OUT-04 / #332 made the provider
+    #: chain the default, so the flag is set here, not leaned on (M-81). The
+    #: OnTheDefaultPath subclass below runs every test again with it on.
+    WATERFALL = False
+
+    @pytest.fixture(autouse=True)
+    def _verify_path(self, db_session):
+        system_settings.set(db_session, "waterfall_enrichment_enabled", self.WATERFALL)
+
     def test_the_time_share_hands_over_and_the_next_run_continues(
             self, db_session, lead_batch, monkeypatch):
         add_leads(db_session, lead_batch, 5)
@@ -196,6 +214,44 @@ class TestLongBatches:
         with pytest.raises(Replaced):
             lead_tasks.verify_emails.run(batch_id=str(lead_batch.id))
         assert replaced["kwargs"] == {"batch_id": str(lead_batch.id), "after": str(marker)}
+
+
+class TestVerifierErrorsOnTheDefaultPath(TestVerifierErrors):
+    """The same behaviours with the provider chain on, which is what production
+    runs since GAP-OUT-04 / #332. These leads carry no stored verdict (an
+    import, a resume, a flag switched mid-batch), so the verify stage itself
+    asks the provider -- and a 202 or a used-up quota must cost what it costs
+    on the legacy path: one lead, or a clean stop, never the batch."""
+
+    WATERFALL = True
+
+    def test_a_failed_call_is_ledgered_as_an_error(self, db_session, lead_batch):
+        add_leads(db_session, lead_batch, 2)
+        lead_tasks.verify_emails_impl(db_session, lead_batch.id,
+                                      Scripted(errors={"p0@example.com": quota()}))
+        outcomes = sorted(a.outcome for a in db_session.query(m.EnrichmentAttempt).all())
+        assert outcomes == ["error", "valid"]
+
+    def test_a_stored_verdict_is_mapped_without_asking_again(self, db_session, lead_batch):
+        from app.services import waterfall_enrichment as wf
+
+        leads = add_leads(db_session, lead_batch, 3)
+        for lead in leads[:2]:
+            wf.store_verdict(lead, verdict=wf.VALID, email=lead.email, provider="fakesource",
+                             verifier="fakeverifier", score=90, legacy_status="deliverable")
+        db_session.commit()
+        verifier = Scripted(always=quota())
+        counts = lead_tasks.verify_emails_impl(db_session, lead_batch.id, verifier)
+        assert counts["verified"] == 2 and counts["unverified"] == 1
+        assert verifier.verify_calls == 1, "only the lead with no verdict is asked about"
+        assert statuses(db_session, lead_batch) == ["email_found", "verified", "verified"]
+
+
+class TestLongBatchesOnTheDefaultPath(TestLongBatches):
+    """A large import has no stored verdicts, so with the chain on the verify
+    stage pays for every one of them and needs the same handover."""
+
+    WATERFALL = True
 
 
 class TestResumeScoring:

@@ -67,7 +67,9 @@ def register(server) -> None:
             "LinkedIn: requires linkedin_risk_acknowledged=true AND "
             "linkedin_warning_version matching the current version "
             f"({daily_send_approval.LINKEDIN_WARNING_VERSION}) -- the caller "
-            "must confirm they accept LinkedIn automation ToS risk. "
+            "must confirm they have read the LinkedIn warning. Vectorae sends "
+            "nothing on LinkedIn: approving turns today's LinkedIn steps into "
+            "tasks the user opens and sends themselves. "
             "Each message still passes the full compliance check at send time. "
             "Channels not listed remain unapproved for today."),
         annotations=destructive("Approve today's sends", idempotent=False),
@@ -83,7 +85,8 @@ def register(server) -> None:
             bool,
             Field(description=(
                 "Required to be true when 'linkedin' is in channels. "
-                "Confirms you accept LinkedIn automation ToS risk.")),
+                "Confirms the user has read the LinkedIn warning (the steps "
+                "become tasks they send themselves).")),
         ] = False,
         linkedin_warning_version: Annotated[
             str | None,

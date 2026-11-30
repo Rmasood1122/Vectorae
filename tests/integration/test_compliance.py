@@ -140,7 +140,7 @@ class TestEmailComplianceRules:
         assert resp.status_code == 200, resp.text
         overview = resp.json()
         assert overview["campaign_state"] == "paused_bounce_rate", (
-            f"Expected campaign to be paused at bounce rate 3.01%, got: {campaigns[0]['status']}"
+            f"Expected campaign to be paused at bounce rate 3.01%, got: {overview['campaign_state']}"
         )
 
         # No further sends

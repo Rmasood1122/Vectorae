@@ -113,6 +113,9 @@ keep the best non-valid: catch_all > unknown > invalid; none -> not_found
 * **Resumable.** The verify stage reads the verdict the find stage stored and
   never re-verifies it; ledger rows commit as they are written, so a crash
   mid-lead keeps the record of what was already paid.
+  A lead with no stored verdict is verified in that stage, under the same
+  pending / provider-error / handover rules as the legacy path
+  (`docs/features/lead-verify-resume.md`).
 
 ### Verdict record (on the lead)
 

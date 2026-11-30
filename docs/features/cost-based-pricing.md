@@ -105,6 +105,17 @@ data as soon as meetings exist, and re-derive the per-meeting price.
 | Scale | **$1,599/mo** | ~$1,040 | $559 | ~155,000 |
 | Pay per meeting | **$109/meeting**, $0/mo | $30 + $3.46 Stripe | $75.54 | **~20,947** |
 
+**These are the 2026-11-18 cost-derived prices, NOT the prices sold today.**
+Every monthly tier was raised a flat +$200 on 2026-11-26 (section 8): the
+prices in code are Leads Only **$459**, Starter **$479**, Growth **$749**,
+Scale **$1,799** (`app/core/billing_catalog.py:107-110`), with gross margin
+correspondingly +$200 (leads_only $309, starter $349, growth $415, scale
+$759 — `app/core/billing_catalog.py:104-106`). The Price column above is kept
+as the derivation because each row reads `Price = Cost + Gross margin`; the
+Cost column is still current. Note the Leads Only row's **$229** was superseded
+by $259 before launch and never sold — section 8's table has the right figure.
+Quote any live price from `billing_catalog.py`, never from this table.
+
 Annual is unchanged in form: `ANNUAL_MONTHS_CHARGED = 10`, so a year costs ten
 months of the new monthly price.
 
@@ -140,8 +151,8 @@ and monthly is cheaper above that. Monthly stays the Recommended option.
 
 An account that runs flat out at its cap every day of the month still cannot
 cost more in model spend than it pays. Before this change Starter's $25/day
-allowed $750/month of model spend; against the new $279 price that is 269% of
-revenue.
+allowed $750/month of model spend; against the then-new $279 price that is 269%
+of revenue (against today's $479 it would be 157%).
 
 | Tier | Cap before | Cap now | Worst-case month | Price |
 |---|---|---|---|---|
@@ -151,6 +162,12 @@ revenue.
 | Growth | $60/day | **$18/day** | $540 | $549 |
 | Scale | $150/day | **$53/day** | $1,590 | $1,599 |
 | Pay per meeting | $60/day | **$12/day** | $360 | $0/mo + $109/meeting |
+
+The Price column here is also the 2026-11-18 derivation, not what is sold: the
+sold prices are $459 / $479 / $749 / $1,799 (section 8,
+`app/core/billing_catalog.py:107-110`). **The caps did not change**, so
+`cap × 30 <= price` holds with more room than the table shows, which is why
+the figures are left as the tighter case they were checked against.
 
 Every cap still allows at least one full Flow-2 strategy launch ($8.29) a day.
 `pro` and `enterprise` are untouched: neither is sold, and both exist so

@@ -43,6 +43,10 @@ decision**.
 | `geography_mismatch` | `below_qualification_score` — the ICP refused it; rescore instead |
 | `no_person_name` | `gdpr_deleted` — the row is a tombstone |
 | `no_email_found` | |
+| `email_provider_rejected` — the provider refused that lead's request (4xx) | |
+
+Leads a dead chain left at `enriched` with no email are recovered too, as
+`stranded`: `docs/features/stranded-lead-recovery.md` (GAP-LV-18).
 
 An **unrecognised** drop reason is treated as the second kind. A reason
 nobody has classified might be a person's decision, and guessing wrong mails

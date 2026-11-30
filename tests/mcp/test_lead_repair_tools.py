@@ -195,6 +195,34 @@ class TestRecoverLeads:
         assert db_session.get(m.Lead, other.id).status is m.LeadStatus.DROPPED
         assert out["recovered"] == 1
 
+    def test_stranded_leads_are_reported_and_their_batch_re_run(
+            self, world, db_session, _no_chain):
+        """GAP-LV-18: `enriched`, no email, chain dead -- not dropped, so the
+        tool has to say so separately (docs/features/stranded-lead-recovery.md)."""
+        from datetime import datetime, timezone
+
+        batch = m.LeadBatch(strategy_id=world.mine.strategy.id, requested_leads=5,
+                            stage=m.BatchStage.FINDING_EMAILS, source_provider="dataset",
+                            verifier_provider="fakeverifier", error="CircuitOpenError")
+        db_session.add(batch)
+        db_session.commit()
+        batch.updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)   # pinned (M-69)
+        db_session.add(m.Lead(strategy_id=world.mine.strategy.id, batch_id=batch.id,
+                              source="dataset", external_id="MR8", full_name="John A Smith",
+                              company="Cool Air LLC", status=m.LeadStatus.ENRICHED))
+        db_session.commit()
+        args = {"strategy_id": str(world.mine.strategy.id)}
+
+        dry = data(call_tool(world.me, "recover_leads", args, scope=WRITE))
+        assert dry["stranded"] == 1 and "1 stranded" in dry["summary"]
+        assert _no_chain == []
+
+        out = data(call_tool(world.me, "recover_leads", {**args, "dry_run": False},
+                             scope=WRITE))
+        assert out["stranded"] == 1 and _no_chain == [str(batch.id)]
+        assert "stranded=1" in _audit_rows(db_session, "mcp.recover_leads")[0].details_json[
+            "detail"]
+
     def test_only_an_applied_call_is_audited(self, world, db_session, _no_chain):
         """A dry run changed nothing, so there is nothing to audit."""
         _dropped(db_session, world.mine.strategy, reason="no_domain", ext="MR7")

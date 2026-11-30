@@ -18,6 +18,7 @@ import re
 
 import pytest
 
+from app.core.plans import PLANS
 from app.services import autopilot
 
 
@@ -39,7 +40,12 @@ class TestTheCapIsNoLongerThree:
         assert autopilot.MIN_STEPS["email"] == 4
 
     def test_the_ceiling_is_at_or_above_every_plans_own_limit(self):
-        """The old cap of 3 silently overrode the plans; it must not again."""
+        """The old cap of 3 silently overrode the plans; it must not again.
+
+        This reads the CONSTANT only. It never calls `_max_steps`, so it
+        cannot see a lookup that resolves the wrong plan -- which is what
+        TestEachPlanGetsItsOwnCeiling below exists to catch.
+        """
         from app.core.plans import PLANS
 
         sold = [p for p in PLANS.values() if p.get("max_sequence_steps")]
@@ -48,6 +54,88 @@ class TestTheCapIsNoLongerThree:
         # of them collapsing to 3.
         assert autopilot.MAX_STEPS >= min(
             int(p["max_sequence_steps"]) for p in sold if int(p["max_sequence_steps"]) > 0)
+
+
+class TestEachPlanGetsItsOwnCeiling:
+    """`_max_steps(owner)` must resolve the OWNER'S plan, not a default.
+
+    WHY THIS CLASS EXISTS. `_max_steps` called
+    `get_plan(owner)` -- the User row -- while `app/core/plans.get_plan`
+    takes a plan-name STRING and ends in `PLANS.get(plan_name, PLANS["free"])`.
+    A SQLAlchemy instance is hashable, so the lookup MISSED and silently
+    returned the free plan: every paid tier collapsed to the free ceiling of
+    5 (starter 10->5, growth 15->5, scale 20->5) and a paying customer got
+    free-tier entitlements. It was the only one of the nine `get_plan()` call
+    sites in `app/` not passing the plan name.
+
+    The constant test above passed throughout, because it never called
+    `_max_steps` with a user at all. These do.
+    """
+
+    @staticmethod
+    def _owner(db_session, plan):
+        from app.db import models as m
+
+        user = m.User(email=f"{plan.value}@leadpilot.dev", email_verified=True, plan=plan)
+        db_session.add(user)
+        db_session.commit()
+        db_session.refresh(user)
+        return user
+
+    @pytest.mark.parametrize("plan_name", sorted(PLANS))
+    def test_a_users_ceiling_is_their_own_plans_limit_capped_at_max_steps(
+            self, db_session, plan_name):
+        from app.db.models import PlanTier
+
+        declared = int(PLANS[plan_name]["max_sequence_steps"])
+        expected = (autopilot.MAX_STEPS if declared in (None, -1)
+                    else max(1, min(autopilot.MAX_STEPS, declared)))
+        owner = self._owner(db_session, PlanTier(plan_name))
+        assert autopilot._max_steps(owner) == expected, plan_name
+
+    def test_a_paid_plan_is_never_silently_given_the_free_ceiling(self, db_session):
+        """The reported symptom, stated as the customer experienced it: a
+        Growth account getting exactly what a free account gets."""
+        from app.db.models import PlanTier
+
+        free_ceiling = autopilot._max_steps(self._owner(db_session, PlanTier.FREE))
+        assert free_ceiling == min(autopilot.MAX_STEPS,
+                                   int(PLANS["free"]["max_sequence_steps"]))
+
+        # Every tier that SELLS more steps than free must deliver more than
+        # free, up to MAX_STEPS. leads_only (0 steps) sells fewer, so it is
+        # not in this set -- it is covered by the parametrised test above.
+        richer = [p for p, d in PLANS.items()
+                  if int(d["max_sequence_steps"]) > int(PLANS["free"]["max_sequence_steps"])]
+        assert "growth" in richer and "starter" in richer and "scale" in richer
+        for plan_name in richer:
+            owner = self._owner(db_session, PlanTier(plan_name))
+            assert autopilot._max_steps(owner) > free_ceiling, (
+                f"{plan_name} sells {PLANS[plan_name]['max_sequence_steps']} steps but "
+                f"_max_steps gave it the free ceiling of {free_ceiling}")
+
+    def test_a_growth_sequence_is_built_with_more_steps_than_a_free_one(
+            self, db_session, verified_strategy):
+        """Observable behaviour, not the helper: the sequence that gets
+        written carries the extra steps."""
+        from app.db.models import PlanTier
+
+        briefs = FOUR_ANGLES + [
+            "Share the checklist another county uses for quarterly sprinkler work.",
+            "Offer a fifteen minute walkthrough with nothing to prepare beforehand.",
+            "Close the loop politely and offer to stop if timing is wrong.",
+        ]
+        steps = [{"brief": b, "delay_days": 3} for b in briefs]
+
+        built = {}
+        for plan in (PlanTier.FREE, PlanTier.GROWTH):
+            owner = self._owner(db_session, plan)
+            sequence = autopilot.create_sequence(
+                db_session, verified_strategy, owner, "email", steps)
+            built[plan] = len(sequence.steps)
+
+        assert built[PlanTier.FREE] == 5
+        assert built[PlanTier.GROWTH] == autopilot.MAX_STEPS == 7
 
     def test_seven_distinct_angles_survive_validation(self):
         briefs = FOUR_ANGLES + [

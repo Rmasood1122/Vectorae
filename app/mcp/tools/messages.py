@@ -14,7 +14,11 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import and_, select
 
+ claude/youthful-allen-ypvyjv
 from app.db.models import ChannelType, Message, MessageStatus, Product, Strategy
+
+from app.db.models import ChannelType, Message, MessageStatus, Product, Sequence, Strategy
+ master
 from app.mcp import untrusted
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, optional_id, parse_id, read_only
@@ -133,13 +137,19 @@ def register(server) -> None:
             if not strategy:
                 return {"error": f"Strategy {strategy_id} not found or not owned by user"}
 
-            # Build query for messages to reschedule
-            stmt = select(Message).where(
-                and_(
-                    Message.strategy_id == strategy_uuid,
-                    Message.status == MessageStatus.SCHEDULED,
-                    Message.sent_at.is_(None),
+            # Messages carry sequence_id, not strategy_id: reach the strategy
+            # through the sequence that owns the message.
+            stmt = (
+                select(Message)
+                .join(Sequence, Sequence.id == Message.sequence_id)
+                .where(
+                    and_(
+                        Sequence.strategy_id == strategy_uuid,
+                        Message.status == MessageStatus.SCHEDULED,
+                        Message.sent_at.is_(None),
+                    )
                 )
+                .order_by(Message.scheduled_at, Message.id)
             )
 
             if sequence_uuid:

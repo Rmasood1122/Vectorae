@@ -837,7 +837,7 @@ def plan_steps(db: Session, strategy: Strategy, channel: str) -> tuple[list[dict
 def _max_steps(owner: User) -> int:
     from app.core.plans import get_plan  # noqa: PLC0415
 
-    limit = get_plan(owner).get("max_sequence_steps", MAX_STEPS)
+    limit = get_plan(getattr(owner, "plan", "free") or "free").get("max_sequence_steps", MAX_STEPS)
     return MAX_STEPS if limit in (None, -1) else max(1, min(MAX_STEPS, int(limit)))
 
 
