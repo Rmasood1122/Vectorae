@@ -126,6 +126,27 @@ def register(server) -> None:
         }
 
     @server.tool(
+        name="list_workplaces",
+        title="List workplaces",
+        description=(
+            "Lists every Vectorae workspace the signed-in account belongs to, "
+            "including their own personal workspace and any shared workspaces they "
+            "are a member of. Returns the workspace id, name, slug, role "
+            "(owner|manager|sdr|viewer), and whether it is the account's own "
+            "personal workspace. Pass the workspace id to other tools as "
+            "workspace_id to read or act on data in that workspace."),
+        annotations=read_only("List workplaces"),
+    )
+    def list_workplaces() -> dict[str, Any]:
+        from app.services import workspaces  # noqa: PLC0415
+        with tool_call() as call:
+            memberships = workspaces.memberships(call.db, call.user)
+        return {
+            "summary": f"{len(memberships)} workspace(s) accessible.",
+            "workplaces": memberships,
+        }
+
+    @server.tool(
         name="create_strategy",
         title="Create strategy",
         description=(

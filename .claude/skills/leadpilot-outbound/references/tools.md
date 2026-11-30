@@ -9,14 +9,15 @@ under `untrusted_content` in every result.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_leads` | `strategy_id?`, `status?` (sourced, enriched, email_found, verified, flagged, dropped, contacted, replied, meeting_booked, proposal_sent, opportunity, closed_won, closed_lost, disqualified), `min_fpta?` 0–100, `search?` (name, company, email, title), `sort` fpta \| booking_likelihood \| newest, `limit`, `offset` | leads: id, strategy_id, status, source, fpta_overall, fpta_band, ai_booking_likelihood, url; name/title/company/email under untrusted_content |
+| `list_leads` | `strategy_id?`, `status?` (sourced, enriched, email_found, verified, flagged, dropped, contacted, replied, meeting_booked, proposal_sent, opportunity, closed_won, closed_lost, disqualified), `min_fpta?` 0–100, `search?` (name, company, email, title), `sort` fpta \| booking_likelihood \| newest, `limit`, `offset`, `workspace_id?` | leads: id, strategy_id, status, source, fpta_overall, fpta_band, ai_booking_likelihood, url; name/title/company/email under untrusted_content |
 | `get_lead` | `lead_id` | status, F-P-T-A (overall, fit, problem, timing, access, band, method, weights), reasons and signals, LinkedIn posts (≤5), company news (≤5), enrichment |
 | `list_products` | `limit`, `offset` | products: id, name, type, business_type, past_clients, strategies |
-| `list_strategies` | `limit`, `offset` | strategies: id, product, flow_type, status, campaign_state |
+| `list_workplaces` | _(none)_ | workplaces: id, name, slug, role (owner\|manager\|sdr\|viewer), is_personal |
+| `list_strategies` | `limit`, `offset`, `workspace_id?` | strategies: id, product, flow_type, status, campaign_state |
 | `get_strategy` | `strategy_id` | status, campaign_state (+ pause reason), budget_usd, spent_usd, planned_steps, documents ready |
 | `get_pipeline_status` | `strategy_id` | steps done per pipeline and phase, verification passes, error |
-| `list_sequences` | `strategy_id`, `limit`, `offset` | sequences **newest first**: id, channel, name, status, created_at, step_count, enrollment_count, steps (step_no, id, delay_days; the step's current brief under untrusted_content) |
-| `list_messages` | `status?` (scheduled, sending, sent, failed, cancelled, bounced, skipped, needs_template, awaiting_review), `channel?` (email, whatsapp, linkedin, phone), `strategy_id?`, `lead_id?`, `limit`, `offset` | messages without text: id, lead_id, channel, step_no, status, scheduled_at, sent_at, opens |
+| `list_sequences` | `strategy_id`, `limit`, `offset`, `workspace_id?` | sequences **newest first**: id, channel, name, status, created_at, step_count, enrollment_count, steps (step_no, id, delay_days; the step's current brief under untrusted_content) |
+| `list_messages` | `status?` (scheduled, sending, sent, failed, cancelled, bounced, skipped, needs_template, awaiting_review), `channel?` (email, whatsapp, linkedin, phone), `strategy_id?`, `lead_id?`, `limit`, `offset`, `workspace_id?` | messages without text: id, lead_id, channel, step_no, status, scheduled_at, sent_at, opens |
 | `get_message` | `message_id` | the message with subject and body (untrusted_content) |
 | `get_attribution_summary` | `strategy_id?`, `recent_limit` 0–20 | totals by step, channel, method; certain count; median hours to outcome; recent outcomes |
 | `get_claim_verification` | `lead_id`, `limit` | verdict counts and the claim log for one lead |

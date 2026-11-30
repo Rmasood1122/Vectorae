@@ -26,7 +26,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy.orm import Session
 
 from app.db.base import SessionLocal
-from app.db.models import User
+from app.db.models import User, Workspace
 from app.mcp import scopes
 from app.mcp.auth import PrincipalRejected, load_principal
 
@@ -39,8 +39,9 @@ session_factory: Callable[[], Session] = SessionLocal
 @dataclass(frozen=True)
 class ToolCall:
     db: Session
-    user: User
+    user: User        # The user whose data is being accessed (workspace owner when acting in another workspace)
     token: AccessToken
+    actor: User | None = None  # The signed-in user; equals user unless acting in another workspace
 
 
 def http_detail(exc: HTTPException) -> str:
@@ -58,7 +59,8 @@ def http_detail(exc: HTTPException) -> str:
 
 
 @contextmanager
-def tool_call(*, scope: str = scopes.READ) -> Iterator[ToolCall]:
+def tool_call(*, scope: str = scopes.READ,
+              workspace_id: str | None = None) -> Iterator[ToolCall]:
     token = get_access_token()
     if token is None:
         raise ToolError("Not signed in to Vectorae. Reconnect the Vectorae connector.")
@@ -69,11 +71,22 @@ def tool_call(*, scope: str = scopes.READ) -> Iterator[ToolCall]:
     db = session_factory()
     try:
         try:
-            user = load_principal(db, {"sub": token.subject, **(token.claims or {})})
+            actor = load_principal(db, {"sub": token.subject, **(token.claims or {})})
         except PrincipalRejected as exc:
             raise ToolError(f"Vectorae refused this account: {exc}.") from None
         try:
-            yield ToolCall(db=db, user=user, token=token)
+            acting_user = actor
+            if workspace_id:
+                from app.services import workspaces  # noqa: PLC0415
+                try:
+                    ctx = workspaces.resolve(db, actor, workspace_id)
+                    owner = db.get(User, ctx.workspace.owner_user_id)
+                    if owner is None:
+                        raise ToolError(f"Workspace {workspace_id!r} has no owner.")
+                    acting_user = owner
+                except HTTPException as exc:
+                    raise ToolError(http_detail(exc)) from None
+            yield ToolCall(db=db, user=acting_user, token=token, actor=actor)
         except HTTPException as exc:
             db.rollback()
             raise ToolError(http_detail(exc)) from None
