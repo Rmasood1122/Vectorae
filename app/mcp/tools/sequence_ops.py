@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.plans import PlanLimitExceeded
+from app.core.rate_limiting import enforce_rate_limit
 from app.db.models import LeadStatus, Sequence, SequenceEnrollment, SequenceStep
 from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call
@@ -56,18 +57,22 @@ WRITE_TOOLS = frozenset({"enroll_leads_in_sequence", "unenroll_lead",
 class StepBrief(BaseModel):
     """One step for append_sequence_steps: content and timing only."""
 
-    brief: str = Field(min_length=10, max_length=4000,
+    brief: str = Field(min_length=10, max_length=sequence_admin.STEP_BRIEF_MAX_CHARS,
                        description="The AI's instruction for writing this step's messages")
     delay_days: int = Field(default=3, ge=0, le=60,
                             description="Days to wait after the previous step sends")
 
 
 def _owned_sequence(db, sequence_id, user) -> Sequence:
+    """One 404 message for an unknown id and another account's (review S-9)."""
     seq = db.get(Sequence, sequence_id)
-    if seq is None:
-        raise HTTPException(status_code=404, detail="sequence not found")
-    crm_service.owned_strategy(db, seq.strategy_id, user)
-    return seq
+    try:
+        if seq is not None:
+            crm_service.owned_strategy(db, seq.strategy_id, user)
+            return seq
+    except HTTPException:
+        pass
+    raise HTTPException(status_code=404, detail="sequence not found")
 
 
 def register(server) -> None:
@@ -136,7 +141,7 @@ def register(server) -> None:
     def update_step_brief(
         sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
         step_no: Annotated[int, Field(ge=1, le=20, description="Step number (1-based)")],
-        brief: Annotated[str, Field(min_length=10, max_length=4000,
+        brief: Annotated[str, Field(min_length=10, max_length=sequence_admin.STEP_BRIEF_MAX_CHARS,
                                     description="New messaging brief / template text")],
     ) -> dict[str, Any]:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
@@ -311,6 +316,8 @@ def register(server) -> None:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
         with tool_call(scope=scopes.WRITE) as call:
             try:
+                # The route's own hourly bucket, or the tool is a way round it.
+                enforce_rate_limit(str(call.user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
                 sequence = _owned_sequence(call.db, sequence_uuid, call.user)
                 summary = sequence_admin.append_steps(
                     call.db, sequence,

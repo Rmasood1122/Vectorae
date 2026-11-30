@@ -90,9 +90,9 @@ conversation, and state exactly what will happen first:
   lead of the strategy at once, bypassing Autopilot's pacing (by default 50
   per sweep, 3 per employer). State the verified count and confirm first.
 - `unenroll_lead` stops all active enrollments for a lead ("stop contacting").
-  Confirm the lead.
-- `update_step_brief` changes what the AI writes for every future message on
-  one sequence step. Read the current brief with `list_sequences` first.
+  Confirm the lead. `update_step_brief` changes what the AI writes for every
+  future message on one step; `append_sequence_steps` adds steps to the END and
+  SENDS them to enrollments in flight. Read `list_sequences` briefs first.
 - `delete_sequence` permanently deletes a sequence that has sent nothing;
   refused once it has sent. `set_lead_status` to `dropped` also makes the
   send path refuse the lead, which `unenroll_lead` alone does not.

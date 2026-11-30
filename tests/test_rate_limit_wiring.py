@@ -46,6 +46,8 @@ RATE_LIMITED_ROUTES = {
     # verification, which may make one claim-extraction model call.
     ("/reply-copilot/drafts/{draft_id}/approve", "POST"): "RATE_LIMIT_CRM_WRITE",
     ("/reply-copilot/drafts/{draft_id}/copy", "POST"): "RATE_LIMIT_CRM_WRITE",
+    # Appending steps lengthens a live cadence: every call can cause sends.
+    ("/sequences/{sequence_id}/steps", "POST"): "RATE_LIMIT_CRM_WRITE",
 }
 
 

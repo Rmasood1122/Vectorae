@@ -1,6 +1,6 @@
 # Appending steps to a sequence that is already live
 
-**Route** `POST /sequences/{sequence_id}/steps` (`StepsAppend` of `sequence_admin.NewStep`) · **Service** `sequence_admin.append_steps` · **Connector** `append_sequence_steps` (write scope, audited) · **Tests** `tests/test_sequence_append_steps.py`, `tests/mcp/test_append_sequence_steps.py` · **Errors** `plan_limit_exceeded`, `sequence_step_cap_exceeded`, `sequence_step_review_blocked` · **Rules** R-C4, R-C6, R-C7, R-L1
+**Route** `POST /sequences/{sequence_id}/steps` (`StepsAppend` of `sequence_admin.NewStep`) · **Service** `sequence_admin.append_steps` · **Connector** `append_sequence_steps` (write scope, audited) · **Tests** `tests/test_sequence_append_steps.py`, `tests/mcp/test_append_sequence_steps.py` · **Errors** `plan_limit_exceeded`, `sequence_step_cap_exceeded`, `sequence_step_review_blocked`, `sequence_step_conflict`, `rate_limit_exceeded` · **Rules** R-C4, R-C6, R-C7, R-L1
 
 ## The problem
 
@@ -21,6 +21,8 @@ Add steps to the **end**: the one shape change that is safe on a live cadence, b
 | Check | Refusal |
 |---|---|
 | Last step number + new steps > `SEQUENCE_STEP_CAP` (20) | 422 `sequence_step_cap_exceeded` — the cap creation enforces through `StepIn.step_no`, held for an unlimited plan too |
+| A brief longer than `sequence_admin.STEP_BRIEF_MAX_CHARS` (4,000, the one constant the connector's brief fields read too) | 422 — a 1,000,000-character brief used to be stored |
+| More than `RATE_LIMIT_CRM_WRITE` writes in an hour (bucket `crm_write`, shared by the route and the tool; fails open when Redis errors, M-22) | 429 `rate_limit_exceeded`; the tool audits `refused_429`. A malformed body costs no slot |
 | Total steps > the plan's `max_sequence_steps`, or a new step's channel is not in the plan | 402 `plan_limit_exceeded` — same check and body as creation and launch |
 
 `autopilot.MAX_STEPS` is deliberately **not** applied. `_max_steps` is `min(MAX_STEPS, plan limit)` and bounds what *Autopilot writes*; a person appending is editing their own sequence, as `POST /strategies/{id}/sequences` lets them create one up to the plan limit. Clamping this to 7 would make a 10-step plan buy 7 (M-73). Pinned by `test_autopilots_ceiling_does_not_clamp_what_the_plan_sells`.
@@ -47,6 +49,7 @@ The **launch review** (`adversarial_review`) runs when leads are *enrolled*, so 
 ## Limitations
 
 - A blocked new step cannot be overridden the way a manager overrides a blocked launch; rewrite the brief.
-- Two appends racing on one sequence can pick the same number; the `sequence_step` unique constraint fails the second (a 500), it does not duplicate a step.
+- Two appends racing on one sequence can pick the same number; the `sequence_step` unique constraint fails the second, which is rolled back and answered 409 `sequence_step_conflict` (an audited refusal from the tool) — retry after re-reading. Forced, not timed, in `test_losing_a_race_for_the_step_number_is_a_409_and_a_retry_works`.
+- An unknown sequence id and another account's answer the same 404 `sequence not found` (`_owned_sequence` in the router and in `sequence_ops`), on every route and tool that uses those helpers: two messages told a caller which ids exist.
 - `PATCH .../steps/{step_no}` and `update_step_brief` still change a live step's brief with no review (pre-existing; reported, not changed).
 - No web-app control yet: the route and the connector tool only.

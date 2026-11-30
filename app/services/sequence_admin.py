@@ -56,6 +56,7 @@ from typing import ClassVar, Literal
 from pydantic import ConfigDict, Field
 from pydantic.dataclasses import dataclass
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -227,25 +228,28 @@ def validate_whatsapp_steps(db: Session, steps, *, sequence_channel: ChannelType
         expected = tmpl.variable_descriptions_json or {}
         must = (f"step {s.step_no}: variable_mapping must cover exactly the template's "
                 f"variables {sorted(expected)}")
-        validator_says: TemplateError | None = None
         try:
             slots = {int(n): "" for n in expected}
             _validate_variable_descriptions(slots, s.variable_mapping or expected)
         except TemplateError as exc:
             # The validator's own sentence, written by this codebase for the
-            # user -- the only exception text echoed here.
-            validator_says = exc
+            # user -- the only exception text echoed here, and allow-listed
+            # by name in tests/test_gaps_sweep_2.py for that reason.
+            raise StepInvalid(f"{must} — {exc}") from exc
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             # int() / shape errors: Python's own text is logged, never echoed
             # (gaps-sweep-2 review L7).
             logger.warning("sequence step %s: variable mapping check failed: %r",
                            s.step_no, exc)
             raise StepInvalid(must) from exc
-        if validator_says is not None:
-            raise StepInvalid(f"{must} — {validator_says}")
 
 
 # --- Appending steps to an existing sequence -------------------------------
+
+
+#: Longest brief an appended step may carry. The connector's StepBrief and
+#: update_step_brief read this too, so route and tool cannot drift apart.
+STEP_BRIEF_MAX_CHARS = 4000
 
 
 @dataclass(config=ConfigDict(extra="forbid"))
@@ -253,7 +257,7 @@ class NewStep:
     """One step to append (the route's body item; the connector builds it).
     Not StepIn: `step_no` cannot be passed, which makes this append-only."""
 
-    template: str = Field(min_length=1)
+    template: str = Field(min_length=1, max_length=STEP_BRIEF_MAX_CHARS)
     variant: str = Field(default="A", max_length=20)
     delay_days: int = Field(default=3, ge=0, le=60)
     channel: ChannelType | None = None
@@ -268,6 +272,15 @@ class NewStep:
 
 class StepCapExceeded(ValueError):
     """Refused: the sequence would pass SEQUENCE_STEP_CAP, whatever the plan."""
+
+
+class StepConflict(ValueError):
+    """Refused: another append took the same step number first (409). The
+    unique constraint on (sequence_id, step_no) is what decides the race."""
+
+    def __init__(self) -> None:
+        super().__init__("Another change added a step to this sequence at the same moment, "
+                         "so nothing was added. Read the sequence again and retry.")
 
 
 class StepReviewBlocked(ValueError):
@@ -302,7 +315,7 @@ def append_steps(db: Session, sequence: Sequence, steps: list[NewStep], *, owner
     """Add `steps` after the sequence's last step, at any status. All or nothing.
 
     Raises StepInvalid, StepCapExceeded, plans.PlanLimitExceeded (steps or a
-    channel) or StepReviewBlocked, which rolls the session back. The limit is
+    channel), or StepConflict / StepReviewBlocked, which roll the session back. The limit is
     the PLAN's, not autopilot.MAX_STEPS: that bounds what Autopilot writes,
     and clamping a person's own edit to it undoes what the plan sells (M-73).
 
@@ -338,7 +351,12 @@ def append_steps(db: Session, sequence: Sequence, steps: list[NewStep], *, owner
             whatsapp_kind=s.whatsapp_kind, whatsapp_template_id=s.whatsapp_template_id,
             variable_mapping_json=s.variable_mapping, followup_enabled=s.followup_enabled,
             followup_delay_hours=s.followup_delay_hours, linkedin_action=s.linkedin_action))
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # Two appends read the same last step; the constraint let one in.
+        db.rollback()
+        raise StepConflict() from None
     db.refresh(sequence)
     added = [s.step_no for s in steps]
     blocked = _blocking_findings(db, sequence, set(added))

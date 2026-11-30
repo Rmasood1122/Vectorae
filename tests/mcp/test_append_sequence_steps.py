@@ -5,10 +5,13 @@ the operation itself is covered in tests/test_sequence_append_steps.py."""
 from __future__ import annotations
 
 import inspect
+import json
 
 from sqlalchemy import select
 
+from app.config import settings
 from app.db import models as m
+from app.services import sequence_admin
 from app.mcp import server as mcp_server
 from app.mcp.tools import sequence_ops
 from tests.mcp.conftest import call_tool, data, error_text, list_tools
@@ -87,3 +90,41 @@ def test_it_is_a_write_tool_everywhere_a_write_tool_must_be(world):
     assert TOOL in sequence_ops.WRITE_TOOLS
     union = inspect.getsource(mcp_server.running.__wrapped__).split("all_write_tools")[1]
     assert "sequence_ops.WRITE_TOOLS" in union.split(")")[0]
+
+
+def test_another_accounts_sequence_reads_exactly_like_a_missing_one(world):
+    """S-9: differing messages told a caller which sequence ids exist."""
+    theirs = error_text(call_tool(world.me, TOOL, _args(world.theirs.sequence), scope=WRITE))
+    missing = error_text(call_tool(world.me, TOOL, {
+        **_args(world.mine.sequence), "sequence_id": "3f2b9c1e-0000-4000-8000-000000000000"},
+        scope=WRITE))
+    assert theirs == missing
+
+
+def test_the_tool_shares_the_routes_brief_cap_and_rate_limit(world, db_session, monkeypatch):
+    """S-7. One constant for the cap; one hourly bucket for route and tool."""
+    tool = {t.name: t for t in list_tools(world.me).tools}[TOOL]
+    assert f'"maxLength": {sequence_admin.STEP_BRIEF_MAX_CHARS}' in json.dumps(tool.input_schema)
+    monkeypatch.setattr(settings, "RATE_LIMIT_CRM_WRITE", 1)
+    data(call_tool(world.me, TOOL, _args(world.mine.sequence), scope=WRITE))
+    assert "rate limit exceeded" in error_text(
+        call_tool(world.me, TOOL, _args(world.mine.sequence), scope=WRITE))
+    assert _step_nos(db_session, world.mine.sequence) == [1]
+    assert _outcomes(db_session) == ["appended", "refused_429"]
+
+
+def test_losing_a_race_for_the_step_number_is_an_audited_refusal(world, db_session, monkeypatch):
+    real = sequence_admin.validate_step_channels
+
+    def a_rival_takes_step_1_first(db, steps, **kwargs):
+        real(db, steps, **kwargs)
+        db.add(m.SequenceStep(sequence_id=world.mine.sequence.id, step_no=1,
+                              template="the rival's step", delay_days=3))
+        db.flush()
+
+    monkeypatch.setattr(sequence_admin, "validate_step_channels", a_rival_takes_step_1_first)
+    text = error_text(call_tool(world.me, TOOL, _args(world.mine.sequence), scope=WRITE))
+    # The SDK prefixes every ToolError; a crash is that prefix and nothing else.
+    assert "at the same moment" in text and not text.endswith(TOOL)
+    assert _step_nos(db_session, world.mine.sequence) == []
+    assert _outcomes(db_session) == ["refused"]

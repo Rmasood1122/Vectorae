@@ -16,6 +16,7 @@ from app.core.plans import (
     SEQUENCE_STEP_CAP, PlanLimitExceeded, check_plan_quantity, check_send_channel,
     plan_limit_response,
 )
+from app.core.rate_limiting import enforce_rate_limit
 from app.db.base import get_db
 from app.db.models import (
     ChannelType,
@@ -52,11 +53,16 @@ def _owned_strategy(db: Session, strategy_id: uuid.UUID, current_user: User) -> 
 
 
 def _owned_sequence(db: Session, sequence_id: uuid.UUID, current_user: User) -> Sequence:
+    """404 with ONE message whether the id is unknown or another account's:
+    two messages told a caller which sequence ids exist (review S-9)."""
     sequence = db.get(Sequence, sequence_id)
-    if sequence is None:
-        raise HTTPException(status_code=404, detail="sequence not found")
-    _owned_strategy(db, sequence.strategy_id, current_user)
-    return sequence
+    try:
+        if sequence is not None:
+            _owned_strategy(db, sequence.strategy_id, current_user)
+            return sequence
+    except HTTPException:
+        pass
+    raise HTTPException(status_code=404, detail="sequence not found")
 
 
 def _enforce_plan(user: User, channels, step_count: int) -> None:
@@ -903,11 +909,15 @@ def append_steps(
     receives them when its current last step sends. One that already
     COMPLETED is not re-activated (`enrollments.completed_not_resumed`).
     """
+    enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
     sequence = _owned_sequence(db, sequence_id, current_user)
     try:
         return sequence_admin.append_steps(db, sequence, body.steps, owner=current_user)
     except sequence_admin.StepInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    except sequence_admin.StepConflict as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_step_conflict", "message": str(exc)}) from None
     except sequence_admin.StepCapExceeded as exc:
         raise HTTPException(status_code=422, detail={
             "error": "sequence_step_cap_exceeded", "message": str(exc)}) from None

@@ -35,6 +35,7 @@ RATE_LIMITED_ROUTES = [
     ("/reply-copilot/drafts/{draft_id}/copy", "POST"),     # F04
     # F10: a role check can spend a paid lead-source lookup.
     ("/leads/{lead_id}/role-check/refresh", "POST"),
+    ("/sequences/{sequence_id}/steps", "POST"),  # append steps to a live cadence
 ]
 
 
