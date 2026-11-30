@@ -8,7 +8,7 @@ plain words with the fix, and the safe repairs it made on its own.
                                     account's AI budget
   POST /doctor/fix/{finding_code}  preview or apply the fix for ONE
                                     pipeline-health finding
-                                    (app/services/doctor_fixes.py, PR2 of 4)
+                                    (app/services/doctor_fixes.py, PR2/PR2b)
   GET  /admin/doctor                deployment-wide health (admins)
 
 Every read is scoped to the caller's own account (doctor.examine_account
@@ -85,10 +85,11 @@ def run_doctor_fix(
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """Preview (dry_run=true, default) or apply (dry_run=false) the fix for
-    ONE pipeline-health finding (app/services/doctor_fixes.py, PR2 of 4).
+    ONE pipeline-health finding (app/services/doctor_fixes.py, PR2/PR2b).
     Report-only findings: 422 `finding_has_no_fix`. Not a finding code: 404
     `unknown_finding_code`. Another account's `strategy_id`: 404 regardless
-    of `finding_code` (R-C4)."""
+    of `finding_code` (R-C4). `smtp_pool_exhausted` always returns a
+    report-only pointer; `dry_run` makes no difference to it."""
     if not rbac.at_least(_role(request), "manager"):
         raise HTTPException(status_code=403, detail=MANAGER_REQUIRED)
     try:
