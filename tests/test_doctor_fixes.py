@@ -96,10 +96,18 @@ def _smtp_account(db, user, *, is_active=True, name="one", daily_limit=25):
     return account
 
 
-def _sent_today(db, user, account, *, now=NOW):
+def _sent_today(db, user, account, *, now=None):
     """One Message counted by custom_smtp_service.sends_today against `account`
     -- enough to push a daily_limit=1 mailbox to its cap without the full
-    sequence-engine send path (M-72's ranking logic is not under test here)."""
+    sequence-engine send path (M-72's ranking logic is not under test here).
+
+    `now` defaults to the REAL current time, matching sends_today's own
+    `now = now or datetime.now(timezone.utc)` default -- not the fixed NOW
+    constant, which would make this message's `sent_at` fall on a different
+    calendar day than whatever "today" sends_today computes once NOW's
+    date is in the past (M-69's pattern: a test pinned to a fixed clock
+    while the code under test reads the real one)."""
+    now = now or datetime.now(timezone.utc)
     strategy = _strategy(db, user)
     sequence = m.Sequence(strategy_id=strategy.id, channel=m.ChannelType.EMAIL, name="Outreach")
     db.add(sequence)
