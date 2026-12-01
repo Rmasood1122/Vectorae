@@ -77,6 +77,10 @@ WRITE_TOOLS = {
     # the read-only assertions skip it; its own behaviour is asserted in
     # tests/mcp/test_reschedule_messages.py.
     "reschedule_messages",
+
+    # approve_sequence activates a sequence, moving it from DRAFT to ACTIVE
+    # and triggering message generation for enrolled leads.
+    "approve_sequence",
 }
 
 

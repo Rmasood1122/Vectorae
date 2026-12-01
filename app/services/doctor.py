@@ -28,6 +28,14 @@ products (Product.user_id == user_id). Vendor pauses are deployment-wide
 facts with no tenant data in them. examine_system is admin-only and returns
 counts, never another account's rows.
 
+PIPELINE-HEALTH CHECKS (app/services/doctor_pipeline_health.py, PR1 of 4;
+docs/features/pipeline-health-checks.md). Six more READ-ONLY findings
+composed from existing services, added to the "leads" and "sending"
+categories above: recoverable/stranded leads, batches stuck with unverified
+emails, leads with no F-P-T-A score, overlapping sequences on one strategy,
+a diverged send-approval state, and an exhausted SMTP mailbox pool. None of
+them carries a `fix`/`auto_fix` yet -- report-only in this PR.
+
 WHAT IT REPAIRS ON ITS OWN (apply_safe_fixes; system setting
 doctor_autofix_enabled, default on)
   resume_stuck_pipeline  A strategy researching/verifying with no progress
@@ -595,6 +603,9 @@ def examine_account(session: Session, user_id, *, now: datetime | None = None,
     except Exception:  # noqa: BLE001 -- Redis down is a system finding, not an owner's
         logger.warning("doctor: could not read circuit-breaker state", exc_info=True)
         failed_checks.append("provider_pauses")
+    from app.services import doctor_pipeline_health  # noqa: PLC0415
+
+    findings += doctor_pipeline_health.account_findings(session, user_id, strategies, now)
     return _report(findings, now, autofix_enabled=autofix_on,
                    actions=recent_actions(session, user_id),
                    checks_failed=sorted(set(failed_checks)))

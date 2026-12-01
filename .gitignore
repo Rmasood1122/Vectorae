@@ -59,6 +59,11 @@ CLAUDE.local.md
 .claude/local/
 # Scratch space for agent profiling, repro scripts and generated reports.
 .agent-scratch/
+# Nested checkouts for worktree-isolated background agents (full repo clones
+# with their own .git, caches and runtime files); never part of this repo's
+# source and untracked here confuses tree-walking checks (check_agent_config.py
+# paths/ignore) and the quick-gate clean-tree requirement.
+.claude/worktrees/
 # Repomix context packs (repomix.config.json writes here).
 .repomix/
 

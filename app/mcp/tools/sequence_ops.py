@@ -52,7 +52,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 WRITE_TOOLS = frozenset({"create_sequence", "enroll_leads_in_sequence",
                           "unenroll_lead", "update_step_brief", "set_lead_status",
-                          "delete_sequence", "append_sequence_steps"})
+                          "delete_sequence", "append_sequence_steps", "approve_sequence"})
 
 
 class StepBrief(BaseModel):
@@ -524,3 +524,52 @@ def register(server) -> None:
             "status": target.value,
             "moved": moved,
         }
+
+    @server.tool(
+        name="approve_sequence",
+        title="Approve and activate sequence",
+        description=(
+            "Activates a sequence, launching it for all enrolled leads. If DRAFT, moves "
+            "to ACTIVE. Messages start generating immediately. Requires leadpilot:write scope."),
+        annotations=destructive("Approve sequence", idempotent=False),
+    )
+    def approve_sequence(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+    ) -> dict[str, Any]:
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                from datetime import datetime, timezone  # noqa: PLC0415
+                sequence = crm_service.owned_sequence(call.db, sequence_uuid, call.user)
+                old_status = sequence.status
+
+                if sequence.status == SequenceStatus.ACTIVE:
+                    return {
+                        "summary": f"Sequence '{sequence.name}' is already ACTIVE.",
+                        "sequence_id": str(sequence_uuid),
+                        "status": sequence.status.value,
+                    }
+
+                if sequence.status not in (SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"error": "cannot_activate", "message": f"Status is {sequence.status.value}"})
+
+                sequence.status = SequenceStatus.ACTIVE
+                sequence.approved_by_user_id = call.user.id
+                sequence.approved_at = datetime.now(timezone.utc)
+                call.db.commit()
+
+                audit(call, "approve_sequence", target_type="sequence",
+                      target_id=sequence_uuid, outcome="activated",
+                      detail=f"{old_status.value} -> ACTIVE")
+
+                return {
+                    "summary": f"Sequence '{sequence.name}' activated successfully.",
+                    "sequence_id": str(sequence_uuid),
+                    "status": sequence.status.value,
+                }
+
+            except HTTPException as exc:
+                raise refused(call, "approve_sequence", exc, target_type="sequence",
+                              target_id=sequence_uuid) from None

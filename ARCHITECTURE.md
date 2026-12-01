@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — Vectorae
 
-Owner: co-founders (`docs/program/DECISIONS.md` FOUNDERS). Last verified: 2026-11-13
-against `master` @ `f49ea04`. Update in the same PR as any change to: a deploy target,
+Owner: co-founders (`docs/program/DECISIONS.md` FOUNDERS). Last verified: 2026-11-30
+against `master` @ `5219350e`. Update in the same PR as any change to: a deploy target,
 a Celery queue, a router group, a trust boundary, or an external provider.
 `docs/architecture.md` is the older narrative; where it names files that no longer
 exist (`app/api/campaigns.py`, `app/services/pipeline_service.py`,
@@ -54,7 +54,7 @@ to `master` **does** deploy by itself, within ~2 minutes.
 
 | Layer | Path | Rule |
 |---|---|---|
-| HTTP | `app/api/*.py` (~90 routers, 628 operations) | Validate, authorize, call a service. No business logic that the MCP connector would need (DECISIONS CONN-SERVICES). |
+| HTTP | `app/api/*.py` (~90 routers, 638 operations) | Validate, authorize, call a service. No business logic that the MCP connector would need (DECISIONS CONN-SERVICES). |
 | Auth deps | `app/api/deps.py`, `app/services/auth.py` | `get_current_user` is the chokepoint (JWT HS256 or personal API key); `require_admin` refuses API keys and suspended users. |
 | Services | `app/services/` | Business logic; tenant-owned queries filter by owner. |
 | Agents | `app/agents/` | Claim check, deliverability guard, follow-up timing, lead priority, reply triage, supervisor; Python reference + native parity. |
@@ -148,7 +148,7 @@ flowchart TD
    capability token, 5 are OAuth endpoints, 23 are public.
 2. **User → another user's rows.** Tenant isolation is by owner filter in services, not
    by the database. Cross-tenant bugs have shipped from ad-hoc lookups
-   (`app/services/notifications.py:300`, CLAUDE.md).
+   (`app/services/notifications.py:326` (owner_of_strategy) names both incidents; CLAUDE.md).
 3. **Untrusted text → LLM prompts.** Lead data, replies, web pages and tool results are
    wrapped by `app/services/prompt_safety.py` and `app/mcp/untrusted.py` (F-AI-02, F-AI-06).
 4. **API key → admin.** `require_admin` refuses `request.state.auth_via == "api_key"`.
@@ -161,8 +161,8 @@ flowchart TD
 
 | Failure | Detection | Effect | Mitigation today |
 |---|---|---|---|
-| Worker OOM-killed at the free tier's 512 MiB | Render `server_failed` events with `oomKilled.memoryLimit: 512Mi`; `/health` → `degraded`, `celery: no heartbeat key found` | Every beat job (sends, follow-ups, reply polling, sourcing) is interrupted partway and restarts; nothing errors | **Measured 2026-11-17 (GAP-LV-07): this, not sleeping, was the live fault** — 11 kills in 20 h at 508.0/512.0 MiB. Mitigated by moving beat to the API container, `worker_max_memory_per_child`, and a 50-lead sourcing batch. Headroom still thin; BASELINE §6 option B2 (Standard, 2 GB) if it recurs |
-| Free Render worker sleeps after ~15 min with no inbound request | `/health` → `degraded`, `celery: no heartbeat key found` | Sends, follow-ups and reply handling stop silently | Open: DECISIONS D2 deferred. Note Render's own health check polls `/health` every ~5 s, so this has not been the observed fault — do not diagnose it without checking `server_failed` events first (GAP-LV-07) |
+| Worker OOM-killed at its 512 MiB limit | Render `server_failed` events with `oomKilled.memoryLimit: 512Mi`; `/health` → `degraded`, `celery: no heartbeat key found` | Every beat job (sends, follow-ups, reply polling, sourcing) is interrupted partway and restarts; nothing errors | **Measured 2026-11-17 (GAP-LV-07): this, not sleeping, was the live fault** — 11 kills in 20 h at 508.0/512.0 MiB, on the free tier at the time. Mitigated by moving beat to the API container, `worker_max_memory_per_child`, and a 50-lead sourcing batch; both services then moved off free to Starter (GAP-OPS-02, closed 2026-11-22), which carries the same 512 MiB limit. Headroom still thin; BASELINE §6 option B2 (Standard, 2 GB) if `oomKilled` returns |
+| (historical) Free Render worker sleeps after ~15 min with no inbound request | `/health` → `degraded`, `celery: no heartbeat key found` | Sends, follow-ups and reply handling stop silently | **No longer reachable: both services are on Starter, not free, since GAP-OPS-02 closed 2026-11-22** (`render.yaml:75,197` `plan: starter`). Render documents spin-down only for the free instance type and states upgrading removes it (`render.yaml` comment, line ~34); DECISIONS D2 was separately addressed at $0 by the OOM fix above (M-38), which was never this failure mode |
 | Redis down | `/health` redis check | Rate limiter **fails open** (`app/core/rate_limiting.py:166`); Celery stalls | none beyond health status |
 | Anthropic key invalid / wrong model id | 401 in logs; health probe does not see a wrong model (F-AI-04 OPEN) | Pipeline and Help AI fail | `HELPAI-KEY` replaced 2026-10-18 |
 | Provider 5xx | `app/core/circuit_breaker.py`, tenacity retries | Step retried, then task error row | circuit breaker thresholds in env |
@@ -175,9 +175,9 @@ flowchart TD
 
 | ID | Debt | Evidence | Next step |
 |---|---|---|---|
-| AD-1 | Error envelope has three shapes; 564 of 575 `HTTPException` raises carry free text | `ERRORS.md` §1 | Register `validation_exception_handler`; migrate to coded details |
+| AD-1 | Error envelope has three shapes; 559 of 584 `HTTPException` raises carry free text (measured 2026-11-30) | `ERRORS.md` §1 | Register `validation_exception_handler`; migrate to coded details |
 | AD-2 | OpenAPI declares no security scheme; `/docs` and `/openapi.json` are public in every env | `app/main.py` (docs_url, openapi_url) | Gate docs behind `APP_ENV`, add `HTTPBearer` to schema |
-| AD-3 | Worker runs on a free 512 MiB web service with thin headroom; beat was split into the API container to fit (GAP-LV-07) | BASELINE §6, `tests/test_worker_topology.py` | D2 decision; Standard (2 GB) is BASELINE §6 option B2 |
+| AD-3 | Worker runs on a Starter 512 MiB web service (moved off free 2026-11-22, GAP-OPS-02; same memory limit) with thin headroom; beat was split into the API container to fit (GAP-LV-07) | BASELINE §6, `tests/test_worker_topology.py` | D2 decision; Standard (2 GB) is BASELINE §6 option B2 |
 | AD-4 | Python 3.11 in image, 3.12 in CI | `Dockerfile:14`, `eval-gate.yml` | Pin one version |
 | AD-5 | `docs/architecture.md`, `docs/api-reference.md`, `docs/api/endpoints.md` drift from code | §header, `API_CONTRACTS.md` | Regenerate or retire (`.claude/skills/doc-sync`) |
 | AD-6 | Rate limiter is a fixed window documented as sliding | `app/core/rate_limiting.py:2,45-57` | Correct the docstring or the algorithm |

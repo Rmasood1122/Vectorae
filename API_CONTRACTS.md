@@ -2,7 +2,7 @@
 
 Owner: co-founders (DECISIONS FOUNDERS). Policy sections are hand-written; §8 is generated
 by `python3 scripts/agent/api_inventory.py` and checked by `tests/test_agent_config.py`.
-Last verified: 2026-11-13 against `f49ea04`.
+Last verified: 2026-11-30 against `5219350e`.
 
 ## 1. Source of truth
 
@@ -16,9 +16,10 @@ Last verified: 2026-11-13 against `f49ea04`.
 `docs/api-reference.md` and `docs/api/endpoints.md` are older hand-written references and
 are **not** authoritative where they disagree with §8.
 
-Contract gaps measured 2026-11-13 (reported, not fixed): the app routes **628** operations, 618 of
-them in OpenAPI (10 use `include_in_schema=False`: OAuth callbacks, tracking, Stripe/HubSpot/Salesforce
-webhooks, `/`). **489 of the 618**
+Contract gaps re-measured 2026-11-30 (reported, not fixed; counts were 628/618/489 on 2026-11-13,
+grown by 10 new operations since): the app routes **638** operations, 628 of
+them in OpenAPI (still 10 use `include_in_schema=False`: OAuth callbacks, tracking, Stripe/HubSpot/Salesforce
+webhooks, `/`). **494 of the 628**
 declare an untyped success body (`dict`); the schema declares **no security scheme** on any
 operation; `/docs` and `/openapi.json` are served in every environment (`app/main.py` docs_url, openapi_url).
 
