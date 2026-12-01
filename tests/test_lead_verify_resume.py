@@ -314,9 +314,9 @@ class TestResume:
         lead_batch.error = "monthly spend cap reached: $3.00 this month"
         db_session.commit()
         out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
-                                                start_chain=started.append)
+                                                dry_run=False, start_chain=started.append)
         assert out == {"resumed": [str(lead_batch.id)], "skipped_running": [],
-                       "leads_to_verify": 3}
+                       "leads_to_verify": 3, "dry_run": False}
         assert started == [str(lead_batch.id)]
         db_session.refresh(lead_batch)
         assert lead_batch.stage is m.BatchStage.VERIFYING and lead_batch.error is None
@@ -328,7 +328,7 @@ class TestResume:
         lead_batch.stage = m.BatchStage.FINALIZED
         db_session.commit()
         out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
-                                                start_chain=started.append)
+                                                dry_run=False, start_chain=started.append)
         assert out["leads_to_verify"] == 2 and started == [str(lead_batch.id)]
 
     def test_a_batch_that_is_still_running_is_left_alone(
@@ -337,7 +337,7 @@ class TestResume:
         lead_batch.stage = m.BatchStage.VERIFYING
         db_session.commit()
         out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
-                                                start_chain=started.append)
+                                                dry_run=False, start_chain=started.append)
         assert out["resumed"] == [] and out["skipped_running"] == [str(lead_batch.id)]
         assert started == []
 
@@ -350,7 +350,7 @@ class TestResume:
         lead_batch.updated_at = datetime.now(timezone.utc) - timedelta(days=2)
         db_session.commit()
         out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
-                                                start_chain=started.append)
+                                                dry_run=False, start_chain=started.append)
         assert out["resumed"] == [str(lead_batch.id)], "an old heartbeat means not running"
 
     def test_a_verifying_batch_that_went_quiet_is_run_again(
@@ -360,15 +360,85 @@ class TestResume:
         db_session.commit()
         later = datetime.now(timezone.utc) + timedelta(hours=2)
         out = lead_batch_resume.resume_strategy(db_session, verified_strategy, now=later,
-                                                start_chain=started.append)
+                                                dry_run=False, start_chain=started.append)
         assert out["resumed"] == [str(lead_batch.id)]
 
     def test_nothing_waiting_resumes_nothing(self, db_session, lead_batch,
                                              verified_strategy, started):
         add_leads(db_session, lead_batch, 2, status=m.LeadStatus.VERIFIED)
         out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
-                                                start_chain=started.append)
-        assert out == {"resumed": [], "skipped_running": [], "leads_to_verify": 0}
+                                                dry_run=False, start_chain=started.append)
+        assert out == {"resumed": [], "skipped_running": [], "leads_to_verify": 0,
+                       "dry_run": False}
+
+
+class TestResumeDryRun:
+    """PR2 of 4 (docs/features/pipeline-health-checks.md): resume_strategy's
+    own default changed to dry_run=True, mirroring lead_recovery.recover, so
+    the new Doctor-fix caller can preview before spending a verifier credit."""
+
+    @pytest.fixture()
+    def started(self):
+        return []
+
+    def test_the_default_previews_and_writes_nothing(
+            self, db_session, lead_batch, verified_strategy, started):
+        add_leads(db_session, lead_batch, 3)
+        lead_batch.stage = m.BatchStage.FAILED
+        lead_batch.error = "monthly spend cap reached: $3.00 this month"
+        db_session.commit()
+
+        out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
+                                                 start_chain=started.append)
+
+        assert out == {"resumed": [str(lead_batch.id)], "skipped_running": [],
+                       "leads_to_verify": 3, "dry_run": True}
+        assert started == [], "a dry run must never start the verify chain"
+        db_session.refresh(lead_batch)
+        assert lead_batch.stage is m.BatchStage.FAILED, "dry run moved the batch's stage"
+        assert lead_batch.error == "monthly spend cap reached: $3.00 this month"
+
+    def test_the_default_does_not_repoint_the_verifier(
+            self, db_session, lead_batch, verified_strategy, monkeypatch, started):
+        """No commit, no provider call: proven here by the verifier pin,
+        which only an apply (dry_run=False) is allowed to touch."""
+        from app.config import settings
+
+        add_leads(db_session, lead_batch, 2)
+        lead_batch.stage = m.BatchStage.FAILED
+        lead_batch.verifier_provider = "hunter"
+        db_session.commit()
+        monkeypatch.setattr(settings, "email_verifier_provider", "apollo")
+
+        lead_batch_resume.resume_strategy(db_session, verified_strategy,
+                                          start_chain=started.append)
+
+        db_session.refresh(lead_batch)
+        assert lead_batch.verifier_provider == "hunter"
+        assert started == []
+
+    def test_a_still_running_batch_is_reported_skipped_under_dry_run_too(
+            self, db_session, lead_batch, verified_strategy, started):
+        add_leads(db_session, lead_batch, 2)
+        lead_batch.stage = m.BatchStage.VERIFYING
+        db_session.commit()
+
+        out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
+                                                 start_chain=started.append)
+
+        assert out["resumed"] == [] and out["skipped_running"] == [str(lead_batch.id)]
+        assert started == []
+
+
+class TestRouteResumeUnchanged:
+    """TestResume's own route tests, proving the route's behavior stays
+    "actually resume" -- it now passes dry_run=False explicitly to
+    lead_batch_resume.resume_strategy, whose own default flipped to True in
+    this PR."""
+
+    @pytest.fixture()
+    def started(self):
+        return []
 
     def test_route_resumes_own_strategy(self, client, db_session, lead_batch,
                                         verified_strategy, monkeypatch, started):
@@ -420,7 +490,7 @@ class TestResumeUsesTodaysVerifier:
         db_session.commit()
         monkeypatch.setattr(settings, "email_verifier_provider", "apollo")
 
-        lead_batch_resume.resume_strategy(db_session, verified_strategy,
+        lead_batch_resume.resume_strategy(db_session, verified_strategy, dry_run=False,
                                           start_chain=lambda _bid: None)
         db_session.refresh(lead_batch)
         assert lead_batch.verifier_provider == "apollo"
@@ -440,7 +510,7 @@ class TestResumeUsesTodaysVerifier:
         db_session.commit()
         monkeypatch.setattr(settings, "email_verifier_provider", "apollo")
 
-        out = lead_batch_resume.resume_strategy(db_session, verified_strategy,
+        out = lead_batch_resume.resume_strategy(db_session, verified_strategy, dry_run=False,
                                                 start_chain=lambda _bid: None)
         assert out["skipped_running"] == [str(lead_batch.id)]
         db_session.refresh(lead_batch)

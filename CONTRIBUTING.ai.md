@@ -2,7 +2,7 @@
 
 This file owns the **workflow** between people and agents. Context: `CLAUDE.md`.
 Constraints: `.claude/rules/*.md` (cited by ID). Roles and handoffs: `AGENTS.md`.
-Owner: co-founders (Ahmad Shahid, Rehan Masood — DECISIONS FOUNDERS). Last verified: 2026-11-13.
+Owner: co-founders (Ahmad Shahid, Rehan Masood — DECISIONS FOUNDERS). Last verified: 2026-11-30.
 
 ## 1. Task intake (what a human gives an agent)
 
@@ -37,7 +37,7 @@ show the plan in the PR description. A human may always say "plan first".
 | Gate branch | `gate/<slug>` or `claude/gate-<slug>`; only sealed-file changes, nothing else | `.claude/hooks/protect_sealed.py` |
 | Commit subject | Conventional style: `feat:`, `fix:`, `test:`, `docs(<scope>):`, `chore:`, `legal:`; imperative, ≤ 72 chars | observed on `master` |
 | Commit body | why, what changed, how it was verified (commands) | — |
-| Author identity | DECISIONS AUTHOR names `Ahmad317-Engineer`; the last 40 commits on `master` are 27 `Claude <noreply@anthropic.com>` and 13 Rehan Masood. Founders must confirm or supersede AUTHOR; until then do not rewrite authors. | `git log origin/master` |
+| Author identity | DECISIONS AUTHOR names `Ahmad317-Engineer`; the last 40 commits on `master` are 29 `Claude <noreply@anthropic.com>` and 11 Rehan Masood (re-measured 2026-11-30; this count moves with every commit, re-check with the command at right rather than trusting the number). Founders must confirm or supersede AUTHOR; until then do not rewrite authors. | `git log origin/master --format=%an -40 \| sort \| uniq -c` |
 | AI attribution | Every AI-assisted commit keeps a `Co-Authored-By: <model> <noreply@anthropic.com>` trailer; the PR body names the model, the session link if any, and the human who reviewed it | this policy |
 | PR size | ≤ 800 changed lines, "Why one PR" above 400 (R-C2) | `/pr-review` reports it |
 | PR description | Evidence package (`CLAUDE.md`), linked gap/finding ids, out-of-scope discoveries | `reviewer` rejects without it |
@@ -49,10 +49,12 @@ show the plan in the PR description. A human may always say "plan first".
 1. Local: targeted tests executed (R-G4) and `scripts/gate/quick_gate.sh` stamp (hook-enforced, R-G3).
 2. Agent review: `reviewer` verdict READY (plus `security-reviewer` / `perf-reviewer` when flagged).
 3. CI: every job in `scripts/gate/required_checks.txt` green on the PR head. The advisory
-   `claude-ai-review` workflow, if installed, is never a required check.
+   `claude-ai-review` workflow, if installed, is never a required check. `verify-doc-sync` is
+   diff-scoped (`docs/features/doc-sync-gate.md`) and does NOT substitute for `eval-gate`'s
+   `full_suite_pass_rate` (GAP-GATE-04).
 4. Merge: a human runs `scripts/gate/safe_merge.sh <PR> --dry-run`, then without `--dry-run` (R-S4).
 5. After merge: co-founder review (MERGE-B); `post-merge-alarm` opens a `master-broken` issue if master goes red.
-6. Deploy: manual on Render (auto-deploy observed off) and Vercel; smoke `GET /health` → `status: ok`.
+6. Deploy: automatic on Render for both `leadpilot-api` and `leadpilot-worker` (`autoDeploy: yes`, branch `master`, ~2 min after merge — M-35; deploy by hand only if a merge did not trigger one) and manual on Vercel; smoke `GET /health` → `status: ok`.
 
 ## 5. Never merged as AI-authored without a named human reviewer approving that file
 

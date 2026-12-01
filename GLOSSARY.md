@@ -1,6 +1,6 @@
 # GLOSSARY.md — one canonical meaning per term
 
-Owner: co-founders. Last verified: 2026-11-13. Add a term in the same PR that introduces it.
+Owner: co-founders. Last verified: 2026-11-30. Add a term in the same PR that introduces it.
 The customer-facing glossary `plugins/leadpilot/skills/leadpilot-outbound/references/glossary.md`
 (mirrored in `.claude/skills/leadpilot-outbound/`) is a subset; where it disagrees, fix it to match this file.
 Enum values below are copied from `app/db/models.py`; the code wins if they drift.
@@ -22,7 +22,7 @@ Enum values below are copied from `app/db/models.py`; the code wins if they drif
 | Strategy | One AI research run for a product plus the outreach campaign that follows it. Status: `StrategyStatus` (pending, researching, verifying, verified, needs_human_review, failed, budget_exhausted). | campaign (for the whole thing), plan | `strategies`, `app/pipeline/engine.py` |
 | Research step | One unit of the research pipeline; persisted with its output. | stage | `research_steps` |
 | Verification pass | A judge pass over the research that can approve, fix or flag it. | review | `app/verification/` |
-| Campaign state | A strategy's outreach switch: `active`, `paused_manual`, `paused_bounce_rate`. | campaign status | `app/db/models.py:993` |
+| Campaign state | A strategy's outreach switch: `active`, `paused_manual`, `paused_bounce_rate`. | campaign status | `app/db/models.py:994` |
 | Lead | A prospect sourced for a strategy. Status: `LeadStatus` (sourced → enriched → email_found → verified / flagged / dropped → contacted → replied → meeting_booked → proposal_sent → opportunity → closed_won / closed_lost). | contact (CRM term), prospect (in code) | `leads` |
 | F-P-T-A | Four 0–100 lead scores: Fit, Problem, Timing, Access; overall = 0.30F + 0.30P + 0.20T + 0.20A. | ICP score | `app/services/fpta_scoring.py` |
 | Booking likelihood | Older single 0–100 "will they book" estimate, kept beside F-P-T-A. | conversion score | `ai_booking_likelihood` |

@@ -139,3 +139,10 @@ files:
   # LinkedIn) and F05-excluded people before any paid check; they never become
   # VERIFIED and are never enrolled
   - tests/test_bulk_import_suppression_guards.py
+  # Doc-sync gate (2026-11-30 gate PR, justification in
+  # docs/features/doc-sync-gate.md): a diff touching routes/MCP tools,
+  # .claude/rules/*.md, app/config.py, a sealed CI/hook-infra path or a new
+  # alembic migration must also touch the doc CLAUDE.md's "Where to change
+  # what" table names for it (scripts/agent/check_doc_sync.py,
+  # verify-doc-sync in .github/workflows/verify.yml)
+  - tests/test_doc_sync_gate.py
