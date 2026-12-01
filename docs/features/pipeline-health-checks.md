@@ -16,16 +16,17 @@ Every new finding's `fix` and `auto_fix` are `None` — report-only. A
 `fix`/`auto_fix` for the checks that have a safe repair, the matching MCP
 surface, and any UI beyond the existing findings list are later PRs.
 
-## PR2 of 4: finding-scoped fixes for three of the six (a fourth is PR2b)
+## PR2 of 4 + PR2b: finding-scoped fixes for all four fixable findings
 
 **Service** `app/services/doctor_fixes.py` · **Route**
 `POST /doctor/fix/{finding_code}` (`app/api/doctor.py`, manager or owner,
 same gate as `POST /doctor/fix`) · **Tests** `tests/test_doctor_fixes.py`,
 plus `tests/test_lead_verify_resume.py` for the `dry_run` addition below.
 
-Three of PR1's six findings get a fix in this PR, by dispatching to the
+PR2 wired three of PR1's six findings to a fix by dispatching to the
 EXISTING safe primitive each one's own `detail` already names — nothing
-here reimplements a write:
+here reimplements a write. PR2b (this change) wired the fourth,
+`smtp_pool_exhausted`, as a pointer rather than a mutation (below):
 
 | Finding code | Fix | Dispatches to |
 |---|---|---|
@@ -33,21 +34,44 @@ here reimplements a write:
 | `leads_stranded` | re-run the same chain (rides along with the above) | `lead_recovery.recover` |
 | `batch_unverified_emails` | resume verification for the batch | `lead_batch_resume.resume_strategy` |
 | `leads_unscored` | backfill F-P-T-A for the strategy's unscored leads | `fpta_scoring.rescore_strategy` |
+| `smtp_pool_exhausted` | report deactivated/capped mailboxes + the reactivation route (never a write) | `custom_smtp_service.list_accounts/.sends_today/.warmup_limit` |
 
-**`smtp_pool_exhausted` is split into PR2b (R-C2) — shipping it alongside
-the other three pushed this PR's diff past the 800-line cap.** It IS a
-fixable finding: the plan is a structured pointer, never a mutation,
-naming which mailboxes are deactivated or at today's warmup cap and the
-exact route to reconnect one. There is no safe automatic repair to apply
-instead — confirmed by reading `app/services/mailbox_health.py` (`resume()`
-scores `GmailAccount` rows only; `mailboxes()` never enumerates
-`CustomSmtpAccount`, so it cannot touch the mailboxes this finding is
-about) and `app/services/custom_smtp_service.py`. The reactivation route,
-confirmed by reading the handler, is **`PATCH /smtp-accounts/{id}` with
-body `{"is_active": true}`** (`app/api/smtp_accounts.py`,
-`update_smtp_account`) — the route M-71 named imprecisely. Until PR2b
-lands, `smtp_pool_exhausted` 404s as `unknown_finding_code` like any other
-not-yet-wired code.
+**`smtp_pool_exhausted` was split into PR2b (R-C2) — shipping it alongside
+the other three pushed PR2's diff past the 800-line cap. PR2b closes it.**
+It is a fixable finding, but the fix is a structured POINTER, never a
+mutation: `_fix_smtp_pool` (`app/services/doctor_fixes.py`) names which of
+the caller's own `CustomSmtpAccount` rows are deactivated and which active
+ones are at today's warmup cap right now (`custom_smtp_service.list_accounts`
+/ `.sends_today` / `.warmup_limit` — the same primitives PR1's
+`_smtp_pool_findings` check already reads), plus the exact route to
+reconnect one. There is no safe automatic repair to apply instead —
+confirmed by reading `app/services/mailbox_health.py` (`resume()` scores
+`GmailAccount` rows only; nothing in it enumerates `CustomSmtpAccount`, so
+it cannot touch the mailboxes this finding is about) and
+`app/services/custom_smtp_service.py` (no resume-shaped function exists at
+all). The reactivation route, confirmed by reading the handler, is
+**`PATCH /smtp-accounts/{id}` with body `{"is_active": true}`**
+(`app/api/smtp_accounts.py`, `update_smtp_account`) — the route M-71 named
+imprecisely; `_fix_smtp_pool`'s response carries both the route string and
+the body literally, so a caller never has to look it up.
+
+Because nothing is ever applied, `dry_run` makes no difference to this one
+finding: `apply_fix` dispatches to `_fix_smtp_pool(db, user)` regardless of
+`dry_run`'s value, and the response always carries `"applied": false` plus
+a `"note"` saying why — the same way the two true REPORT_ONLY findings
+(`sequences_overlap`, `send_approval_diverged`) are told apart from a
+fixable one, except this finding still returns 200 with the report rather
+than 422 `finding_has_no_fix`: there IS a (pointer) fix, it is just never a
+write. `smtp_pool_exhausted` needs no `strategy_id` — it is scoped to the
+caller's own `user_id`, like PR1's own check
+(`tests/test_doctor_fixes.py::TestSmtpPoolExhausted`,
+`::TestTenantIsolation::test_smtp_pool_report_never_lists_another_tenants_mailboxes`).
+
+Out of scope, reported not built (R-C1): making `mailbox_health.resume()`
+also cover `CustomSmtpAccount` — i.e. an actual automatic repair instead of
+a pointer — is a separate, bigger decision (does a dead SMTP mailbox get
+auto-reactivated the way a Gmail one does, and on what evidence?) left for
+a future PR.
 
 **Two findings get NO fix at all, by explicit product decision:**
 `sequences_overlap` (GAP-LV-06) and `send_approval_diverged` (GAP-LV-09)
@@ -258,3 +282,107 @@ sees the first account's finding nor fails to see its own. A failing check
 is logged and skipped so it never hides the others or the rest of the report
 — `doctor_pipeline_health.account_findings` wraps each of the six calls
 individually, the same posture `doctor._sending_findings` already uses.
+
+## PR4 of 4: web UI
+
+**Components** `frontend/src/components/doctor/DoctorFixAction.tsx` (new),
+`frontend/src/components/doctor/DoctorReportView.tsx` (extended) ·
+**API module** `frontend/src/lib/api/doctor.ts` (extended) · **Tests**
+`frontend/src/tests/doctor.test.tsx`
+
+### Base and scope decision
+
+Based on `claude/pipeline-health-pr3` (PR1+PR2+PR3), with PR2b
+(`claude/pipeline-health-pr2b`, the `smtp_pool_exhausted` pointer fix)
+merged in as well rather than left for a follow-up: the merge was a clean,
+small (237-line) diff with no overlap beyond the shared doc section, and
+doing it here means this PR covers all four of PR2/PR2b's fixable findings
+instead of shipping three-of-four and a tiny trailing PR for the fourth.
+
+### What already worked with no change (confirmed, not assumed)
+
+`DoctorReportView.tsx`'s category grouping is generic: it groups
+`report.findings` by `category` and renders whatever is in each group, so
+PR1's six new findings (all `leads` or `sending`, both pre-existing
+categories) needed **no change** to render under the right heading with
+their title, detail and `fix`/`link` text. Pinned by
+`doctor.test.tsx`'s "renders the new pipeline-health finding categories",
+which passes against the PRE-PR4 component (confirmed by running the suite
+with PR4's own files reverted before writing this section — see the PR's
+evidence package).
+
+### The per-finding fix action
+
+Each finding whose `code` is one of `doctor_fixes.FIXABLE`
+(`leads_recoverable`, `leads_stranded`, `batch_unverified_emails`,
+`leads_unscored`, `smtp_pool_exhausted`) gets its own `DoctorFixAction`
+rendered inside that one `<li>` — **never a page-level "fix all" button**
+(that already exists, unchanged, for the ORIGINAL `auto_fix`-driven
+findings via `POST /doctor/fix`). `doctor.ts`'s `fixKindFor(code)` mirrors
+`doctor_fixes.py`'s sets exactly and returns `"mutating" | "pointer" |
+null`; `null` (every other finding, including the two deliberately
+report-only codes) renders no action at all.
+
+**Mutating findings** (`leads_recoverable`, `leads_stranded`,
+`batch_unverified_emails`, `leads_unscored`): one button, "Preview this
+fix", calls `POST /doctor/fix/{code}` with `dry_run: true` and shows the
+result's own counters (`recovered`, `resumed`, `would_score`, ...) rendered
+generically (`summarize()` skips bookkeeping keys and prints the rest).
+Only then does a SEPARATE "Apply this fix" button appear, which calls the
+same route with `dry_run: false` — there is no single click that both
+previews and applies. A successful apply invalidates the `["doctor"]`
+query so the report refetches (a fixed finding may now be gone, or its
+count changed).
+
+**The pointer-only finding** (`smtp_pool_exhausted`): one button, "Check
+mailbox pool", calls the same route (`dry_run` is accepted but ignored by
+the server for this code) and renders the report inline — the deactivated
+and at-cap mailbox lists — with no apply step, because there is nothing to
+apply. The existing `fix`/`link` rendering already puts a "Fix this" link
+to `/settings?tab=integrations` (the finding's own `link` field) next to
+it, so the pointer to the real SMTP settings page was already there; this
+PR adds the inline detail, not the link.
+
+**Report-only findings** (`sequences_overlap`, `send_approval_diverged`):
+no button, ever. A plain italic note — "No automatic fix for this — it
+needs a decision." — is rendered instead, so the absence reads as a
+product decision rather than an unfinished feature. `doctor.ts`'s
+`REPORT_ONLY_FIX_CODES` lists exactly these two; it is used only to render
+the note, never to decide whether to show a button (the button's own gate
+is `fixKindFor(code) !== null`, an independent allowlist, so an
+unrecognized future finding code gets neither a button nor the note rather
+than being guessed at).
+
+**Visibility gate.** The fix action (for both mutating and pointer kinds)
+only renders when `report.can_fix` is true — the same manager-or-owner
+flag the existing page-level "Fix what can be fixed" button already
+checks, and the same role `POST /doctor/fix/{finding_code}` requires
+server-side (`rbac.at_least(role, "manager")`); a viewer never sees a
+button that would 403. The report-only note has no such gate — it is
+informational, not an action.
+
+### Error handling
+
+`ApiError.detail` (set by `client.ts`'s `normalizeError` from
+`detail.message`) is shown as-is in a `role="alert"` element inside the
+fix action, exactly `GuardrailsCard.tsx`'s existing convention
+(`errorText()`), never a raw error object — a 422 `finding_has_no_fix`, a
+422 `strategy_id_required` or a 404 `unknown_finding_code`/not-your-strategy
+all read as one plain sentence. No retry state is left half-applied: an
+error leaves the action back at its "nothing previewed yet" state rather
+than a stuck spinner.
+
+### Tests
+
+`doctor.test.tsx` adds: one test that the new finding categories render
+(passes with PR4's own files reverted, proving item 1's generic-rendering
+claim); one test that a mutating fix is two separate explicit
+`runDoctorFix` calls (`dry_run: true` then `dry_run: false`), with the
+preview's own counters shown before the apply button exists; one test for
+the pointer-only finding's single check step with no apply button ever
+appearing; one test that a report-only finding renders no button at all
+in the SAME section as a fixable one (so the absence is a deliberate
+contrast, not a coincidence); one test that `can_fix: false` hides every
+fix action (and leaves the report-only note visible); and one test for a
+refused fix call rendering its message as a plain alert, never
+`[object Object]`.
