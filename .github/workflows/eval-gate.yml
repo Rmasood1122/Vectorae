@@ -26,7 +26,13 @@ jobs:
     # installs Python. A label no online runner carries leaves the job queued
     # and blocks every merge: delete the variable to go back.
     runs-on: ${{ vars.GATE_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # 45, not 30 (2026-12-01): the honest run alone measured 29m39s on this
+    # runner against the current (10,222-test) suite and was killed by the
+    # 30-minute timeout mid-run -- a cancelled job, not a failed one, with no
+    # PROMOTE/BLOCK verdict at all. 45 leaves headroom for the sabotage
+    # sub-runs after it and for runner variance, without masking a real
+    # regression (GAP-GATE-03's own baseline refresh is what grew the suite).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
