@@ -98,7 +98,9 @@ def register(server) -> None:
                 enforce_rate_limit(str(call.user.id), "leads_source",
                                    "RATE_LIMIT_LEADS_SOURCE")
                 strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
-                result = lead_batch_resume.resume_strategy(call.db, strategy)
+                # dry_run=False: resume_strategy's own default is now a
+                # preview (PR2 of 4); this tool's behavior is unchanged.
+                result = lead_batch_resume.resume_strategy(call.db, strategy, dry_run=False)
             except HTTPException as exc:
                 raise refused(call, "resume_lead_verification", exc,
                               target_type="strategy", target_id=strategy_uuid) from None

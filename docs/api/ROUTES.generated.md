@@ -230,6 +230,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | DELETE | `/devices/{token}` | user | `app.api.devices` | `deregister_device` |
 | GET | `/doctor` | user | `app.api.doctor` | `get_doctor` |
 | POST | `/doctor/fix` | user | `app.api.doctor` | `run_doctor_fixes` |
+| POST | `/doctor/fix/{finding_code}` | user | `app.api.doctor` | `run_doctor_fix` |
 | DELETE | `/email-network` | user | `app.api.email_network` | `erase` |
 | POST | `/email-network/add-to-campaign` | user | `app.api.email_network` | `add_to_campaign` |
 | POST | `/email-network/analyze` | user | `app.api.email_network` | `analyze` |
