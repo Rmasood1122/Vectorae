@@ -104,7 +104,11 @@ def build_server() -> MCPServer:
     )
     for module in (leads, strategies, messages, insights, chatgpt, campaigns,
                    pre_auth, send_approval, review_queue, sequence_ops, lead_ops,
+ claude/confident-maxwell-7ockey
+                   smtp_accounts, workspace_operations, health_check):
+
                    smtp_accounts, health_check, workspace_operations):
+ master
         module.register(server)
     return server
 

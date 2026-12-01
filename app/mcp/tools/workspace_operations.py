@@ -8,12 +8,20 @@ from __future__ import annotations
 
 from typing import Any, Annotated
 
+from fastapi import HTTPException
 from pydantic import Field
 
-from app.mcp import untrusted
-from app.mcp.context import tool_call
+from app.core.rate_limiting import enforce_rate_limit
+from app.db.models import SequenceStatus
+from app.mcp import scopes, untrusted
+from app.mcp.context import tool_call, ToolCall
 from app.mcp.tools import MAX_LIMIT, iso, parse_id, read_only
-from app.services import crm_service, strategy_read, sequence_engine, autopilot
+from app.services import crm_service, strategy_read, sequence_engine, autopilot, security_audit
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+WRITE_TOOLS = frozenset({"enroll_leads_in_sequence_cross_workspace",
+                          "activate_sequence_in_workspace"})
 
 
 def register(server) -> None:
@@ -233,4 +241,138 @@ def register(server) -> None:
                 "awaiting_review": awaiting_review,
                 "total": sent + scheduled + awaiting_review,
             },
+        }
+
+    # ===== WRITE TOOLS: Cross-workspace enrollment and activation =====
+
+    def destructive(title: str, *, idempotent: bool) -> ToolAnnotations:
+        return ToolAnnotations(title=title, read_only_hint=False, destructive_hint=True,
+                               idempotent_hint=idempotent, open_world_hint=False)
+
+    def audit(call: ToolCall, tool: str, *, target_type: str, target_id, outcome: str,
+              detail: str | None = None) -> None:
+        details = {"actor_channel": "mcp", "oauth_client_id": call.token.client_id,
+                   "outcome": outcome}
+        if detail:
+            details["detail"] = detail[:300]
+        security_audit.record(call.db, action="mcp." + tool,
+                              user_id=call.user.id, owner_user_id=call.user.id,
+                              target_type=target_type, target_id=target_id, details=details)
+        call.db.commit()
+
+    def refused(call: ToolCall, tool: str, exc: HTTPException, *, target_type: str,
+                target_id) -> HTTPException:
+        call.db.rollback()
+        audit(call, tool, target_type=target_type, target_id=target_id,
+              outcome=f"refused_{exc.status_code}", detail=str(exc.detail)[:200])
+        return exc
+
+    @server.tool(
+        name="enroll_leads_in_sequence_cross_workspace",
+        title="Enroll leads in sequence (cross-workspace)",
+        description=(
+            "Enrolls verified leads from any workspace into a sequence (from any workspace), "
+            "scheduling their first step message. Only 'verified' status leads can be enrolled. "
+            "Idempotent: already-enrolled leads are skipped. Requires leadpilot:write scope."),
+        annotations=destructive("Enroll leads in sequence", idempotent=True),
+    )
+    def enroll_leads_in_sequence_cross_workspace(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+        workspace_id: Annotated[str, Field(
+            description="Workspace id from list_workplaces")],
+    ) -> dict[str, Any]:
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            try:
+                # Get sequence and verify ownership in this workspace
+                seq = call.db.get(call.db.model('Sequence'), sequence_uuid)
+                if seq is None:
+                    raise HTTPException(status_code=404, detail="sequence not found")
+
+                # Verify the sequence's strategy is owned by the user
+                crm_service.owned_strategy(call.db, seq.strategy_id, call.user)
+
+                # Enroll verified leads
+                enrolled = sequence_engine.enroll_leads(call.db, seq)
+            except (ValueError, HTTPException) as exc:
+                if isinstance(exc, ValueError):
+                    raise ToolError(str(exc)) from None
+                raise refused(call, "enroll_leads_in_sequence_cross_workspace", exc,
+                              target_type="sequence", target_id=sequence_uuid) from None
+
+            audit(call, "enroll_leads_in_sequence_cross_workspace", target_type="sequence",
+                  target_id=sequence_uuid, outcome="enrolled",
+                  detail=f"count={enrolled}, workspace={workspace_id}")
+
+        return {
+            "summary": f"Enrolled {enrolled} lead(s) in sequence {sequence_uuid}.",
+            "sequence_id": str(sequence_uuid),
+            "workspace_id": workspace_id,
+            "enrolled": enrolled,
+        }
+
+    @server.tool(
+        name="activate_sequence_in_workspace",
+        title="Activate sequence (cross-workspace)",
+        description=(
+            "Activates a sequence in any workspace, launching it for all enrolled leads. "
+            "If DRAFT or PENDING_APPROVAL, moves to ACTIVE. Messages start generating immediately. "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Activate sequence", idempotent=False),
+    )
+    def activate_sequence_in_workspace(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+        workspace_id: Annotated[str, Field(
+            description="Workspace id from list_workplaces")],
+    ) -> dict[str, Any]:
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            try:
+                from datetime import datetime, timezone  # noqa: PLC0415
+
+                # Get sequence and verify ownership
+                sequence = call.db.get(call.db.model('Sequence'), sequence_uuid)
+                if sequence is None:
+                    raise HTTPException(status_code=404, detail="sequence not found")
+
+                crm_service.owned_strategy(call.db, sequence.strategy_id, call.user)
+
+                old_status = sequence.status
+
+                # Already active
+                if sequence.status == SequenceStatus.ACTIVE:
+                    return {
+                        "summary": f"Sequence '{sequence.name}' is already ACTIVE.",
+                        "sequence_id": str(sequence_uuid),
+                        "workspace_id": workspace_id,
+                        "status": sequence.status.value,
+                    }
+
+                # Can only activate DRAFT or PENDING_APPROVAL
+                if sequence.status not in (SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"error": "cannot_activate",
+                               "message": f"Status is {sequence.status.value}"})
+
+                # Activate
+                sequence.status = SequenceStatus.ACTIVE
+                sequence.approved_at = datetime.now(timezone.utc)
+                call.db.add(sequence)
+                call.db.flush()
+
+            except HTTPException as exc:
+                raise refused(call, "activate_sequence_in_workspace", exc,
+                              target_type="sequence", target_id=sequence_uuid) from None
+
+            audit(call, "activate_sequence_in_workspace", target_type="sequence",
+                  target_id=sequence_uuid, outcome="activated",
+                  detail=f"{old_status.value}->ACTIVE, workspace={workspace_id}")
+
+        return {
+            "summary": f"Sequence '{sequence.name}' activated and ready to send.",
+            "sequence_id": str(sequence_uuid),
+            "workspace_id": workspace_id,
+            "status": "active",
+            "previous_status": old_status.value,
         }
