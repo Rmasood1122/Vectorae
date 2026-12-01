@@ -16,6 +16,88 @@ Every new finding's `fix` and `auto_fix` are `None` — report-only. A
 `fix`/`auto_fix` for the checks that have a safe repair, the matching MCP
 surface, and any UI beyond the existing findings list are later PRs.
 
+## PR2 of 4: finding-scoped fixes for three of the six (a fourth is PR2b)
+
+**Service** `app/services/doctor_fixes.py` · **Route**
+`POST /doctor/fix/{finding_code}` (`app/api/doctor.py`, manager or owner,
+same gate as `POST /doctor/fix`) · **Tests** `tests/test_doctor_fixes.py`,
+plus `tests/test_lead_verify_resume.py` for the `dry_run` addition below.
+
+Three of PR1's six findings get a fix in this PR, by dispatching to the
+EXISTING safe primitive each one's own `detail` already names — nothing
+here reimplements a write:
+
+| Finding code | Fix | Dispatches to |
+|---|---|---|
+| `leads_recoverable` | recover the dropped leads a re-run can fix | `lead_recovery.recover` |
+| `leads_stranded` | re-run the same chain (rides along with the above) | `lead_recovery.recover` |
+| `batch_unverified_emails` | resume verification for the batch | `lead_batch_resume.resume_strategy` |
+| `leads_unscored` | backfill F-P-T-A for the strategy's unscored leads | `fpta_scoring.rescore_strategy` |
+
+**`smtp_pool_exhausted` is split into PR2b (R-C2) — shipping it alongside
+the other three pushed this PR's diff past the 800-line cap.** It IS a
+fixable finding: the plan is a structured pointer, never a mutation,
+naming which mailboxes are deactivated or at today's warmup cap and the
+exact route to reconnect one. There is no safe automatic repair to apply
+instead — confirmed by reading `app/services/mailbox_health.py` (`resume()`
+scores `GmailAccount` rows only; `mailboxes()` never enumerates
+`CustomSmtpAccount`, so it cannot touch the mailboxes this finding is
+about) and `app/services/custom_smtp_service.py`. The reactivation route,
+confirmed by reading the handler, is **`PATCH /smtp-accounts/{id}` with
+body `{"is_active": true}`** (`app/api/smtp_accounts.py`,
+`update_smtp_account`) — the route M-71 named imprecisely. Until PR2b
+lands, `smtp_pool_exhausted` 404s as `unknown_finding_code` like any other
+not-yet-wired code.
+
+**Two findings get NO fix at all, by explicit product decision:**
+`sequences_overlap` (GAP-LV-06) and `send_approval_diverged` (GAP-LV-09)
+stay report-only. Neither has a safe existing primitive that resolves it —
+deciding WHICH of several overlapping sequences to keep, or how a diverged
+approval should be reconciled, is a judgment call no PR makes for the
+operator. `POST /doctor/fix/{finding_code}` refuses both with 422
+`finding_has_no_fix`, distinct from 404 `unknown_finding_code` for a code
+that is not one of PR1's findings at all — a caller can always tell "this
+finding exists but has no fix" apart from "this finding doesn't exist".
+
+### Every fix path defaults to dry_run=true
+
+Mirrors `lead_recovery.recover` and the `recover_leads`/`rescore_leads` MCP
+tools: a preview that writes and spends nothing is always the default;
+applying needs an explicit `dry_run=false`. Never one call that both
+previews and applies.
+
+`lead_batch_resume.resume_strategy` always applied before PR2; its own
+default is now `dry_run: bool = True` too, so the two EXISTING callers that
+must keep "actually resuming" — `POST /strategies/{id}/leads/verify/resume`
+and the `resume_lead_verification` MCP tool — now pass `dry_run=False`
+explicitly (`tests/test_lead_verify_resume.py::TestRouteResumeUnchanged`
+proves neither changed). Under `dry_run=True` it reports the same dict
+without moving a batch's stage, repointing its verifier, or starting a
+chain (`TestResumeDryRun`, same file).
+
+`leads_unscored`'s dry run counts the same eligibility
+`fpta_scoring.rescore_strategy(only_unscored=True)` would act on (PR1's own
+`_unscored_lead_findings` filter) as `would_score`, without calling
+`score_leads` or importing a model client. Applying calls
+`rescore_strategy` itself, the ONE place the REST route and
+`rescore_leads_fpta` also call (CONN-SERVICES, M-5) — not a second copy of
+the eligibility query. (Out-of-scope, reported not fixed per R-C1: the
+*different* `rescore_leads` write tool in `app/mcp/tools/campaigns.py`
+does NOT call `rescore_strategy` and re-implements that filter inline —
+exactly the drift CONN-SERVICES exists to prevent.)
+
+**Tenant isolation (R-C4).** `strategy_id`, when given, is
+ownership-checked BEFORE the finding code is classified at all, so another
+tenant's `strategy_id` always 404s whether the paired `finding_code` is
+fixable, report-only, or unknown — a probe can never learn which finding
+codes exist for a strategy it does not own
+(`tests/test_doctor_fixes.py::TestTenantIsolation`).
+
+**Rate limiting and metering live in the service, not the router**
+(`app/services/doctor_fixes.py`, same posture as `doctor.py`'s own
+`_resume`), so a later MCP tool (PR3) that calls `doctor_fixes.apply_fix`
+directly inherits them rather than drifting from them.
+
 ## The six checks
 
 All six compose EXISTING read-only services; none duplicates a query that
