@@ -44,6 +44,7 @@ from app.mcp.stepup import ScopeChallenge
 from app.mcp.tools import (
     campaigns,
     chatgpt,
+    health_check,
     insights,
     lead_ops,
     leads,
@@ -103,7 +104,11 @@ def build_server() -> MCPServer:
     )
     for module in (leads, strategies, messages, insights, chatgpt, campaigns,
                    pre_auth, send_approval, review_queue, sequence_ops, lead_ops,
+ claude/confident-maxwell-7ockey
                    smtp_accounts, workspace_operations):
+
+                   smtp_accounts, health_check):
+ master
         module.register(server)
     return server
 
@@ -165,7 +170,7 @@ async def running() -> AsyncIterator[None]:
     all_write_tools = (campaigns.WRITE_TOOLS | pre_auth.WRITE_TOOLS | send_approval.WRITE_TOOLS
                        | review_queue.WRITE_TOOLS | sequence_ops.WRITE_TOOLS
                        | lead_ops.WRITE_TOOLS | smtp_accounts.WRITE_TOOLS
-                       | messages.WRITE_TOOLS)
+                       | messages.WRITE_TOOLS | health_check.WRITE_TOOLS)
     endpoint.http_app = ScopeChallenge(build_http_app(server), all_write_tools)
     try:
         async with server.session_manager.run():

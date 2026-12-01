@@ -2,8 +2,11 @@
 
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
+import { DoctorFixAction } from "@/components/doctor/DoctorFixAction";
 import {
   CATEGORY_LABELS,
+  fixKindFor,
+  REPORT_ONLY_FIX_CODES,
   type DoctorCategory,
   type DoctorFinding,
   type DoctorReport,
@@ -22,7 +25,9 @@ const STATUS_TEXT: Record<DoctorReport["status"], string> = {
   critical: "Something is stopping Vectorae from working.",
 };
 
-function Finding({ f }: { f: DoctorFinding }) {
+function Finding({ f, canFix }: { f: DoctorFinding; canFix: boolean }) {
+  const kind = fixKindFor(f.code);
+  const reportOnly = REPORT_ONLY_FIX_CODES.includes(f.code);
   return (
     <li className="rounded border border-border p-3 space-y-1">
       <div className="flex items-start gap-2">
@@ -38,12 +43,24 @@ function Finding({ f }: { f: DoctorFinding }) {
           {f.link && <Link className="underline" href={f.link}>Fix this</Link>}
         </p>
       )}
+      {/* A per-finding fix action, scoped to this one finding only -- never a
+          page-level "fix all" (docs/features/pipeline-health-checks.md, PR4). */}
+      {kind !== null && canFix && <DoctorFixAction finding={f} />}
+      {/* Deliberately no action button for these two: no safe existing
+          primitive resolves either one, so nothing is ever built here. Said
+          explicitly so it does not read as a missing feature. */}
+      {reportOnly && (
+        <p className="text-xs italic text-muted-foreground">
+          No automatic fix for this — it needs a decision.
+        </p>
+      )}
     </li>
   );
 }
 
 /** One Doctor report, grouped by category, worst first (the API sorts). */
 export function DoctorReportView({ report }: { report: DoctorReport }) {
+  const canFix = report.can_fix ?? false;
   const groups = (Object.keys(CATEGORY_LABELS) as DoctorCategory[])
     .map((c) => ({ c, items: report.findings.filter((f) => f.category === c) }))
     .filter((g) => g.items.length > 0);
@@ -65,7 +82,9 @@ export function DoctorReportView({ report }: { report: DoctorReport }) {
             {CATEGORY_LABELS[c]}
           </h2>
           <ul className="space-y-2 text-sm">
-            {items.map((f, i) => <Finding key={`${f.code}-${f.strategy_id ?? i}`} f={f} />)}
+            {items.map((f, i) => (
+              <Finding key={`${f.code}-${f.strategy_id ?? i}`} f={f} canFix={canFix} />
+            ))}
           </ul>
         </section>
       ))}

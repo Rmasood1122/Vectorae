@@ -14,6 +14,17 @@ to the first run applies to the re-run (Spend Guard, the daily AI limit on
 scoring): a cap that is still used up stops it again with the same message.
 
 The caller passes a strategy it has ALREADY ownership-checked (R-C4).
+
+DRY RUN (PR2 of 4, docs/features/pipeline-health-checks.md). `dry_run: bool
+= True` (the default) mirrors `lead_recovery.recover`'s shape: it reports the
+SAME dict -- which batches would be resumed, which are skipped as still
+running, how many leads would be verified -- without moving a batch's stage,
+without repointing its verifier and without starting a chain, so no
+provider is ever called under a dry run. The default changed from "always
+apply" to "always preview" in this PR, so every existing caller that must
+keep resuming for real now passes `dry_run=False` explicitly: the REST route
+(`POST /strategies/{id}/leads/verify/resume`) and the `resume_lead_verification`
+MCP tool (`app/mcp/tools/lead_ops.py`).
 """
 
 from __future__ import annotations
@@ -43,11 +54,16 @@ def _aware(value: datetime | None) -> datetime | None:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def resume_strategy(db: Session, strategy: Strategy, *, now: datetime | None = None,
-                    start_chain=None) -> dict:
-    """Enqueue verify -> finalize for each resumable batch. Commits.
+def resume_strategy(db: Session, strategy: Strategy, *, dry_run: bool = True,
+                    now: datetime | None = None, start_chain=None) -> dict:
+    """Enqueue verify -> finalize for each resumable batch. Commits, unless
+    `dry_run=True` (the default) -- see the module docstring.
 
-    Returns {"resumed": [...], "skipped_running": [...], "leads_to_verify": n}.
+    Returns {"resumed": [...], "skipped_running": [...], "leads_to_verify": n,
+    "dry_run": bool}. Under a dry run, "resumed" lists the batches that WOULD
+    be resumed -- exactly like `lead_recovery.recover`'s "recovered" count --
+    and nothing is written: no batch stage change, no verifier repoint, no
+    `start_chain` call, so no provider is paid for a preview.
     `start_chain` defaults to lead_tasks.start_resume_chain (verify, then a
     finalize that scores only unscored leads); tests pass a fake."""
     from app.workers import lead_tasks  # noqa: PLC0415
@@ -72,20 +88,24 @@ def resume_strategy(db: Session, strategy: Strategy, *, now: datetime | None = N
                 and now - heartbeat < _active_window()):
             running.append(str(batch.id))
             continue
-        batch.stage = BatchStage.VERIFYING
-        batch.error = None
-        # Resume under the CURRENTLY configured verifier, not the one the
-        # batch was created with. `_get_verifier` reads
-        # `batch.verifier_provider or settings...`, so a batch created while
-        # Hunter was configured stays pinned to Hunter for ever -- and when
-        # Hunter's quota ran out (HTTP 429 on every call, breaker open) that
-        # pin made the batch permanently unverifiable, with no way to move it
-        # short of writing to the database. A resume is an operator saying
-        # "run this now", so it runs under today's configuration.
-        batch.verifier_provider = settings.email_verifier_provider
+        if not dry_run:
+            batch.stage = BatchStage.VERIFYING
+            batch.error = None
+            # Resume under the CURRENTLY configured verifier, not the one the
+            # batch was created with. `_get_verifier` reads
+            # `batch.verifier_provider or settings...`, so a batch created
+            # while Hunter was configured stays pinned to Hunter for ever --
+            # and when Hunter's quota ran out (HTTP 429 on every call,
+            # breaker open) that pin made the batch permanently unverifiable,
+            # with no way to move it short of writing to the database. A
+            # resume is an operator saying "run this now", so it runs under
+            # today's configuration.
+            batch.verifier_provider = settings.email_verifier_provider
         resumed.append(str(batch.id))
         total += int(waiting)
-    db.commit()
-    for batch_id in resumed:
-        start_chain(batch_id)
-    return {"resumed": resumed, "skipped_running": running, "leads_to_verify": total}
+    if not dry_run:
+        db.commit()
+        for batch_id in resumed:
+            start_chain(batch_id)
+    return {"resumed": resumed, "skipped_running": running, "leads_to_verify": total,
+            "dry_run": dry_run}

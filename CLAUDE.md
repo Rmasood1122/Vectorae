@@ -28,10 +28,10 @@ and verified leads, compliant multi-channel outreach and booked meetings out. Re
 product with a **zero-tolerance legal-compliance posture** (CAN-SPAM / GDPR / CASL / PDPA).
 Self-hosted, single-tenant per P0-D (`docs/program/DECISIONS.md`) — but sign-up is open by
 default, and cross-tenant bugs have shipped before from ad-hoc lookups
-(`app/services/notifications.py:300`); never query tenant-owned rows without an
+(`app/services/notifications.py:326` (owner_of_strategy) names both historical incidents); never query tenant-owned rows without an
 ownership filter (R-C4).
 
-## Verified stack (2026-11-15, `b50ccb7`)
+## Verified stack (2026-11-30, `5219350e`)
 | Area | Choice | Evidence |
 |---|---|---|
 | Backend | Python ≥3.11 (image 3.11-slim, CI 3.12), FastAPI ≥0.133, Pydantic 2, SQLAlchemy 2.0 sync (psycopg2) | `pyproject.toml`, `Dockerfile` |
@@ -41,7 +41,7 @@ ownership filter (R-C4).
 | Web | Next 16.4.5 static export, React 18, Tailwind 3, Vitest, Playwright | `frontend/package.json` |
 | Mobile | Capacitor 6 Android | `frontend/capacitor.config.ts` |
 | Connector | MCP 2.3.0 at `/mcp`, OAuth 2.1 AS in FastAPI | `app/mcp/`, `app/api/oauth.py` |
-| Hosting | Render (API, worker+beat), Vercel (web), Upstash Redis, Neon | `render.yaml`, `frontend/vercel.json` |
+| Hosting | Render (API+beat, worker), Vercel (web), Upstash Redis, Neon | `render.yaml`, `scripts/render_api_entrypoint.sh` |
 | CI | `eval-gate`, `verify` (6 jobs), `post-merge-alarm` | `.github/workflows/` |
 
 ## Commands (copied from the repo; run from the repo root unless noted)
@@ -72,7 +72,8 @@ alembic revision -m "<what>"                               # new migration (R-C5
 python3 scripts/agent/api_inventory.py                     # regenerate API_CONTRACTS.md §8 after route changes
 python3 scripts/agent/check_agent_config.py                # agent-config consistency (also in the suite)
 python3 scripts/agent/check_doc_citations.py               # doc path:line citations resolve (also in the suite)
-npx --yes repomix@1 --config repomix.config.json           # map pack → .repomix/vectorae-map.xml (~100k tokens, 2026-11-13)
+python3 scripts/agent/check_doc_sync.py                     # diff-scoped doc-sync (CI: verify-doc-sync); NOT a substitute for eval-gate's full_suite_pass_rate
+npx --yes repomix@1 --config repomix.config.json           # map pack → .repomix/vectorae-map.xml (165k tokens, 2026-11-30)
 npx --yes repomix@1 --config repomix.config.json --include "app/api/crm.py,app/services/crm_*.py" -o .repomix/crm.xml  # map + one area
 # frontend (cd frontend)
 npm ci && npm run dev | npm run build | npm test | npm run lint | npm run type-check | npm run test:e2e
@@ -91,7 +92,7 @@ The offline suite is SQLite in-memory, FakeClaude, zero network. Keep new tests 
 | A scheduled job | `app/workers/<area>_tasks.py`, beat schedule in `app/workers/celery_app.py` | ARCHITECTURE §9 |
 | Schema | new file in `alembic/versions/` + `app/db/models.py` | migration-helper skill |
 | Settings / env var | `app/config.py` + `.env.example` + `render.yaml` (names only) | — |
-| Plans, quotas, spend caps | `app/core/plans.py`, `app/services/spend_guard.py` | DECISIONS P0-5-CAPS |
+| Plans, quotas, spend caps | `app/core/plans.py`, `app/services/spend_guard.py` | DECISIONS PRICE-COST (supersedes P0-5-CAPS) |
 | Web page / component | `frontend/src/app/...`, `frontend/src/components/` | `frontend/src/tests/` |
 | Help-center article | `docs/help-center/`, `frontend/src/content/help-center/` | `help-center-fact-checker` agent |
 | MCP connector tool | `app/mcp/tools/`, `app/mcp/scopes.py` | DECISIONS CONN-WRITES |

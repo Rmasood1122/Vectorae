@@ -25,6 +25,8 @@ READ_TOOLS = {
     "list_review_queue", "list_sequences",
     # SMTP accounts (M-70: custom SMTP account management)
     "list_smtp_accounts",
+    # Pipeline-health (PR3 of 4, docs/features/pipeline-health-checks.md)
+    "get_pipeline_health_report",
 }
 
 
@@ -78,9 +80,20 @@ WRITE_TOOLS = {
     # tests/mcp/test_reschedule_messages.py.
     "reschedule_messages",
 
+    # source_dataset_leads queues a new lead-sourcing run from the shared
+    # business dataset (no Apollo/Hunter credits). Listed here so the read-only
+    # assertions skip it; its own behaviour is asserted in
+    # tests/mcp/test_dataset_lead_sourcing.py.
+    "source_dataset_leads",
+
     # approve_sequence activates a sequence, moving it from DRAFT to ACTIVE
     # and triggering message generation for enrolled leads.
     "approve_sequence",
+    # Pipeline-health (PR3 of 4, docs/features/pipeline-health-checks.md):
+    # previews or applies the fix for one Doctor finding. Listed here so the
+    # read-only assertions skip it; its own behaviour is asserted in
+    # tests/mcp/test_health_check_tools.py.
+    "apply_pipeline_health_fix",
 }
 
 
@@ -322,6 +335,8 @@ def _valid_calls(world):
         ("list_sequences", {"strategy_id": str(mine.strategy.id)}),
         # SMTP accounts (M-70: custom SMTP account management)
         ("list_smtp_accounts", {}),
+        # Pipeline-health (PR3 of 4)
+        ("get_pipeline_health_report", {}),
     ]
 
 
