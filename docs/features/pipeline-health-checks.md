@@ -16,16 +16,17 @@ Every new finding's `fix` and `auto_fix` are `None` — report-only. A
 `fix`/`auto_fix` for the checks that have a safe repair, the matching MCP
 surface, and any UI beyond the existing findings list are later PRs.
 
-## PR2 of 4: finding-scoped fixes for three of the six (a fourth is PR2b)
+## PR2 of 4 + PR2b: finding-scoped fixes for all four fixable findings
 
 **Service** `app/services/doctor_fixes.py` · **Route**
 `POST /doctor/fix/{finding_code}` (`app/api/doctor.py`, manager or owner,
 same gate as `POST /doctor/fix`) · **Tests** `tests/test_doctor_fixes.py`,
 plus `tests/test_lead_verify_resume.py` for the `dry_run` addition below.
 
-Three of PR1's six findings get a fix in this PR, by dispatching to the
+PR2 wired three of PR1's six findings to a fix by dispatching to the
 EXISTING safe primitive each one's own `detail` already names — nothing
-here reimplements a write:
+here reimplements a write. PR2b (this change) wired the fourth,
+`smtp_pool_exhausted`, as a pointer rather than a mutation (below):
 
 | Finding code | Fix | Dispatches to |
 |---|---|---|
@@ -33,21 +34,44 @@ here reimplements a write:
 | `leads_stranded` | re-run the same chain (rides along with the above) | `lead_recovery.recover` |
 | `batch_unverified_emails` | resume verification for the batch | `lead_batch_resume.resume_strategy` |
 | `leads_unscored` | backfill F-P-T-A for the strategy's unscored leads | `fpta_scoring.rescore_strategy` |
+| `smtp_pool_exhausted` | report deactivated/capped mailboxes + the reactivation route (never a write) | `custom_smtp_service.list_accounts/.sends_today/.warmup_limit` |
 
-**`smtp_pool_exhausted` is split into PR2b (R-C2) — shipping it alongside
-the other three pushed this PR's diff past the 800-line cap.** It IS a
-fixable finding: the plan is a structured pointer, never a mutation,
-naming which mailboxes are deactivated or at today's warmup cap and the
-exact route to reconnect one. There is no safe automatic repair to apply
-instead — confirmed by reading `app/services/mailbox_health.py` (`resume()`
-scores `GmailAccount` rows only; `mailboxes()` never enumerates
-`CustomSmtpAccount`, so it cannot touch the mailboxes this finding is
-about) and `app/services/custom_smtp_service.py`. The reactivation route,
-confirmed by reading the handler, is **`PATCH /smtp-accounts/{id}` with
-body `{"is_active": true}`** (`app/api/smtp_accounts.py`,
-`update_smtp_account`) — the route M-71 named imprecisely. Until PR2b
-lands, `smtp_pool_exhausted` 404s as `unknown_finding_code` like any other
-not-yet-wired code.
+**`smtp_pool_exhausted` was split into PR2b (R-C2) — shipping it alongside
+the other three pushed PR2's diff past the 800-line cap. PR2b closes it.**
+It is a fixable finding, but the fix is a structured POINTER, never a
+mutation: `_fix_smtp_pool` (`app/services/doctor_fixes.py`) names which of
+the caller's own `CustomSmtpAccount` rows are deactivated and which active
+ones are at today's warmup cap right now (`custom_smtp_service.list_accounts`
+/ `.sends_today` / `.warmup_limit` — the same primitives PR1's
+`_smtp_pool_findings` check already reads), plus the exact route to
+reconnect one. There is no safe automatic repair to apply instead —
+confirmed by reading `app/services/mailbox_health.py` (`resume()` scores
+`GmailAccount` rows only; nothing in it enumerates `CustomSmtpAccount`, so
+it cannot touch the mailboxes this finding is about) and
+`app/services/custom_smtp_service.py` (no resume-shaped function exists at
+all). The reactivation route, confirmed by reading the handler, is
+**`PATCH /smtp-accounts/{id}` with body `{"is_active": true}`**
+(`app/api/smtp_accounts.py`, `update_smtp_account`) — the route M-71 named
+imprecisely; `_fix_smtp_pool`'s response carries both the route string and
+the body literally, so a caller never has to look it up.
+
+Because nothing is ever applied, `dry_run` makes no difference to this one
+finding: `apply_fix` dispatches to `_fix_smtp_pool(db, user)` regardless of
+`dry_run`'s value, and the response always carries `"applied": false` plus
+a `"note"` saying why — the same way the two true REPORT_ONLY findings
+(`sequences_overlap`, `send_approval_diverged`) are told apart from a
+fixable one, except this finding still returns 200 with the report rather
+than 422 `finding_has_no_fix`: there IS a (pointer) fix, it is just never a
+write. `smtp_pool_exhausted` needs no `strategy_id` — it is scoped to the
+caller's own `user_id`, like PR1's own check
+(`tests/test_doctor_fixes.py::TestSmtpPoolExhausted`,
+`::TestTenantIsolation::test_smtp_pool_report_never_lists_another_tenants_mailboxes`).
+
+Out of scope, reported not built (R-C1): making `mailbox_health.resume()`
+also cover `CustomSmtpAccount` — i.e. an actual automatic repair instead of
+a pointer — is a separate, bigger decision (does a dead SMTP mailbox get
+auto-reactivated the way a Gmail one does, and on what evidence?) left for
+a future PR.
 
 **Two findings get NO fix at all, by explicit product decision:**
 `sequences_overlap` (GAP-LV-06) and `send_approval_diverged` (GAP-LV-09)

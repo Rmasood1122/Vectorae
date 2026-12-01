@@ -1,6 +1,6 @@
-"""Finding-scoped fixes for three of PR1's six pipeline-health findings
-(PR2 of 4 -- docs/features/pipeline-health-checks.md; `smtp_pool_exhausted`
-is PR2b, split out on R-C2 -- see the doc).
+"""Finding-scoped fixes for all four fixable pipeline-health findings (PR2
+wired three; PR2b -- this change -- wires the fourth, `smtp_pool_exhausted`
+-- docs/features/pipeline-health-checks.md).
 
 Dispatches POST /doctor/fix/{finding_code} to the EXISTING safe primitive
 each finding's own docstring already names -- nothing here reimplements a
@@ -8,10 +8,19 @@ write: leads_recoverable/leads_stranded -> lead_recovery.recover;
 batch_unverified_emails -> lead_batch_resume.resume_strategy; leads_unscored
 -> fpta_scoring.rescore_strategy. `sequences_overlap` and
 `send_approval_diverged` get NO fix here (product decision, no safe
-primitive resolves either). `smtp_pool_exhausted` 404s as
-`unknown_finding_code` until PR2b wires it.
+primitive resolves either).
 
-EVERY PATH DEFAULTS TO dry_run=True; applying needs dry_run=False
+`smtp_pool_exhausted` is a POINTER, not a mutation: `app/services
+/mailbox_health.py`'s `resume()` only ever enumerates `GmailAccount`, so
+there is no safe automatic repair to apply for a `CustomSmtpAccount` pool --
+the fix reports which mailboxes are deactivated or active-but-capped and
+the exact human route (`PATCH /smtp-accounts/{id}` with `{"is_active":
+true}`) to reactivate one. It never writes, so `dry_run` makes no
+difference to it (see `_fix_smtp_pool`'s own docstring) -- `applied` is
+always `False` and the response carries a `note` saying so, which is how a
+caller tells this apart from an apply-with-no-effect.
+
+EVERY MUTATING PATH DEFAULTS TO dry_run=True; applying needs dry_run=False
 explicit, mirroring lead_recovery.recover and the recover_leads/
 rescore_leads MCP tools. Rate limiting and metering live HERE, not in the
 router, so a later MCP tool (PR3) that calls `apply_fix` directly inherits
@@ -20,6 +29,9 @@ them (CONN-SERVICES, M-5).
 TENANT ISOLATION (R-C4): `strategy_id`, when given, is ownership-checked
 BEFORE the finding code is classified, so another tenant's strategy id
 always 404s whether the code is fixable, report-only, or unknown.
+`smtp_pool_exhausted` needs no `strategy_id` at all -- it is scoped to the
+caller's own `user_id`, the same account-level scope PR1's
+`_smtp_pool_findings` check uses.
 """
 
 from __future__ import annotations
@@ -31,14 +43,18 @@ from sqlalchemy.orm import Session
 
 from app.api.metering import metered
 from app.core.rate_limiting import enforce_rate_limit
-from app.db.models import Lead, Strategy, User
+from app.db.models import CustomSmtpAccount, Lead, Strategy, User
 from app.services import crm_service
 
-#: The three finding codes a real fix exists for in this PR (all strategy
-#: scoped). `smtp_pool_exhausted` is PR2b -- see the module docstring.
+#: The three finding codes a real fix exists for that need a strategy_id.
 NEEDS_STRATEGY = frozenset({"leads_recoverable", "leads_stranded",
                            "batch_unverified_emails", "leads_unscored"})
-FIXABLE = frozenset(NEEDS_STRATEGY)
+
+#: Fixable with no strategy_id -- an account-level pointer report, never a
+#: mutation (see module docstring).
+POINTER_ONLY = frozenset({"smtp_pool_exhausted"})
+
+FIXABLE = NEEDS_STRATEGY | POINTER_ONLY
 
 #: The two PR1 findings a fix deliberately does not cover (product decision,
 #: docs/features/pipeline-health-checks.md): no safe existing primitive
@@ -47,9 +63,8 @@ REPORT_ONLY = frozenset({"sequences_overlap", "send_approval_diverged"})
 
 #: Every finding code PR1's doctor_pipeline_health.account_findings can
 #: produce -- used only to tell "a real finding with no fix" apart from
-#: "not a Doctor finding code at all". `smtp_pool_exhausted` is listed here
-#: (PR1 produces it) but not in FIXABLE until PR2b wires its fix.
-ALL_FINDING_CODES = FIXABLE | REPORT_ONLY | frozenset({"smtp_pool_exhausted"})
+#: "not a Doctor finding code at all".
+ALL_FINDING_CODES = FIXABLE | REPORT_ONLY
 
 
 class NoFixForFinding(Exception):
@@ -149,6 +164,50 @@ def _fix_unscored(db: Session, user: User, strategy: Strategy, *,
 
 
 # --------------------------------------------------------------------------
+# 4. smtp_pool_exhausted -> pointer report only (PR2b; no safe automatic fix)
+# --------------------------------------------------------------------------
+
+
+def _mailbox_summary(account: CustomSmtpAccount) -> dict:
+    return {"id": str(account.id), "email_address": account.email_address}
+
+
+def _fix_smtp_pool(db: Session, user: User) -> dict:
+    """Report which of the caller's own CustomSmtpAccount rows are
+    deactivated or active-but-at-today's-warmup-cap, plus the exact route a
+    human uses to reactivate one. NEVER a mutation: `mailbox_health.resume()`
+    only ever enumerates `GmailAccount` (M-70/71/72), so there is no safe
+    automatic repair to apply instead
+    (docs/features/pipeline-health-checks.md). `dry_run` is accepted by the
+    router but makes no difference here -- the caller tells this apart from
+    an apply-with-no-effect by `applied` always being False plus `note`."""
+    from app.services import custom_smtp_service  # noqa: PLC0415
+
+    accounts = custom_smtp_service.list_accounts(db, user.id, include_inactive=True)
+    deactivated = [_mailbox_summary(a) for a in accounts if not a.is_active]
+    active_but_capped = []
+    for account in accounts:
+        if not account.is_active:
+            continue
+        sent = custom_smtp_service.sends_today(db, account.id)
+        cap = custom_smtp_service.warmup_limit(account)
+        if sent >= cap:
+            active_but_capped.append({**_mailbox_summary(account),
+                                      "sends_today": sent, "daily_cap": cap})
+    return {
+        "applied": False,
+        "note": "Report-only: no safe automatic fix exists for a custom SMTP "
+               "pool (mailbox_health.resume() only ever enumerates Gmail "
+               "accounts). dry_run has no effect -- reactivate a mailbox "
+               "yourself with the route below.",
+        "deactivated": deactivated,
+        "active_but_capped": active_but_capped,
+        "reactivate_route": "PATCH /smtp-accounts/{id}",
+        "reactivate_body": {"is_active": True},
+    }
+
+
+# --------------------------------------------------------------------------
 # Dispatch
 # --------------------------------------------------------------------------
 
@@ -178,5 +237,8 @@ def apply_fix(db: Session, user: User, finding_code: str, *,
     if finding_code == "batch_unverified_emails":
         return {"finding_code": finding_code,
                 **_fix_unverified_batch(db, user, strategy, dry_run=dry_run)}
-    return {"finding_code": finding_code,  # leads_unscored -- the only FIXABLE code left
-            **_fix_unscored(db, user, strategy, dry_run=dry_run, limit=limit)}
+    if finding_code == "leads_unscored":
+        return {"finding_code": finding_code,
+                **_fix_unscored(db, user, strategy, dry_run=dry_run, limit=limit)}
+    return {"finding_code": finding_code,  # smtp_pool_exhausted -- the only POINTER_ONLY code
+            **_fix_smtp_pool(db, user)}
