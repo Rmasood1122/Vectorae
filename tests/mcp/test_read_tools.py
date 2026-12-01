@@ -83,6 +83,10 @@ WRITE_TOOLS = {
     # assertions skip it; its own behaviour is asserted in
     # tests/mcp/test_dataset_lead_sourcing.py.
     "source_dataset_leads",
+
+    # approve_sequence activates a sequence, moving it from DRAFT to ACTIVE
+    # and triggering message generation for enrolled leads.
+    "approve_sequence",
 }
 
 
