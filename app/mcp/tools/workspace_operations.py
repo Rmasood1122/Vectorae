@@ -33,7 +33,7 @@ def register(server) -> None:
             "Triggers the outreach pipeline for a strategy in any workspace. "
             "Dispatches messages immediately for verified leads, queues autopilot advance. "
             "Returns count of messages sent now."),
-        annotations=read_only("Run outbound"),
+        annotations=read_only("Run outbound in workspace"),
     )
     def run_outbound_in_workspace(
         strategy_id: str,
@@ -61,7 +61,7 @@ def register(server) -> None:
         description=(
             "Lists sequences in any workspace, showing status (draft, active, completed), "
             "enrollment count and step count."),
-        annotations=read_only("List sequences"),
+        annotations=read_only("List sequences in workspace"),
     )
     def list_sequences_in_workspace(
         strategy_id: str,
@@ -104,7 +104,7 @@ def register(server) -> None:
         description=(
             "Lists leads from a strategy in any workspace, showing status (verified, "
             "flagged, dropped, enriched), booking likelihood and email."),
-        annotations=read_only("Get leads"),
+        annotations=read_only("Get leads in workspace"),
     )
     def get_leads_in_workspace(
         strategy_id: str,
@@ -155,7 +155,7 @@ def register(server) -> None:
         description=(
             "Lists messages from a strategy in any workspace, with status "
             "(sent, scheduled, awaiting_review, failed, etc)."),
-        annotations=read_only("List messages"),
+        annotations=read_only("List messages in workspace"),
     )
     def list_messages_in_workspace(
         strategy_id: str,

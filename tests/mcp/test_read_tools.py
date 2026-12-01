@@ -27,6 +27,10 @@ READ_TOOLS = {
     "list_smtp_accounts",
     # Pipeline-health (PR3 of 4, docs/features/pipeline-health-checks.md)
     "get_pipeline_health_report",
+    # Cross-workspace operations (read-only)
+    "workspace_summary", "run_outbound_in_workspace",
+    "get_leads_in_workspace", "list_messages_in_workspace",
+    "list_sequences_in_workspace",
 }
 
 
@@ -94,6 +98,10 @@ WRITE_TOOLS = {
     # read-only assertions skip it; its own behaviour is asserted in
     # tests/mcp/test_health_check_tools.py.
     "apply_pipeline_health_fix",
+    # Cross-workspace operations (write tools): enroll leads in another
+    # workspace's sequence and activate sequences across workspace boundaries
+    # for manager workspace access to owned workspaces.
+    "enroll_leads_in_sequence_cross_workspace", "activate_sequence_in_workspace",
 }
 
 
@@ -337,6 +345,12 @@ def _valid_calls(world):
         ("list_smtp_accounts", {}),
         # Pipeline-health (PR3 of 4)
         ("get_pipeline_health_report", {}),
+        # Cross-workspace operations (read-only)
+        ("run_outbound_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
+        ("list_sequences_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
+        ("get_leads_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
+        ("list_messages_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
+        ("workspace_summary", {"workspace_id": str(world.me.id)}),
     ]
 
 
