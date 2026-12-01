@@ -26,6 +26,11 @@ under `untrusted_content` in every result.
 | `get_pre_auth` | — | active send pre-authorization (channels, authorized_until), or `{active: false}` |
 | `search` | `query` | ChatGPT shape: `{results: [{id: "lead:<uuid>", title, url}]}`, ≤10 |
 | `fetch` | `id` (from search) | ChatGPT shape: `{id, title, text, url, metadata}` |
+| `run_outbound_in_workspace` | `strategy_id`, `workspace_id` | triggers outbound pipeline in any workspace; dispatches messages immediately for verified leads; returns message count |
+| `list_sequences_in_workspace` | `strategy_id`, `workspace_id`, `limit`, `offset` | lists sequences in any workspace: id, name, channel, status, created_at, step_count, enrollment_count, **newest first** |
+| `get_leads_in_workspace` | `strategy_id`, `workspace_id`, `status?`, `limit`, `offset` | lists leads in any workspace: id, name, company, email, status, ai_booking_likelihood |
+| `list_messages_in_workspace` | `strategy_id`, `workspace_id`, `status?`, `limit`, `offset` | lists messages in any workspace: id, lead_id, sequence_id, channel, status, scheduled_at, sent_at |
+| `workspace_summary` | `workspace_id` | summary of any workspace: strategies_count, leads_total, messages.{sent, scheduled, awaiting_review, total} |
 
 ## Write tools (the client asks the user first; need the write permission)
 
