@@ -61,6 +61,7 @@ under `untrusted_content` in every result.
 | `test_smtp_account` | `account_id` | opens a live connection and logs in (up to 10 s); sends no email; returns `{ok: true}` or a tool error |
 | `update_smtp_account_status` | `account_id`, `is_active` (true/false) | pauses (`is_active=false`) or resumes (`is_active=true`) a mailbox; resuming also re-enables one deactivated by `delete_smtp_account` or by a rejected login |
 | `delete_smtp_account` | `account_id` | DEACTIVATES the mailbox (`is_active=false`), the same effect as pausing it: the row and credentials are kept, it stays in `list_smtp_accounts`, and `update_smtp_account_status` brings it back |
+| `source_dataset_leads` | `strategy_id`, `max_leads?` (1–500) | sources leads from the shared business dataset — no Apollo or Hunter credits consumed; uses the strategy's ICP to query the shared business-records database and queues the enrichment pipeline. Requires a verified strategy. Call `get_pipeline_status` to track progress |
 
 ## Errors
 
