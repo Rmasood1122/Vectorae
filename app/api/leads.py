@@ -166,7 +166,10 @@ def resume_lead_verification(
 
     enforce_rate_limit(str(current_user.id), "leads_source", "RATE_LIMIT_LEADS_SOURCE")
     strategy = _owned_strategy(db, strategy_id, current_user)
-    result = lead_batch_resume.resume_strategy(db, strategy)
+    # dry_run=False: lead_batch_resume.resume_strategy's own default changed to
+    # True (PR2 of 4, docs/features/pipeline-health-checks.md) so the new
+    # Doctor-fix caller can preview first; this route's behavior is unchanged.
+    result = lead_batch_resume.resume_strategy(db, strategy, dry_run=False)
     if not result["resumed"] and not result["skipped_running"]:
         raise HTTPException(status_code=409, detail={
             "error": "nothing_to_resume",
