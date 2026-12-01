@@ -73,6 +73,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `review_already_decided` | 409 | `detail={error,message}` | no | `message` (says whether it was approved or rejected) | none | backend | `app/services/send_review.py` (review_already_decided) |
 | `invalid_strategy_id` | 400 | `detail={error}` | no | "Invalid strategy ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 | `invalid_sequence_id` | 400 | `detail={error}` | no | "Invalid sequence ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
+| `dataset_no_match` | 409 | `detail={error,message}` | no, update ICP | `message` | none | backend | `app/mcp/tools/campaigns.py` (source_dataset_leads) |
 | `cannot_activate` | 409 | `detail={error,message}` | no | `message` (names the current status) | none | backend | `app/mcp/tools/sequence_ops.py` (approve_sequence) |
 | `finding_has_no_fix` | 422 | `detail={error,message}` | no | `message` (names the finding, says it is report-only by product decision) | none | backend | `app/api/doctor.py` (run_doctor_fix) |
 | `unknown_finding_code` | 404 | `detail={error,message}` | no | `message` | none | backend | `app/api/doctor.py` (run_doctor_fix) |

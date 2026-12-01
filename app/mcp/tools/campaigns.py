@@ -46,7 +46,7 @@ from mcp.types import ToolAnnotations
 
 WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign",
                          "update_icp", "run_outbound", "update_spend_cap",
-                         "rescore_leads", "recover_leads"})
+                         "rescore_leads", "recover_leads", "source_dataset_leads"})
 
 
 def _metered_ai(call: ToolCall, limit_key: str) -> None:
@@ -352,6 +352,110 @@ def register(server) -> None:
             "strategy_id": str(strategy_uuid),
             "advance_queued": True,
             "messages_dispatched_now": len(dispatched),
+        }
+
+    @server.tool(
+        name="source_dataset_leads",
+        title="Source leads from shared dataset",
+        description=(
+            "Sources new leads for a verified strategy from the shared business dataset — "
+            "no Apollo or Hunter credits are spent. Extracts the strategy's ICP, queries "
+            "the shared business-records database, and queues the enrichment pipeline. "
+            "Requires the strategy to be in VERIFIED status. Call get_pipeline_status to "
+            "track progress. Requires leadpilot:write scope."
+        ),
+        annotations=destructive("Source leads from shared dataset", idempotent=False),
+    )
+    def source_dataset_leads(
+        strategy_id: str,
+        max_leads: Annotated[int | None, Field(
+            description=(
+                "Maximum leads to source (1–500). Capped at the platform maximum and the "
+                "strategy's remaining lead room. Omit to use the platform default."
+            )
+        )] = None,
+    ) -> dict[str, Any]:
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        if max_leads is not None and not (1 <= max_leads <= 500):
+            raise ToolError("max_leads must be between 1 and 500")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "source_dataset_leads", exc,
+                               target_type="strategy", target_id=strategy_uuid) from None
+            from app.db.models import StrategyStatus  # noqa: PLC0415
+            if strategy.status is not StrategyStatus.VERIFIED:
+                raise ToolError(
+                    f"strategy status is '{strategy.status.value}' — "
+                    "source_dataset_leads requires a verified strategy"
+                )
+            _metered_ai(call, "leads_source")
+            from app.workers import lead_tasks  # noqa: PLC0415
+            room = lead_tasks.strategy_lead_room(call.db, strategy.id)
+            if room is not None and room <= 0:
+                raise ToolError(
+                    "This strategy has reached its plan lead limit. "
+                    "Upgrade your plan or use a different strategy."
+                )
+            from app.api.metering import metered  # noqa: PLC0415
+            from app.services.icp_extraction import (  # noqa: PLC0415
+                ensure_pattern_key,
+                extract_icp_criteria,
+            )
+            with metered(call.db, call.user, "icp"):
+                criteria = extract_icp_criteria(call.db, strategy)
+                ensure_pattern_key(call.db, strategy, criteria)
+            from app.services import business_dataset  # noqa: PLC0415
+            if business_dataset.count(call.db, criteria) == 0:
+                raise HTTPException(status_code=409, detail={
+                    "error": "dataset_no_match",
+                    "message": (
+                        "No business in the shared dataset matches this strategy's criteria. "
+                        "Update the ICP with update_icp and try again."
+                    ),
+                })
+            source_provider = business_dataset.choose_source(call.db, criteria, "dataset")
+            from app.config import settings as _settings  # noqa: PLC0415
+            requested = min(
+                max_leads or _settings.leads_max_per_run,
+                _settings.leads_max_per_run,
+                room if room is not None else _settings.leads_max_per_run,
+            )
+            from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
+            try:
+                forecast = spend_guard_api.guard_enrichment_run(
+                    call.db, call.user, strategy, requested)
+            except HTTPException as exc:
+                detail = exc.detail
+                message = detail.get("message") if isinstance(detail, dict) else str(detail)
+                raise ToolError(message or "spend cap reached") from None
+            from app.db.models import LeadBatch  # noqa: PLC0415
+            batch = LeadBatch(
+                strategy_id=strategy.id,
+                requested_leads=requested,
+                icp_criteria_json=criteria,
+                source_provider=source_provider,
+                verifier_provider=_settings.email_verifier_provider,
+            )
+            call.db.add(batch)
+            call.db.commit()
+            call.db.refresh(batch)
+            spend_guard_api.link(call.db, forecast, batch_id=batch.id)
+            lead_tasks.start_lead_chain(str(batch.id))
+            audit(call, "source_dataset_leads", target_type="strategy",
+                  target_id=strategy_uuid, outcome="sourcing_started",
+                  detail=f"batch_id={batch.id} requested={requested}")
+        return {
+            "summary": (
+                f"Dataset sourcing started for strategy {strategy_uuid}. "
+                f"Requesting {requested} lead(s) from the shared business dataset "
+                f"(batch {batch.id}). Call get_pipeline_status to track progress."
+            ),
+            "strategy_id": str(strategy_uuid),
+            "batch_id": str(batch.id),
+            "requested_leads": requested,
+            "source_provider": source_provider,
         }
 
     @server.tool(
