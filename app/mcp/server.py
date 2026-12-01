@@ -54,6 +54,7 @@ from app.mcp.tools import (
     sequence_ops,
     smtp_accounts,
     strategies,
+    workspace_operations,
 )
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ def build_server() -> MCPServer:
     )
     for module in (leads, strategies, messages, insights, chatgpt, campaigns,
                    pre_auth, send_approval, review_queue, sequence_ops, lead_ops,
-                   smtp_accounts):
+                   smtp_accounts, workspace_operations):
         module.register(server)
     return server
 
