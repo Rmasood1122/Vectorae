@@ -27,10 +27,16 @@ READ_TOOLS = {
     "list_smtp_accounts",
     # Pipeline-health (PR3 of 4, docs/features/pipeline-health-checks.md)
     "get_pipeline_health_report",
+ claude/confident-maxwell-7ockey
     # Cross-workspace operations (read-only)
     "workspace_summary", "run_outbound_in_workspace",
     "get_leads_in_workspace", "list_messages_in_workspace",
     "list_sequences_in_workspace",
+
+    # workspace-aware cross-workspace tools (docs/features/workspace-aware-mcp-tools.md)
+    "run_outbound_in_workspace", "list_sequences_in_workspace",
+    "get_leads_in_workspace", "list_messages_in_workspace", "workspace_summary",
+ master
 }
 
 
@@ -345,12 +351,26 @@ def _valid_calls(world):
         ("list_smtp_accounts", {}),
         # Pipeline-health (PR3 of 4)
         ("get_pipeline_health_report", {}),
+ claude/confident-maxwell-7ockey
         # Cross-workspace operations (read-only)
         ("run_outbound_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("list_sequences_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("get_leads_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("list_messages_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("workspace_summary", {"workspace_id": str(world.me.id)}),
+
+        # workspace-aware tools (docs/features/workspace-aware-mcp-tools.md)
+        # workspace_id is validated after the account-state guards, so a
+        # placeholder id correctly triggers "account suspended" on a suspended user.
+        ("run_outbound_in_workspace",
+         {"strategy_id": str(mine.strategy.id), "workspace_id": "ws-test"}),
+        ("list_sequences_in_workspace",
+         {"strategy_id": str(mine.strategy.id), "workspace_id": "ws-test"}),
+        ("get_leads_in_workspace",
+         {"strategy_id": str(mine.strategy.id), "workspace_id": "ws-test"}),
+        ("list_messages_in_workspace",
+         {"strategy_id": str(mine.strategy.id), "workspace_id": "ws-test"}),
+        ("workspace_summary", {"workspace_id": "ws-test"}),>>>>>>> master
     ]
 
 
