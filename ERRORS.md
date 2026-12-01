@@ -1,16 +1,16 @@
 # ERRORS.md — Vectorae error taxonomy
 
-Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-13 against `f49ea04`.
+Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`.
 Enforced by `scripts/agent/check_agent_config.py` (run by `tests/test_agent_config.py`):
 every machine-readable `"error"` code and every `ComplianceError` code in `app/` must
 have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist here.
 
-## 1. What the API actually returns (probed 2026-11-13 with TestClient)
+## 1. What the API actually returns (probed 2026-11-13 with TestClient, raise-site counts re-measured 2026-11-30)
 
 | Source of the error | HTTP | Body shape | Code location | Example |
 |---|---|---|---|---|
-| `HTTPException(detail="text")` (most raises; live count: `rg -c "HTTPException" app/ --include "*.py" \| awk -F: '{s+=$2}END{print s}'`) | any | `{"detail": "<free text>"}` | none — text is not a contract | `GET /admin/users` no token → 401 `{"detail":"missing bearer token"}` |
-| `HTTPException(detail={...})` (11 raises) | 402/409/422/429/502/503 | `{"detail": {"error": "<code>", ...}}` | `detail.error` | 429 `{"detail":{"error":"rate_limit_exceeded","retry_after":N,"limit":L,"window":W}}` |
+| `HTTPException(detail="text")` (most raises; live count: `rg -c "HTTPException" app/ -g "*.py" \| awk -F: '{s+=$2}END{print s}'` — note `rg` takes `-g`, not grep's `--include`) | any | `{"detail": "<free text>"}` | none — text is not a contract | `GET /admin/users` no token → 401 `{"detail":"missing bearer token"}` |
+| `HTTPException(detail={...})` (25 of 584 `raise HTTPException(` sites, 2026-11-30) | 402/409/422/429/502/503 | `{"detail": {"error": "<code>", ...}}` | `detail.error` | 429 `{"detail":{"error":"rate_limit_exceeded","retry_after":N,"limit":L,"window":W}}` |
 | Request validation | 422 | `{"detail": [{"type","loc","msg","input"}]}` (FastAPI default) | `detail[].type` | `POST /auth/login {}` |
 | `app/core/exceptions.py` error classes, unhandled exceptions | 403/404/422/500 | `{"error": "<code>", "message"?, "compliance_code"?, "request_id"}` | top-level `error` | `compliance_error`, `internal_server_error` |
 | Unknown route | 404 | `{"detail": "Not Found"}` | none | — |
@@ -20,7 +20,7 @@ Defects in the error layer (reported, not fixed here):
   registered in `app/main.py`; its docstring's `validation_error` shape is never sent.
 - **ERR-D2** The `StarletteHTTPException` branch of `global_exception_handler`
   (`app/core/errors.py:32-37`) is dead: FastAPI's default handler answers first.
-- **ERR-D3** 98% of client errors carry no stable code; clients must not parse `detail` text.
+- **ERR-D3** ~96% of client errors carry no stable code (559 of 584 `HTTPException` raise sites are free text, 2026-11-30); clients must not parse `detail` text.
 - **ERR-D4** Compliance codes mix `UPPER_CASE` and `snake_case`; two raises send `unspecified`.
 - **ERR-D5** The rate limiter fails **open** when Redis errors (`app/core/rate_limiting.py:166`).
 
