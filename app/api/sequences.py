@@ -43,11 +43,25 @@ router = APIRouter(tags=["sequences"])
 
 
 def _owned_strategy(db: Session, strategy_id: uuid.UUID, current_user: User) -> Strategy:
+    from app.db.models import Workspace, WorkspaceMember  # noqa: PLC0415
     strategy = db.get(Strategy, strategy_id)
     if strategy is None:
         raise HTTPException(status_code=404, detail="strategy not found")
     product = db.get(Product, strategy.product_id)
-    if product is None or product.user_id != current_user.id:
+    if product is None:
+        raise HTTPException(status_code=404, detail="strategy not found")
+    # R-C4: User can access if they own the product's workspace OR are a member of it
+    if product.user_id == current_user.id:
+        return strategy
+    # Check if current_user is a member of the workspace that owns this product
+    ws = db.execute(select(Workspace).where(
+        Workspace.owner_user_id == product.user_id)).scalar_one_or_none()
+    if ws is None:
+        raise HTTPException(status_code=404, detail="strategy not found")
+    member_role = db.execute(select(WorkspaceMember.role).where(
+        WorkspaceMember.workspace_id == ws.id,
+        WorkspaceMember.user_id == current_user.id)).scalar_one_or_none()
+    if member_role is None:
         raise HTTPException(status_code=404, detail="strategy not found")
     return strategy
 
