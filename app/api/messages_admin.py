@@ -31,6 +31,12 @@ class RescheduleRequest(BaseModel):
     new_scheduled_at: Optional[datetime] = Field(
         None, description="New scheduled time (UTC). If None, sends immediately."
     )
+    scheduled_start: Optional[datetime] = Field(
+        None, description="Window start for distributing messages (overrides new_scheduled_at)"
+    )
+    scheduled_end: Optional[datetime] = Field(
+        None, description="Window end for distributing messages (requires scheduled_start)"
+    )
     offset_seconds: int = Field(
         0, description="Stagger messages by this many seconds between each"
     )
@@ -121,13 +127,31 @@ def reschedule_messages(
         )
 
     # Determine new schedule time
-    base_time = req.new_scheduled_at or datetime.now(timezone.utc) + timedelta(seconds=10)
+    # If scheduled_start and scheduled_end provided, distribute messages evenly across that window
+    if req.scheduled_start and req.scheduled_end:
+        base_time = req.scheduled_start
+        window_duration = (req.scheduled_end - req.scheduled_start).total_seconds()
+        # Distribute messages evenly across the window, with offset_seconds as minimum gap
+        if len(messages) > 1:
+            # Use provided offset_seconds if set, otherwise auto-calculate to fit window
+            if req.offset_seconds > 0:
+                step_size = req.offset_seconds
+            else:
+                step_size = max(int(window_duration / len(messages)), 1)
+        else:
+            step_size = req.offset_seconds
+    else:
+        base_time = req.new_scheduled_at or datetime.now(timezone.utc) + timedelta(seconds=10)
+        step_size = req.offset_seconds
 
     message_ids = []
 
     # Update each message with staggered time
     for idx, msg in enumerate(messages):
-        new_scheduled_at = base_time + timedelta(seconds=idx * req.offset_seconds)
+        new_scheduled_at = base_time + timedelta(seconds=idx * step_size)
+        # Ensure message doesn't go past the end window if one was specified
+        if req.scheduled_end and new_scheduled_at > req.scheduled_end:
+            new_scheduled_at = req.scheduled_end
         msg.scheduled_at = new_scheduled_at
         message_ids.append(str(msg.id))
 

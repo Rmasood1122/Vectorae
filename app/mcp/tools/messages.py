@@ -102,8 +102,8 @@ def register(server) -> None:
         description=(
             "Reschedule pending (scheduled, unsent) messages in a strategy to send at a "
             "new time, optionally filtering by sequence. Applies a staggered offset to "
-            "prevent thundering herd. COSTS MONEY if messages are queued in outreach. "
-            "Requires leadpilot:write scope."),
+            "prevent thundering herd. Use scheduled_start/scheduled_end to distribute across a time window. "
+            "COSTS MONEY if messages are queued in outreach. Requires leadpilot:write scope."),
         annotations=ToolAnnotations(title="Reschedule messages", read_only_hint=False, destructive_hint=True, idempotent_hint=False),
     )
     def reschedule_messages(
@@ -111,14 +111,26 @@ def register(server) -> None:
         new_scheduled_at: str | None = None,
         offset_seconds: Annotated[int, Field(ge=0)] = 300,
         sequence_id: str | None = None,
+        scheduled_start: str | None = None,
+        scheduled_end: str | None = None,
     ) -> dict[str, Any]:
         """Reschedule pending messages in a strategy."""
         strategy_uuid = parse_id(strategy_id, "strategy_id")
         sequence_uuid = optional_id(sequence_id, "sequence_id") if sequence_id else None
 
-        # Parse new scheduled time (ISO 8601 string)
+        # Parse time window if provided, otherwise parse single new_scheduled_at
+        window_start = None
+        window_end = None
         new_time = None
-        if new_scheduled_at:
+
+        if scheduled_start and scheduled_end:
+            try:
+                window_start = datetime.fromisoformat(scheduled_start.replace('Z', '+00:00'))
+                window_end = datetime.fromisoformat(scheduled_end.replace('Z', '+00:00'))
+                new_time = window_start
+            except (ValueError, AttributeError):
+                return {"error": "Invalid datetime format for scheduled_start/scheduled_end. Use ISO 8601 (e.g., 2026-11-28T18:42:00Z)"}
+        elif new_scheduled_at:
             try:
                 new_time = datetime.fromisoformat(new_scheduled_at.replace('Z', '+00:00'))
             except (ValueError, AttributeError):
@@ -164,9 +176,23 @@ def register(server) -> None:
                     "sequence_id": sequence_id,
                 }
 
+            # Calculate step size for distributing messages across window
+            if window_start and window_end:
+                window_duration = (window_end - window_start).total_seconds()
+                if len(messages) > 1:
+                    step_size = max(int(window_duration / len(messages)), 1) if offset_seconds == 0 else offset_seconds
+                else:
+                    step_size = offset_seconds
+            else:
+                step_size = offset_seconds
+
             # Update each message with staggered time
             for idx, msg in enumerate(messages):
-                msg.scheduled_at = new_time + timedelta(seconds=idx * offset_seconds)
+                scheduled_time = new_time + timedelta(seconds=idx * step_size)
+                # Ensure message doesn't go past the end window if one was specified
+                if window_end and scheduled_time > window_end:
+                    scheduled_time = window_end
+                msg.scheduled_at = scheduled_time
 
             call.db.commit()
 
