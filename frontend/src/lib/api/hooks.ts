@@ -112,6 +112,22 @@ export function useDeleteSequence(strategyId: string) {
   });
 }
 
+/** Activate a DRAFT/PENDING_APPROVAL sequence, or enroll more leads into one
+ *  already running (sequence-management-ui). Refetches the sequence list so
+ *  the new status and enrollment count show without a reload. */
+export function useEnrollSequence(strategyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sequenceId, confirmedVersion, leadIds, campaignDurationDays }: {
+      sequenceId: string; confirmedVersion: string; leadIds?: string[];
+      campaignDurationDays?: number;
+    }) => outreach.enrollSequence(sequenceId, confirmedVersion,
+      { leadIds, campaignDurationDays }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["sequences", strategyId] }),
+  });
+}
+
 export function useTemplates() {
   return useQuery({
     queryKey: ["wa-templates"],

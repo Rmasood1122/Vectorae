@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -149,6 +149,12 @@ class SequenceCreate(BaseModel):
         default="prospects",
         description="prospects (B2B leads, the default) or customers (win-back to "
                     "the business's own opted-in customers)")
+    # --- Campaign duration (sequence-campaign-duration) --------------------
+    campaign_duration_days: int | None = Field(
+        default=None, ge=1, le=365,
+        description="Optional: run this campaign for N days, then stop it "
+                    "automatically (no more enrollment or sends). Omitted = "
+                    "no limit. Can also be set on first enroll if left unset here.")
 
 
 class StepOut(StepIn):
@@ -223,6 +229,7 @@ class SequenceOut(BaseModel):
     booking_url: str | None
     steps: list[StepOut]
     audience: str = "prospects"
+    campaign_ends_at: datetime | None = None
 
 
 class EnrollRequest(BaseModel):
@@ -231,6 +238,23 @@ class EnrollRequest(BaseModel):
         description="Which leads to enroll; only `verified` is accepted "
                     "(sequence_engine.ENROLLABLE_STATUSES)",
     )
+    # Enroll-leads picker: narrows enrollment to specific leads rather than
+    # every matching lead. sequence_engine.enroll_leads already scopes the
+    # query to `Lead.strategy_id == sequence.strategy_id` BEFORE applying
+    # this filter, so another strategy's or account's lead id is a
+    # structural no-op, not a cross-tenant read (R-C4).
+    lead_ids: list[uuid.UUID] | None = Field(
+        default=None, max_length=500,
+        description="Enroll only these leads (must belong to this sequence's "
+                    "strategy and match lead_statuses). Omitted = every "
+                    "matching lead.")
+    # --- Campaign duration (sequence-campaign-duration) --------------------
+    # Applied only if the sequence does not already have an end date, so a
+    # later enroll cannot extend or shorten one set at creation.
+    campaign_duration_days: int | None = Field(
+        default=None, ge=1, le=365,
+        description="Same as SequenceCreate.campaign_duration_days, for a "
+                    "sequence created without one.")
 
     @field_validator("lead_statuses")
     @classmethod
@@ -336,9 +360,14 @@ def create_sequence(
     # what is wrong with it before being told to upgrade.
     _enforce_plan(current_user, [s.channel or body.channel for s in body.steps],
                   len(body.steps))
+    campaign_ends_at = (
+        datetime.now(timezone.utc) + timedelta(days=body.campaign_duration_days)
+        if body.campaign_duration_days else None
+    )
     sequence = Sequence(strategy_id=strategy.id, name=body.name,
                         channel=body.channel, booking_url=body.booking_url,
-                        status=SequenceStatus.DRAFT, audience=body.audience)
+                        status=SequenceStatus.DRAFT, audience=body.audience,
+                        campaign_ends_at=campaign_ends_at)
     db.add(sequence)
     db.flush()
     for s in body.steps:
@@ -366,6 +395,14 @@ def _launch_checks(db: Session, sequence: Sequence) -> None:
         raise HTTPException(status_code=409,
                             detail=f"campaign is {strategy.campaign_state}: "
                                    f"{strategy.campaign_pause_reason}")
+    # sequence-campaign-duration: refuse launching something the next
+    # end_expired_campaigns sweep would immediately retire.
+    if (sequence.campaign_ends_at is not None
+            and sequence.campaign_ends_at <= datetime.now(timezone.utc)):
+        raise HTTPException(
+            status_code=409,
+            detail=f"this sequence's campaign window ended "
+                   f"{sequence.campaign_ends_at.isoformat()}")
 
 
 def _deliverability_preflight(db: Session, sequence: Sequence, action: str) -> None:
@@ -414,11 +451,18 @@ def _note_enrolled(db: Session, sequence: Sequence, enrolled: int) -> None:
         db.commit()
 
 
-def _launch(db: Session, sequence: Sequence, lead_statuses) -> int:
-    enrolled = engine.enroll_leads(db, sequence, lead_statuses=lead_statuses)
+def _launch(db: Session, sequence: Sequence, lead_statuses, lead_ids=None,
+           campaign_duration_days: int | None = None) -> int:
+    # Set once, on the first launch that names a duration; a later enroll
+    # with a different value never extends or shortens an end date already
+    # on the row (sequence-campaign-duration).
+    if sequence.campaign_ends_at is None and campaign_duration_days:
+        sequence.campaign_ends_at = (
+            datetime.now(timezone.utc) + timedelta(days=campaign_duration_days))
+    enrolled = engine.enroll_leads(db, sequence, lead_statuses=lead_statuses, lead_ids=lead_ids)
     if enrolled and sequence.status in (SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL):
         sequence.status = SequenceStatus.ACTIVE
-        db.commit()
+    db.commit()
     return enrolled
 
 
@@ -463,7 +507,8 @@ def enroll(
         launch_consent.record(db, sequence=sequence, owner_id=current_user.id,
                               actor_id=actor.id, request=request,
                               lead_statuses=body.lead_statuses, outcome="launched")
-        enrolled = _launch(db, sequence, body.lead_statuses)
+        enrolled = _launch(db, sequence, body.lead_statuses, lead_ids=body.lead_ids,
+                           campaign_duration_days=body.campaign_duration_days)
         _note_enrolled(db, sequence, enrolled)
         result = {"enrolled": enrolled}
         # Feature Group 9: launching into a sick sending domain is allowed, but
@@ -515,6 +560,11 @@ def _request_approval(db: Session, request: Request, sequence: Sequence,
         # The SDR's lawful-basis confirmation travels with the request.
         "lawful_basis_confirmed": body.lawful_basis_confirmed,
         "lawful_basis_text_version": body.lawful_basis_text_version,
+        # The SDR's picked leads and requested duration travel with the
+        # request too, so a manager's approval launches exactly what was
+        # asked for (sequence-management-ui).
+        "lead_ids": [str(i) for i in body.lead_ids] if body.lead_ids else None,
+        "campaign_duration_days": body.campaign_duration_days,
     }
     db.commit()
     ws = db.get(Workspace, getattr(request.state, "workspace_id", None))
@@ -596,7 +646,8 @@ def approve_sequence(
                                   actor_id=actor.id, request=request,
                                   lead_statuses=payload.lead_statuses, outcome="launched")
         db.commit()
-        enrolled = _launch(db, sequence, payload.lead_statuses)
+        enrolled = _launch(db, sequence, payload.lead_statuses, lead_ids=payload.lead_ids,
+                           campaign_duration_days=payload.campaign_duration_days)
         if managers_confirmation:
             _note_enrolled(db, sequence, enrolled)
         if sequence.status is SequenceStatus.PENDING_APPROVAL:

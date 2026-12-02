@@ -1496,6 +1496,15 @@ class Sequence(TimestampMixin, Base):
         String(20), default="prospects", server_default=text("'prospects'"),
         nullable=False
     )
+    # --- Campaign duration (sequence-campaign-duration) --------------------
+    # NULL = no limit (the default, matching Strategy.budget_micros). When
+    # set, the end_expired_campaigns beat sweep (app/services/sequence_admin)
+    # marks the sequence COMPLETED once this passes, which the existing
+    # GAP-LV-08 gate (STOPPED_SEQUENCE_STATUSES) then stops from enrolling or
+    # sending further. See docs/features/sequence-campaign-duration.md.
+    campaign_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     strategy: Mapped["Strategy"] = relationship(back_populates="sequences")
     steps: Mapped[list["SequenceStep"]] = relationship(

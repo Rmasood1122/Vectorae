@@ -17,6 +17,7 @@ import { useToast } from "@/components/ui/toast";
 import { StrategyCalls } from "@/components/calls/CallHistory";
 import { CreateSequenceModal } from "@/components/campaigns/CreateSequenceModal";
 import { DeleteSequenceDialog } from "@/components/campaigns/DeleteSequenceDialog";
+import { EnrollLeadsModal } from "@/components/campaigns/EnrollLeadsModal";
 import { FunnelHeatmap } from "@/components/campaigns/FunnelHeatmap";
 import { ReengagementPanel } from "@/components/campaigns/ReengagementPanel";
 import { SendTimePanel } from "@/components/campaigns/SendTimePanel";
@@ -186,8 +187,21 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
   // and no way to remove one. Deleting is permanent, so it is confirmed.
   const [deleting, setDeleting] = useState<SequenceOut | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  // sequence-management-ui: "Activate" and "Enroll Leads" both open the
+  // same picker (leaving every lead unchecked enrolls every verified one,
+  // which is exactly what "Activate" means for a sequence with no steps
+  // enrolled yet).
+  const [enrolling, setEnrolling] = useState<SequenceOut | null>(null);
+  const PRE_LAUNCH = new Set(["draft", "pending_approval"]);
   return (
     <>
+      {enrolling && (
+        <EnrollLeadsModal
+          strategyId={strategyId}
+          sequence={enrolling}
+          onClose={() => setEnrolling(null)}
+        />
+      )}
       {showCreate && (
         <CreateSequenceModal
           strategyId={strategyId}
@@ -227,6 +241,28 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
               <div className="flex items-center gap-2">
                 <Badge>{seq.channel}</Badge>
                 <Badge tone={statusTone(seq.status)}>{seq.status}</Badge>
+                {seq.campaign_ends_at && (
+                  <Badge tone="accent" title={seq.campaign_ends_at}>
+                    Runs until {new Date(seq.campaign_ends_at).toLocaleDateString()}
+                  </Badge>
+                )}
+                {PRE_LAUNCH.has(seq.status) && (
+                  <Button
+                    size="sm"
+                    onClick={() => setEnrolling(seq)}
+                    aria-label={`Activate sequence ${seq.name}`}
+                  >
+                    Activate
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEnrolling(seq)}
+                  aria-label={`Enroll leads into ${seq.name}`}
+                >
+                  Enroll leads
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"
