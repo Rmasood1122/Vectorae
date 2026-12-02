@@ -91,6 +91,9 @@ celery_app = Celery(
         "app.workers.autopilot_tasks",
         # Option C: pre-auth daily approval sweep (07:30 UTC).
         "app.workers.approval_tasks",
+        # sequence-campaign-duration: hourly sweep that stops a sequence past
+        # its campaign end date (app/services/sequence_admin.py).
+        "app.workers.sequence_tasks",
     ],
 )
 
@@ -217,6 +220,8 @@ celery_app.conf.task_routes = {
     # Option C: pre-auth daily approval sweep -- short per-user database work,
     # same shape as audit_tasks.
     "app.workers.approval_tasks.*": {"queue": "default"},
+    # sequence-campaign-duration: short database work, same shape.
+    "app.workers.sequence_tasks.*": {"queue": "default"},
 }
 
 celery_app.conf.update(
@@ -564,6 +569,12 @@ celery_app.conf.beat_schedule = {
     "pre-auth-approvals": {
         "task": "app.workers.approval_tasks.run_pre_auth_approvals",
         "schedule": crontab(hour=7, minute=30),
+    },
+    # sequence-campaign-duration: hourly, in the burst at the top of the hour
+    # like the other hourly sweeps above (_hourly, beat_sweep_minutes).
+    "end-expired-campaigns": {
+        "task": "app.workers.sequence_tasks.end_expired_campaigns",
+        "schedule": _hourly(),
     },
     # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for
     # every active strategy (app/workers/lead_tasks.py defines the number; do

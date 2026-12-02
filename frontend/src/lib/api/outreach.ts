@@ -35,7 +35,12 @@ export function sourceLeads(
 
 export function createSequence(
   strategyId: string,
-  input: { name: string; steps: SequenceStepInput[]; bookingUrl?: string },
+  input: {
+    name: string; steps: SequenceStepInput[]; bookingUrl?: string;
+    /** sequence-campaign-duration: run this campaign for N days (1-365),
+     *  then stop it automatically. Omitted = no limit. */
+    campaignDurationDays?: number;
+  },
 ): Promise<SequenceOut> {
   const body: Record<string, unknown> = {
     name: input.name,
@@ -43,6 +48,7 @@ export function createSequence(
     steps: input.steps,
   };
   if (input.bookingUrl) body.booking_url = input.bookingUrl;
+  if (input.campaignDurationDays) body.campaign_duration_days = input.campaignDurationDays;
   return api(`/strategies/${strategyId}/sequences`, { body });
 }
 
@@ -60,14 +66,25 @@ export const getLaunchLawfulBasis = () => api<LaunchLawfulBasis>("/launch/lawful
 export function enrollSequence(
   sequenceId: string,
   confirmedVersion: string,
+  opts: {
+    /** Enroll-leads picker: only these leads (must be `verified` and belong
+     *  to this sequence's own strategy — the server scopes it there before
+     *  applying the id filter, R-C4). Omitted = every verified lead. */
+    leadIds?: string[];
+    /** sequence-campaign-duration: same as createSequence's, for a
+     *  sequence created without one. Applied only once (never overwrites
+     *  an end date already on the row). */
+    campaignDurationDays?: number;
+  } = {},
 ): Promise<{ enrolled?: number; warning?: string; status?: string }> {
-  return api(`/sequences/${sequenceId}/enroll`, {
-    body: {
-      lead_statuses: ["verified"],
-      lawful_basis_confirmed: true,
-      lawful_basis_text_version: confirmedVersion,
-    },
-  });
+  const body: Record<string, unknown> = {
+    lead_statuses: ["verified"],
+    lawful_basis_confirmed: true,
+    lawful_basis_text_version: confirmedVersion,
+  };
+  if (opts.leadIds?.length) body.lead_ids = opts.leadIds;
+  if (opts.campaignDurationDays) body.campaign_duration_days = opts.campaignDurationDays;
+  return api(`/sequences/${sequenceId}/enroll`, { body });
 }
 
 /** Permanently delete a sequence and its steps, enrolments, queued messages

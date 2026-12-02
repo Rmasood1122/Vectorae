@@ -37,6 +37,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AsyncState } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
+import { PreAuthPanel } from "@/components/campaigns/PreAuthPanel";
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.detail : fallback;
@@ -50,6 +51,7 @@ export default function SendApprovalPage() {
       <AsyncState isLoading={query.isLoading} error={query.error}>
         {query.data && <Decision state={query.data} />}
       </AsyncState>
+      <PreAuthPanel />
     </div>
   );
 }
