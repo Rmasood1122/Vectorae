@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listStrategies } from "@/lib/api/strategies";
 import { useCampaign, useSequences } from "@/lib/api/hooks";
-import { pauseCampaign, resumeCampaign,
+import { pauseCampaign, resumeCampaign, runOutbound,
          updateFollowupSettings } from "@/lib/api/campaigns";
 import type { SequenceOut, SequenceStepOut, StrategyOut } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
@@ -181,11 +181,22 @@ function FollowupSettings({
 }
 
 function SequencesPanel({ strategyId }: { strategyId: string }) {
+  const toast = useToast();
+  const qc = useQueryClient();
   const { data, isLoading, error } = useSequences(strategyId);
   // GAP-LV-06: a strategy can end up with several identically-named cadences
   // and no way to remove one. Deleting is permanent, so it is confirmed.
   const [deleting, setDeleting] = useState<SequenceOut | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+
+  const { mutate: sendNow, isPending: isSending } = useMutation({
+    mutationFn: () => runOutbound(strategyId),
+    onSuccess: (result) => {
+      toast(`Queued ${result.queued} messages`, "success");
+      qc.invalidateQueries({ queryKey: ["sequences"] });
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
   return (
     <>
       {showCreate && (
@@ -227,6 +238,16 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
               <div className="flex items-center gap-2">
                 <Badge>{seq.channel}</Badge>
                 <Badge tone={statusTone(seq.status)}>{seq.status}</Badge>
+                {seq.status === "active" && (
+                  <Button
+                    size="sm"
+                    onClick={() => sendNow()}
+                    disabled={isSending}
+                    aria-label={`Send now for sequence ${seq.name}`}
+                  >
+                    {isSending ? "Sending…" : "Send now"}
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   size="sm"

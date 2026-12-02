@@ -82,3 +82,7 @@ export function updateFollowupSettings(
     body: settings,
   });
 }
+
+export function runOutbound(strategyId: string): Promise<{ queued: number }> {
+  return api(`/strategies/${strategyId}/outbound`, { method: "POST" });
+}
