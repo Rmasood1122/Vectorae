@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { listLeads, updateLeadStatus, deleteLead, getOptin,
+import { listAllLeadsForStrategy, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
 import { api } from "@/lib/api/client";
 import { listStrategies } from "@/lib/api/strategies";
@@ -44,8 +44,13 @@ const COLUMNS: { status: LeadStatus; label: string; help: string }[] =
     help: stageHelp(status),
   }));
 
-// Pick the first strategy from a tiny listing query so the kanban works
-// without a strategy selector in MVP. A future iteration can scope per-strategy.
+// Every strategy, every lead. A strategy's leads come paginated (the
+// backend's default page is 50) -- fetching only the first page, or only
+// the first few strategies, silently truncated the board and the funnel to
+// whichever leads happened to sort first, so counts here disagreed with the
+// Leads page (which asks GET /leads for the real, DB-side total) and with
+// the Campaigns page's own per-sequence sent counts. listAllLeadsForStrategy
+// follows every page; every strategy is included, not just the first 5.
 function useAllLeads() {
   return useQuery({
     queryKey: ["leads", "all"],
@@ -57,9 +62,7 @@ function useAllLeads() {
       const strats = await listStrategies();
       if (!strats.length) return [] as LeadOut[];
       const results = await Promise.all(
-        strats.slice(0, 5).map(s =>
-          listLeads(s.id).then(r => r.items)
-        )
+        strats.map(s => listAllLeadsForStrategy(s.id))
       );
       return results.filter(Boolean).flat();
     },
