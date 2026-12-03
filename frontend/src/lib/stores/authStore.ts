@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { api, restoreSession } from "@/lib/api/client";
+import { SESSION_ENDED_EVENT, api, restoreSession } from "@/lib/api/client";
 
 export interface AuthUser {
   id: string;
@@ -50,6 +50,12 @@ async function fetchUser(): Promise<AuthUser | null> {
 /** Call after logout so the next mount re-fetches. */
 export function resetAuthStore(): void {
   cached = null;
+}
+
+// Every way a session ends (lib/api/client.ts announceSessionEnded), not only
+// the callers that remember to call resetAuthStore.
+if (typeof window !== "undefined") {
+  window.addEventListener(SESSION_ENDED_EVENT, resetAuthStore);
 }
 
 export function useAuthStore(): AuthState {

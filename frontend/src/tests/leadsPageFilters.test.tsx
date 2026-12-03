@@ -119,6 +119,32 @@ describe("Leads page URL filters", () => {
     expect(mockedAll).toHaveBeenCalledWith(expect.objectContaining({ status: "verified" }));
   });
 
+  it("says so when the campaign filter in the link was not valid", async () => {
+    renderPage("strategy=../../admin&status=verified");
+    await screen.findByText("Ada Example");
+    const notice = screen.getByTestId("leads-invalid-filter");
+    expect(notice).toHaveTextContent(/campaign filter in this link was not valid/i);
+    expect(notice).toHaveTextContent(/all campaigns/i);
+    // The bad value is never echoed back onto the page.
+    expect(notice).not.toHaveTextContent("admin");
+  });
+
+  it("shows no such notice for a valid link, or for no filter at all", async () => {
+    renderPage(`strategy=${STRATEGY}`);
+    await screen.findByText("Ada Example");
+    expect(screen.queryByTestId("leads-invalid-filter")).toBeNull();
+  });
+
+  it("the notice goes once a campaign is chosen", async () => {
+    renderPage("strategy=not-an-id");
+    await screen.findByText("Ada Example");
+    expect(screen.getByTestId("leads-invalid-filter")).toBeInTheDocument();
+
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: /filter by campaign/i }), STRATEGY);
+    expect(screen.queryByTestId("leads-invalid-filter")).toBeNull();
+  });
+
   it("keeps the URL in step when the status changes, keeping the strategy", async () => {
     renderPage(`strategy=${STRATEGY}&status=flagged`);
     await screen.findByText("Ada Example");

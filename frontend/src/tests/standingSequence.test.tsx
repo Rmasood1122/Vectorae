@@ -12,7 +12,7 @@
  *    enrolled and, when it enrolled nobody, why -- for every reason code. */
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -56,6 +56,12 @@ const BASIS = {
   max_days: 90,
 };
 
+const NEW_BASIS = {
+  ...BASIS,
+  version: "standing-test-v10",
+  text: "TEST TEXT, REVISED: I confirm a lawful basis and a second thing.",
+};
+
 function sequence(over: Partial<SequenceOut> = {}): SequenceOut {
   return {
     id: "seq-1", strategy_id: "strat-1", name: "Outreach", channel: "email",
@@ -73,11 +79,19 @@ function workspace(role: "owner" | "manager" | "sdr" | "viewer") {
            approval_required: false, branding: {} } as never;
 }
 
+let queryClient: QueryClient;
+
 function wrap(ui: React.ReactElement) {
-  const client = new QueryClient({
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
+}
+
+/** The server now serves a different confirmation text (a new version). */
+async function serverChangesTheText() {
+  mockedBasis.mockResolvedValue(NEW_BASIS);
+  await queryClient.invalidateQueries({ queryKey: ["standing-lawful-basis"] });
 }
 
 beforeAll(() => {
@@ -101,9 +115,12 @@ const TICK = /i confirm the statement/i;
 
 // --------------------------------------------------------------------------
 describe("CreateSequenceModal: auto-enrol on creation", () => {
-  function renderModal() {
+  // The sequence name is no longer prefilled (it used to be one agency's
+  // brand, for every account) and is required, so each test names it first.
+  async function renderModal() {
     const onSuccess = vi.fn();
     wrap(<CreateSequenceModal strategyId="strat-1" onClose={vi.fn()} onSuccess={onSuccess} />);
+    await userEvent.type(screen.getByLabelText(/sequence name/i), "Outreach");
     return { onSuccess };
   }
   const createButton = () => screen.getByRole("button", { name: /create sequence/i });
@@ -116,7 +133,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
 
   it("left off, creates a plain sequence with no confirmation asked", async () => {
     mockedCreate.mockResolvedValueOnce(sequence());
-    const { onSuccess } = renderModal();
+    const { onSuccess } = await renderModal();
     expect(screen.queryByText(BASIS.text)).toBeNull();
 
     await userEvent.click(createButton());
@@ -126,7 +143,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
   });
 
   it("switched on, shows the server's text word for word and its default days", async () => {
-    renderModal();
+    await renderModal();
     await switchOn();
 
     expect(await screen.findByText(BASIS.text)).toBeInTheDocument();
@@ -136,7 +153,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
   });
 
   it("cannot be submitted until the confirmation is ticked", async () => {
-    renderModal();
+    await renderModal();
     await switchOn();
     await screen.findByText(BASIS.text);
 
@@ -150,7 +167,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
 
   it("sends the server's version and the chosen days", async () => {
     mockedCreate.mockResolvedValueOnce(sequence({ auto_enroll: true }));
-    const { onSuccess } = renderModal();
+    const { onSuccess } = await renderModal();
     await switchOn();
     await screen.findByText(BASIS.text);
     const days = screen.getByLabelText(/enrol automatically for/i);
@@ -165,7 +182,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
   });
 
   it("refuses days above the server's maximum", async () => {
-    renderModal();
+    await renderModal();
     await switchOn();
     await screen.findByText(BASIS.text);
     const days = screen.getByLabelText(/enrol automatically for/i);
@@ -178,7 +195,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
   });
 
   it("switching it back off drops the tick, so it must be given again", async () => {
-    renderModal();
+    await renderModal();
     await switchOn();
     await screen.findByText(BASIS.text);
     await userEvent.click(screen.getByRole("checkbox", { name: TICK }));
@@ -191,7 +208,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
 
   it("cannot be submitted when the text could not be loaded", async () => {
     mockedBasis.mockRejectedValue(new ApiError(500, "boom"));
-    renderModal();
+    await renderModal();
     await switchOn();
 
     expect(await screen.findByText(/could not load the confirmation text/i)).toBeInTheDocument();
@@ -202,7 +219,7 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
   it("shows the server's own message when creation is refused, and stays open", async () => {
     const sentence = "Autopilot is on for this strategy. Turn Autopilot off first.";
     mockedCreate.mockRejectedValueOnce(new ApiError(409, sentence, "standing_autopilot_on"));
-    const { onSuccess } = renderModal();
+    const { onSuccess } = await renderModal();
     await switchOn();
     await screen.findByText(BASIS.text);
     await userEvent.click(screen.getByRole("checkbox", { name: TICK }));
@@ -212,9 +229,35 @@ describe("CreateSequenceModal: auto-enrol on creation", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
+  it("a tick does not outlive the text it was given for", async () => {
+    await renderModal();
+    await switchOn();
+    await screen.findByText(BASIS.text);
+    await userEvent.click(screen.getByRole("checkbox", { name: TICK }));
+    expect(createButton()).toBeEnabled();
+
+    await serverChangesTheText();
+
+    // The new text is on screen, the tick is gone and the person is told why.
+    expect(await screen.findByText(NEW_BASIS.text)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: TICK })).not.toBeChecked());
+    expect(screen.getByText(/confirmation text has changed/i)).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    await userEvent.click(createButton());
+    expect(mockedCreate).not.toHaveBeenCalled();
+
+    // Ticked again, for the text now shown: its version is the one sent.
+    mockedCreate.mockResolvedValueOnce(sequence({ auto_enroll: true }));
+    await userEvent.click(screen.getByRole("checkbox", { name: TICK }));
+    await userEvent.click(createButton());
+    await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1));
+    expect(mockedCreate.mock.calls[0][1].autoEnroll)
+      .toEqual({ days: 21, confirmedVersion: "standing-test-v10" });
+  });
+
   it("is disabled with an explanation for a role the server refuses", async () => {
     mockedWorkspace.mockResolvedValue(workspace("sdr"));
-    renderModal();
+    await renderModal();
 
     expect(await screen.findByText(/account owner or a workspace manager/i)).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: SWITCH })).toBeDisabled();
@@ -305,6 +348,63 @@ describe("AutoEnrollSwitch: an existing sequence", () => {
       "seq-1", { days: 21, confirmedVersion: "standing-test-v9" }));
   });
 
+  it("a tick given for one text is not sent with another text's version", async () => {
+    renderSwitch(sequence());
+    await userEvent.click(await toggle());
+    const dialog = within(screen.getByRole("dialog"));
+    await dialog.findByText(BASIS.text);
+    await userEvent.click(dialog.getByRole("checkbox", { name: TICK }));
+    expect(dialog.getByRole("button", { name: /switch on/i })).toBeEnabled();
+
+    await serverChangesTheText();
+
+    await dialog.findByText(NEW_BASIS.text);
+    await waitFor(() => expect(dialog.getByRole("checkbox", { name: TICK })).not.toBeChecked());
+    expect(dialog.getByText(/confirmation text has changed/i)).toBeInTheDocument();
+    const confirm = dialog.getByRole("button", { name: /switch on/i });
+    expect(confirm).toBeDisabled();
+    await userEvent.click(confirm);
+    expect(mockedSet).not.toHaveBeenCalled();
+  });
+
+  it("Escape during a pending save does not close the dialog or desync it", async () => {
+    mockedSet.mockReturnValueOnce(new Promise(() => undefined));   // never answers
+    renderSwitch(sequence());
+    await userEvent.click(await toggle());
+    const element = screen.getByRole("dialog") as HTMLDialogElement;
+    const dialog = within(element);
+    await dialog.findByText(BASIS.text);
+    await userEvent.click(dialog.getByRole("checkbox", { name: TICK }));
+    await userEvent.click(dialog.getByRole("button", { name: /switch on/i }));
+    await dialog.findByRole("button", { name: /saving/i });
+
+    // The browser's Escape on a modal <dialog> fires a cancellable `cancel`.
+    const cancel = new Event("cancel", { cancelable: true });
+    fireEvent(element, cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+
+    // A second Escape may close it with no cancellable event at all. The
+    // element must not be left closed while React still thinks it is open.
+    element.close();
+    fireEvent(element, new Event("close"));
+    expect(element).toHaveAttribute("open");
+    expect(dialog.getByRole("button", { name: /saving/i })).toBeInTheDocument();
+  });
+
+  it("Escape closes the dialog when nothing is being saved", async () => {
+    renderSwitch(sequence());
+    await userEvent.click(await toggle());
+    const element = screen.getByRole("dialog") as HTMLDialogElement;
+    await within(element).findByText(BASIS.text);
+
+    const cancel = new Event("cancel", { cancelable: true });
+    fireEvent(element, cancel);
+    expect(cancel.defaultPrevented).toBe(false);
+    element.close();
+    fireEvent(element, new Event("close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("is disabled with an explanation for a sequence that is not email", async () => {
     renderSwitch(sequence({ channel: "whatsapp" }));
     expect(await screen.findByText(/email sequences only/i)).toBeInTheDocument();
@@ -370,6 +470,33 @@ describe("AutoEnrollStatus: the line on the sequence card", () => {
     const line = screen.getByTestId("auto-enroll-last-run");
     expect(line).toHaveTextContent(new Date(RAN).toLocaleString());
     expect(line).toHaveTextContent(/enrolled 7 leads/i);
+  });
+
+  it("says how many more are waiting for the next run", () => {
+    render(<AutoEnrollStatus sequence={on({
+      auto_enroll_last_run_at: RAN, auto_enroll_last_reason: null,
+      auto_enroll_last_enrolled: 50, auto_enroll_last_held_back: 37,
+    })} />);
+    expect(screen.getByTestId("auto-enroll-held-back"))
+      .toHaveTextContent("37 more are waiting for the next run");
+  });
+
+  it("uses the singular for one waiting lead", () => {
+    render(<AutoEnrollStatus sequence={on({
+      auto_enroll_last_run_at: RAN, auto_enroll_last_enrolled: 50,
+      auto_enroll_last_held_back: 1,
+    })} />);
+    expect(screen.getByTestId("auto-enroll-held-back"))
+      .toHaveTextContent("1 more is waiting for the next run");
+  });
+
+  it.each([0, null, undefined])("says nothing about waiting leads when it is %s", (held) => {
+    render(<AutoEnrollStatus sequence={on({
+      auto_enroll_last_run_at: RAN, auto_enroll_last_enrolled: 5,
+      auto_enroll_last_held_back: held,
+    })} />);
+    expect(screen.queryByTestId("auto-enroll-held-back")).toBeNull();
+    expect(screen.queryByText(/waiting for the next run/i)).toBeNull();
   });
 
   it("does not call an ended period 'on'", () => {

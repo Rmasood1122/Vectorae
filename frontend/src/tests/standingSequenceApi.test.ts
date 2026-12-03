@@ -5,6 +5,8 @@
  *  SequencePatch): auto_enroll, auto_enroll_days, auto_enroll_confirmed and
  *  auto_enroll_text_version. A missing or renamed one is a 422
  *  standing_confirmation_required, so the exact body is asserted. */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/api/client", async (importOriginal) => {
@@ -111,23 +113,70 @@ describe("a rate-limit body without a message", () => {
   });
 });
 
+/** Every reason code `standing_enrollment` can store on a sequence or return,
+ *  read out of the service's SOURCE at test time. A hand-copied list here is
+ *  what went stale: `run_error` was added to the service and read "Reason
+ *  code: run_error" on the sequence card. Found the way the backend's own
+ *  test finds them (tests/test_pipeline_run.py `_standing_reasons`): the
+ *  constants from NO_STANDING_SEQUENCE up to `_QUIET_REASONS`, the string
+ *  keys of the owner notices, and `sequence_<status>` for every stopped
+ *  sequence status. */
+function serviceReasons(): string[] {
+  const repo = path.resolve(__dirname, "../../..");
+  const service = readFileSync(path.join(repo, "app/services/standing_enrollment.py"), "utf8");
+  const start = service.indexOf("\nNO_STANDING_SEQUENCE = ");
+  const end = service.indexOf("\n_QUIET_REASONS = ");
+  expect(start, "reason constants not found").toBeGreaterThan(-1);
+  expect(end, "_QUIET_REASONS not found").toBeGreaterThan(start);
+  const reasons = new Set<string>();
+  for (const m of service.slice(start, end).matchAll(/^[A-Z][A-Z_]*\s*=\s*"([a-z_]+)"\s*$/gm)) {
+    reasons.add(m[1]);
+  }
+  const notice = service.match(/\n_NOTICE = \{\n([\s\S]*?)\n\}\n/);
+  expect(notice, "_NOTICE not found").not.toBeNull();
+  for (const m of (notice as RegExpMatchArray)[1].matchAll(/^\s+"([a-z_]+)":/gm)) {
+    reasons.add(m[1]);
+  }
+  // `_refusal` builds f"sequence_{status}" for a stopped sequence.
+  const engine = readFileSync(path.join(repo, "app/services/sequence_engine.py"), "utf8");
+  const stopped = engine.match(/STOPPED_SEQUENCE_STATUSES[^=\n]*=\s*frozenset\(\{([^}]*)\}\)/);
+  expect(stopped, "STOPPED_SEQUENCE_STATUSES not found").not.toBeNull();
+  for (const m of (stopped as RegExpMatchArray)[1].matchAll(/SequenceStatus\.([A-Z_]+)/g)) {
+    reasons.add(`sequence_${m[1].toLowerCase()}`);
+  }
+  return [...reasons].sort();
+}
+
 describe("autoEnrollReasonText", () => {
-  // Every reason standing_enrollment.enroll_new_leads can store or return
-  // (app/services/standing_enrollment.py: the constants and `_refusal`).
-  const SERVICE_REASONS = [
-    "no_standing_sequence", "no_new_leads", "confirmation_missing", "confirmation_stale",
-    "campaign_paused", "campaign_ended", "sequence_pending_approval", "sequence_paused",
-    "sequence_completed", "owner_not_found", "auto_enroll_ended", "autopilot_on",
-    "channel_not_email",
-  ];
+  const SERVICE_REASONS = serviceReasons();
+
+  it("really finds the service's reasons", () => {
+    for (const known of ["no_new_leads", "auto_enroll_ended", "autopilot_on", "launch_refused",
+                         "run_error", "run_in_progress", "sequence_paused",
+                         "sequence_completed", "confirmation_stale"]) {
+      expect(SERVICE_REASONS, known).toContain(known);
+    }
+    expect(SERVICE_REASONS.length).toBeGreaterThanOrEqual(15);
+  });
 
   it("has words for every reason code the service returns", () => {
     for (const code of SERVICE_REASONS) {
-      expect(AUTO_ENROLL_REASON_TEXT[code], code).toBeTruthy();
-      expect(autoEnrollReasonText(code)).toBe(AUTO_ENROLL_REASON_TEXT[code]);
-      // Plain words, not the code.
-      expect(autoEnrollReasonText(code)).not.toContain("_");
+      const text = autoEnrollReasonText(code);
+      expect(text, code).toBeTruthy();
+      // Plain words, not the code, and not the unknown-code fallback.
+      expect(text, code).not.toContain("_");
+      expect(text, code).not.toMatch(/^Reason code:/);
+      // `launch_refused` carries the gate's own sentence and is worded apart.
+      if (code !== "launch_refused") {
+        expect(AUTO_ENROLL_REASON_TEXT[code], code).toBeTruthy();
+        expect(text).toBe(AUTO_ENROLL_REASON_TEXT[code]);
+      }
     }
+  });
+
+  it("a run that failed part-way says so, and says what to do", () => {
+    expect(autoEnrollReasonText("run_error")).toMatch(/failed/i);
+    expect(autoEnrollReasonText("run_error")).toMatch(/run the pipeline again/i);
   });
 
   it("launch_refused shows the gate's own text", () => {

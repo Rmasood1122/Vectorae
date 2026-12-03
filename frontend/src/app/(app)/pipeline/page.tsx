@@ -5,10 +5,11 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listAllLeadsForStrategy, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
-import { type PipelineRunRow, overallMessage, rowFromError, rowFromResult,
-         runPipeline } from "@/lib/api/pipelineRun";
+import { sessionEpoch } from "@/lib/api/client";
+import { type PipelineRunRow, type PipelineRunSnapshot, overallMessage, pipelineRunKey,
+         rowFromError, rowFromResult, runPipeline } from "@/lib/api/pipelineRun";
+import { useLeaveWarningWhileRunning, usePipelineRunSnapshot } from "@/lib/pipelineRunGuard";
 import { listStrategies } from "@/lib/api/strategies";
-import { getActiveWorkspace } from "@/lib/workspace";
 import type { LeadOut, LeadStatus } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -190,40 +191,43 @@ function LeadCard({
   );
 }
 
-/** What the last Run Pipeline click did. Kept in the query cache, per
- *  workspace, rather than in component state: the panel links to the Needs
- *  approval tab, and coming back from it must not have thrown the results
- *  away (or re-enabled the button while a run is still going). A full page
- *  reload does clear it. */
-interface PipelineRunSnapshot {
-  rows: PipelineRunRow[];
-  total: number;
-  running: boolean;
-}
-
+/** Run Pipeline for every strategy of the workspace in use. What the click
+ *  did is kept in the query cache (PipelineRunSnapshot, lib/api/pipelineRun):
+ *  the panel links to the Needs approval tab, and coming back from it must
+ *  not have thrown the results away (or re-enabled the button while a run is
+ *  still going). The shell reads the same entry to lock the workspace
+ *  switcher while it runs. A full page reload does clear it. */
 function useRunPipeline() {
   const toast = useToast();
   const qc = useQueryClient();
-  const key = ["pipeline-run-results", getActiveWorkspace() ?? "personal"];
-  // Never fetched: the cache entry is written by run() below.
-  const { data: snapshot } = useQuery<PipelineRunSnapshot | null>({
-    queryKey: key,
-    queryFn: () => null,
-    enabled: false,
-    gcTime: Infinity,
-  });
+  const key = pipelineRunKey();
+  const snapshot = usePipelineRunSnapshot();
   // Until the snapshot exists (listing strategies), this keeps the button off.
   const [starting, setStarting] = useState(false);
+  const running = starting || !!snapshot?.running;
+  // Also set by the shell's workspace switcher; here too, because this page
+  // can be rendered without it and the run must be protected either way.
+  useLeaveWarningWhileRunning(running);
 
   const run = async () => {
     if (starting || snapshot?.running) return;
+    // The account this run belongs to. If the session ends or is replaced
+    // before the loop finishes (sign-out, a refused refresh, another
+    // sign-in), the loop stops: the remaining strategies are another
+    // account's ids and the token would be another account's token.
+    const session = sessionEpoch();
+    const sessionChanged = () => sessionEpoch() !== session;
     setStarting(true);
     let strats: Awaited<ReturnType<typeof listStrategies>>;
     try {
       // Same workspace as the run-outbound calls below (see useAllLeads).
       strats = await listStrategies();
     } catch {
-      toast("Could not load your campaigns, so nothing was run.", "error");
+      setStarting(false);
+      if (!sessionChanged()) toast("Could not load your campaigns, so nothing was run.", "error");
+      return;
+    }
+    if (sessionChanged()) {
       setStarting(false);
       return;
     }
@@ -241,12 +245,20 @@ function useRunPipeline() {
     // One call per strategy, in turn, and NEVER a retry: the route allows 5
     // calls an hour per strategy and a call can start paid lead sourcing.
     for (const s of strats) {
+      let row: PipelineRunRow;
       try {
-        rows.push(rowFromResult(s, await runPipeline(s.id)));
+        row = rowFromResult(s, await runPipeline(s.id));
       } catch (err) {
         // Shown as what it is (refused / rate limited / failed), never skipped.
-        rows.push(rowFromError(s, err));
+        row = rowFromError(s, err);
       }
+      if (sessionChanged()) {
+        // Nothing of this run is shown to, or continued for, whoever is
+        // signed in next; the entry is emptied so the run reads as over.
+        qc.setQueryData<PipelineRunSnapshot | null>(key, null);
+        return;
+      }
+      rows.push(row);
       publish(true);
     }
     publish(false);
@@ -259,7 +271,7 @@ function useRunPipeline() {
 
   const dismiss = () => qc.setQueryData<PipelineRunSnapshot | null>(key, null);
 
-  return { run, running: starting || !!snapshot?.running, snapshot: snapshot ?? null, dismiss };
+  return { run, running, snapshot, dismiss };
 }
 
 type PipelineView = "board" | "funnel";

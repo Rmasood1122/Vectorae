@@ -123,7 +123,11 @@ export function standingErrorMessage(error: unknown): string {
  *  `auto_enroll_last_reason` or return (app/services/standing_enrollment.py:
  *  the reason constants and `_refusal`); the sentences follow that module's
  *  own `_NOTICE`. `launch_refused: <text>` is handled apart, because it
- *  carries the launch gate's own sentence. */
+ *  carries the launch gate's own sentence.
+ *
+ *  Kept complete by src/tests/standingSequenceApi.test.ts, which reads the
+ *  reason codes out of the service's source: a reason added there without a
+ *  sentence here fails that test. */
 export const AUTO_ENROLL_REASON_TEXT: Record<string, string> = {
   no_new_leads: "No new verified lead was waiting to be enrolled.",
   no_standing_sequence: "Automatic enrolment was not on for any sequence of this strategy.",
@@ -147,6 +151,15 @@ export const AUTO_ENROLL_REASON_TEXT: Record<string, string> = {
   channel_not_email:
     "The sequence now has a step that is not email. Automatic enrolment is email only for now.",
   owner_not_found: "The account that owns this strategy was not found.",
+  // Stored when enrolment raised part-way: the run is recorded, then the
+  // error is re-raised to whoever started it (standing_enrollment.RUN_ERROR).
+  run_error:
+    "The enrolment run failed part-way and enrolled nobody. Run the pipeline again; " +
+    "if it keeps failing, ask your administrator to check the logs.",
+  // Returned, never stored: another run holds the strategy's run lock.
+  run_in_progress:
+    "Another enrolment run for this strategy was already in progress, so this one " +
+    "enrolled nobody itself.",
 };
 
 /** Reasons that are not a stop: the run worked and there was simply nobody

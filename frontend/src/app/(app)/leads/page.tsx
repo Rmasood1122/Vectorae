@@ -45,12 +45,18 @@ function strategyFromQuery(value: string | null): string | undefined {
   return value && UUID.test(value) ? value : undefined;
 }
 
-interface Filters { status?: LeadStatus; strategy?: string }
+/** `invalidStrategy`: the link named a campaign with a value that is not an
+ *  id. It is ignored (above), and the page says so -- a link that silently
+ *  opens every campaign's leads reads as "this campaign has all of these". */
+interface Filters { status?: LeadStatus; strategy?: string; invalidStrategy?: boolean }
 
 function filtersFromQuery(params: { get(name: string): string | null }): Filters {
+  const rawStrategy = params.get("strategy");
+  const strategy = strategyFromQuery(rawStrategy);
   return {
     status: statusFromQuery(params.get("status")),
-    strategy: strategyFromQuery(params.get("strategy")),
+    strategy,
+    ...(rawStrategy && !strategy ? { invalidStrategy: true } : {}),
   };
 }
 
@@ -98,7 +104,7 @@ function LeadsView() {
     setFilterState(filtersFromQuery(params));
     setOffset(0);
   }
-  const { status: statusFilter, strategy: strategyFilter } = filters;
+  const { status: statusFilter, strategy: strategyFilter, invalidStrategy } = filters;
 
   const setFilters = useCallback((next: Filters) => {
     const query = new URLSearchParams();
@@ -150,6 +156,14 @@ function LeadsView() {
           Import Leads
         </Button>
       </div>
+
+      {invalidStrategy && (
+        <p role="status" data-testid="leads-invalid-filter"
+           className="rounded border border-warning bg-card px-3 py-2 text-sm">
+          The campaign filter in this link was not valid, so it was ignored. Leads
+          from all campaigns are shown; choose a campaign below to filter.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-start gap-3">
         {/* Search bar */}

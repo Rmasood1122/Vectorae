@@ -16,7 +16,7 @@
  *  one text while the server records another. Until it has loaded, nothing
  *  can be switched on. */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AUTO_ENROLL_QUIET_REASONS,
@@ -68,13 +68,25 @@ export function useAutoEnrollForbidden(): boolean {
 }
 
 /** What the person has entered. `days: null` = untouched, so the server's
- *  default applies. */
+ *  default applies. `confirmedVersion` is the version of the text that was
+ *  ON SCREEN when the box was ticked: a tick is a confirmation of that text
+ *  and of no other. `textChanged` is set when a tick was withdrawn because
+ *  the server's text changed under it, so the person is told why. */
 export interface AutoEnrollDraft {
   days: string | null;
   confirmed: boolean;
+  confirmedVersion: string | null;
+  textChanged?: boolean;
 }
 
-export const EMPTY_AUTO_ENROLL_DRAFT: AutoEnrollDraft = { days: null, confirmed: false };
+export const EMPTY_AUTO_ENROLL_DRAFT: AutoEnrollDraft = {
+  days: null, confirmed: false, confirmedVersion: null,
+};
+
+/** The draft with its tick withdrawn (switching off, or a changed text). */
+export function withoutTick(draft: AutoEnrollDraft, textChanged = false): AutoEnrollDraft {
+  return { ...draft, confirmed: false, confirmedVersion: null, textChanged };
+}
 
 function parseDays(draft: AutoEnrollDraft, basis: StandingLawfulBasis): number | null {
   if (draft.days === null) return basis.default_days;
@@ -85,14 +97,18 @@ function parseDays(draft: AutoEnrollDraft, basis: StandingLawfulBasis): number |
 }
 
 /** What to send, or null while it may not be sent: the text has not loaded,
- *  the days are out of range, or the box is not ticked. */
+ *  the days are out of range, the box is not ticked -- or it was ticked for
+ *  a different version of the text than the one the server serves now (the
+ *  text is refetched; a tick must not be sent with a version it was not
+ *  given for). The version sent is the one that was ticked. */
 export function resolveAutoEnroll(
   draft: AutoEnrollDraft,
   basis: StandingLawfulBasis | undefined,
 ): AutoEnrollOn | null {
   if (!basis || !draft.confirmed) return null;
+  if (draft.confirmedVersion !== basis.version) return null;
   const days = parseDays(draft, basis);
-  return days === null ? null : { days, confirmedVersion: basis.version };
+  return days === null ? null : { days, confirmedVersion: draft.confirmedVersion };
 }
 
 /** The days field, the server's confirmation text and its checkbox. */
@@ -107,6 +123,16 @@ export function AutoEnrollConfirmation({
 }) {
   const id = useId();
   const basis = useStandingLawfulBasis();
+
+  // The text is refetched (it is never cached for the session). If it comes
+  // back as another version while the box is ticked, the tick was for words
+  // that are no longer on screen: withdraw it and ask again.
+  const currentVersion = basis.data?.version;
+  const tickIsStale = draft.confirmed && currentVersion !== undefined
+    && draft.confirmedVersion !== currentVersion;
+  useEffect(() => {
+    if (tickIsStale) onChange(withoutTick(draft, true));
+  }, [tickIsStale, draft, onChange]);
 
   if (basis.isLoading) {
     return <p role="status" className="text-sm text-muted-foreground">Loading the confirmation text…</p>;
@@ -125,7 +151,7 @@ export function AutoEnrollConfirmation({
     );
   }
 
-  const { text, default_days: defaultDays, max_days: maxDays } = basis.data;
+  const { text, version, default_days: defaultDays, max_days: maxDays } = basis.data;
   const daysInvalid = parseDays(draft, basis.data) === null;
 
   return (
@@ -160,12 +186,21 @@ export function AutoEnrollConfirmation({
          className="rounded border border-border bg-muted/30 p-3 text-sm">
         {text}
       </p>
+      {draft.textChanged && !draft.confirmed && (
+        <p role="alert" className="text-sm text-destructive">
+          The confirmation text has changed since you ticked the box. Read the
+          text above again and confirm it.
+        </p>
+      )}
       <div className="flex items-start gap-2 text-sm">
         <Checkbox
           id={`${id}-confirm`}
-          checked={draft.confirmed}
+          checked={draft.confirmed && !tickIsStale}
           disabled={disabled}
-          onCheckedChange={(confirmed) => onChange({ ...draft, confirmed })}
+          onCheckedChange={(confirmed) => onChange(confirmed
+            // Recorded with the version of the text shown at this moment.
+            ? { ...draft, confirmed: true, confirmedVersion: version, textChanged: false }
+            : withoutTick(draft))}
           aria-describedby={`${id}-text`}
           className="mt-0.5"
         />
@@ -314,6 +349,9 @@ export function AutoEnrollSwitch({
         <Modal
           open
           onClose={() => close()}
+          // Escape must not close it mid-save: the answer (or the server's
+          // refusal) would land in a dialog that is no longer shown.
+          locked={change.isPending}
           title={asking === "on"
             ? `Enrol new verified leads automatically — ${sequence.name}`
             : `New end date for automatic enrolment — ${sequence.name}`}
@@ -342,7 +380,7 @@ export function AutoEnrollSwitch({
       )}
 
       {asking === "off" && (
-        <Modal open onClose={() => close()}
+        <Modal open onClose={() => close()} locked={change.isPending}
                title={`Switch automatic enrolment off — ${sequence.name}`}>
           <div className="space-y-4">
             <p className="text-sm">{AUTO_ENROLL_OFF_TEXT}</p>
@@ -391,6 +429,9 @@ export function AutoEnrollStatus({ sequence }: { sequence: SequenceOut }) {
   const reasonText = autoEnrollReasonText(reason);
   const enrolled = sequence.auto_enroll_last_enrolled ?? 0;
   const stopped = reason !== null && !AUTO_ENROLL_QUIET_REASONS.includes(reason);
+  // Eligible leads the pacing caps left for the next run. They are not lost,
+  // and without this line "enrolled 50 leads" reads as "that was all of them".
+  const heldBack = lastRunAt ? (sequence.auto_enroll_last_held_back ?? 0) : 0;
 
   return (
     <div className="space-y-0.5 text-xs" data-testid="auto-enroll-status">
@@ -408,6 +449,11 @@ export function AutoEnrollStatus({ sequence }: { sequence: SequenceOut }) {
           No run yet. Leads are enrolled when a lead search finishes or when you run the pipeline.
         </p>
       ) : null}
+      {heldBack > 0 && (
+        <p data-testid="auto-enroll-held-back" className="text-muted-foreground">
+          {heldBack} more {heldBack === 1 ? "is" : "are"} waiting for the next run.
+        </p>
+      )}
     </div>
   );
 }

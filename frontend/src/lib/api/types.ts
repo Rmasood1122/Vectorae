@@ -489,6 +489,9 @@ export interface SequenceOut {
   auto_enroll_last_run_at?: string | null;
   auto_enroll_last_reason?: string | null;
   auto_enroll_last_enrolled?: number | null;
+  /** Eligible leads the pacing caps left for the next run: not dropped, not
+   *  marked. Null when the last run was refused before pacing. */
+  auto_enroll_last_held_back?: number | null;
 }
 
 // --------------------------------------------------------------------------

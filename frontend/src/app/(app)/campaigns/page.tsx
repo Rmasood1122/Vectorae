@@ -5,8 +5,10 @@ import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listStrategies } from "@/lib/api/strategies";
 import { useCampaign, useSequences } from "@/lib/api/hooks";
-import { pauseCampaign, resumeCampaign, runOutbound,
+import { pauseCampaign, resumeCampaign,
          updateFollowupSettings } from "@/lib/api/campaigns";
+import { type PipelineRunRow, type PipelineRunStrategy, rowFromError, rowFromResult,
+         runPipeline } from "@/lib/api/pipelineRun";
 import type { SequenceOut, SequenceStepOut, StrategyOut } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -17,6 +19,7 @@ import { useToast } from "@/components/ui/toast";
 import { StrategyCalls } from "@/components/calls/CallHistory";
 import { AutoEnrollStatus, AutoEnrollSwitch } from "@/components/campaigns/AutoEnroll";
 import { CreateSequenceModal } from "@/components/campaigns/CreateSequenceModal";
+import { PipelineRunOutcome } from "@/components/pipeline/PipelineRunPanel";
 import { DeleteSequenceDialog } from "@/components/campaigns/DeleteSequenceDialog";
 import { EnrollLeadsModal } from "@/components/campaigns/EnrollLeadsModal";
 import { FunnelHeatmap } from "@/components/campaigns/FunnelHeatmap";
@@ -182,7 +185,12 @@ function FollowupSettings({
   );
 }
 
-function SequencesPanel({ strategyId }: { strategyId: string }) {
+function SequencesPanel({ strategyId, strategy }: {
+  strategyId: string;
+  /** The strategy as GET /strategies listed it: its name, and the status and
+   *  campaign state a refusal's plain line is chosen from. */
+  strategy?: PipelineRunStrategy;
+}) {
   const toast = useToast();
   const qc = useQueryClient();
   const { data, isLoading, error } = useSequences(strategyId);
@@ -191,14 +199,35 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
   const [deleting, setDeleting] = useState<SequenceOut | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
-  const { mutate: sendNow, isPending: isSending } = useMutation({
-    mutationFn: () => runOutbound(strategyId),
-    onSuccess: (result) => {
-      toast(`Queued ${result.queued} messages`, "success");
-      qc.invalidateQueries({ queryKey: ["sequences"] });
+  // The same call as the Pipeline page's button, for this one strategy:
+  // POST /strategies/{id}/run-outbound. It does NOT force a send. It starts a
+  // lead search if one is due, enrols new verified leads into the standing
+  // sequence, nudges Autopilot and hands over the messages ALREADY due --
+  // every send-time check still applies. So it is not called "Send now", and
+  // what it did is the server's own summary, worded as the Pipeline page
+  // words it (refused / rate limited / failed included). One call, never
+  // retried: the route allows 5 an hour and a call can start paid sourcing.
+  const [runResult, setRunResult] = useState<{ strategyId: string; row: PipelineRunRow } | null>(null);
+  const target: PipelineRunStrategy = strategy ?? { id: strategyId };
+  const { mutate: runNow, isPending: isRunning } = useMutation({
+    mutationFn: async (): Promise<PipelineRunRow> => {
+      try {
+        return rowFromResult(target, await runPipeline(strategyId));
+      } catch (err) {
+        return rowFromError(target, err);
+      }
     },
-    onError: (e) => toast((e as Error).message, "error"),
+    onSuccess: (row) => {
+      setRunResult({ strategyId, row });
+      toast(row.text, row.state === "done" ? "success"
+        : row.state === "failed" ? "error" : "info");
+      qc.invalidateQueries({ queryKey: ["sequences"] });
+      qc.invalidateQueries({ queryKey: ["campaign"] });
+    },
   });
+  // A result belongs to the strategy it was run for, not to whichever one is
+  // selected afterwards.
+  const shownRun = runResult && runResult.strategyId === strategyId ? runResult.row : null;
 
   // sequence-management-ui: "Activate" and "Enroll Leads" both open the
   // same picker (leaving every lead unchecked enrolls every verified one,
@@ -237,6 +266,16 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
             + New sequence
           </Button>
         </div>
+        {shownRun && (
+          <section aria-label="Pipeline run result" data-testid="campaign-run-result"
+                   className="mb-3 flex items-start justify-between gap-3 rounded border border-border bg-card p-3 text-sm">
+            <PipelineRunOutcome row={shownRun} />
+            <Button variant="outline" size="sm" onClick={() => setRunResult(null)}
+                    aria-label="Dismiss pipeline run result">
+              Dismiss
+            </Button>
+          </section>
+        )}
         <div className="space-y-2">
         {deleting && (
           <DeleteSequenceDialog
@@ -257,11 +296,12 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
                 {seq.status === "active" && (
                   <Button
                     size="sm"
-                    onClick={() => sendNow()}
-                    disabled={isSending}
-                    aria-label={`Send now for sequence ${seq.name}`}
+                    onClick={() => runNow()}
+                    disabled={isRunning}
+                    aria-busy={isRunning}
+                    title="Runs the pipeline for this campaign: starts a lead search if one is due, enrols new verified leads and hands over the messages already due. It does not force a send."
                   >
-                    {isSending ? "Sending…" : "Send now"}
+                    {isRunning ? "Running…" : "Run pipeline now"}
                   </Button>
                 )}
 
@@ -364,20 +404,25 @@ export default function CampaignsPage() {
     TABS.includes(initialTab as Tab) ? (initialTab as Tab) : "overview",
   );
   const { data: strats } = useStrategyList();
-  const { data: campaign, isLoading: camLoading, error: camError } = useCampaign(strategyId);
+  // The strategy every part of this page acts on: the one picked, else the
+  // first listed -- the same one the select shows. The overview query, Pause
+  // and Resume used the raw state instead, so with no manual pick (every
+  // single-strategy account) the overview never loaded and Pause would have
+  // posted to /strategies//campaign/pause.
+  const effectiveStratId = strategyId || (strats?.[0]?.id ?? "");
+  const effectiveStrategy = strats?.find((s) => s.id === effectiveStratId);
+  const { data: campaign, isLoading: camLoading, error: camError } = useCampaign(effectiveStratId);
 
   const { mutate: pause } = useMutation({
-    mutationFn: () => pauseCampaign(strategyId),
+    mutationFn: () => pauseCampaign(effectiveStratId),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["campaign"] }); toast("Campaign paused", "info"); },
     onError: (e) => toast((e as Error).message, "error"),
   });
   const { mutate: resume } = useMutation({
-    mutationFn: () => resumeCampaign(strategyId),
+    mutationFn: () => resumeCampaign(effectiveStratId),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["campaign"] }); toast("Campaign resumed", "success"); },
     onError: (e) => toast((e as Error).message, "error"),
   });
-
-  const effectiveStratId = strategyId || (strats?.[0]?.id ?? "");
 
   return (
     <div className="space-y-4">
@@ -488,7 +533,7 @@ export default function CampaignsPage() {
       )}
 
       {tab === "sequences" && effectiveStratId && (
-        <SequencesPanel strategyId={effectiveStratId} />
+        <SequencesPanel strategyId={effectiveStratId} strategy={effectiveStrategy} />
       )}
       {tab === "templates" && effectiveStratId && (
         <TemplatesPanel strategyId={effectiveStratId}

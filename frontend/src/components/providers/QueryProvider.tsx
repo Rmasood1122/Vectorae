@@ -9,8 +9,9 @@
  * crashed at runtime with "No QueryClient set, use QueryClientProvider to
  * set one" because this provider never actually provided one.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SESSION_ENDED_EVENT } from "@/lib/api/client";
 
 export function QueryProvider({ children }: { children: ReactNode }) {
   // useState ensures one QueryClient per component tree (not per render),
@@ -28,6 +29,19 @@ export function QueryProvider({ children }: { children: ReactNode }) {
         },
       })
   );
+
+  // This client lives in the root layout, so it outlives a sign-out, and its
+  // keys (["strategies"], ["leads", "all"], the Run Pipeline results) do not
+  // name an account. When the session ends, every cached row belongs to the
+  // account that just left: cancel what is in flight and drop all of it.
+  useEffect(() => {
+    const drop = () => {
+      void queryClient.cancelQueries();
+      queryClient.clear();
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, drop);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, drop);
+  }, [queryClient]);
 
   return (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

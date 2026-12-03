@@ -27,6 +27,7 @@ import {
 } from "../auth-session";
 import { isNative } from "../platform";
 import { WORKSPACE_HEADER, getActiveWorkspace, setActiveWorkspace } from "../workspace";
+import { SESSION_ENDED_EVENT } from "../sessionEvents";
 
 /** PERSISTENT SIGN-IN
  *
@@ -153,12 +154,37 @@ export function saveSession(tokens: {
   scheduleProactiveRefresh(tokens.expires_in);
 }
 
+export { SESSION_ENDED_EVENT };
+
+let sessionEpochCounter = 0;
+
+/** A number that changes every time the session ends or is replaced. Work
+ *  that spans several requests (the Run Pipeline loop) reads it at the start
+ *  and stops when it has changed, so it can never carry on with the next
+ *  account's token. */
+export function sessionEpoch(): number {
+  return sessionEpochCounter;
+}
+
+/** Drop everything that belongs to the account that was signed in, short of
+ *  the tokens themselves: the selected workspace (a preference of THAT
+ *  account; the next one must start in its own personal workspace) and, via
+ *  the event, every in-memory cache. */
+export function announceSessionEnded(): void {
+  sessionEpochCounter += 1;
+  setActiveWorkspace(null);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+  }
+}
+
 export function clearSession() {
   if (proactiveRefreshTimer) {
     clearTimeout(proactiveRefreshTimer);
     proactiveRefreshTimer = null;
   }
   void clearAuthSession();
+  announceSessionEnded();
 }
 
 /** Synchronous: is there an access token in THIS tab right now? A returning
