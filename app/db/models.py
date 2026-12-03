@@ -1523,6 +1523,20 @@ class Sequence(TimestampMixin, Base):
     )
     auto_enroll_text_version: Mapped[str | None] = mapped_column(String(60), nullable=True)
     auto_enroll_confirmed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "For a month": after this instant nobody NEW is enrolled. It bounds
+    # enrolment only -- the sequence is not completed by it, so people already
+    # enrolled receive their remaining steps (unlike campaign_ends_at above).
+    auto_enroll_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The last enrolment run's outcome, so a stop is visible on the sequence.
+    auto_enroll_last_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    auto_enroll_last_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_enroll_last_enrolled: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # {"<reason>": "<iso ts>"} -- the owner is told once per distinct reason.
+    auto_enroll_notified_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     strategy: Mapped["Strategy"] = relationship(back_populates="sequences")
     steps: Mapped[list["SequenceStep"]] = relationship(

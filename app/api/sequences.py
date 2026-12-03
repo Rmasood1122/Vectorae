@@ -158,9 +158,16 @@ class SequenceCreate(BaseModel):
     # --- Standing sequence (docs/features/standing-sequence.md) ------------
     auto_enroll: bool = Field(
         default=False,
-        description="Enroll every newly verified lead of this strategy into this "
-                    "sequence automatically when its batch finishes. Needs the two "
-                    "confirmation fields below. One per strategy per channel.")
+        description="Enroll this strategy's verified leads that are in no sequence "
+                    "into this sequence automatically, a capped number per run, "
+                    "until auto_enroll_days have passed. Email sequences only; "
+                    "refused while Autopilot is on. Needs the two confirmation "
+                    "fields below. One per strategy.")
+    auto_enroll_days: int | None = Field(
+        default=None, ge=1, le=standing_enrollment.MAX_DAYS,
+        description="How many days automatic enrolment runs from now (default 30). "
+                    "It bounds ENROLMENT only: people already enrolled keep "
+                    "receiving their remaining steps after it.")
     # LEGAL GUARD (app/services/standing_enrollment.py): confirmed once here
     # and STORED, instead of on every enroll call. Optional in the schema so
     # a missing one gets the guard's own 422, not a bare "field required".
@@ -176,10 +183,12 @@ class SequenceCreate(BaseModel):
 class SequencePatch(BaseModel):
     """A PARTIAL sequence update: every field optional, nothing defaulted
     (the StepPatch rule -- a creation model here would be a PUT). Only
-    `auto_enroll` is changeable today; the two confirmation fields are read
-    only when it is being switched ON."""
+    `auto_enroll` and its duration are changeable today; the two confirmation
+    fields are read when it is being switched ON or its end date changed."""
 
     auto_enroll: bool | None = None
+    auto_enroll_days: int | None = Field(default=None, ge=1,
+                                         le=standing_enrollment.MAX_DAYS)
     auto_enroll_confirmed: bool | None = None
     auto_enroll_text_version: str | None = Field(default=None, max_length=60)
 
@@ -260,6 +269,13 @@ class SequenceOut(BaseModel):
     auto_enroll: bool = False
     auto_enroll_confirmed_at: datetime | None = None
     auto_enroll_text_version: str | None = None
+    # After this nobody NEW is enrolled; the sequence itself is not stopped.
+    auto_enroll_ends_at: datetime | None = None
+    # The last automatic enrolment run: when, why it enrolled nobody (null =
+    # it enrolled), and how many it enrolled.
+    auto_enroll_last_run_at: datetime | None = None
+    auto_enroll_last_reason: str | None = None
+    auto_enroll_last_enrolled: int | None = None
 
 
 class EnrollRequest(BaseModel):
@@ -365,6 +381,14 @@ def _standing_http_error(exc: standing_enrollment.StandingEnrollmentError) -> HT
         return HTTPException(status_code=409, detail={
             "error": "standing_sequence_exists", "message": str(exc),
             "sequence_id": str(exc.sequence_id)})
+    if isinstance(exc, standing_enrollment.EmailOnly):
+        return HTTPException(status_code=409, detail={
+            "error": "standing_email_only", "message": str(exc)})
+    if isinstance(exc, standing_enrollment.AutopilotIsOn):
+        return HTTPException(status_code=409, detail={
+            "error": "standing_autopilot_on", "message": str(exc)})
+    if isinstance(exc, standing_enrollment.DurationInvalid):
+        return HTTPException(status_code=422, detail=str(exc))
     return HTTPException(status_code=409, detail={
         "error": "standing_sequence_unavailable", "message": str(exc)})
 
@@ -378,6 +402,9 @@ def create_sequence(
     current_user: User = Depends(get_current_user),
 ) -> Sequence:
     strategy = _owned_strategy(db, strategy_id, current_user)
+    if body.auto_enroll_days is not None and not body.auto_enroll:
+        raise HTTPException(status_code=422,
+                            detail="auto_enroll_days needs auto_enroll: true")
     if body.auto_enroll:
         # Refused BEFORE anything is created (the Autopilot opt-in order).
         _require_standing_actor(request)
@@ -385,7 +412,9 @@ def create_sequence(
             standing_enrollment.check_switch_on(
                 db, strategy_id=strategy.id, channel=body.channel, audience=body.audience,
                 confirmed=body.auto_enroll_confirmed,
-                text_version=body.auto_enroll_text_version)
+                text_version=body.auto_enroll_text_version,
+                step_channels=[s.channel for s in body.steps],
+                days=body.auto_enroll_days)
         except standing_enrollment.StandingEnrollmentError as exc:
             raise _standing_http_error(exc) from None
     # The per-step shape rules live in sequence_admin, so a step appended
@@ -461,7 +490,7 @@ def create_sequence(
         try:
             standing_enrollment.set_auto_enroll(
                 db, sequence, enabled=True, confirmed=body.auto_enroll_confirmed,
-                text_version=body.auto_enroll_text_version,
+                text_version=body.auto_enroll_text_version, days=body.auto_enroll_days,
                 actor_id=_actor(request, current_user).id, owner_id=current_user.id,
                 request=request)
         except standing_enrollment.StandingEnrollmentError as exc:
@@ -811,16 +840,29 @@ def update_sequence(
 ) -> Sequence:
     """Partially update a sequence. Only the fields you send change.
 
-    `auto_enroll: true` switches automatic enrolment ON and needs
-    `auto_enroll_confirmed: true` + the current `auto_enroll_text_version`
-    (422 `standing_confirmation_required`); a second standing sequence on the
-    same strategy and channel is 409 `standing_sequence_exists`. `false`
-    switches it off and needs no confirmation. Nothing is enrolled by this
-    call: the next finished lead batch is (docs/features/standing-sequence.md).
+    `auto_enroll: true` switches automatic enrolment ON for
+    `auto_enroll_days` (default 30) and needs `auto_enroll_confirmed: true` +
+    the current `auto_enroll_text_version` (422
+    `standing_confirmation_required`). Refused with 409 for a second standing
+    sequence (`standing_sequence_exists`), a sequence or step that is not
+    email (`standing_email_only`) and a strategy with Autopilot on
+    (`standing_autopilot_on`). Sending `auto_enroll_days` for a sequence that
+    is already on changes its end date -- counted from now -- and needs the
+    confirmation again. `false` switches it off and needs no confirmation: it
+    stops NEW enrolments only. Nothing is enrolled by this call
+    (docs/features/standing-sequence.md).
     """
     sequence = _owned_sequence(db, sequence_id, current_user)
     provided = body.model_dump(exclude_unset=True)
     wanted = provided.get("auto_enroll")
+    days = provided.get("auto_enroll_days")
+    if wanted is None and days is not None:
+        if not sequence.auto_enroll:
+            raise HTTPException(
+                status_code=422,
+                detail="auto_enroll_days needs auto_enroll: true (automatic enrolment "
+                       "is off for this sequence)")
+        wanted = True                       # a new end date is a new confirmation
     if wanted is None or (wanted is False and not sequence.auto_enroll):
         return sequence                     # nothing asked for, or already off
     if wanted:
@@ -830,6 +872,7 @@ def update_sequence(
             db, sequence, enabled=wanted,
             confirmed=provided.get("auto_enroll_confirmed"),
             text_version=provided.get("auto_enroll_text_version"),
+            days=days if wanted else None,
             actor_id=_actor(request, current_user).id, owner_id=current_user.id,
             request=request)
     except standing_enrollment.StandingEnrollmentError as exc:
