@@ -168,7 +168,37 @@ No new error code.
 - **The daily job stops at the first batch it cannot publish.** That batch is marked `FAILED` and the exception propagates, so the task retries once after five minutes and the strategies after it wait for the retry.
 - **A strategy with no criteria on record gets no leads from the daily job** until someone presses Find leads once (or Autopilot records criteria). It is logged and counted, not notified to the owner.
 - **The row lock is held until the transaction ends.** A click that starts nothing keeps the strategy row locked until the request's next commit or its end.
-- **The web client still has to show the result.** `frontend/src/app/(app)/pipeline/page.tsx` adds up `messages_dispatched_now` and swallows every non-2xx answer, so the per-strategy `summary` and the 409 / 429 are not shown to anyone yet.
+
+## The web app
+
+Tests: `frontend/src/tests/pipelineRunPanel.test.tsx`, `frontend/src/tests/pipelineRunAttention.test.tsx`,
+`frontend/src/tests/campaignsPage.test.tsx`.
+
+- **Pipeline page.** "Run Pipeline" (`frontend/src/app/(app)/pipeline/page.tsx`) calls the route once per
+  strategy of the workspace in use, one after another, and shows `PipelineRunPanel`
+  (`frontend/src/components/pipeline/PipelineRunPanel.tsx`): one row per strategy, kept on the page until
+  dismissed, with a link to Needs approval. The row's text is the server's `summary`, or its refusal sentence.
+- **Seven states, each in words** (`PIPELINE_RUN_STATE_LABEL` in `frontend/src/lib/api/pipelineRun.ts`):
+  "Done", "Done, but no new lead search", "Done, with a failed step", "Nothing happened", "Refused",
+  "Rate limited", "Failed".
+- **"Done, but no new lead search"** (`no_search`) is the state for a run where something happened
+  (`nothing_happened: false`, `ok: true`) while the lead search was refused or looks stuck: `sourcing` is
+  neither `started` nor a healthy `in_flight` (`sourcingProblem`). The server's `sourcing_message` is shown on
+  its own above the summary, and the row counts as needing attention (`needsAttention`). An `in_flight`
+  batch with no `sourcing_stalled_since` is a clean "Done".
+- **Refusals are shown.** A 409, a 429 and a 404 each become a row (`rowFromError`) instead of being
+  swallowed. An answer without `summary` / `nothing_happened` (an older server) is reported as "Failed",
+  not as run.
+- **Held first messages.** The page shows no separate counter for `messages_held_for_next_sweep`; the count
+  reaches a person through the sentence the service appends to `summary`.
+- **A run is a loop in the browser.** While it is going the page asks the browser to confirm before the tab
+  is closed or reloaded, and the workspace switcher is locked (`frontend/src/lib/pipelineRunGuard.ts`).
+  Leaving anyway cuts the loop short: the strategies not yet reached are not run.
+- **Campaigns page.** The button on an active sequence card is now "Run pipeline now"
+  (`frontend/src/app/(app)/campaigns/page.tsx`); it makes the same call for that one strategy and words the
+  outcome with the same `PipelineRunOutcome`. It replaced "Send now", whose client function posted to
+  `/strategies/{id}/outbound`, a path with no route (`docs/api/ROUTES.generated.md` lists only
+  `/strategies/{strategy_id}/run-outbound`). The new button does not force a send.
 
 ## Tests
 

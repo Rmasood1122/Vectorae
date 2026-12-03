@@ -62,13 +62,27 @@ back to `scheduled`, `scheduled_at` + 24 h, `messages.error` prefixed
 `held_copy_signoff_placeholder`. The owner's own words (saved openers, approved
 replies, win-back copy) are not checked.
 
+## Related changes of the same date, specified elsewhere
+
+Three send-path changes shipped with this one and are specified in
+`docs/features/sender-account-priority.md`, not here:
+
+- a message with no sender at all is deferred (`deferred_no_sender`, `send_holds.NoSenderAccount`,
+  retried after `outreach_tasks.NO_SENDER_RETRY`) instead of failing silently
+  (`tests/test_no_sender_deferral.py`);
+- the daily-cap deferral writes its reason to `messages.error` (`send_holds.DAILY_CAP_PREFIX`);
+- `send_diagnostics.channel_readiness` counts an active custom SMTP mailbox as a sender
+  (`tests/test_send_diagnostics.py`).
+
 ## Limits
 
 - **A wrong but well-formed name is not caught.** If the model ignores the rule and
   signs "Alex", nothing here stops it. The prompt rule is unverified until a live
   eval runs (`tests/ai-golden-cases/MANIFEST.md`).
-- **The hold is not listed on the Needs-approval tab.** `pending_items.COPY_GUARD_REASONS`
-  lists the attachment and research prefixes only; the reason is on the message row.
+- **The hold is listed on the Needs-approval tab as a `copy_guard_hold` item**
+  (`pending_items.COPY_GUARD_REASONS` carries `generated_copy_guard.SIGNOFF_ERROR_PREFIX`;
+  `docs/features/needs-approval-tab.md`). It cannot be approved from there: the fix is a sender
+  name on the mailbox or the account, or the step's text.
 - `User.full_name` is documented in the model as display-only; using it to sign the
   account's own outreach is a new use, chosen because it is the only name on record
   for a Gmail sender. There is no per-strategy or per-product sender name.

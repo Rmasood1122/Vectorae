@@ -1,9 +1,11 @@
 """Sequence endpoints — create, enroll, inspect (M3)."""
 
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -138,10 +140,70 @@ class StepIn(BaseModel):
         "request")
 
 
+#: A booking link's host: dot-separated labels of letters, digits and hyphens,
+#: ending in an alphabetic label ("calendly.com", "book.example.co.uk") or an
+#: internationalised one in its ASCII form ("xn--p1ai").
+_BOOKING_HOST = re.compile(r"(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)", re.I)
+_PUNYCODE = "xn--"
+
+
+def _punycode_labels_decode(host: str) -> bool:
+    """Every "xn--" label of `host` is real punycode for a non-ASCII name.
+    A browser's URL parser refuses a host with one that is not."""
+    for label in host.lower().split("."):
+        if not label.startswith(_PUNYCODE):
+            continue
+        try:
+            decoded = label[len(_PUNYCODE):].encode("ascii").decode("punycode")
+            # The round trip through the standard library's IDNA codec also
+            # refuses a name made of characters no host name may contain.
+            if not decoded or decoded.isascii() or decoded.encode("idna") != label.encode():
+                return False
+        except (UnicodeError, ValueError):
+            return False
+    return True
+BOOKING_URL_INVALID = ("booking_url must be a full web address starting with http:// or "
+                       "https://, for example https://calendly.com/you/intro")
+
+
+def booking_url_or_none(value: str | None) -> str | None:
+    """`value` trimmed when it is a web address with a host; None for a blank.
+    Raises ValueError otherwise.
+
+    The email renderer keeps only links that match the sequence's booking_url
+    (message_personalization.strip_foreign_links), so a stored value that is
+    not a link silently leaves every email without one. No looser than the
+    web form's own check (parseBookingUrl, CreateSequenceModal.tsx): http or
+    https, no whitespace, a host with a dot, a usable port. Deliberately a
+    little stricter on the host (no bare IP address, no percent sign), so
+    nothing this accepts is something the form's URL parser refuses."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    if any(ch.isspace() or not ch.isprintable() for ch in text):
+        raise ValueError(BOOKING_URL_INVALID)
+    if not re.match(r"https?://", text, re.I):
+        raise ValueError(BOOKING_URL_INVALID)
+    try:
+        parts = urlsplit(text)
+        host, _port = parts.hostname or "", parts.port     # .port raises on a bad one
+    except ValueError:
+        raise ValueError(BOOKING_URL_INVALID) from None
+    if not _BOOKING_HOST.fullmatch(host) or not _punycode_labels_decode(host):
+        raise ValueError(BOOKING_URL_INVALID)
+    return text
+
+
 class SequenceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     channel: ChannelType = ChannelType.EMAIL
     booking_url: str | None = Field(default=None, max_length=500)
+
+    @field_validator("booking_url")
+    @classmethod
+    def _booking_url_is_a_web_address(cls, value: str | None) -> str | None:
+        return booking_url_or_none(value)
+
     steps: list[StepIn] = Field(min_length=1, max_length=SEQUENCE_STEP_CAP)
     # Local business mode, Part B: "customers" = a win-back sequence for the
     # business's own opted-in customers (flag customer_winback_enabled).
@@ -407,8 +469,8 @@ def create_sequence(
 ) -> Sequence:
     strategy = _owned_strategy(db, strategy_id, current_user)
     if body.auto_enroll_days is not None and not body.auto_enroll:
-        raise HTTPException(status_code=422,
-                            detail="auto_enroll_days needs auto_enroll: true")
+        raise _standing_http_error(standing_enrollment.DurationInvalid(
+            "auto_enroll_days needs auto_enroll: true"))
     if body.auto_enroll:
         # Refused BEFORE anything is created (the Autopilot opt-in order).
         _require_standing_actor(request)
@@ -862,10 +924,9 @@ def update_sequence(
     days = provided.get("auto_enroll_days")
     if wanted is None and days is not None:
         if not sequence.auto_enroll:
-            raise HTTPException(
-                status_code=422,
-                detail="auto_enroll_days needs auto_enroll: true (automatic enrolment "
-                       "is off for this sequence)")
+            raise _standing_http_error(standing_enrollment.DurationInvalid(
+                "auto_enroll_days needs auto_enroll: true (automatic enrolment "
+                "is off for this sequence)"))
         wanted = True                       # a new end date is a new confirmation
     if wanted is None or (wanted is False and not sequence.auto_enroll):
         return sequence                     # nothing asked for, or already off

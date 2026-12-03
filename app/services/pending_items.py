@@ -16,10 +16,15 @@ always goes through that route, with every check it already makes.
                                                         excerpt of the body
     copy_guard_hold     messages (SCHEDULED + a copy    never: the fix is an
                         guard's error prefix)           edit to the step brief
-    held_message        messages a guard holds, or      never: one item per
-                        that failed for good (HELD_*    (strategy, reason),
-                        below; the terminal ones are    with a count
-                        bounded -- see TERMINAL_KINDS)
+                                                        (or, for a placeholder
+                                                        sign-off, the sender
+                                                        name)
+    held_message        messages a guard holds, that    never: one item per
+                        failed for good (HELD_* below;  (strategy, reason),
+                        the terminal ones are bounded   with a count
+                        -- see TERMINAL_KINDS), or that
+                        wait because the account has
+                        no sender at all (NO_SENDER_*)
     flagged_lead        leads (status flagged)          never: one item per
                                                         strategy, with a count
     reply_draft         reply_drafts (pending)          no: read it first
@@ -29,8 +34,10 @@ always goes through that route, with every check it already makes.
                         messages waiting for channel    confirmed on the
                         confirmation                    strategy page
     mailbox_inactive    custom_smtp_accounts: rows      no: at most ONE item;
-                        exist and NONE is active        re-enabled through the
-                                                        API or the connector
+                        exist and NONE is active --     switched back on in
+                        unless mail is already waiting  Settings ("Not
+                        for a sender (then the          sending")
+                        held_message item says so)
     inbox_reply         inbound_replies (unhandled)     no: needs an answer
     linkedin_task       linkedin_tasks (pending)        no: reviewed per task
 
@@ -138,6 +145,20 @@ COPY_GUARD_REASONS: dict[str, str] = {
         "The copy says a file is attached, and an email from here cannot carry one",
     generated_copy_guard.RESEARCH_ERROR_PREFIX:
         "The copy claims research on this prospect that was not done",
+    generated_copy_guard.SIGNOFF_ERROR_PREFIX:
+        "The email was written with a placeholder where a name or company should be",
+}
+
+#: What to do about a copy-guard hold, where it is NOT "edit the brief" alone.
+#: `{step_no}` is the held message's step. A prefix with no entry gets
+#: _COPY_GUARD_DEFAULT_ADVICE.
+_COPY_GUARD_DEFAULT_ADVICE = ("Edit the step {step_no} brief; the message is written again "
+                              "from the new brief and sends if it is clean.")
+_COPY_GUARD_ADVICE: dict[str, str] = {
+    generated_copy_guard.SIGNOFF_ERROR_PREFIX:
+        ("Check the sender name on the sending mailbox or your account, and the text of "
+         "step {step_no}; the message is written again at its next attempt and sends if "
+         "it is signed with a real name."),
 }
 
 SEND_APPROVAL_URL = dsa.APPROVAL_PATH
@@ -195,6 +216,27 @@ _HELD_ADVICE: dict[str, str] = {
         "The current plan does not cover this channel or step. It is released when "
         "the plan covers it again.",
 }
+
+# --- held_message: mail waiting because the account has NO sender -----------
+# SCHEDULED + send_holds.NO_SENDER_PREFIX, written by the send path
+# (outreach_tasks._defer_no_sender) and cleared by it the next time a sender
+# is found. Not terminal and not a guard hold: the row is retried hourly and
+# goes out by itself once a person connects a mailbox -- which is the part
+# that needs a person, so it is listed. The OTHER sender deferrals are not:
+# the daily limit (send_holds.DAILY_CAP_PREFIX) and a pool at its cap clear
+# with no one doing anything.
+NO_SENDER_KIND = "no_sender"
+_NO_SENDER_LABEL = "No sending account"
+_NO_SENDER_ADVICE = ("No active custom SMTP mailbox and no Gmail account was connected when "
+                     "these were last tried. Add a mailbox or connect Gmail in Settings > "
+                     "Integrations; a switched-off SMTP mailbox is listed there under "
+                     "\"Not sending\", where it can be tested and switched back on. The "
+                     "messages are kept, tried again every hour, and go out once a sender "
+                     "is connected.")
+
+#: How the detail describes the messages of a kind (default: _HELD_STATE_DEFAULT).
+_HELD_STATE_DEFAULT = "will not send"
+_HELD_STATE: dict[str, str] = {NO_SENDER_KIND: "cannot be sent yet"}
 
 #: (error prefix, kind, label, what to do) for every FAILED-status hold. The
 #: guard holds take their kind and label from send_holds.hold_of -- the "On
@@ -455,11 +497,21 @@ def copy_guard_reason(error: str | None) -> tuple[str, str] | None:
     return None
 
 
+def _copy_guard_advice(error: str | None, step_no) -> str:
+    """What a person does about this hold (_COPY_GUARD_ADVICE, else the brief edit)."""
+    text = error or ""
+    for prefix, advice in _COPY_GUARD_ADVICE.items():
+        if text.startswith(prefix):
+            return advice.format(step_no=step_no)
+    return _COPY_GUARD_DEFAULT_ADVICE.format(step_no=step_no)
+
+
 def copy_guard_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict], int]:
     """Messages a copy guard parked: still SCHEDULED, a day out, with the
     guard's prefix on `error` (app/workers/outreach_tasks.py). The next render
-    repeats the claim until the step brief changes, so there is nothing to
-    approve -- the item links to the sequence whose brief needs the edit.
+    repeats the defect until its cause changes -- the step brief, or for a
+    placeholder sign-off the sender name -- so there is nothing to approve:
+    the item links to the sequence whose brief needs the edit.
     The message body is never read here."""
     held = or_(*[Message.error.like(f"{prefix}%") for prefix in COPY_GUARD_REASONS])
     where = (Message.lead_id.in_(_owned_leads(user_id)),
@@ -479,8 +531,7 @@ def copy_guard_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[
         items.append(_item(
             COPY_GUARD_HOLD, message_id,
             title=f"Step {step_no} of “{sequence.name}” is held for {_who(lead)}",
-            detail=f"{label}. Edit the step {step_no} brief; the message is "
-                   "written again from the new brief and sends if it is clean."
+            detail=f"{label}. {_copy_guard_advice(error, step_no)}"
                    + (f" Detail: {_squash(reason, 300)}" if reason else ""),
             created_at=created_at,
             action_url=f"/campaigns?strategy={sequence.strategy_id}&tab=sequences",
@@ -497,15 +548,23 @@ def copy_guard_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[
 # --------------------------------------------------------------------------
 
 
+def _no_sender_clause():
+    """SQL: this message is deferred because its account has no sender."""
+    return and_(Message.status == MessageStatus.SCHEDULED,
+                Message.error.like(f"{send_holds.NO_SENDER_PREFIX}%"))
+
+
 def _held_kinds() -> list[tuple[str, str, str, object]]:
     """(kind, label, what to do, SQL clause) for every listed hold. None of
-    them overlaps copy_guard_hold: those are SCHEDULED, these are FAILED or
-    NEEDS_TEMPLATE."""
+    them overlaps copy_guard_hold: these are FAILED or NEEDS_TEMPLATE, except
+    the no-sender deferral, which is SCHEDULED like a copy-guard hold but
+    under a prefix of its own (a message carries one `error`)."""
     kinds = [(kind, label, advice,
               and_(Message.status == MessageStatus.FAILED, Message.error.like(f"{prefix}%")))
              for prefix, kind, label, advice in HELD_FAILED_PREFIXES]
     kinds.append((NEEDS_TEMPLATE_KIND, _NEEDS_TEMPLATE_LABEL, _NEEDS_TEMPLATE_ADVICE,
                   Message.status == MessageStatus.NEEDS_TEMPLATE))
+    kinds.append((NO_SENDER_KIND, _NO_SENDER_LABEL, _NO_SENDER_ADVICE, _no_sender_clause()))
     return kinds
 
 
@@ -527,6 +586,8 @@ def _terminal_still_open(now: datetime):
 
 
 def _held_url(kind: str, strategy_id, lead_id) -> str:
+    if kind == NO_SENDER_KIND:
+        return MAILBOX_URL          # the fix is a mailbox, not anything on the lead
     if kind == send_holds.hold_of(MessageStatus.FAILED,
                                   send_holds.PLAN_LIMIT_PREFIX)["kind"]:
         return PLAN_URL
@@ -541,10 +602,10 @@ def _held_url(kind: str, strategy_id, lead_id) -> str:
 
 def held_message_items(db: Session, user_id: uuid_module.UUID,
                        now: datetime | None = None) -> tuple[list[dict], int]:
-    """Messages a send guard holds, or that failed for good, grouped: one item
-    per (strategy, reason) with a count. A terminal failure is listed only
-    while _terminal_still_open says so. Neither the body nor the stored error
-    text is read into an item.
+    """Messages a send guard holds, that failed for good, or that wait because
+    the account has no sender, grouped: one item per (strategy, reason) with a
+    count. A terminal failure is listed only while _terminal_still_open says
+    so. Neither the body nor the stored error text is read into an item.
 
     ONE statement: the kind is computed per message, the groups are counted,
     ordered and limited in SQL, the total number of groups rides along as a
@@ -567,7 +628,8 @@ def held_message_items(db: Session, user_id: uuid_module.UUID,
             .join(Strategy, Strategy.id == Lead.strategy_id)
             .join(Product, Product.id == Strategy.product_id)
             .where(Product.user_id == user_id,
-                   Message.status.in_((MessageStatus.FAILED, MessageStatus.NEEDS_TEMPLATE)),
+                   Message.status.in_((MessageStatus.FAILED, MessageStatus.NEEDS_TEMPLATE,
+                                       MessageStatus.SCHEDULED)),
                    listed)
             .subquery())
     oldest = func.min(held.c.created_at)
@@ -588,7 +650,8 @@ def held_message_items(db: Session, user_id: uuid_module.UUID,
             HELD_MESSAGE, f"{strategy_id}:{kind_name}",
             title=f"{label}: {_plural(n, 'message', 'messages')} held in “{name}”",
             detail=f"{_plural(n, 'message', 'messages')} to "
-                   f"{_plural(leads, 'lead', 'leads')} will not send. {advice}",
+                   f"{_plural(leads, 'lead', 'leads')} "
+                   f"{_HELD_STATE.get(kind_name, _HELD_STATE_DEFAULT)}. {advice}",
             created_at=first,
             action_url=_held_url(kind_name, strategy_id, lead_id),
             approve=None,
@@ -777,25 +840,40 @@ def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list
     Not one item per inactive mailbox, because the row cannot say why it is
     off: DELETE /smtp-accounts/{id} is a soft delete that sets is_active False
     (custom_smtp_service.remove_account), exactly what a rejected login does
-    (MEMORY.md M-71), and no column tells them apart. And GET /smtp-accounts
-    returns ACTIVE rows only, so the settings page cannot show an inactive
-    mailbox, let alone switch it on: the text says so, and names the two
-    things that do work (PATCH /smtp-accounts/{id} with is_active, the
-    connector's update_smtp_account_status) plus adding it again.
+    (MEMORY.md M-71), and no column tells them apart. The settings card lists
+    switched-off mailboxes (GET /smtp-accounts?include_inactive=true, the
+    "Not sending" group of SmtpAccountsCard.tsx) and can test one and switch
+    it back on, so the text points there
+    (docs/features/inactive-mailboxes.md).
 
     With no active SMTP mailbox the send path uses Gmail when one is connected
     (outreach_tasks._account_for_strategy, MEMORY.md M-70), so the item says
     "no custom SMTP mailbox", not "nothing can send". Only a count is shown:
-    never an address, a host, a username or anything about the credentials."""
-    total, active, last_change = db.execute(
+    never an address, a host, a username or anything about the credentials.
+
+    NOT listed while this account has a message deferred for want of ANY
+    sender (send_holds.NO_SENDER_PREFIX): that is the same cause, and the
+    held_message item for it is the accurate one -- the send path found no
+    active SMTP mailbox AND no Gmail account, so "from Gmail if there is one"
+    and "nothing needs doing if you removed them on purpose" would both be
+    wrong. One cause, one item. Read in the SAME statement (an EXISTS), with
+    the owner filter of every other message query here."""
+    waiting_for_a_sender = (select(Message.id)
+                            .join(Lead, Lead.id == Message.lead_id)
+                            .join(Strategy, Strategy.id == Lead.strategy_id)
+                            .join(Product, Product.id == Strategy.product_id)
+                            .where(Product.user_id == user_id, _no_sender_clause())
+                            .exists())
+    total, active, last_change, no_sender = db.execute(
         select(func.count(CustomSmtpAccount.id),
                func.coalesce(func.sum(case((CustomSmtpAccount.is_active.is_(True), 1),
                                            else_=0)), 0),
-               func.max(CustomSmtpAccount.updated_at))
+               func.max(CustomSmtpAccount.updated_at),
+               waiting_for_a_sender)
         .where(CustomSmtpAccount.user_id == user_id)
     ).one()
     total, active = int(total or 0), int(active or 0)
-    if total == 0 or active > 0:
+    if total == 0 or active > 0 or no_sender:
         return [], 0
     are = "is" if total == 1 else "are"
     item = _item(
@@ -804,9 +882,9 @@ def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list
         detail=(f"{_plural(total, 'custom SMTP mailbox', 'custom SMTP mailboxes')} {are} "
                 "inactive and none is active: removed, paused, or switched off after a "
                 "rejected login. Email is sent from your connected Gmail account if there "
-                "is one, and otherwise is not sent. Inactive mailboxes are not shown on "
-                "the settings page today: re-enable one through the API or the connector, "
-                "or add it again in Settings. If you removed them on purpose, nothing "
+                "is one, and otherwise is not sent. Switched-off mailboxes are listed "
+                "under \"Not sending\" in Settings > Integrations, where one can be "
+                "tested and switched back on. If you removed them on purpose, nothing "
                 "needs doing."),
         created_at=last_change,
         action_url=MAILBOX_URL,

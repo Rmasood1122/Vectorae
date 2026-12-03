@@ -1,6 +1,6 @@
 # Standing sequence: verified leads enrol themselves, for a month
 
-**Routes** `POST /strategies/{id}/sequences` (`auto_enroll`, `auto_enroll_days` + confirmation), `PATCH /sequences/{id}` (switch on / off, change the end date), `GET /launch/standing-lawful-basis` (the text) · **Service** `app/services/standing_enrollment.py` (`has_standing_sequence`, `enroll_new_leads`, `sweep`, `set_auto_enroll`, `check_switch_on`) · **Workers** `app/workers/lead_tasks.py` (`_enroll_standing`, called by the `leadpilot.leads.finalize` task), `app/workers/sequence_tasks.py` (`standing_enrollment_sweep`, beat entry `standing-enrollment-sweep`, hourly) · **Migration** `0120_sequence_auto_enroll` · **Tests** `tests/test_standing_enrollment.py`, `tests/test_standing_sweep.py` · **Rules** R-C4, R-C5, R-C6, R-C7, R-L1, R-L4
+**Routes** `POST /strategies/{id}/sequences` (`auto_enroll`, `auto_enroll_days` + confirmation), `PATCH /sequences/{id}` (switch on / off, change the end date), `GET /launch/standing-lawful-basis` (the text) · **Service** `app/services/standing_enrollment.py` (`has_standing_sequence`, `enroll_new_leads`, `sweep`, `set_auto_enroll`, `check_switch_on`) · **Workers** `app/workers/lead_tasks.py` (`_enroll_standing`, called by the `leadpilot.leads.finalize` task), `app/workers/sequence_tasks.py` (`standing_enrollment_sweep`, beat entry `standing-enrollment-sweep`, hourly) · **Web** `frontend/src/components/campaigns/AutoEnroll.tsx`, `frontend/src/components/campaigns/CreateSequenceModal.tsx`, `frontend/src/app/(app)/campaigns/page.tsx` · **Migration** `0120_sequence_auto_enroll` · **Tests** `tests/test_standing_enrollment.py`, `tests/test_standing_sweep.py` · **Rules** R-C4, R-C5, R-C6, R-C7, R-L1, R-L4
 
 ## The requirement
 
@@ -83,7 +83,7 @@ Switching auto-enrol on sets `auto_enroll_ends_at` to now plus `auto_enroll_days
 - a lead enrolled on day 29 keeps an `active` enrolment and its later steps are sent on their normal schedule, after day 30;
 - `campaign_ends_at` and the hourly `end_expired_campaigns` sweep are untouched and independent. A campaign duration, if one is set, still completes the whole sequence and stops its sends.
 
-To change the end date, `PATCH /sequences/{id}` with `auto_enroll_days` and the confirmation again. The period is counted from the moment of that call, not from the first switch-on. `auto_enroll_days` without the confirmation is 422 `standing_confirmation_required`; on a sequence whose auto-enrol is off it is a plain 422. A row with `auto_enroll` on and no end date (only possible by a hand edit) enrols nobody.
+To change the end date, `PATCH /sequences/{id}` with `auto_enroll_days` and the confirmation again. The period is counted from the moment of that call, not from the first switch-on. `auto_enroll_days` without the confirmation is 422 `standing_confirmation_required`; on a sequence whose auto-enrol is off, and on creation without `auto_enroll: true`, it is 422 `standing_duration_invalid` with the message "auto_enroll_days needs auto_enroll: true". A row with `auto_enroll` on and no end date (only possible by a hand edit) enrols nobody.
 
 ## The confirmation is given once and stored, never skipped
 
@@ -167,7 +167,7 @@ None of these raises, except that `run_error` is stored and the original excepti
 | `standing_autopilot_on` | 409 | The strategy's `autopilot_launches.enabled` is true. The message says to turn Autopilot off first |
 | `standing_sequence_exists` | 409 | The strategy already has a standing email sequence |
 | `standing_enrollment_forbidden` | 403 | An SDR or an API key, on creation and on PATCH |
-| `standing_duration_invalid` | 422 | `auto_enroll_days` outside 1 to 365, when the service's own check refuses it. Over HTTP the request model refuses such a value first, with FastAPI's validation 422 |
+| `standing_duration_invalid` | 422 | `auto_enroll_days` sent while auto-enrol is off or not being switched on (creation and PATCH), or outside 1 to 365 when the service's own check refuses it. Over HTTP the request model refuses an out-of-range value first, with FastAPI's validation 422 |
 
 On creation, a refusal creates nothing.
 
@@ -195,6 +195,30 @@ A run therefore uses two pooled connections while it runs. On SQLite (the test s
 
 Every query in the service is scoped by `strategy.id`. The routes resolve the strategy or sequence through `_owned_strategy` / `_owned_sequence`, so another account's id answers 404. The worker takes the strategy from the batch being finalized. The sweep's discovery query is the one cross-account read: it returns strategy ids only, and each run then works on its own strategy (`tests/test_standing_sweep.py` enrols two accounts and checks each lands only in its own sequence). Notifications and audit rows go to the owner resolved from that strategy.
 
+## The web app
+
+Added after the service, in `frontend/src/components/campaigns/AutoEnroll.tsx` (tests
+`frontend/src/tests/standingSequence.test.tsx`, `frontend/src/tests/standingSequenceApi.test.ts`):
+
+- **Creation.** `CreateSequenceModal.tsx` has the switch "Enrol new verified leads automatically"
+  (`AUTO_ENROLL_LABEL`), a days field and the confirmation step (`AutoEnrollConfirmation`).
+- **An existing sequence.** Each sequence card on the Campaigns page carries `AutoEnrollSwitch`
+  (a `PATCH /sequences/{id}`) and `AutoEnrollStatus`.
+- **The confirmation text is the server's.** It is fetched from `GET /launch/standing-lawful-basis`
+  with `staleTime: 0` (`useStandingLawfulBasis`) and the version served with it is the one sent back;
+  no copy of the wording is kept in the client.
+- **Who sees a usable switch.** Switching ON is disabled with a hint for a sequence that is not email
+  only (`AUTO_ENROLL_EMAIL_HINT`) and for a role known to be below manager
+  (`useAutoEnrollForbidden`, `AUTO_ENROLL_ROLE_HINT`). While the role is unknown the control stays
+  usable and the server decides (403 `standing_enrollment_forbidden`). Switching off is never
+  disabled by either rule.
+- **The status line** (`AutoEnrollStatus`, `headline`) shows "Auto-enrol on until <date>", "Auto-enrol
+  period ended <date> — nobody new is enrolled", or "Auto-enrol off"; the last run's time with either
+  the number enrolled or "enrolled nobody — <reason>" (`autoEnrollReasonText` in
+  `frontend/src/lib/api/outreach.ts`); and "N more are waiting for the next run" from
+  `auto_enroll_last_held_back`. A reason other than `no_new_leads` (`AUTO_ENROLL_QUIET_REASONS`) is
+  shown in the destructive colour.
+
 ## What this does not do
 
 - **It does not enrol every lead, or enrol at once.** The caps hold leads back for a later run, and a lead with no email address, a suppressed or excluded lead, and one known to have left its company are never enrolled.
@@ -215,5 +239,5 @@ Every query in the service is scoped by `strategy.id`. The routes resolve the st
 - **It does not repair a started row left without a finished row.** Nothing sweeps for them.
 - **It does not guarantee a notice arrives.** A notice is retried on the next run only when neither the email nor the push could be handed over. A push that is queued and then fails in the worker, with the email also refused, is marked as told.
 - **It does not notify by a dedicated event.** The push uses the existing `campaign_paused` event, so a user who muted that event gets the email only.
-- **It has no connector (MCP) tool.** The API returns the confirmation text, the end date, the last run and `auto_enroll_last_held_back`; what the web app shows of them is outside this document.
+- **It has no connector (MCP) tool.** No tool under `app/mcp/tools/` reads or writes `auto_enroll` (`grep -rn auto_enroll app/mcp` finds nothing); the two `run_outbound` tools only *run* an existing standing sequence through `pipeline_run.run`. Switching it on or off is the web app or the REST routes.
 - **It does not extend or restart itself** after the end date; a person switches it on again with a new confirmation. It gives a sequence no manual pause (GAP-LV-15 is unchanged).

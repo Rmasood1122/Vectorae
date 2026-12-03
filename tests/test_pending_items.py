@@ -19,8 +19,10 @@ Produced by the code that writes them in production: the three guard holds
 (bounce_shield.block_message, champion_tracker.hold_message,
 plan_holds.hold_message), the Autopilot channel hold (autopilot.send_hold),
 and -- in TestApprovingReallyReleases, through send_message_impl -- the daily
-approval hold, the send review, both copy-guard holds, the refusal and the
-forbidden phrase. HAND-WRITTEN rows, with the stored spelling copied from the
+approval hold, the send review, the three copy-guard holds (attachment,
+research, placeholder sign-off), the refusal and the forbidden phrase; and, in
+TestNoSendingAccount, the no-sender and daily-limit deferrals. HAND-WRITTEN
+rows, with the stored spelling copied from the
 writer rather than produced by it: a NEEDS_TEMPLATE message, an Autopilot row
 at PAUSED, every custom SMTP mailbox, the copy-guard / refusal / forbidden-
 phrase / `autopilot: held -- ` / daily-approval messages built with `_message`
@@ -194,6 +196,7 @@ class TestCopyGuardHold:
     @pytest.mark.parametrize("prefix, label", [
         (generated_copy_guard.ATTACHMENT_ERROR_PREFIX, "attach"),
         (generated_copy_guard.RESEARCH_ERROR_PREFIX, "research"),
+        (generated_copy_guard.SIGNOFF_ERROR_PREFIX, "placeholder"),
     ])
     def test_a_held_message_is_listed_with_its_reason_and_no_approve(
             self, client, db_session, email_sequence, lead, prefix, label):
@@ -588,9 +591,10 @@ class TestHeldMessages:
 class TestMailboxInactive:
     """Requirement changed (second verification, MAJOR 1): one item per
     switched-off mailbox was wrong -- DELETE /smtp-accounts/{id} is a soft
-    delete to is_active False, the row does not say which it was, and the
-    settings page lists active mailboxes only. Now: at most ONE item, only
-    when the account has mailbox rows and none of them is active."""
+    delete to is_active False and the row does not say which it was. Now: at
+    most ONE item, only when the account has mailbox rows and none of them is
+    active. (The settings page has since learned to list switched-off
+    mailboxes; see the test on the item's text below.)"""
 
     def _box(self, db_session, user, address="out@example.com", **kwargs) -> m.CustomSmtpAccount:
         box = m.CustomSmtpAccount(user_id=user.id, email_address=address,
@@ -619,15 +623,24 @@ class TestMailboxInactive:
                        "ciphertext"):
             assert secret not in text
 
-    def test_the_item_does_not_claim_the_settings_page_can_switch_one_back_on(
+    def test_the_item_points_at_the_settings_group_that_lists_switched_off_mailboxes(
             self, client, db_session, test_user):
-        """GET /smtp-accounts returns active rows only, so the page the item
-        links to does not show an inactive mailbox. The premise, then the text."""
-        self._box(db_session, test_user, is_active=False)
-        assert client.get("/smtp-accounts").json() == []
+        """Requirement changed (docs/features/inactive-mailboxes.md, 572f7e7):
+        the settings card now reads GET /smtp-accounts?include_inactive=true
+        and lists switched-off mailboxes under "Not sending", where one can be
+        tested and switched back on. This test used to pin the opposite
+        sentence ("not shown on the settings page"), true before that change.
+        The premise, against the real route, then the text."""
+        box = self._box(db_session, test_user, is_active=False)
+        assert client.get("/smtp-accounts").json() == []          # the default, unchanged
+        listed = client.get("/smtp-accounts?include_inactive=true").json()
+        assert [(row["id"], row["is_active"]) for row in listed] == [(str(box.id), False)]
         (item,) = _of(_get(client), pending_items.MAILBOX_INACTIVE)
-        assert "not shown on the settings page" in item["detail"]
-        assert "switch it back on" not in item["detail"]
+        assert "Settings > Integrations" in item["detail"]
+        assert "Not sending" in item["detail"]
+        assert "switched back on" in item["detail"]
+        assert "not shown on the settings page" not in item["detail"]
+        assert "through the API or the connector" not in item["detail"]
 
     def test_one_inactive_mailbox_beside_an_active_one_is_not_listed(
             self, client, db_session, test_user):
@@ -911,6 +924,8 @@ class TestApprovingReallyReleases:
          generated_copy_guard.ATTACHMENT_ERROR_PREFIX),
         ("I searched that moment for your service area and kept the screenshots.",
          "held_copy_claims_research", generated_copy_guard.RESEARCH_ERROR_PREFIX),
+        ("Hi Sara,\n\nQuick question about your evening coverage.\n\nBest,\n[Your Name]",
+         "held_copy_signoff_placeholder", generated_copy_guard.SIGNOFF_ERROR_PREFIX),
     ])
     def test_a_hold_placed_by_the_real_copy_guard_is_listed_and_not_approvable(
             self, client, db_session, enrolled, verified_leads, fake_channel, monkeypatch,
@@ -928,6 +943,28 @@ class TestApprovingReallyReleases:
         assert item["id"] == f"copy_guard_hold:{message.id}"
         assert item["approve"] is None
         assert _of(payload, pending_items.HELD_MESSAGE) == []
+        assert fake_channel.sent == []
+
+    def test_a_signoff_placeholder_hold_says_what_to_check(
+            self, client, db_session, enrolled, verified_leads, fake_channel, monkeypatch):
+        """Held by the REAL guard (generated_copy_guard.check_signoff, through
+        send_message_impl). Its remedy is not only the brief: the sender name
+        on the mailbox or the account is the usual cause."""
+        monkeypatch.setattr(outreach_tasks, "_render_email_outbound", _render(
+            "Evening coverage", "Hi Sara,\n\nQuick question.\n\nBest,\n[Your Name]"))
+        message = _step_one(db_session, verified_leads[0])
+        assert outreach_tasks.send_message_impl(
+            db_session, message.id, channel=fake_channel,
+            now=SEND_NOW) == "held_copy_signoff_placeholder"
+        (item,) = _of(_get(client), pending_items.COPY_GUARD_HOLD)
+        assert item["id"] == f"copy_guard_hold:{message.id}"
+        assert "placeholder" in item["reason_label"].lower()
+        assert "sender name" in item["detail"]
+        assert "mailbox" in item["detail"] and "step" in item["detail"]
+        # The guard's prefix is machinery; the placeholder it found is the reason.
+        assert generated_copy_guard.SIGNOFF_ERROR_PREFIX not in item["detail"]
+        assert "[your name]" in item["detail"]
+        assert item["approve"] is None
         assert fake_channel.sent == []
 
     def test_a_refusal_written_instead_of_an_email_is_a_held_message(
@@ -1387,3 +1424,172 @@ def test_the_inbox_category_does_not_load_whole_reply_bodies(db_session, test_us
         assert "rfc_references" not in statement and "ai_draft_response" not in statement
     (item,) = _of(pending_items.collect(db_session, test_user.id), pending_items.INBOX_REPLY)
     assert "Can you send pricing?" in item["detail"]
+
+
+# --------------------------------------------------------------------------
+# Sender deferrals: "no sending account" needs a person; the daily limit does not
+# --------------------------------------------------------------------------
+
+
+def _smtp_box(db_session, user, address="out@example.com", **kwargs) -> m.CustomSmtpAccount:
+    from app.core.crypto import encrypt
+
+    box = m.CustomSmtpAccount(
+        user_id=user.id, email_address=address, smtp_port=587, smtp_username=address,
+        **{"smtp_password_ciphertext": encrypt("not-a-real-password"),
+           "smtp_host": "smtp.example.com", "daily_limit": 25, "is_active": True, **kwargs})
+    db_session.add(box)
+    db_session.commit()
+    return box
+
+
+class TestNoSendingAccount:
+    """The deferral is written by the REAL send path (send_message_impl ->
+    _defer_no_sender): no hand-written rows. Every clock is SEND_NOW or a
+    time read back from the row (R-G6, M-69)."""
+
+    @pytest.fixture()
+    def wired(self, monkeypatch, fake_channel):
+        monkeypatch.setattr(outreach_tasks, "_get_channel", lambda s, a: fake_channel)
+        return fake_channel
+
+    def _deferred(self, db_session, sequence, n: int = 2) -> list[m.Message]:
+        from app.services import sequence_engine
+
+        sequence_engine.enroll_leads(db_session, sequence, now=SEND_NOW)
+        rows = (db_session.query(m.Message)
+                .filter_by(status=m.MessageStatus.SCHEDULED, step_no=1)
+                .order_by(m.Message.created_at, m.Message.id).all())[:n]
+        for message in rows:
+            assert outreach_tasks.send_message_impl(
+                db_session, message.id, now=SEND_NOW) == "deferred_no_sender"
+            db_session.refresh(message)
+            assert message.error.startswith(send_holds.NO_SENDER_PREFIX)
+        return rows
+
+    def test_it_is_one_held_item_per_strategy_with_a_count_and_the_settings_link(
+            self, client, db_session, fake_claude, wired, email_sequence, verified_leads):
+        self._deferred(db_session, email_sequence, 2)
+        payload = _get(client)
+        (item,) = _of(payload, pending_items.HELD_MESSAGE)
+        _assert_shape(item)
+        assert item["id"] == f"held_message:{email_sequence.strategy_id}:no_sender"
+        assert item["kind"] == "no_sender"
+        assert (item["count"], item["leads"]) == (2, 2)
+        assert item["reason_label"] in item["title"]
+        assert item["action_url"] == "/settings?tab=integrations"
+        assert item["approve"] is None
+        assert "Gmail" in item["detail"] and "SMTP" in item["detail"]
+        # Kept, not lost: the item must not say these will never send.
+        assert "will not send" not in item["detail"]
+        assert send_holds.NO_SENDER_PREFIX not in item["detail"]
+        assert payload["summary"]["by_category"][pending_items.HELD_MESSAGE] == 1
+        assert _of(payload, pending_items.COPY_GUARD_HOLD) == []
+
+    def test_one_cause_is_one_item_when_every_smtp_mailbox_is_inactive(
+            self, client, db_session, test_user, fake_claude, wired, email_sequence,
+            verified_leads):
+        """Inactive SMTP rows and no Gmail: the mailbox item's condition holds
+        too, but its text hedges ("from Gmail if there is one", "nothing needs
+        doing if you removed them on purpose") while mail IS waiting. The
+        no-sender item states the fact, so it alone is shown."""
+        _smtp_box(db_session, test_user, is_active=False)
+        # The premise: without a deferral the mailbox item IS what is shown.
+        before = _get(client)
+        assert len(_of(before, pending_items.MAILBOX_INACTIVE)) == 1
+        assert _of(before, pending_items.HELD_MESSAGE) == []
+
+        self._deferred(db_session, email_sequence, 1)
+        payload = _get(client)
+        (item,) = _of(payload, pending_items.HELD_MESSAGE)
+        assert item["kind"] == "no_sender"
+        assert _of(payload, pending_items.MAILBOX_INACTIVE) == []
+        assert payload["summary"]["by_category"][pending_items.MAILBOX_INACTIVE] == 0
+        assert payload["summary"]["total"] == 1
+        # What the mailbox item alone knew is not lost: where a switched-off
+        # mailbox is found and switched back on (Settings, "Not sending").
+        assert "Settings > Integrations" in item["detail"]
+        assert "Not sending" in item["detail"] and "switched back on" in item["detail"]
+        assert "is not shown there" not in item["detail"]
+        assert "through the API or the connector" not in item["detail"]
+
+    def test_the_item_clears_once_a_mailbox_is_connected_and_the_message_goes_out(
+            self, client, db_session, test_user, fake_claude, wired, email_sequence,
+            verified_leads):
+        (message,) = self._deferred(db_session, email_sequence, 1)
+        assert len(_of(_get(client), pending_items.HELD_MESSAGE)) == 1
+        later = _utc(message.scheduled_at)
+
+        _smtp_box(db_session, test_user)
+        assert outreach_tasks.send_message_impl(db_session, message.id, now=later) == "sent"
+        assert len(wired.sent) == 1
+        assert _of(_get(client), pending_items.HELD_MESSAGE) == []
+
+    def test_a_daily_limit_deferral_is_not_listed_because_it_clears_by_itself(
+            self, client, db_session, enrolled, verified_leads, wired, monkeypatch):
+        """Also written by the real send path (deferred_cap)."""
+        from app.services import sequence_engine
+
+        monkeypatch.setattr(sequence_engine, "allowance_left", lambda *a, **k: 0)
+        message = _step_one(db_session, verified_leads[0])
+        assert outreach_tasks.send_message_impl(
+            db_session, message.id, now=SEND_NOW) == "deferred_cap"
+        db_session.refresh(message)
+        assert message.error.startswith(send_holds.DAILY_CAP_PREFIX)
+        payload = _get(client)
+        assert payload["items"] == []
+        assert payload["summary"]["total"] == 0
+
+    def test_the_statement_count_is_still_bounded_with_a_deferral_listed(
+            self, db_session, test_user, fake_claude, wired, email_sequence, verified_leads):
+        _smtp_box(db_session, test_user, is_active=False)
+        self._deferred(db_session, email_sequence, 2)
+        seen = _statements(db_session, test_user)
+        assert len(seen) <= MAX_STATEMENTS, f"{len(seen)} statements"
+        # The mailbox category still costs ONE statement, deferral check included.
+        assert len([s for s in seen if "FROM custom_smtp_accounts" in s]) == 1
+
+
+def test_two_accounts_each_see_only_their_own_signoff_hold_and_no_sender_deferral(
+        client, db_session, test_user):
+    """R-C4 for the two reasons added last: the stored text is the writers'
+    own (generated_copy_guard.SIGNOFF_ERROR_PREFIX, send_holds.NO_SENDER_REASON)."""
+    other = m.User(email="other@leadpilot.dev", email_verified=True)
+    db_session.add(other)
+    db_session.commit()
+    built = {}
+    for user in (test_user, other):
+        ((strategy, sequence, lead),) = _strategies(db_session, user, 1)
+        signoff = _message(
+            db_session, sequence, lead,
+            error=f"{generated_copy_guard.SIGNOFF_ERROR_PREFIX}signed with a placeholder")
+        waiting = _message(db_session, sequence, lead, step_no=2,
+                           error=send_holds.NO_SENDER_REASON)
+        # Inactive mailbox rows for BOTH: one account's deferral must not hide
+        # (or be hidden by) the other account's mailbox item.
+        _smtp_box(db_session, user, f"box-{user.id}@example.com", is_active=False)
+        built[user.id] = (strategy, signoff, waiting, lead)
+    # A third account: inactive mailbox, NO deferral of its own.
+    third = m.User(email="third@leadpilot.dev", email_verified=True)
+    db_session.add(third)
+    db_session.commit()
+    _smtp_box(db_session, third, "third@example.com", is_active=False)
+
+    for user, foreign in ((test_user, other), (other, test_user)):
+        strategy, signoff, waiting, lead = built[user.id]
+        resp = client.get("/pending", headers=auth_headers(user))
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        (hold,) = _of(payload, pending_items.COPY_GUARD_HOLD)
+        assert hold["id"] == f"copy_guard_hold:{signoff.id}"
+        (held,) = _of(payload, pending_items.HELD_MESSAGE)
+        assert held["id"] == f"held_message:{strategy.id}:no_sender"
+        assert (held["count"], held["leads"]) == (1, 1)
+        assert payload["summary"]["total"] == 2
+        text = str(payload)
+        for row in built[foreign.id]:
+            assert str(row.id) not in text
+        assert pending_items.collect(db_session, user.id)["summary"] == payload["summary"]
+    # The other accounts' deferrals do not suppress the third's mailbox item.
+    theirs = client.get("/pending", headers=auth_headers(third)).json()
+    assert [item["category"] for item in theirs["items"]] == [pending_items.MAILBOX_INACTIVE]

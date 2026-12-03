@@ -1,6 +1,7 @@
 # ERRORS.md — Vectorae error taxonomy
 
 Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`.
+The seven `standing_*` rows in §3 and §6 step 8 were verified 2026-12-03 against branch commit `54df2bba`.
 Enforced by `scripts/agent/check_agent_config.py` (run by `tests/test_agent_config.py`):
 every machine-readable `"error"` code and every `ComplianceError` code in `app/` must
 have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist here.
@@ -76,7 +77,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `standing_enrollment_forbidden` | 403 | `detail={error,message}` | no | `message` (needs the owner or a manager, signed in; not an API key) | none | backend | `app/api/sequences.py` (standing_enrollment_forbidden) |
 | `standing_email_only` | 409 | `detail={error,message}` | no | `message` (automatic enrolment is email only; the sequence or one of its steps uses another channel) | none | compliance | `app/api/sequences.py` (standing_email_only) via `app/services/standing_enrollment.py` (EmailOnly) |
 | `standing_autopilot_on` | 409 | `detail={error,message}` | no, turn Autopilot off first | `message` (Autopilot is on for the strategy and already enrols its leads) | none | backend | `app/api/sequences.py` (standing_autopilot_on) via `app/services/standing_enrollment.py` (AutopilotIsOn) |
-| `standing_duration_invalid` | 422 | `detail={error,message}` | no, send 1 to 365 days | `message` (`auto_enroll_days` must be between 1 and 365) | none | backend | `app/api/sequences.py` (standing_duration_invalid) via `app/services/standing_enrollment.py` (DurationInvalid) |
+| `standing_duration_invalid` | 422 | `detail={error,message}` | no, send 1 to 365 days together with `auto_enroll: true` | `message` (`auto_enroll_days` must be between 1 and 365, or it was sent while automatic enrolment is off) | none | backend | `app/api/sequences.py` (standing_duration_invalid) via `app/services/standing_enrollment.py` (DurationInvalid) |
 | `review_already_decided` | 409 | `detail={error,message}` | no | `message` (says whether it was approved or rejected) | none | backend | `app/services/send_review.py` (review_already_decided) |
 | `invalid_strategy_id` | 400 | `detail={error}` | no | "Invalid strategy ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 | `invalid_sequence_id` | 400 | `detail={error}` | no | "Invalid sequence ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
@@ -128,3 +129,9 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 5. `/health` `degraded` + `celery: no heartbeat key found` → worker asleep (ARCHITECTURE §9).
 6. Compliance codes in volume → check consent/suppression data, never the guard.
 7. Record a recurring cause in `MEMORY.md` (recurring bug patterns).
+8. A message that stays `scheduled` and never sends is not an API error: read the prefix of its
+   `messages.error`. `no sending account: ` and `daily sending limit: ` are sender deferrals
+   (`app/services/send_holds.py` (SENDER_DEFERRAL_PREFIXES)); `copy_claims_attachment: `,
+   `copy_claims_research: ` and `copy_signoff_placeholder: ` are copy-guard holds
+   (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `daily_send_approval: ` waits for the owner
+   (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.

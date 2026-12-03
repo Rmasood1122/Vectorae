@@ -48,7 +48,8 @@ export const PENDING_LINK_LABELS: Record<PendingCategory, string> = {
   reply_draft: "Open the conversation",
   sequence_approval: "Open approvals",
   autopilot_hold: "Open the strategy",
-  // Settings lists ACTIVE mailboxes only: it can add one, not re-enable one.
+  // Settings > Integrations lists switched-off mailboxes under "Not sending"
+  // and can switch one back on (SmtpAccountsCard.tsx).
   mailbox_inactive: "Open email settings",
   inbox_reply: "Open the conversation",
   linkedin_task: "Open LinkedIn tasks",

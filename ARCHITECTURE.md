@@ -3,6 +3,9 @@
 Owner: co-founders (`docs/program/DECISIONS.md` FOUNDERS). Last verified: 2026-11-30
 against `master` @ `5219350e`. Update in the same PR as any change to: a deploy target,
 a Celery queue, a router group, a trust boundary, or an external provider.
+Partly re-verified 2026-12-03 against branch commit `54df2bba` (not yet on `master`): the §5
+enrollment node, the §6 Outreach row and three §9 rows (standing-sequence sweep, daily lead
+search without criteria, no sending account). Nothing else was re-read on that date.
 `docs/architecture.md` is the older narrative; where it names files that no longer
 exist (`app/api/campaigns.py`, `app/services/pipeline_service.py`,
 `strategy_service.py`, `lead_service.py`, `playbook.py`), this file wins.
@@ -97,7 +100,7 @@ flowchart TD
   RS --> VF[Verification passes<br/>app/verification]
   VF -->|verified| LS[Lead sourcing + enrichment<br/>Apollo-first, ICP gate]
   LS --> SC[F-P-T-A scoring, email verdict]
-  SC --> SQ[Sequence enrollment<br/>autopilot opt-in per strategy]
+  SC --> SQ[Sequence enrollment<br/>manual launch, Autopilot opt-in,<br/>or a standing sequence]
   SQ --> GA{Daily send approval<br/>or monthly pre-auth}
   GA -->|approved| CK[Claim check + compliance guards<br/>suppression, opt-in, unsubscribe]
   CK -->|queue: outreach| SEND[Channel adapter send]
@@ -115,7 +118,7 @@ flowchart TD
 | Offer | `products`, `past_clients`, `voice_profiles` | |
 | Research | `strategies`, `research_steps`, `strategy_versions`, `strategy_model_outputs` | Status: pending → researching → verifying → verified / needs_human_review / failed / budget_exhausted. |
 | Prospects | `leads`, `lead_batches`, `lead_signals`, `enrichment_attempts`, `business_datasets`, `business_records` | |
-| Outreach | `sequences`, `sequence_steps`, `sequence_enrollments`, `messages`, `daily_send_approvals`, `send_approval_pre_auth` | |
+| Outreach | `sequences`, `sequence_steps`, `sequence_enrollments`, `messages`, `daily_send_approvals`, `send_approval_pre_auth` | A standing sequence is a `sequences` row with `auto_enroll` on: the switch, the stored lawful-basis confirmation, `auto_enroll_ends_at` and the last run's outcome are columns added by migration `0120_sequence_auto_enroll` (`docs/features/standing-sequence.md`). At most one per strategy, checked in `app/services/standing_enrollment.py` (check_switch_on), not by a constraint. |
 | Compliance | `suppression_list`, `consent_events`, `whatsapp_optins`, `linkedin_consents`, `compliance_rules`, `compliance_audit_log` | Guard tests sealed in `evals/compliance_testset.yaml`. |
 | Learning | `outcomes`, `playbook_scores`, `attribution_entries`, `subject_line_patterns` | F-DB-01: `playbook_scores` owner column history in FINDINGS_REGISTER. |
 | Money | `billing_subscriptions`, `campaign_costs`, `api_usage`, `spend_caps`, `credit_transaction_log` | Per-plan daily AI cap (DECISIONS P0-5-CAPS). |
@@ -169,6 +172,8 @@ flowchart TD
 | Bounce spike | `BOUNCE_RATE_PAUSE_THRESHOLD` | Campaign → `paused_bounce_rate` | automatic pause |
 | AI spend overrun | spend guard | `monthly_spend_cap_reached` / per-plan daily cap | `app/services/spend_guard.py` |
 | Standing-sequence sweep overlaps another enrolment run (beat entry `standing-enrollment-sweep`, hourly; the finalize hook and Run Pipeline call the same service) | the later run returns `run_in_progress`; `standing_enrollment_sweep_complete` log line carries `in_progress` and `failed` counts | none: the run holding the lock does the work, the next hourly sweep picks up the rest | PostgreSQL advisory lock per strategy on its own connection (`app/services/standing_enrollment.py` `_run_lock`); unique `(sequence_id, lead_id)` as backstop; `standing_run_started` / `standing_run_finished` audit rows show a run that died in between |
+| Daily lead search has no criteria on record for a strategy (beat entry `auto-lead-discovery`, task `leadpilot.leads.auto_discover`) | worker log `auto_discover_leads no_icp strategy=<id>`; the task's return gains `no_icp: N` only when N > 0 | that strategy gets no new leads from the daily job; nobody is notified | `app/workers/lead_tasks.py` (start_discovery_batch) raises `NoSearchCriteria` rather than start an unfiltered provider search; pressing Find leads once, or Autopilot's cached criteria, puts criteria on record (`app/services/pipeline_run.py` (known_icp)) |
+| No sending account for a due email (no active custom SMTP mailbox and no Gmail) | `messages.error` starts `no sending account: `; send task returns `deferred_no_sender`; readiness reason `smtp_mailboxes_inactive` or `gmail_not_connected` from `app/services/send_diagnostics.py` | the message stays `scheduled` and is retried after `NO_SENDER_RETRY` (one hour); nothing is rendered or failed | `app/workers/outreach_tasks.py` (_defer_no_sender); a person connects or re-enables a mailbox (`docs/features/inactive-mailboxes.md`). Nothing re-enables one automatically (M-71) |
 | Second Alembic head | `quick_gate.sh` migrations step, `verify-backend-postgres` | deploy breaks at boot | gate |
 | Dependency drift image vs CI | `tests/test_dependency_pins.py` | image fails at import (structlog, psycopg incidents) | pins mirrored in `pyproject.toml` and `requirements.txt` |
 

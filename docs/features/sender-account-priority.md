@@ -137,6 +137,9 @@ safe in production, without the others.
 - **The panel does not report an SMTP pool at its cap.** That is a per-message
   deferral whose reason is on the row (`sending deferred: ...`), not a readiness
   reason; `send_diagnostics` reports account-level sender problems only.
-- **The sender deferrals are not on the Needs-approval tab or the "On hold" badge.**
-  `pending_items` and `send_holds.hold_of` list fixed sets; the reason is on
-  `messages.error` and, for no sender at all, in the diagnostics panel.
+- **Only the no-sender deferral is on the Needs-approval tab.** `pending_items` lists it as
+  a `held_message` item of kind `no_sender`, one per strategy with a count
+  (`docs/features/needs-approval-tab.md`). The daily-limit deferral and a pool at its cap
+  are not listed there: they clear with no one doing anything. None of the three is on
+  the "On hold" badge (`send_holds.hold_of` does not read `SENDER_DEFERRAL_PREFIXES`); the reason is on
+  `messages.error` and, for no sender at all, in the diagnostics panel too.

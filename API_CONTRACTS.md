@@ -2,7 +2,8 @@
 
 Owner: co-founders (DECISIONS FOUNDERS). Policy sections are hand-written; §8 is generated
 by `python3 scripts/agent/api_inventory.py` and checked by `tests/test_agent_config.py`.
-Last verified: 2026-11-30 against `5219350e`.
+Last verified: 2026-11-30 against `5219350e`. §5 (two rate-limit rows), §7 (connector scope
+changes) and §8 re-verified 2026-12-03 against branch commit `54df2bba` (not yet on `master`).
 
 ## 1. Source of truth
 
@@ -121,6 +122,17 @@ for at least one released SDK version, and record the removal date in `MEMORY.md
 | Operation | Deprecated | Removal on or after | Why | Gap |
 |---|---|---|---|---|
 | `GET /integrations/tools/postiq/drafts` | 2026-11-15 | 2026-12-15 (M-12) | Unconditional 501 — never succeeded for any caller; PostIQ has no read API | GAP-RT-02 |
+
+**Connector scope changes.** The policy row above asks for the DECISIONS CONN-WRITES row to be
+updated; founders write that file, so a change made in code is indexed here until they do.
+
+| Tool | Changed | From → to | Why | DECISIONS CONN-WRITES |
+|---|---|---|---|---|
+| `run_outbound_in_workspace` | 2026-12-03 (branch commit `dd6c6ae`, not yet on `master`) | `leadpilot:read` → `leadpilot:write` | It starts paid sourcing, enrols and dispatches (`app/mcp/tools/workspace_operations.py` (run_outbound_in_workspace), `tool_call(scope=scopes.WRITE, ...)`). Before the change it raised for every caller, so no working caller loses access (`docs/features/run-pipeline.md`, `tests/mcp/test_run_outbound_tools.py`) | **not updated — founder action** |
+
+The scope is enforced inside the tool by `app/mcp/context.py` (tool_call). `workspace_operations.WRITE_TOOLS`
+is not part of `all_write_tools` in `app/mcp/server.py`, so a read-scoped call to one of that module's three
+write tools is refused with a tool error and does not get the step-up scope challenge (GAP-OUT-16).
 
 **Operator-only operations.** Several admin operations have no control in the admin UI and
 are reached by an operator with curl, so a zero client-reference count does NOT mean they
