@@ -251,6 +251,29 @@ describe("Needs approval page: what is being approved, and by whom", () => {
     );
     expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
   });
+
+  it("shows the one no-active-mailbox item with the server's advice and no promise to re-enable", async () => {
+    const detail =
+      "2 custom SMTP mailboxes are inactive and none is active. Inactive mailboxes are not shown on the settings page today.";
+    serve([
+      response([
+        item("mailbox_inactive", {
+          id: "mailbox_inactive:none_active",
+          title: "No custom SMTP mailbox can send",
+          detail,
+          action_url: "/settings?tab=integrations",
+          count: 2,
+        }),
+      ]),
+    ]);
+    renderPage();
+    const section = await screen.findByRole("region", { name: /^no active smtp mailbox \(1\)$/i });
+    expect(within(section).getByText(detail)).toBeTruthy();
+    const link = within(section).getByRole("link", { name: /open email settings/i });
+    expect(link.getAttribute("href")).toBe("/settings?tab=integrations");
+    expect(within(section).queryByText(/switch/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
+  });
 });
 
 describe("Team page opened from a Needs approval link", () => {

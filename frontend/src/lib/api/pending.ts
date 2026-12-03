@@ -33,7 +33,7 @@ export const PENDING_CATEGORY_LABELS: Record<PendingCategory, string> = {
   reply_draft: "Drafted replies",
   sequence_approval: "Sequence launches",
   autopilot_hold: "Autopilot waiting for you",
-  mailbox_inactive: "Mailboxes switched off",
+  mailbox_inactive: "No active SMTP mailbox",
   inbox_reply: "Replies waiting for an answer",
   linkedin_task: "LinkedIn tasks",
 };
@@ -48,7 +48,8 @@ export const PENDING_LINK_LABELS: Record<PendingCategory, string> = {
   reply_draft: "Open the conversation",
   sequence_approval: "Open approvals",
   autopilot_hold: "Open the strategy",
-  mailbox_inactive: "Open mailbox settings",
+  // Settings lists ACTIVE mailboxes only: it can add one, not re-enable one.
+  mailbox_inactive: "Open email settings",
   inbox_reply: "Open the conversation",
   linkedin_task: "Open LinkedIn tasks",
 };
@@ -82,8 +83,8 @@ export interface PendingItem {
   subject?: string | null;
   body_excerpt?: string | null;
   body_truncated?: boolean;
-  /** Summary items (held_message, flagged_lead, autopilot_hold): how many
-   *  rows the one item stands for. */
+  /** Summary items (held_message, flagged_lead, autopilot_hold, and the one
+   *  mailbox_inactive item): how many rows the one item stands for. */
   count?: number;
 }
 

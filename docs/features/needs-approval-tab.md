@@ -1,6 +1,7 @@
 # Needs approval tab
 
-Status: built 2026-12-03; extended the same day after an independent check (section 8).
+Status: built 2026-12-03; extended the same day after an independent check (section 8)
+and corrected after a second one (section 9).
 Owner: co-founders. Code: `app/services/pending_items.py`,
 `app/api/pending.py`, `frontend/src/app/(app)/pending/page.tsx`,
 `frontend/src/lib/api/pending.ts`. Tests: `tests/test_pending_items.py`,
@@ -48,22 +49,22 @@ The page `/pending` and the route `GET /pending` existed, and the tab showed alm
                                           // when the route would refuse THIS caller
      // send_review only: "subject", "body_excerpt" (first 320 characters,
      //   whitespace collapsed), "body_truncated"
-     // summary items (held_message, flagged_lead, autopilot_hold): "count"
+     // summary items (held_message, flagged_lead, autopilot_hold, mailbox_inactive): "count"
   }]
 }
 ```
 
 | Category | Listed when | Approve in the tab | Handled at |
 |---|---|---|---|
-| `send_approval` | The daily send approval gate is on, today is not declined, today's approval does not cover the channel, and automatic messages are waiting on it: due today (`daily_send_approval.queued_counts`) **or already parked by the gate** (`scheduled` with the `daily_send_approval: ` prefix) even though their enrollment was since paused or their campaign stopped. One item per channel. | Yes: `POST /send-approval/approve` with `{"channels": ["<channel>"]}`, **for an owner or manager signed in as a person**. **Not LinkedIn** - that approval needs the risk notice read and acknowledged, so it is a link. | `/send-approval` |
+| `send_approval` | The daily send approval gate is on, today is not declined, today's approval does not cover the channel, and automatic messages are waiting on it: due today (`daily_send_approval.queued_counts`) **or already parked by the gate** (`scheduled` with the `daily_send_approval: ` prefix) even though their enrollment was since **paused** or their campaign stopped. A parked message whose enrollment is **stopped or missing** is not counted: once released, the send path cancels it (`cancelled_stopped`), so approving would send nothing for it. One item per channel. | Yes: `POST /send-approval/approve` with `{"channels": ["<channel>"]}`, **for an owner or manager signed in as a person**. **Not LinkedIn** - that approval needs the risk notice read and acknowledged, so it is a link. | `/send-approval` |
 | `send_review` | A `send_reviews` row for this account is `pending`. The item carries the subject and the first 320 characters of the body the approval would send (the reviewer's edit if there is one, else the snapshot taken when the message was held). | Yes: `POST /send-reviews/{id}/approve` with `{}` (approves the copy as written). Not for a viewer. | `/campaigns?tab=review` (read, edit or reject) |
 | `copy_guard_hold` | A message of this account is `scheduled` with the attachment-claim or research-claim guard's prefix on `error`. One item per message. | **Never.** | `/campaigns?strategy=<id>&tab=sequences` |
-| `held_message` | Messages of this account that will not send until a person acts. **One item per (strategy, reason), with a count** - not one per message. Reasons, each read from the stored status and `error` prefix: Bounce Shield (`failed` + `bounce_shield: `), Champion Tracker role unverified (`failed` + `champion_tracker: `), plan limit (`failed` + `plan_limit: `), a refusal written instead of an email (`failed` + `generated copy is not an email`), a forbidden phrase (`failed` + `forbidden phrase: `), a WhatsApp step that needs a template (status `needs_template`). | **Never.** | One lead affected: `/leads/detail?id=<lead>`. Several: `/campaigns?strategy=<id>&tab=sequences`. Plan limit: `/usage`. WhatsApp: `/campaigns?strategy=<id>&tab=templates`. |
+| `held_message` | Messages of this account that will not send. **One item per (strategy, reason), with a count** - not one per message. Reasons, each read from the stored status and `error` prefix. *Releasable guard holds*, listed until released: Bounce Shield (`failed` + `bounce_shield: `), Champion Tracker role unverified (`failed` + `champion_tracker: `), plan limit (`failed` + `plan_limit: `). *Terminal failures*, which nothing retries, releases or cancels: a refusal written instead of an email (`failed` + `generated copy is not an email`), a forbidden phrase (`failed` + `forbidden phrase: `), a WhatsApp step that needs a template (status `needs_template`). **A terminal failure is listed only while both rules in section 5 hold** (14 days; not superseded). | **Never.** | One lead affected: `/leads/detail?id=<lead>`. Several: `/campaigns?strategy=<id>&tab=sequences`. Plan limit: `/usage`. WhatsApp: `/campaigns?strategy=<id>&tab=templates`. |
 | `flagged_lead` | Leads of this account at status `flagged`. **One item per strategy, with a count.** Only `verified` leads are enrolled and nothing promotes a flagged lead automatically; a person moves it to verified or drops it. | **Never** - decided lead by lead. | `/leads?strategy=<id>&status=flagged` (see Limits) |
 | `reply_draft` | A `reply_drafts` row for this account is `pending` and Reply Copilot is enabled. | No - a reply should be read first. | `/inbox?lead=<id>` |
 | `sequence_approval` | A sequence of this account is `pending_approval`. | No - the approve route may require a lawful-basis confirmation and runs launch checks. | `/team?tab=approvals` |
 | `autopilot_hold` | A strategy's Autopilot is switched on and `paused` (its confirmation text changed, or daily approval no longer covers it), or it holds messages on a channel outside the confirmed channel mode (`scheduled` + `autopilot: held -- `). One item per strategy. | No - confirming needs the lawful-basis text read. | `/strategies/detail?id=<id>` |
-| `mailbox_inactive` | A custom SMTP mailbox of this account has `is_active` false. One item per mailbox; only its address is shown. | No. | `/settings?tab=integrations` |
+| `mailbox_inactive` | The account has at least one custom SMTP mailbox row and **none of them is active**. **At most one item**, with the number of inactive mailboxes as `count`; no address is shown. Not listed while any mailbox is active. | No. | `/settings?tab=integrations` - which can **add** a mailbox but does not show an inactive one (section 6). |
 | `inbox_reply` | A person's reply is unhandled (one item per lead, oldest reply). | No - it needs an answer, not an approval. | `/inbox?lead=<id>` |
 | `linkedin_task` | A `linkedin_tasks` row for this account is `pending`. | No - each task is approved beside its text and profile. | `/network` |
 
@@ -103,13 +104,27 @@ The same is true of copy-guard holds: a hold exists only after a render.
   (`send_reviews`, `reply_drafts`, `linkedin_tasks`, `daily_send_approvals`) or through
   lead -> strategy -> product. There is no lookup by a bare id.
   `tests/test_pending_items.py::test_two_populated_accounts_each_see_only_their_own_rows`
-  builds one row of every category for EACH of two accounts and asserts that each sees
-  exactly its own items and counts; `test_another_accounts_rows_never_appear` reads the
-  tab as an account with nothing.
+  builds one row of every category for EACH of two accounts - including a message held
+  by Autopilot for channel confirmation (`autopilot: held -- `) and a message parked by
+  the daily gate before its enrollment was paused - and asserts that each sees exactly
+  its own items and counts; `test_another_accounts_rows_never_appear` reads the tab as an
+  account with nothing.
+- **A terminal failure is bounded by two rules.** Nothing retries, releases or cancels a
+  message that failed as a refusal or for a forbidden phrase, or that sits at
+  `needs_template`, so without a bound its item would never clear. It is listed only
+  while (1) the row was last written inside the last **14 days**
+  (`HELD_FAILURE_MAX_AGE_DAYS`, measured on `messages.updated_at`), **and** (2) the same
+  enrollment (same sequence and lead) has **no later message that is `scheduled` or
+  `sent`** - later meaning a higher step number, or a newer row for the same step. The
+  advice on the item says this: editing the step brief (or the phrase list) changes the
+  messages written **after** the edit and does not send or clear this one. The three
+  guard holds are not bounded - each has a releaser (`send_holds.release`) and stays
+  listed until it runs.
 - **Counts are totals.** For the three summary categories the count is the number of
   ITEMS (strategies, or strategy-reason pairs); each item's own `count` is the number of
-  leads or messages it stands for. At most 50 items per category are returned;
-  `summary.by_category` is counted in SQL, and the page says "Showing 50 of 73" when they
+  leads or messages it stands for. At most 50 items per category are returned, by a SQL
+  `LIMIT` on every list and grouped query; `summary.by_category` is counted in SQL in the
+  same statement (`count(*) OVER ()`), and the page says "Showing 50 of 73" when they
   differ (MEMORY.md M-97: a capped list must not be presented as the whole).
 - **A refusal shows the server's sentence**, then the list is refetched - a refusal usually
   means the item changed since the page loaded.
@@ -123,9 +138,25 @@ The same is true of copy-guard holds: a hold exists only after a render.
 - A message `failed` with `ComplianceError: ...` on email, LinkedIn or phone, and any other
   plain failure (provider error, SMTP failure). Only the reasons in the `held_message` row
   above are listed.
-- Messages deferred because a check could not run (`... -- deferred (fails closed)`), held
-  by the send window, a daily cap, or `deferred_cap` when every mailbox is at its limit:
-  these clear without a person.
+- Messages deferred because a check could not run (`... -- deferred (fails closed)`),
+  waiting for the next hour inside the permitted send window, at a daily cap, or
+  `deferred_cap` when every mailbox is at its limit: these clear without a person.
+- **A message with no permitted send window at all.** Stored: `scheduled`, moved a day
+  out, `error` = `no permitted send window under the current compliance rules`
+  (`app/workers/outreach_tasks.py`, result `deferred_no_send_window`). Conflicting or
+  invalid rules leave no permitted hour, so it is deferred again every day until a person
+  changes the rules. It does **not** clear by itself, and it is not listed.
+- **AI calls paused after a disclosure incident.** Stored on each waiting phone message:
+  `scheduled`, `error` = `AI calls paused after a disclosure incident (Settings > Voice)`
+  (`app/workers/outreach_tasks.py`, result `deferred_ai_calls_paused`). Every AI call
+  waits until a person has read the transcript and resumed calls.
+- **A mailbox paused for deliverability.** Stored: `scheduled`, `error` =
+  `mailbox paused: <reason>` (or `mailbox paused: deliverability health`)
+  (`app/workers/outreach_tasks.py`, result `deferred_mailbox_paused`).
+- **A message stuck in `sending`.** Stored: status `sending`, nothing on `error`. The
+  send path refuses to resend it (`in_flight_needs_review`, the idempotency guard at the
+  top of `send_message_impl` in `app/workers/outreach_tasks.py`) and nothing else moves
+  it, so it waits for a person indefinitely.
 - Messages not sending because the campaign is paused, the sequence is paused or completed,
   or the enrollment is paused. They stay `scheduled` with nothing on the row saying so.
 - Autopilot states other than `paused`: `blocked`, `waiting_for_review` and
@@ -148,10 +179,30 @@ The same is true of copy-guard holds: a hold exists only after a render.
 - A `held_message` item links to one lead's page only when one lead is affected. With
   several, it links to the campaign's sequences tab, which does not list the held messages;
   each is visible on its lead's conversation ("On hold" badge).
-- `held_message` and `flagged_lead` have no age limit: an old failure or an old flagged
-  lead stays listed until the message is released or cancelled, or the lead is moved.
-- A mailbox a person switched off on purpose is listed the same as one switched off by a
-  rejected login; the row does not record which.
+- `flagged_lead` and the three releasable guard holds have no age limit: an old flagged
+  lead or an old Bounce Shield / Champion Tracker / plan-limit hold stays listed until
+  the lead is moved or the hold is released.
+- **A terminal failure leaves the list without having been fixed.** After 14 days, or
+  once a later message to the same lead is scheduled or sent, the item goes; the message
+  itself is still `failed` (or `needs_template`) and was never sent. The bound is on
+  `messages.updated_at`, so anything that rewrites the row later restarts the 14 days.
+- **The mailbox item cannot tell a removed mailbox from a broken one, and its link cannot
+  fix either.** `DELETE /smtp-accounts/{id}` is a soft delete that sets `is_active`
+  false (`app/services/custom_smtp_service.py`, `remove_account`), which is also what a
+  rejected login does (MEMORY.md M-71); no column records which. So an account whose
+  owner removed every SMTP mailbox on purpose (to send from Gmail) sees the item for as
+  long as those rows exist, and its text says nothing needs doing in that case.
+  `GET /smtp-accounts` returns active rows only (`list_accounts` without
+  `include_inactive`), so `/settings?tab=integrations` does not show an inactive mailbox
+  and cannot switch one on. What works today: `PATCH /smtp-accounts/{id}` with
+  `is_active: true`, the connector's `update_smtp_account_status`, or adding the mailbox
+  again in Settings. The item's text says exactly that.
+- **"No custom SMTP mailbox can send" is not "nothing can send".** With no active SMTP
+  mailbox the send path uses Gmail when one is connected
+  (`app/workers/outreach_tasks.py`, `_account_for_strategy`; MEMORY.md M-70). The tab
+  does not check whether that Gmail account works.
+- An account with one inactive mailbox beside an active one gets no item, including when
+  the inactive one was retired by a rejected login.
 - The send-approval count adds the messages already parked to the forecast; the forecast
   itself (`queued_counts`) is unchanged.
 - The inline-approve check mirrors the routes' rules; if a route's rule changes, the check
@@ -198,3 +249,36 @@ the repository is the page, changed in the same PR. No schema change, no new err
 No approval, send-path or guard code was changed. `GET /pending` gained a `Request`
 parameter to read the caller's role; its path, auth and response keys are otherwise as in
 section 7, with four more category keys.
+
+## 9. Changes after the second check (2026-12-03)
+
+| Point raised | Outcome |
+|---|---|
+| `mailbox_inactive` listed deleted mailboxes and linked to a page that cannot show them | **Confirmed.** One item at most, only when mailbox rows exist and none is active; a count, no addresses; the text names what actually re-enables a mailbox. |
+| Terminal failures never cleared | **Confirmed for three kinds, not for three others.** Refusal, forbidden phrase and `needs_template` have no retry, release or cancel path: bounded by the two rules in section 5, and the advice no longer implies a brief edit clears the item. Bounce Shield, Champion Tracker and plan limit **do** clear (`send_holds.release`, called by `bounce_shield`, `champion_tracker.release_held` and the `plan_holds.release_sweep` beat job) and are left unbounded. |
+| Four holds missing from "Still NOT listed"; one mis-filed | Added with their stored text; the no-send-window hold moved out of "clears without a person". |
+| `parked_outside_queue` counted a stopped enrollment | **Confirmed, and one more.** The same branch of the send path cancels a message with **no** enrollment row, so that is excluded too. Paused enrollments and inactive campaigns are still counted. |
+| Isolation test lacked an Autopilot channel hold and a parked-then-paused message | Both added for each account. |
+| A comment claimed every state came from its real writer | Corrected: the test module's docstring lists which states are hand-written rows. |
+| 27-32 statements per request plus a lookup per item | See below. |
+
+**Statements per request** (`pending_items.collect`, one populated account with every
+category, SQLite, counted with a `before_cursor_execute` listener): **32 before, 19
+after**, and before it grew by one for every `held_message` item that stood for a single
+lead (28 -> 33 for five more); now it does not grow with the number of items. Nine of
+the 19 are `daily_send_approval.state` / `approval_for` and the parked count, unchanged
+here. `tests/test_pending_items.py` pins the bound (`MAX_STATEMENTS = 20`) and asserts
+the count is the same for one strategy as for six. What changed:
+
+- The lead of a one-lead `held_message` item is read in the grouped query
+  (`min` of the lead id as text - PostgreSQL 16 has no `min(uuid)`), not looked up per item.
+- The six per-reason scans of `messages` are one grouped query (a `CASE` names the reason).
+- Every list and grouped query has a SQL `LIMIT`; the total rides along as
+  `count(*) OVER ()` instead of a second `COUNT` statement.
+- Autopilot's paused rows and held messages are one statement.
+- `inbox_reply` selects ten columns and the first 600 characters of the body, instead
+  of 500 whole `inbound_replies` rows.
+
+Not verified here: these statements were executed on SQLite only (the offline suite).
+`count(*) OVER ()`, `CAST(uuid AS VARCHAR)` and `substr` are standard PostgreSQL, but no
+PostgreSQL run was made.

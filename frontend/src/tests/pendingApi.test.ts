@@ -62,6 +62,14 @@ describe("pending API module", () => {
     expect(Object.keys(PENDING_LINK_LABELS).sort()).toEqual([...PENDING_CATEGORIES].sort());
   });
 
+  it("does not promise that the settings page can switch a mailbox back on", () => {
+    // The one mailbox item means "no custom SMTP mailbox is active"; the
+    // settings page lists active mailboxes only, so neither label may say
+    // "switched off" or "mailbox settings" (needs-approval-tab.md section 3).
+    expect(PENDING_CATEGORY_LABELS.mailbox_inactive).toBe("No active SMTP mailbox");
+    expect(PENDING_LINK_LABELS.mailbox_inactive).toBe("Open email settings");
+  });
+
   it("lists from GET /pending", async () => {
     mockedApi.mockResolvedValueOnce({ items: [] });
     await pendingApi.list();

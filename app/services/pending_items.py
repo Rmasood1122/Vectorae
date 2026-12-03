@@ -16,9 +16,10 @@ always goes through that route, with every check it already makes.
                                                         excerpt of the body
     copy_guard_hold     messages (SCHEDULED + a copy    never: the fix is an
                         guard's error prefix)           edit to the step brief
-    held_message        messages a guard holds or       never: one item per
-                        failed for a reason a person    (strategy, reason),
-                        clears (HELD_* below)           with a count
+    held_message        messages a guard holds, or      never: one item per
+                        that failed for good (HELD_*    (strategy, reason),
+                        below; the terminal ones are    with a count
+                        bounded -- see TERMINAL_KINDS)
     flagged_lead        leads (status flagged)          never: one item per
                                                         strategy, with a count
     reply_draft         reply_drafts (pending)          no: read it first
@@ -27,8 +28,9 @@ always goes through that route, with every check it already makes.
     autopilot_hold      autopilot_launches (paused) +   no: Autopilot is
                         messages waiting for channel    confirmed on the
                         confirmation                    strategy page
-    mailbox_inactive    custom_smtp_accounts            no: switched back on
-                        (is_active false)               in settings
+    mailbox_inactive    custom_smtp_accounts: rows      no: at most ONE item;
+                        exist and NONE is active        re-enabled through the
+                                                        API or the connector
     inbox_reply         inbound_replies (unhandled)     no: needs an answer
     linkedin_task       linkedin_tasks (pending)        no: reviewed per task
 
@@ -43,13 +45,20 @@ linkedin_tasks, daily_send_approvals, custom_smtp_accounts), otherwise through
 lead -> strategy -> product.user_id or strategy -> product.user_id. There is
 no lookup by a bare id.
 
-COUNTS ARE TOTALS. `summary.by_category` is counted in SQL, not `len()` of a
-capped list, so the page can say "showing 50 of 73" instead of presenting a
-page as the whole queue (MEMORY.md M-97).
+COUNTS ARE TOTALS. `summary.by_category` is counted in SQL (a window count
+over the unlimited result, read with the page), not `len()` of a capped list,
+so the page can say "showing 50 of 73" instead of presenting a page as the
+whole queue (MEMORY.md M-97).
 
 SEND REVIEWS ARRIVE ONE AT A TIME. A send review is created when a message is
 RENDERED, which happens at send time (send_review.gate). They appear as each
 message comes due -- not all at once after a pipeline run.
+
+QUERIES ARE BOUNDED. Every list and every grouped query carries a SQL LIMIT
+(MAX_ITEMS_PER_CATEGORY, or INBOX_SCAN_LIMIT for replies); a category reads
+its page and its total in ONE statement (`count(*) OVER ()`, after the GROUP
+BY for a grouped one), and no item costs a query of its own.
+tests/test_pending_items.py pins the statement count (MAX_STATEMENTS).
 
 Nothing here is logged: titles and details carry lead names, and a send
 review item carries the held copy.
@@ -58,11 +67,11 @@ review item carries the held copy.
 from __future__ import annotations
 
 import uuid as uuid_module
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import String, and_, case, cast, exists, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from app.db.models import (
     AutopilotLaunch,
@@ -119,6 +128,9 @@ MAX_ITEMS_PER_CATEGORY = 50
 #: a second reply from the same lead are dropped in Python, so this category's
 #: count is exact only up to this many rows -- see the spec, "Limits").
 INBOX_SCAN_LIMIT = 500
+#: Characters of a reply's body read for its one-line excerpt. The row is
+#: never loaded whole: a body can be a long quoted thread.
+INBOX_BODY_PREFIX_CHARS = 600
 
 #: error prefix -> the reason shown for a message a copy guard is holding.
 COPY_GUARD_REASONS: dict[str, str] = {
@@ -144,9 +156,33 @@ BODY_EXCERPT_CHARS = 320
 # FAILED + one of send_holds.HOLD_PREFIXES (the three guard holds), or FAILED
 # with the text app/workers/outreach_tasks.py writes for copy the model or the
 # guardrails refused, or status NEEDS_TEMPLATE (a WhatsApp step that failed
-# closed). tests/test_pending_items.py produces each through its real writer.
+# closed). In tests/test_pending_items.py the guard holds, the refusal and the
+# forbidden phrase are produced by their real writers; NEEDS_TEMPLATE is a
+# hand-written row (that file's docstring lists which is which).
 NOT_AN_EMAIL_PREFIX = "generated copy is not an email"   # blocked_copy_not_an_email
 FORBIDDEN_PHRASE_PREFIX = "forbidden phrase: "           # blocked_forbidden_phrase
+NOT_AN_EMAIL_KIND = "not_an_email"
+FORBIDDEN_PHRASE_KIND = "forbidden_phrase"
+NEEDS_TEMPLATE_KIND = "needs_template"
+
+#: TERMINAL kinds: nothing retries, releases or cancels such a message (the
+#: send path writes the status and returns; there is no release path like
+#: send_holds.release), so without a bound the item would never clear. Two
+#: rules bound them (_terminal_still_open). The guard holds are NOT terminal:
+#: each has a releaser (bounce_shield / champion_tracker release on a new
+#: verdict, plan_holds.release_sweep on the beat) and stays listed until then.
+TERMINAL_KINDS: tuple[str, ...] = (NOT_AN_EMAIL_KIND, FORBIDDEN_PHRASE_KIND,
+                                   NEEDS_TEMPLATE_KIND)
+#: A terminal failure is listed for this many days after the row was last
+#: written (messages.updated_at -- the failure itself, since nothing touches
+#: the row afterwards).
+HELD_FAILURE_MAX_AGE_DAYS = 14
+#: A later message in one of these states means the conversation moved on.
+SUPERSEDING_STATUSES = (MessageStatus.SCHEDULED, MessageStatus.SENT)
+
+_TERMINAL_NOTE = (f"This message is not retried. It leaves this list after "
+                  f"{HELD_FAILURE_MAX_AGE_DAYS} days, or when a later message to the same "
+                  "lead in this sequence is scheduled or sent.")
 
 _HELD_ADVICE: dict[str, str] = {
     send_holds.BOUNCE_SHIELD_PREFIX:
@@ -171,14 +207,18 @@ HELD_FAILED_PREFIXES: tuple[tuple[str, str, str, str], ...] = tuple(
      _HELD_ADVICE.get(prefix, "Held by a send guard; open the lead to see why."))
     for prefix in send_holds.HOLD_PREFIXES
 ) + (
-    (NOT_AN_EMAIL_PREFIX, "not_an_email", "Not an email",
-     ("The model wrote a refusal or a note instead of an email, and would again from "
-      "the same brief. Edit the step brief.")),
-    (FORBIDDEN_PHRASE_PREFIX, "forbidden_phrase", "Forbidden phrase",
-     ("The copy used a phrase your guardrails forbid. Edit the step brief or the "
-      "phrase list.")),
+    (NOT_AN_EMAIL_PREFIX, NOT_AN_EMAIL_KIND, "Not an email",
+     ("The model wrote a refusal or a note instead of an email. Editing the step brief "
+      f"changes the messages written after the edit, not this one. {_TERMINAL_NOTE}")),
+    (FORBIDDEN_PHRASE_PREFIX, FORBIDDEN_PHRASE_KIND, "Forbidden phrase",
+     ("The copy used a phrase your guardrails forbid. Editing the step brief or the "
+      f"phrase list changes the messages written after the edit, not this one. "
+      f"{_TERMINAL_NOTE}")),
 )
-NEEDS_TEMPLATE_KIND = "needs_template"
+_NEEDS_TEMPLATE_LABEL = "WhatsApp template needed"
+_NEEDS_TEMPLATE_ADVICE = ("A WhatsApp step could not be sent as free text. It needs an "
+                          "approved template, or the 24-hour window to be open, for the "
+                          f"steps that follow. {_TERMINAL_NOTE}")
 
 #: messages.error of a message Autopilot holds because its channel is outside
 #: the confirmed channel mode (autopilot.send_hold). The "waiting" and "check
@@ -211,6 +251,12 @@ def _who(lead: Lead | None) -> str:
     return (lead.full_name or lead.email or "a prospect") if lead is not None else "a prospect"
 
 
+def _window_total(rows) -> int:
+    """The `count(*) OVER ()` column (last in each row) of a limited query:
+    the number of rows BEFORE the LIMIT. No rows means none."""
+    return int(rows[0][-1]) if rows else 0
+
+
 def _item(category: str, key, *, title: str, detail: str, created_at: datetime | None,
           action_url: str, approve: dict | None = None, **extra) -> dict:
     return {
@@ -237,10 +283,6 @@ def _owned_leads(user_id: uuid_module.UUID):
             .join(Strategy, Strategy.id == Lead.strategy_id)
             .join(Product, Product.id == Strategy.product_id)
             .where(Product.user_id == user_id))
-
-
-def _count(db: Session, query) -> int:
-    return int(db.execute(select(func.count()).select_from(query.subquery())).scalar_one())
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -275,13 +317,22 @@ def approve_refusal(approve: dict, role: str, is_person: bool) -> str | None:
 
 def parked_outside_queue(db: Session, user_id: uuid_module.UUID) -> dict[str, int]:
     """Messages the daily-approval gate has ALREADY parked that
-    `daily_send_approval.queued_counts` does not count, per channel.
+    `daily_send_approval.queued_counts` does not count but an approval would
+    still SEND, per channel.
 
     queued_counts is a forecast of what would send (active campaign, an
     enrollment that is neither paused nor stopped). A message parked before
-    its enrollment was paused or its campaign stopped is still parked, and an
-    approval still releases it (`_release` filters on owner, SCHEDULED, the
-    prefix and the channel only) -- so the channel must still be listed."""
+    its enrollment was PAUSED or its campaign stopped is still parked, an
+    approval releases it (`_release` filters on owner, SCHEDULED, the prefix
+    and the channel only), and the send path then LEAVES it scheduled
+    (`campaign_paused` / `enrollment_paused`) -- so the channel must still be
+    listed.
+
+    Not counted: a message whose enrollment is STOPPED or missing. Once
+    released, the send path CANCELS it (`cancelled_stopped`,
+    app/workers/outreach_tasks.py send_message_impl), so approving the channel
+    would send nothing for it. (A Reply Copilot answer to the stop is already
+    in queued_counts when its campaign is active.)"""
     enrollment = and_(SequenceEnrollment.sequence_id == Message.sequence_id,
                       SequenceEnrollment.lead_id == Message.lead_id)
     rows = db.execute(
@@ -289,16 +340,14 @@ def parked_outside_queue(db: Session, user_id: uuid_module.UUID) -> dict[str, in
         .join(Lead, Lead.id == Message.lead_id)
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
-        .outerjoin(SequenceEnrollment, enrollment)
+        # Inner join: no enrollment, no count.
+        .join(SequenceEnrollment, enrollment)
         .where(Product.user_id == user_id,
                Message.status == MessageStatus.SCHEDULED,
                Message.error.like(f"{dsa.ERROR_PREFIX}%"),
+               SequenceEnrollment.status != EnrollmentStatus.STOPPED,
                or_(Strategy.campaign_state != engine.CAMPAIGN_ACTIVE,
-                   SequenceEnrollment.id.is_(None),
-                   SequenceEnrollment.status == EnrollmentStatus.PAUSED,
-                   and_(SequenceEnrollment.status == EnrollmentStatus.STOPPED,
-                        or_(Message.origin.is_(None),
-                            Message.origin != reply_copilot.ORIGIN))))
+                   SequenceEnrollment.status == EnrollmentStatus.PAUSED))
         .group_by(Message.channel)
     ).all()
     return {getattr(channel, "value", channel): int(n) for channel, n in rows}
@@ -358,10 +407,8 @@ def send_review_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
     (send_reviews.subject_snapshot / body_snapshot, the words
     send_review.review_out reports) -- so nobody approves a message unread.
     The body is an excerpt; `body_truncated` says when there is more."""
-    base = select(SendReview).where(SendReview.user_id == user_id,
-                                    SendReview.status == send_review.PENDING)
     rows = db.execute(
-        select(SendReview, Lead, Message)
+        select(SendReview, Lead, Message, func.count().over())
         .outerjoin(Lead, Lead.id == SendReview.lead_id)
         .outerjoin(Message, Message.id == SendReview.message_id)
         .where(SendReview.user_id == user_id, SendReview.status == send_review.PENDING)
@@ -369,7 +416,7 @@ def send_review_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
         .limit(MAX_ITEMS_PER_CATEGORY)
     ).all()
     items = []
-    for review, lead, message in rows:
+    for review, lead, message, _total in rows:
         why = ", ".join(str(t.get("label") or t.get("code") or "")
                         for t in (review.triggers_json or []) if isinstance(t, dict))
         where = (f"{message.channel.value} step {message.step_no}"
@@ -390,7 +437,7 @@ def send_review_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
             body_excerpt=body[:BODY_EXCERPT_CHARS],
             body_truncated=len(body) > BODY_EXCERPT_CHARS,
         ))
-    return items, _count(db, base)
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -419,7 +466,7 @@ def copy_guard_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[
              Message.status == MessageStatus.SCHEDULED, held)
     rows = db.execute(
         select(Message.id, Message.error, Message.step_no, Message.created_at,
-               Message.scheduled_at, Lead, Sequence)
+               Message.scheduled_at, Lead, Sequence, func.count().over())
         .join(Lead, Lead.id == Message.lead_id)
         .join(Sequence, Sequence.id == Message.sequence_id)
         .where(*where)
@@ -427,7 +474,7 @@ def copy_guard_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[
         .limit(MAX_ITEMS_PER_CATEGORY)
     ).all()
     items = []
-    for message_id, error, step_no, created_at, scheduled_at, lead, sequence in rows:
+    for message_id, error, step_no, created_at, scheduled_at, lead, sequence, _total in rows:
         label, reason = copy_guard_reason(error) or ("Held by a copy check", "")
         items.append(_item(
             COPY_GUARD_HOLD, message_id,
@@ -442,7 +489,7 @@ def copy_guard_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[
             sequence_id=str(sequence.id), step_no=step_no,
             lead_id=str(lead.id), retry_at=_iso(scheduled_at),
         ))
-    return items, _count(db, select(Message.id).where(*where))
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -457,11 +504,26 @@ def _held_kinds() -> list[tuple[str, str, str, object]]:
     kinds = [(kind, label, advice,
               and_(Message.status == MessageStatus.FAILED, Message.error.like(f"{prefix}%")))
              for prefix, kind, label, advice in HELD_FAILED_PREFIXES]
-    needs_template = ("A WhatsApp step could not be sent as free text. It needs an "
-                      "approved template, or the 24-hour window to be open.")
-    kinds.append((NEEDS_TEMPLATE_KIND, "WhatsApp template needed", needs_template,
+    kinds.append((NEEDS_TEMPLATE_KIND, _NEEDS_TEMPLATE_LABEL, _NEEDS_TEMPLATE_ADVICE,
                   Message.status == MessageStatus.NEEDS_TEMPLATE))
     return kinds
+
+
+def _terminal_still_open(now: datetime):
+    """SQL: a TERMINAL failure that is still worth a person's attention --
+    written inside the last HELD_FAILURE_MAX_AGE_DAYS days, and not followed,
+    for the same enrollment (sequence + lead), by a message for a LATER step,
+    or a NEWER message for the same step, that is scheduled or sent."""
+    later = aliased(Message)
+    superseded = exists().where(
+        later.sequence_id == Message.sequence_id,
+        later.lead_id == Message.lead_id,
+        later.id != Message.id,
+        later.status.in_(SUPERSEDING_STATUSES),
+        or_(later.step_no > Message.step_no,
+            and_(later.step_no == Message.step_no, later.created_at > Message.created_at)))
+    cutoff = now.astimezone(timezone.utc) - timedelta(days=HELD_FAILURE_MAX_AGE_DAYS)
+    return and_(Message.updated_at >= cutoff, ~superseded)
 
 
 def _held_url(kind: str, strategy_id, lead_id) -> str:
@@ -477,49 +539,63 @@ def _held_url(kind: str, strategy_id, lead_id) -> str:
     return f"/campaigns?strategy={strategy_id}&tab=sequences"
 
 
-def held_message_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict], int]:
-    """Messages a send guard holds, or that failed for a reason only a person
-    clears, grouped: one item per (strategy, reason) with a count. Neither
-    the body nor the stored error text is read into an item."""
-    groups = []
-    for kind, label, advice, clause in _held_kinds():
-        owned = (Product.user_id == user_id, clause)
-        rows = db.execute(
-            select(Lead.strategy_id, Product.name, func.count(Message.id),
-                   func.count(func.distinct(Message.lead_id)), func.min(Message.created_at))
+def held_message_items(db: Session, user_id: uuid_module.UUID,
+                       now: datetime | None = None) -> tuple[list[dict], int]:
+    """Messages a send guard holds, or that failed for good, grouped: one item
+    per (strategy, reason) with a count. A terminal failure is listed only
+    while _terminal_still_open says so. Neither the body nor the stored error
+    text is read into an item.
+
+    ONE statement: the kind is computed per message, the groups are counted,
+    ordered and limited in SQL, the total number of groups rides along as a
+    window count, and the lead of a one-lead group is read as min(lead id) --
+    there is no query per item."""
+    now = now or datetime.now(timezone.utc)
+    kinds = _held_kinds()
+    still_open = _terminal_still_open(now)
+    kind = case(*[(clause, name) for name, _label, _advice, clause in kinds])
+    releasable = [clause for name, _l, _a, clause in kinds if name not in TERMINAL_KINDS]
+    terminal = [clause for name, _l, _a, clause in kinds if name in TERMINAL_KINDS]
+    listed = or_(*releasable, and_(or_(*terminal), still_open))
+    held = (select(Lead.strategy_id.label("strategy_id"), Product.name.label("name"),
+                   kind.label("kind"), Message.id.label("message_id"),
+                   Message.lead_id.label("lead_id"),
+                   # As text: PostgreSQL 16 has no min(uuid).
+                   cast(Message.lead_id, String(36)).label("lead_text"),
+                   Message.created_at.label("created_at"))
             .join(Lead, Lead.id == Message.lead_id)
             .join(Strategy, Strategy.id == Lead.strategy_id)
             .join(Product, Product.id == Strategy.product_id)
-            .where(*owned)
-            .group_by(Lead.strategy_id, Product.name)
-        ).all()
-        groups += [(oldest, strategy_id, name, n, leads, kind, label, advice, owned)
-                   for strategy_id, name, n, leads, oldest in rows]
-    groups.sort(key=lambda g: (_iso(g[0]) or "", str(g[1]), g[5]))
+            .where(Product.user_id == user_id,
+                   Message.status.in_((MessageStatus.FAILED, MessageStatus.NEEDS_TEMPLATE)),
+                   listed)
+            .subquery())
+    oldest = func.min(held.c.created_at)
+    rows = db.execute(
+        select(held.c.strategy_id, held.c.name, held.c.kind, func.count(held.c.message_id),
+               func.count(func.distinct(held.c.lead_id)), oldest,
+               func.min(held.c.lead_text), func.count().over())
+        .group_by(held.c.strategy_id, held.c.name, held.c.kind)
+        .order_by(oldest.asc(), held.c.strategy_id, held.c.kind)
+        .limit(MAX_ITEMS_PER_CATEGORY)
+    ).all()
+    described = {name: (label, advice) for name, label, advice, _clause in kinds}
     items = []
-    for oldest, strategy_id, name, n, leads, kind, label, advice, owned in (
-            groups[:MAX_ITEMS_PER_CATEGORY]):
-        lead_id = None
-        if leads == 1:
-            lead_id = db.execute(
-                select(Message.lead_id)
-                .join(Lead, Lead.id == Message.lead_id)
-                .join(Strategy, Strategy.id == Lead.strategy_id)
-                .join(Product, Product.id == Strategy.product_id)
-                .where(*owned, Lead.strategy_id == strategy_id).limit(1)
-            ).scalars().first()
+    for strategy_id, name, kind_name, n, leads, first, lead_text, _total in rows:
+        label, advice = described[kind_name]
+        lead_id = uuid_module.UUID(str(lead_text)) if leads == 1 and lead_text else None
         items.append(_item(
-            HELD_MESSAGE, f"{strategy_id}:{kind}",
+            HELD_MESSAGE, f"{strategy_id}:{kind_name}",
             title=f"{label}: {_plural(n, 'message', 'messages')} held in “{name}”",
             detail=f"{_plural(n, 'message', 'messages')} to "
                    f"{_plural(leads, 'lead', 'leads')} will not send. {advice}",
-            created_at=oldest,
-            action_url=_held_url(kind, strategy_id, lead_id),
+            created_at=first,
+            action_url=_held_url(kind_name, strategy_id, lead_id),
             approve=None,
-            kind=kind, reason_label=label, count=int(n), leads=int(leads),
+            kind=kind_name, reason_label=label, count=int(n), leads=int(leads),
             strategy_id=str(strategy_id), lead_id=str(lead_id) if lead_id else None,
         ))
-    return items, len(groups)
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -531,15 +607,18 @@ def flagged_lead_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dic
     """Leads at FLAGGED. Only VERIFIED is enrollable, and nothing promotes a
     flagged lead automatically: the manual flagged -> verified (or dropped)
     move in lead_status.ALLOWED_TRANSITIONS is the way out. One summary item
-    per strategy, never one per lead."""
+    per strategy, never one per lead; limited and counted in one statement."""
+    oldest = func.min(Lead.created_at)
     rows = db.execute(
-        select(Lead.strategy_id, Product.name, func.count(Lead.id), func.min(Lead.created_at))
+        select(Lead.strategy_id, Product.name, func.count(Lead.id), oldest,
+               func.count().over())
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
         .where(Product.user_id == user_id, Lead.status == LeadStatus.FLAGGED)
         .group_by(Lead.strategy_id, Product.name)
+        .order_by(oldest.asc(), Lead.strategy_id)
+        .limit(MAX_ITEMS_PER_CATEGORY)
     ).all()
-    rows = sorted(rows, key=lambda r: (_iso(r[3]) or "", str(r[0])))
     items = [_item(
         FLAGGED_LEAD, strategy_id,
         title=f"{_plural(n, 'flagged lead', 'flagged leads')} in “{name}” "
@@ -547,12 +626,12 @@ def flagged_lead_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dic
         detail="A flagged lead is not contacted: its email is risky or unconfirmed, or "
                "it has no named role. Move each one to verified to allow outreach, or "
                "drop it.",
-        created_at=oldest,
+        created_at=first,
         action_url=f"/leads?strategy={strategy_id}&status={LeadStatus.FLAGGED.value}",
         approve=None,
         count=int(n), strategy_id=str(strategy_id),
-    ) for strategy_id, name, n, oldest in rows[:MAX_ITEMS_PER_CATEGORY]]
-    return items, len(rows)
+    ) for strategy_id, name, n, first, _total in rows]
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -565,17 +644,15 @@ def reply_draft_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
     every /reply-copilot route answers 404 then, so the link would too."""
     if not reply_copilot.enabled(db):
         return [], 0
-    base = select(ReplyDraft).where(ReplyDraft.user_id == user_id,
-                                    ReplyDraft.status == reply_copilot.PENDING)
     rows = db.execute(
-        select(ReplyDraft, Lead)
+        select(ReplyDraft, Lead, func.count().over())
         .outerjoin(Lead, Lead.id == ReplyDraft.lead_id)
         .where(ReplyDraft.user_id == user_id, ReplyDraft.status == reply_copilot.PENDING)
         .order_by(ReplyDraft.created_at.asc(), ReplyDraft.id)
         .limit(MAX_ITEMS_PER_CATEGORY)
     ).all()
     items = []
-    for draft, lead in rows:
+    for draft, lead, _total in rows:
         company = f" at {lead.company}" if lead is not None and lead.company else ""
         how = ("Read it, then approve, edit or discard it." if draft.channel == "email"
                else "Read it, then copy it to LinkedIn or discard it.")
@@ -588,7 +665,7 @@ def reply_draft_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
             approve=None,
             draft_id=str(draft.id), lead_id=str(draft.lead_id), channel=draft.channel,
         ))
-    return items, _count(db, base)
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -599,18 +676,14 @@ def reply_draft_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
 def sequence_approval_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict], int]:
     where = (Product.user_id == user_id,
              Sequence.status == SequenceStatus.PENDING_APPROVAL)
-    base = (select(Sequence.id)
-            .join(Strategy, Strategy.id == Sequence.strategy_id)
-            .join(Product, Product.id == Strategy.product_id)
-            .where(*where))
     rows = db.execute(
-        select(Sequence)
+        select(Sequence, func.count().over())
         .join(Strategy, Strategy.id == Sequence.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
         .where(*where)
         .order_by(Sequence.approval_requested_at.asc(), Sequence.created_at.asc(), Sequence.id)
         .limit(MAX_ITEMS_PER_CATEGORY)
-    ).scalars().all()
+    ).all()
     items = [_item(
         SEQUENCE_APPROVAL, sequence.id,
         title=f"Approve the launch of “{sequence.name}”",
@@ -620,8 +693,8 @@ def sequence_approval_items(db: Session, user_id: uuid_module.UUID) -> tuple[lis
         action_url=SEQUENCE_APPROVAL_URL,
         approve=None,
         sequence_id=str(sequence.id), strategy_id=str(sequence.strategy_id),
-    ) for sequence in rows]
-    return items, _count(db, base)
+    ) for sequence, _total in rows]
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -635,76 +708,112 @@ def autopilot_hold_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[d
     no longer covers it -- autopilot._advance), or its messages on a channel
     outside the confirmed mode are held (autopilot.send_hold). Confirming is
     done on the strategy page, with the lawful-basis text in front of the
-    person; nothing here can do it."""
-    found: dict = {}
-    paused = db.execute(
-        select(AutopilotLaunch, Product.name)
-        .join(Strategy, Strategy.id == AutopilotLaunch.strategy_id)
+    person; nothing here can do it.
+
+    ONE statement over this account's strategies (strategy -> product.user_id,
+    and the held-message subquery carries the same owner filter): a strategy
+    qualifies by its paused launch row (one per strategy,
+    uq_autopilot_launches_strategy_id), by its held messages, or both."""
+    held = (select(Lead.strategy_id.label("strategy_id"),
+                   func.count(Message.id).label("n"),
+                   func.min(Message.created_at).label("oldest"))
+            .join(Lead, Lead.id == Message.lead_id)
+            .join(Strategy, Strategy.id == Lead.strategy_id)
+            .join(Product, Product.id == Strategy.product_id)
+            .where(Product.user_id == user_id, Message.status == MessageStatus.SCHEDULED,
+                   Message.error.like(f"{AUTOPILOT_CHANNEL_HOLD}%"))
+            .group_by(Lead.strategy_id)
+            .subquery())
+    paused = and_(AutopilotLaunch.strategy_id == Strategy.id,
+                  AutopilotLaunch.enabled.is_(True),
+                  AutopilotLaunch.state == autopilot.PAUSED)
+    since = func.coalesce(AutopilotLaunch.updated_at, AutopilotLaunch.created_at,
+                          held.c.oldest)
+    rows = db.execute(
+        select(Strategy.id, Product.name, AutopilotLaunch.id, AutopilotLaunch.state_reason,
+               held.c.n, since, func.count().over())
         .join(Product, Product.id == Strategy.product_id)
-        .where(Product.user_id == user_id, AutopilotLaunch.enabled.is_(True),
-               AutopilotLaunch.state == autopilot.PAUSED)
+        .outerjoin(AutopilotLaunch, paused)
+        .outerjoin(held, held.c.strategy_id == Strategy.id)
+        .where(Product.user_id == user_id,
+               or_(AutopilotLaunch.id.is_not(None), held.c.n.is_not(None)))
+        .order_by(since.asc(), Strategy.id)
+        .limit(MAX_ITEMS_PER_CATEGORY)
     ).all()
-    for row, name in paused:
-        found[row.strategy_id] = {
-            "name": name, "count": 0, "created_at": row.updated_at or row.created_at,
-            "reason": _squash(row.state_reason, 400) or "Autopilot is paused."}
-    held = db.execute(
-        select(Lead.strategy_id, Product.name, func.count(Message.id),
-               func.min(Message.created_at))
-        .join(Lead, Lead.id == Message.lead_id)
-        .join(Strategy, Strategy.id == Lead.strategy_id)
-        .join(Product, Product.id == Strategy.product_id)
-        .where(Product.user_id == user_id, Message.status == MessageStatus.SCHEDULED,
-               Message.error.like(f"{AUTOPILOT_CHANNEL_HOLD}%"))
-        .group_by(Lead.strategy_id, Product.name)
-    ).all()
-    for strategy_id, name, n, oldest in held:
-        waiting = (f"{_plural(n, 'message waits', 'messages wait')} on a channel this "
-                   "strategy's Autopilot is not confirmed for. Confirm all channels on "
-                   "the strategy page to release them.")
-        entry = found.setdefault(strategy_id, {"name": name, "count": 0,
-                                               "created_at": oldest, "reason": ""})
-        entry["count"] = int(n)
-        entry["reason"] = f"{entry['reason']} {waiting}".strip()
-    ordered = sorted(found.items(), key=lambda kv: (_iso(kv[1]["created_at"]) or "",
-                                                    str(kv[0])))
-    items = [_item(
-        AUTOPILOT_HOLD, strategy_id,
-        title=f"Autopilot for “{entry['name']}” is waiting for you",
-        detail=entry["reason"],
-        created_at=entry["created_at"],
-        action_url=f"/strategies/detail?id={strategy_id}",
-        approve=None,
-        count=entry["count"], strategy_id=str(strategy_id),
-    ) for strategy_id, entry in ordered[:MAX_ITEMS_PER_CATEGORY]]
-    return items, len(ordered)
+    items = []
+    for strategy_id, name, launch_id, state_reason, n, waiting_since, _total in rows:
+        reason = ""
+        if launch_id is not None:
+            reason = _squash(state_reason, 400) or "Autopilot is paused."
+        if n:
+            waiting = (f"{_plural(n, 'message waits', 'messages wait')} on a channel this "
+                       "strategy's Autopilot is not confirmed for. Confirm all channels on "
+                       "the strategy page to release them.")
+            reason = f"{reason} {waiting}".strip()
+        items.append(_item(
+            AUTOPILOT_HOLD, strategy_id,
+            title=f"Autopilot for “{name}” is waiting for you",
+            detail=reason,
+            created_at=waiting_since,
+            action_url=f"/strategies/detail?id={strategy_id}",
+            approve=None,
+            count=int(n or 0), strategy_id=str(strategy_id),
+        ))
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
-# Custom SMTP mailboxes that are switched off
+# No custom SMTP mailbox can send
 # --------------------------------------------------------------------------
+
+#: Stable key of the one mailbox item (there is no row it stands for).
+MAILBOX_NONE_ACTIVE_KEY = "none_active"
 
 
 def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict], int]:
-    """This account's custom SMTP mailboxes with is_active false. One rejected
-    login retires a mailbox and nothing re-enables it (MEMORY.md M-71), so it
-    stays off until a person switches it back on. Only the address is shown:
-    never the host, the username or anything about the credentials."""
-    base = select(CustomSmtpAccount).where(CustomSmtpAccount.user_id == user_id,
-                                           CustomSmtpAccount.is_active.is_(False))
-    rows = db.execute(base.order_by(CustomSmtpAccount.updated_at.asc(), CustomSmtpAccount.id)
-                      .limit(MAX_ITEMS_PER_CATEGORY)).scalars().all()
-    items = [_item(
-        MAILBOX_INACTIVE, box.id,
-        title=f"Mailbox {box.email_address} is switched off",
-        detail="Nothing sends from this mailbox. It is switched off when its login is "
-               "rejected, or by hand; check its password, then switch it back on.",
-        created_at=box.updated_at or box.created_at,
+    """At most ONE item: this account has custom SMTP mailbox rows and NOT ONE
+    of them is active.
+
+    Not one item per inactive mailbox, because the row cannot say why it is
+    off: DELETE /smtp-accounts/{id} is a soft delete that sets is_active False
+    (custom_smtp_service.remove_account), exactly what a rejected login does
+    (MEMORY.md M-71), and no column tells them apart. And GET /smtp-accounts
+    returns ACTIVE rows only, so the settings page cannot show an inactive
+    mailbox, let alone switch it on: the text says so, and names the two
+    things that do work (PATCH /smtp-accounts/{id} with is_active, the
+    connector's update_smtp_account_status) plus adding it again.
+
+    With no active SMTP mailbox the send path uses Gmail when one is connected
+    (outreach_tasks._account_for_strategy, MEMORY.md M-70), so the item says
+    "no custom SMTP mailbox", not "nothing can send". Only a count is shown:
+    never an address, a host, a username or anything about the credentials."""
+    total, active, last_change = db.execute(
+        select(func.count(CustomSmtpAccount.id),
+               func.coalesce(func.sum(case((CustomSmtpAccount.is_active.is_(True), 1),
+                                           else_=0)), 0),
+               func.max(CustomSmtpAccount.updated_at))
+        .where(CustomSmtpAccount.user_id == user_id)
+    ).one()
+    total, active = int(total or 0), int(active or 0)
+    if total == 0 or active > 0:
+        return [], 0
+    are = "is" if total == 1 else "are"
+    item = _item(
+        MAILBOX_INACTIVE, MAILBOX_NONE_ACTIVE_KEY,
+        title="No custom SMTP mailbox can send",
+        detail=(f"{_plural(total, 'custom SMTP mailbox', 'custom SMTP mailboxes')} {are} "
+                "inactive and none is active: removed, paused, or switched off after a "
+                "rejected login. Email is sent from your connected Gmail account if there "
+                "is one, and otherwise is not sent. Inactive mailboxes are not shown on "
+                "the settings page today: re-enable one through the API or the connector, "
+                "or add it again in Settings. If you removed them on purpose, nothing "
+                "needs doing."),
+        created_at=last_change,
         action_url=MAILBOX_URL,
         approve=None,
-        mailbox_id=str(box.id),
-    ) for box in rows]
-    return items, _count(db, base)
+        count=total,
+    )
+    return [item], 1
 
 
 # --------------------------------------------------------------------------
@@ -714,9 +823,14 @@ def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list
 
 def inbox_reply_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict], int]:
     """People waiting for an answer: one item per lead, their oldest unhandled
-    reply from a person."""
+    reply from a person. Only the columns an item needs are read -- the body
+    as a prefix, never whole -- for at most INBOX_SCAN_LIMIT replies."""
     rows = db.execute(
-        select(InboundReply, Lead)
+        select(InboundReply.id, InboundReply.channel, InboundReply.received_at,
+               InboundReply.created_at, InboundReply.classification,
+               InboundReply.authenticity_kind,
+               func.substr(InboundReply.body, 1, INBOX_BODY_PREFIX_CHARS).label("body_prefix"),
+               Lead.id.label("lead_id"), Lead.full_name, Lead.email, Lead.company)
         .join(Lead, Lead.id == InboundReply.lead_id)
         .where(InboundReply.lead_id.in_(_owned_leads(user_id)),
                InboundReply.handled_at.is_(None))
@@ -725,18 +839,19 @@ def inbox_reply_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[dict
     ).all()
     seen: set = set()
     items = []
-    for reply, lead in rows:
-        if lead.id in seen or not inbox_svc.is_from_a_person(reply):
+    for reply in rows:
+        # is_from_a_person reads `classification` and `authenticity_kind` only.
+        if reply.lead_id in seen or not inbox_svc.is_from_a_person(reply):
             continue
-        seen.add(lead.id)
+        seen.add(reply.lead_id)
         items.append(_item(
             INBOX_REPLY, reply.id,
-            title=f"Reply to {_who(lead)}",
-            detail=f"{lead.company or ''} · {_squash(reply.body, 120)}".strip(" ·"),
+            title=f"Reply to {reply.full_name or reply.email or 'a prospect'}",
+            detail=f"{reply.company or ''} · {_squash(reply.body_prefix, 120)}".strip(" ·"),
             created_at=reply.received_at or reply.created_at,
-            action_url=f"/inbox?lead={lead.id}",
+            action_url=f"/inbox?lead={reply.lead_id}",
             approve=None,
-            lead_id=str(lead.id), reply_id=str(reply.id), channel=reply.channel,
+            lead_id=str(reply.lead_id), reply_id=str(reply.id), channel=reply.channel,
         ))
     return items[:MAX_ITEMS_PER_CATEGORY], len(items)
 
@@ -745,10 +860,11 @@ def linkedin_task_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[di
     """LinkedIn tasks the user has not approved yet. Vectorae sends nothing on
     LinkedIn (R-L3): each task is approved, opened and sent by the user, on
     the page that shows its text and profile."""
-    base = select(LinkedInTask).where(LinkedInTask.user_id == user_id,
-                                      LinkedInTask.status == "pending")
-    rows = db.execute(base.order_by(LinkedInTask.created_at.asc(), LinkedInTask.id)
-                      .limit(MAX_ITEMS_PER_CATEGORY)).scalars().all()
+    rows = db.execute(
+        select(LinkedInTask, func.count().over())
+        .where(LinkedInTask.user_id == user_id, LinkedInTask.status == "pending")
+        .order_by(LinkedInTask.created_at.asc(), LinkedInTask.id)
+        .limit(MAX_ITEMS_PER_CATEGORY)).all()
     items = [_item(
         LINKEDIN_TASK, task.id,
         title=f"LinkedIn {task.kind.replace('_', ' ')} to send yourself",
@@ -757,8 +873,8 @@ def linkedin_task_items(db: Session, user_id: uuid_module.UUID) -> tuple[list[di
         action_url=LINKEDIN_TASK_URL,
         approve=None,
         task_id=str(task.id), lead_id=str(task.lead_id) if task.lead_id else None,
-    ) for task in rows]
-    return items, _count(db, base)
+    ) for task, _total in rows]
+    return items, _window_total(rows)
 
 
 # --------------------------------------------------------------------------
@@ -779,7 +895,7 @@ def collect(db: Session, user_id, now: datetime | None = None, *,
         SEND_APPROVAL: send_approval_items(db, uid, now),
         SEND_REVIEW: send_review_items(db, uid),
         COPY_GUARD_HOLD: copy_guard_hold_items(db, uid),
-        HELD_MESSAGE: held_message_items(db, uid),
+        HELD_MESSAGE: held_message_items(db, uid, now),
         FLAGGED_LEAD: flagged_lead_items(db, uid),
         REPLY_DRAFT: reply_draft_items(db, uid),
         SEQUENCE_APPROVAL: sequence_approval_items(db, uid),

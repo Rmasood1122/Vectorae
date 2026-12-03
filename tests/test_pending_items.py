@@ -9,17 +9,32 @@ The properties that matter:
   * another account's rows never appear (R-C4),
   * an account with nothing waiting gets an empty list, not placeholders,
   * holds a person must clear (flagged leads, guard-held and failed messages,
-    a switched-off mailbox, a paused Autopilot) are listed as LINKS,
+    an account with no active SMTP mailbox, a paused Autopilot) are listed as
+    LINKS,
   * approving through a descriptor really RELEASES the message: the last
     section drives real messages through `send_message_impl`.
+
+WHICH STATES COME FROM THE REAL WRITER, AND WHICH ARE HAND-WRITTEN ROWS.
+Produced by the code that writes them in production: the three guard holds
+(bounce_shield.block_message, champion_tracker.hold_message,
+plan_holds.hold_message), the Autopilot channel hold (autopilot.send_hold),
+and -- in TestApprovingReallyReleases, through send_message_impl -- the daily
+approval hold, the send review, both copy-guard holds, the refusal and the
+forbidden phrase. HAND-WRITTEN rows, with the stored spelling copied from the
+writer rather than produced by it: a NEEDS_TEMPLATE message, an Autopilot row
+at PAUSED, every custom SMTP mailbox, the copy-guard / refusal / forbidden-
+phrase / `autopilot: held -- ` / daily-approval messages built with `_message`
+outside TestApprovingReallyReleases, and every flagged lead, reply, draft,
+LinkedIn task and pending sequence.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.db import models as m
 from app.integrations.outreach_base import OutboundMessage
@@ -445,7 +460,9 @@ def test_the_count_is_the_total_even_when_the_list_is_capped(
 
 def _held(db_session, message, how) -> m.Message:
     """Hold `message` with the guard's OWN writer, so the stored status and
-    prefix are the real ones (MEMORY M-74: never assume a stored spelling)."""
+    prefix are the real ones (MEMORY M-74: never assume a stored spelling).
+    Only the three guard holds have a writer callable from here; see the
+    module docstring for the states that are hand-written rows instead."""
     how(message)
     db_session.commit()
     return message
@@ -465,6 +482,7 @@ def _link_only_rows(db_session, user, sequence, lead, *, flagged: int = 1,
                            external_id=f"FL-{user.id}-{i}", full_name=f"Flagged {i}",
                            company="Held Co", email=f"flagged{i}@example.com",
                            status=m.LeadStatus.FLAGGED) for i in range(flagged)]
+    # Hand-written: the account's ONLY mailbox, inactive.
     mailbox = m.CustomSmtpAccount(user_id=user.id, email_address=f"box-{user.id}@example.com",
                                   smtp_host="smtp.example.com", smtp_username="box",
                                   smtp_password_ciphertext="x", is_active=False)
@@ -568,28 +586,58 @@ class TestHeldMessages:
 
 
 class TestMailboxInactive:
-    def _box(self, db_session, user, **kwargs) -> m.CustomSmtpAccount:
-        box = m.CustomSmtpAccount(user_id=user.id, email_address="out@example.com",
+    """Requirement changed (second verification, MAJOR 1): one item per
+    switched-off mailbox was wrong -- DELETE /smtp-accounts/{id} is a soft
+    delete to is_active False, the row does not say which it was, and the
+    settings page lists active mailboxes only. Now: at most ONE item, only
+    when the account has mailbox rows and none of them is active."""
+
+    def _box(self, db_session, user, address="out@example.com", **kwargs) -> m.CustomSmtpAccount:
+        box = m.CustomSmtpAccount(user_id=user.id, email_address=address,
                                   smtp_host="smtp.example.com", smtp_username="out",
                                   smtp_password_ciphertext="x", **kwargs)
         db_session.add(box)
         db_session.commit()
         return box
 
-    def test_a_switched_off_mailbox_is_listed_with_a_link_to_its_settings(
+    def test_no_active_mailbox_is_one_item_with_a_count_and_no_address(
             self, client, db_session, test_user):
-        box = self._box(db_session, test_user, is_active=False)
-        (item,) = _of(_get(client), pending_items.MAILBOX_INACTIVE)
+        self._box(db_session, test_user, is_active=False)
+        self._box(db_session, test_user, "second@example.com", is_active=False)
+        payload = _get(client)
+        (item,) = _of(payload, pending_items.MAILBOX_INACTIVE)
         _assert_shape(item)
-        assert item["id"] == f"mailbox_inactive:{box.id}"
-        assert "out@example.com" in item["title"]
+        assert item["id"] == "mailbox_inactive:none_active"
+        assert item["count"] == 2
+        assert "2 custom SMTP mailboxes" in item["detail"]
         assert item["action_url"] == "/settings?tab=integrations"
         assert item["approve"] is None
-        # The credentials are never part of an item.
-        assert "smtp.example.com" not in str(item) and "ciphertext" not in str(item)
+        assert payload["summary"]["by_category"][pending_items.MAILBOX_INACTIVE] == 1
+        # No address, host, username or credential is part of the item.
+        text = str(item)
+        for secret in ("out@example.com", "second@example.com", "smtp.example.com",
+                       "ciphertext"):
+            assert secret not in text
 
-    def test_an_active_mailbox_is_not_listed(self, client, db_session, test_user):
-        self._box(db_session, test_user, is_active=True)
+    def test_the_item_does_not_claim_the_settings_page_can_switch_one_back_on(
+            self, client, db_session, test_user):
+        """GET /smtp-accounts returns active rows only, so the page the item
+        links to does not show an inactive mailbox. The premise, then the text."""
+        self._box(db_session, test_user, is_active=False)
+        assert client.get("/smtp-accounts").json() == []
+        (item,) = _of(_get(client), pending_items.MAILBOX_INACTIVE)
+        assert "not shown on the settings page" in item["detail"]
+        assert "switch it back on" not in item["detail"]
+
+    def test_one_inactive_mailbox_beside_an_active_one_is_not_listed(
+            self, client, db_session, test_user):
+        """A mailbox removed on purpose looks exactly like this, and the
+        account can still send."""
+        self._box(db_session, test_user, is_active=False)
+        self._box(db_session, test_user, "live@example.com", is_active=True)
+        assert _of(_get(client), pending_items.MAILBOX_INACTIVE) == []
+
+    def test_an_account_with_no_mailbox_rows_is_not_listed(self, client):
         assert _of(_get(client), pending_items.MAILBOX_INACTIVE) == []
 
 
@@ -959,8 +1007,29 @@ def _account(db_session, user, name: str, *, flagged: int) -> dict:
     due = _message(db_session, sequence, lead, step_no=3,
                    scheduled_at=datetime.now(timezone.utc) - timedelta(minutes=5))
     extra = _link_only_rows(db_session, user, sequence, lead, flagged=flagged)
+    later = datetime.now(timezone.utc) + timedelta(days=3)
+    # Hand-written with the stored spelling of autopilot.send_hold: a message
+    # waiting for channel confirmation. Not due today, so the daily forecast
+    # does not count it.
+    channel_hold = _message(
+        db_session, sequence, lead, step_no=4, scheduled_at=later,
+        error=f"{pending_items.AUTOPILOT_CHANNEL_HOLD}Autopilot runs on email only")
+    # Parked by the daily gate, THEN its enrollment was paused: counted by
+    # parked_outside_queue only (queued_counts leaves a paused enrollment out).
+    paused_lead = m.Lead(strategy_id=strategy.id, source="apollo",
+                         external_id=f"ISO-P-{name}", full_name=f"{name} Paused",
+                         title="Operations Manager", company=f"{name} Co",
+                         email=f"paused@{name.lower()}.example.com",
+                         status=m.LeadStatus.VERIFIED)
+    db_session.add(paused_lead)
+    db_session.flush()
+    db_session.add(m.SequenceEnrollment(sequence_id=sequence.id, lead_id=paused_lead.id,
+                                        status=m.EnrollmentStatus.PAUSED))
+    parked = _message(db_session, sequence, paused_lead, scheduled_at=later,
+                      error=f"{dsa.ERROR_PREFIX}waiting for today's approval")
     rows = [user, product, strategy, sequence, waiting, lead, reviewed, review, guarded,
-            reply, draft, task, due, extra["held"], extra["mailbox"], *extra["flagged"]]
+            reply, draft, task, due, extra["held"], extra["mailbox"], *extra["flagged"],
+            channel_hold, paused_lead, parked]
     return {"ids": {str(row.id) for row in rows}, "strategy": strategy, "flagged": flagged,
             "name": name}
 
@@ -998,7 +1067,16 @@ def test_two_populated_accounts_each_see_only_their_own_rows(client, db_session,
         (held,) = _of(payload, pending_items.HELD_MESSAGE)
         assert held["count"] == 1
         (daily,) = _of(payload, pending_items.SEND_APPROVAL)
-        assert daily["queued"] == 2          # the due step and the copy-guard hold
+        # The due step, the copy-guard hold, and this account's ONE message
+        # parked before its enrollment was paused (parked_outside_queue): the
+        # other account's parked message would make it 4.
+        assert daily["queued"] == 3
+        assert pending_items.parked_outside_queue(db_session, user.id) == {"email": 1}
+        # One Autopilot item (its paused launch) holding this account's ONE
+        # channel-held message: the other account's would make the count 2.
+        (auto,) = _of(payload, pending_items.AUTOPILOT_HOLD)
+        assert auto["count"] == 1
+        assert auto["id"] == f"autopilot_hold:{own['strategy'].id}"
         # The service, with no HTTP layer in between, agrees.
         assert pending_items.collect(db_session, user.id)["summary"] == payload["summary"]
     assert seen["Alpha"]["items"] != seen["Beta"]["items"]
@@ -1010,3 +1088,302 @@ def test_a_personal_api_key_is_never_offered_the_daily_approval():
     assert pending_items.approve_refusal(daily, "owner", is_person=False) == (
         pending_items.APPROVE_NEEDS_PERSON)
     assert pending_items.approve_refusal(daily, "owner", is_person=True) is None
+
+
+# --------------------------------------------------------------------------
+# Terminal failures are bounded: nothing retries or cancels them
+# --------------------------------------------------------------------------
+
+#: The stored text of the two terminal FAILED writers, copied from
+#: app/workers/outreach_tasks.py (hand-written rows; the real writer is
+#: exercised in TestApprovingReallyReleases).
+NOT_AN_EMAIL = f"{pending_items.NOT_AN_EMAIL_PREFIX} (operator note or refusal): hold"
+FORBIDDEN = f"{pending_items.FORBIDDEN_PHRASE_PREFIX}guaranteed results"
+T0 = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _failed(db_session, sequence, lead, *, error=NOT_AN_EMAIL, age_days=1, **kwargs) -> m.Message:
+    """A terminal failure whose every timestamp is PINNED (MEMORY M-69)."""
+    at = T0 - timedelta(days=age_days)
+    values = dict(status=m.MessageStatus.FAILED, error=error, created_at=at, updated_at=at)
+    values.update(kwargs)
+    return _message(db_session, sequence, lead, **values)
+
+
+def _held_at_t0(db_session, user) -> list[dict]:
+    return _of(pending_items.collect(db_session, user.id, T0), pending_items.HELD_MESSAGE)
+
+
+class TestTerminalFailuresAreBounded:
+    @pytest.mark.parametrize("error, kind", [(NOT_AN_EMAIL, "not_an_email"),
+                                             (FORBIDDEN, "forbidden_phrase")])
+    def test_a_failure_older_than_the_window_is_not_listed(
+            self, db_session, test_user, email_sequence, lead, error, kind):
+        days = pending_items.HELD_FAILURE_MAX_AGE_DAYS
+        assert days == 14
+        _failed(db_session, email_sequence, lead, error=error, age_days=days + 1)
+        assert _held_at_t0(db_session, test_user) == []
+        _failed(db_session, email_sequence, lead, error=error, age_days=days - 1, step_no=2)
+        (item,) = _held_at_t0(db_session, test_user)
+        assert (item["kind"], item["count"]) == (kind, 1)
+
+    def test_an_old_whatsapp_needs_template_message_is_not_listed(
+            self, db_session, test_user, email_sequence, lead):
+        """Nothing retries a NEEDS_TEMPLATE message either."""
+        old = T0 - timedelta(days=pending_items.HELD_FAILURE_MAX_AGE_DAYS + 1)
+        _message(db_session, email_sequence, lead, channel=m.ChannelType.WHATSAPP,
+                 status=m.MessageStatus.NEEDS_TEMPLATE, created_at=old, updated_at=old)
+        assert _held_at_t0(db_session, test_user) == []
+
+    def test_an_old_guard_hold_stays_listed_because_it_can_still_be_released(
+            self, db_session, test_user, email_sequence, lead):
+        """Bounce Shield, Champion Tracker and plan-limit holds have a
+        releaser (send_holds.release), so they are pending however old."""
+        message = _held(db_session, _message(db_session, email_sequence, lead),
+                        _bounce_shield(db_session))
+        message.created_at = message.updated_at = T0 - timedelta(days=90)
+        db_session.commit()
+        (item,) = _held_at_t0(db_session, test_user)
+        assert item["kind"] == "bounce_shield"
+        assert send_holds.release(db_session, lead.id, send_holds.BOUNCE_SHIELD_PREFIX) == 1
+
+    @pytest.mark.parametrize("status", [m.MessageStatus.SCHEDULED, m.MessageStatus.SENT])
+    def test_a_failure_with_a_later_step_scheduled_or_sent_is_not_listed(
+            self, db_session, test_user, email_sequence, lead, status):
+        _failed(db_session, email_sequence, lead, step_no=2)
+        (item,) = _held_at_t0(db_session, test_user)
+        assert item["count"] == 1
+        _message(db_session, email_sequence, lead, step_no=3, status=status)
+        assert _held_at_t0(db_session, test_user) == []
+
+    def test_a_newer_message_for_the_same_step_supersedes_the_failure(
+            self, db_session, test_user, email_sequence, lead):
+        _failed(db_session, email_sequence, lead, step_no=2, age_days=3)
+        _message(db_session, email_sequence, lead, step_no=2,
+                 created_at=T0 - timedelta(days=2))
+        assert _held_at_t0(db_session, test_user) == []
+
+    def test_what_does_not_supersede_a_failure(self, db_session, test_user, email_sequence,
+                                               lead, verified_strategy):
+        """An EARLIER step, a later step that was cancelled, an older message
+        for the same step, and another lead's later step all leave it listed."""
+        _failed(db_session, email_sequence, lead, step_no=2, age_days=3)
+        _message(db_session, email_sequence, lead, step_no=1, status=m.MessageStatus.SENT)
+        _message(db_session, email_sequence, lead, step_no=3,
+                 status=m.MessageStatus.CANCELLED)
+        _message(db_session, email_sequence, lead, step_no=2,
+                 created_at=T0 - timedelta(days=5))
+        other = m.Lead(strategy_id=verified_strategy.id, source="apollo", external_id="PI2",
+                       full_name="Omar Aziz", email="omar@example.com",
+                       status=m.LeadStatus.VERIFIED)
+        db_session.add(other)
+        db_session.commit()
+        _message(db_session, email_sequence, other, step_no=3)
+        (item,) = _held_at_t0(db_session, test_user)
+        assert (item["kind"], item["count"], item["leads"]) == ("not_an_email", 1, 1)
+
+    @pytest.mark.parametrize("error", [NOT_AN_EMAIL, FORBIDDEN])
+    def test_the_advice_does_not_say_a_brief_edit_clears_the_item(
+            self, db_session, test_user, email_sequence, lead, error):
+        _failed(db_session, email_sequence, lead, error=error)
+        (item,) = _held_at_t0(db_session, test_user)
+        assert "is not retried" in item["detail"]
+        assert "14 days" in item["detail"]
+        assert not item["detail"].rstrip().endswith("Edit the step brief.")
+
+
+# --------------------------------------------------------------------------
+# parked_outside_queue, branch by branch
+# --------------------------------------------------------------------------
+
+
+class TestParkedOutsideQueue:
+    def _parked(self, db_session, sequence, lead, enrollment_status=None, **kwargs):
+        if enrollment_status is not None:
+            db_session.add(m.SequenceEnrollment(sequence_id=sequence.id, lead_id=lead.id,
+                                                status=enrollment_status))
+        return _message(db_session, sequence, lead,
+                        scheduled_at=datetime.now(timezone.utc) + timedelta(days=1),
+                        error=f"{dsa.ERROR_PREFIX}waiting for today's approval", **kwargs)
+
+    def test_an_active_enrollment_in_an_active_campaign_is_left_to_the_forecast(
+            self, db_session, test_user, email_sequence, lead):
+        self._parked(db_session, email_sequence, lead, m.EnrollmentStatus.ACTIVE)
+        assert pending_items.parked_outside_queue(db_session, test_user.id) == {}
+        assert dsa.queued_counts(db_session, test_user.id)["email"] == 1
+
+    def test_a_paused_enrollment_is_counted(self, db_session, test_user, email_sequence, lead):
+        self._parked(db_session, email_sequence, lead, m.EnrollmentStatus.PAUSED)
+        assert pending_items.parked_outside_queue(db_session, test_user.id) == {"email": 1}
+
+    def test_a_campaign_that_is_not_active_is_counted(
+            self, db_session, test_user, email_sequence, lead, verified_strategy):
+        """The send path answers `campaign_paused` and LEAVES the message."""
+        self._parked(db_session, email_sequence, lead, m.EnrollmentStatus.ACTIVE)
+        verified_strategy.campaign_state = "paused_manual"
+        db_session.commit()
+        assert dsa.queued_counts(db_session, test_user.id)["email"] == 0
+        assert pending_items.parked_outside_queue(db_session, test_user.id) == {"email": 1}
+
+    @pytest.mark.parametrize("campaign_state", ["active", "paused_manual"])
+    def test_a_stopped_enrollment_is_not_counted(
+            self, db_session, test_user, email_sequence, lead, verified_strategy,
+            campaign_state):
+        """The send path CANCELS it once released (`cancelled_stopped`), so
+        approving the channel would send nothing."""
+        self._parked(db_session, email_sequence, lead, m.EnrollmentStatus.STOPPED)
+        verified_strategy.campaign_state = campaign_state
+        db_session.commit()
+        assert pending_items.parked_outside_queue(db_session, test_user.id) == {}
+
+    def test_a_message_with_no_enrollment_is_not_counted(
+            self, db_session, test_user, email_sequence, lead):
+        """`enrollment is None` takes the same `cancelled_stopped` branch."""
+        self._parked(db_session, email_sequence, lead)
+        assert pending_items.parked_outside_queue(db_session, test_user.id) == {}
+
+    def test_the_send_path_really_cancels_a_released_message_on_a_stopped_enrollment(
+            self, db_session, test_user, email_sequence, lead):
+        """The premise of the two exclusions above, against the real send path."""
+        message = self._parked(db_session, email_sequence, lead, m.EnrollmentStatus.STOPPED)
+        assert outreach_tasks.send_message_impl(
+            db_session, message.id, now=SEND_NOW) == "cancelled_stopped"
+
+    def test_a_channel_with_only_a_stopped_enrollments_parked_message_is_not_listed(
+            self, client, db_session, email_sequence, lead, monkeypatch):
+        monkeypatch.setattr(dsa, "enabled", _REAL_ENABLED)
+        self._parked(db_session, email_sequence, lead, m.EnrollmentStatus.STOPPED)
+        assert _of(_get(client), pending_items.SEND_APPROVAL) == []
+
+
+# --------------------------------------------------------------------------
+# The cap and the total, for the grouped (summary) categories
+# --------------------------------------------------------------------------
+
+
+def _strategies(db_session, user, n: int) -> list[tuple[m.Strategy, m.Sequence, m.Lead]]:
+    """`n` strategies, each with a sequence and one verified lead."""
+    out = []
+    for i in range(n):
+        product = m.Product(user=user, name=f"Product {i}", description="d",
+                            type=m.ProductType.SKILL)
+        db_session.add(product)
+        db_session.flush()
+        strategy = m.Strategy(product_id=product.id, flow_type=m.FlowType.WITH_CLIENTS,
+                              status=m.StrategyStatus.VERIFIED)
+        db_session.add(strategy)
+        db_session.flush()
+        sequence = m.Sequence(strategy_id=strategy.id, channel=m.ChannelType.EMAIL,
+                              name=f"Sequence {i}", status=m.SequenceStatus.ACTIVE)
+        lead = m.Lead(strategy_id=strategy.id, source="apollo", external_id=f"CAP-{i}",
+                      full_name=f"Lead {i}", email=f"lead{i}@example.com",
+                      status=m.LeadStatus.VERIFIED)
+        db_session.add_all([sequence, lead])
+        db_session.commit()
+        out.append((strategy, sequence, lead))
+    return out
+
+
+def _grouped_rows(db_session, strategy, sequence, lead, i: int) -> None:
+    """One held_message, flagged_lead and autopilot_hold item for a strategy."""
+    _held(db_session, _message(db_session, sequence, lead), _bounce_shield(db_session))
+    db_session.add_all([
+        m.Lead(strategy_id=strategy.id, source="apollo", external_id=f"CAPF-{i}",
+               full_name=f"Flagged {i}", email=f"capf{i}@example.com",
+               status=m.LeadStatus.FLAGGED),
+        m.AutopilotLaunch(strategy_id=strategy.id, enabled=True, state=autopilot.PAUSED,
+                          state_reason="The Autopilot confirmation text has changed."),
+    ])
+    db_session.commit()
+
+
+GROUPED = (pending_items.HELD_MESSAGE, pending_items.FLAGGED_LEAD,
+           pending_items.AUTOPILOT_HOLD)
+
+
+def test_grouped_categories_are_capped_and_still_report_the_total(
+        client, db_session, test_user, monkeypatch):
+    monkeypatch.setattr(pending_items, "MAX_ITEMS_PER_CATEGORY", 2)
+    for i, (strategy, sequence, lead) in enumerate(_strategies(db_session, test_user, 3)):
+        _grouped_rows(db_session, strategy, sequence, lead, i)
+    payload = _get(client)
+    for category in GROUPED:
+        items = _of(payload, category)
+        assert len(items) == 2, category
+        assert len({item["id"] for item in items}) == 2, category
+        assert payload["summary"]["by_category"][category] == 3, category
+
+
+def test_the_default_cap_on_a_grouped_category_is_fifty():
+    assert pending_items.MAX_ITEMS_PER_CATEGORY == 50
+
+
+# --------------------------------------------------------------------------
+# Query count: pinned, and it does not grow with the number of items
+# --------------------------------------------------------------------------
+
+#: SQL statements one `pending_items.collect` may run for a populated account.
+#: Measured 32 for the account below before this bound existed, and one more
+#: for every single-lead held_message item (28 -> 33 for five more). The
+#: number after the rewrite is in docs/features/needs-approval-tab.md
+#: section 9. Raise it only with a reason.
+MAX_STATEMENTS = 20
+
+
+def _statements(db_session, user) -> list[str]:
+    seen: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    bind = db_session.get_bind()
+    db_session.commit()                 # the count starts from a clean session
+    event.listen(bind, "before_cursor_execute", _record)
+    try:
+        pending_items.collect(db_session, user.id)
+    finally:
+        event.remove(bind, "before_cursor_execute", _record)
+    return seen
+
+
+def test_a_populated_account_is_read_in_a_bounded_number_of_statements(
+        db_session, test_user, monkeypatch):
+    monkeypatch.setattr(reply_copilot, "enabled", lambda session: True)
+    monkeypatch.setattr(dsa, "enabled", _REAL_ENABLED)
+    _account(db_session, test_user, "Alpha", flagged=2)
+    payload = pending_items.collect(db_session, test_user.id)
+    assert {item["category"] for item in payload["items"]} == set(pending_items.CATEGORIES)
+    seen = _statements(db_session, test_user)
+    assert len(seen) <= MAX_STATEMENTS, f"{len(seen)} statements:\n" + "\n---\n".join(seen)
+
+
+def test_the_statement_count_does_not_grow_with_the_number_of_items(
+        db_session, test_user):
+    """One strategy or six, each with a single-lead hold, a flagged lead and a
+    paused Autopilot: the same number of statements (no per-item lookup)."""
+    rows = _strategies(db_session, test_user, 6)
+    _grouped_rows(db_session, *rows[0], 0)
+    one = len(_statements(db_session, test_user))
+    for i, row in enumerate(rows[1:], start=1):
+        _grouped_rows(db_session, *row, i)
+    payload = pending_items.collect(db_session, test_user.id)
+    assert payload["summary"]["by_category"][pending_items.HELD_MESSAGE] == 6
+    # Each single-lead item still links to its own lead.
+    assert {item["action_url"] for item in _of(payload, pending_items.HELD_MESSAGE)} == {
+        f"/leads/detail?id={lead.id}" for _s, _q, lead in rows}
+    assert len(_statements(db_session, test_user)) == one
+
+
+def test_the_inbox_category_does_not_load_whole_reply_bodies(db_session, test_user, lead):
+    reply = _reply(db_session, lead)
+    reply.body = "Can you send pricing? " + "x" * 50_000
+    db_session.commit()
+    seen = [s for s in _statements(db_session, test_user) if "inbound_replies" in s]
+    assert seen
+    for statement in seen:
+        # The body is read only as a prefix (substr), never as a whole column.
+        assert "substr(inbound_replies.body" in statement
+        assert not re.search(r"(?<!substr\()inbound_replies\.body", statement)
+        assert "rfc_references" not in statement and "ai_draft_response" not in statement
+    (item,) = _of(pending_items.collect(db_session, test_user.id), pending_items.INBOX_REPLY)
+    assert "Can you send pricing?" in item["detail"]
