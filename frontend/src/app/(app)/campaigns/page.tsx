@@ -189,7 +189,6 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
   // and no way to remove one. Deleting is permanent, so it is confirmed.
   const [deleting, setDeleting] = useState<SequenceOut | null>(null);
   const [showCreate, setShowCreate] = useState(false);
- claude/retry-deployment
 
   const { mutate: sendNow, isPending: isSending } = useMutation({
     mutationFn: () => runOutbound(strategyId),
@@ -206,7 +205,6 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
   // enrolled yet).
   const [enrolling, setEnrolling] = useState<SequenceOut | null>(null);
   const PRE_LAUNCH = new Set(["draft", "pending_approval"]);
- master
   return (
     <>
       {enrolling && (
@@ -255,7 +253,6 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
               <div className="flex items-center gap-2">
                 <Badge>{seq.channel}</Badge>
                 <Badge tone={statusTone(seq.status)}>{seq.status}</Badge>
- claude/retry-deployment
                 {seq.status === "active" && (
                   <Button
                     size="sm"
@@ -289,7 +286,6 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
                 >
                   Enroll leads
                 </Button>
- master
                 <Button
                   variant="outline"
                   size="sm"
