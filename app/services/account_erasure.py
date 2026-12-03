@@ -157,6 +157,7 @@ DELETED: frozenset[str] = frozenset({
     "doctor_actions",
     "enrichment_attempts", "external_crm_connections", "external_crm_links",
     "gmail_accounts", "guardrail_exclusions", "guardrail_library", "inbound_replies",
+    "microsoft365_accounts",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
     "linkedin_connection_matches", "linkedin_connections", "linkedin_imports",
     "linkedin_network_messages",
