@@ -40,9 +40,10 @@ export const NAV: NavItem[] = [
   // me". The mobile bar scrolls horizontally, so an eleventh entry costs a
   // swipe rather than a hidden destination.
   { href: "/inbox", label: "Inbox", icon: Inbox },
-  // Pending actions: everything only the account owner can resolve — send
-  // approvals, inbox replies, LinkedIn tasks, review items. Updated monthly.
-  { href: "/pending", label: "Pending", icon: ClipboardList },
+  // Needs approval: everything on the account that waits for a person, in
+  // one place — today's send approval, held messages, copy-check holds,
+  // drafted replies, sequence launches (docs/features/needs-approval-tab.md).
+  { href: "/pending", label: "Needs approval", icon: ClipboardList },
   // M9. Sits next to Pipeline because they are the same data seen two
   // ways -- the kanban for working a handful of leads by hand, the CRM
   // for the dashboard view and for editing hundreds at a time. Pipeline
