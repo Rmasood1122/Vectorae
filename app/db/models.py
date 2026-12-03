@@ -1827,6 +1827,33 @@ class GmailAccount(TimestampMixin, Base):
     last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class Microsoft365Account(TimestampMixin, Base):
+    """A user's connected Microsoft 365 (work/school) mailbox, via the
+    Microsoft identity platform (Entra ID) and Microsoft Graph. OAuth tokens
+    are stored ONLY as Fernet ciphertext (app/services/crypto.py) —
+    encrypted at rest, same as GmailAccount.
+
+    Connect-only (docs/features/microsoft365-connect.md): this is not yet a
+    send channel. The scope granted here is openid/profile/offline_access/
+    User.Read; Mail.Send is requested by a later change, and an account
+    connected before that ships does NOT gain it retroactively — the same
+    reconnect caveat GmailAccount already has for calendar.events/
+    gmail.compose."""
+
+    __tablename__ = "microsoft365_accounts"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    email_address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    token_ciphertext: Mapped[str] = mapped_column(Text)  # encrypted JSON token set
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    scopes: Mapped[str] = mapped_column(String(500), default="")
+
+
 class CustomSmtpAccount(TimestampMixin, Base):
     """A user-connected outbound SMTP email account for outreach.
 
