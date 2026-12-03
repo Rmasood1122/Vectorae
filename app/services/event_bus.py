@@ -48,6 +48,7 @@ EVENTS: dict[str, str] = {
     "reply_interested": "High-intent reply",
     "lead_sourced": "Leads sourced",
     "campaign_paused": "Campaign paused",
+    "campaign_ended": "Campaign ended",  # sequence_admin.end_expired_campaigns
     "strategy_mutated": "Strategy mutated",
     "approval_requested": "Campaign awaiting approval",
     "approval_decided": "Campaign approval decision",

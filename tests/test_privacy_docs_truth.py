@@ -74,13 +74,17 @@ def test_the_in_app_copy_states_the_same_retention():
 # Review fix 5: every adapter that sends data out is named in the policy. A new
 # module in app/integrations/ fails here until it is added to this map (and the
 # policy) or to NOT_A_PROCESSOR with the reason.
+#
+# "microsoft365" is pre-registered here (gate PR #376, R-G1) ahead of the
+# Microsoft 365 connect feature (app/integrations/microsoft365.py) that
+# adds the module itself, so that feature's own PR lands gate-green.
 PROCESSOR_NAMES = {
     "aegisaudit": ["AegisAudit"], "apollo": ["Apollo"], "calendly": ["Calendly"],
     "geolocation": ["ipapi.co", "ipinfo.io"], "gmail": ["Gmail API"],
     "google_meet": ["Calendar / Meet"], "google_postmaster": ["Postmaster Tools"],
     "hubspot": ["HubSpot"], "hunter": ["Hunter"],
     "ip_intelligence": ["IPQualityScore", "proxycheck.io"],
-    "mailreach": ["Mailreach"], "newsapi": ["NewsAPI"],
+    "mailreach": ["Mailreach"], "microsoft365": ["Microsoft Graph"], "newsapi": ["NewsAPI"],
     "openai_client": ["OpenAI"], "phone_channel": ["Vapi"], "postiq": ["PostIQ"],
     "recall": ["Recall.ai"], "salesforce": ["Salesforce"], "signalforge": ["SIGNALFORGE"],
     "slack": ["Slack"], "sms": ["Twilio"], "stripe_billing": ["Stripe"],

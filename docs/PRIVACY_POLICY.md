@@ -54,7 +54,7 @@ We use data to provide the service, report results to you, keep the service secu
 We share data only with providers that help run Vectorae, and only for that purpose.
 
 - **Always used:** Neon (database), Upstash, Render, Vercel (hosting), Anthropic (AI), Resend (transactional email).
-- **Used when a feature needs it:** Google (Gmail API, Calendar, Meet, Postmaster Tools, Firebase Cloud Messaging), Unipile, Meta, Apollo, Hunter, NewsAPI, RapidAPI, Mailreach, OpenAI, Vapi, ElevenLabs, Twilio, Recall.ai, Zoom, Calendly, HubSpot, Salesforce, Slack, Stripe, and IP-check services.
+- **Used when a feature needs it:** Google (Gmail API, Calendar, Meet, Postmaster Tools, Firebase Cloud Messaging), Microsoft (Microsoft Graph, Entra ID), Unipile, Meta, Apollo, Hunter, NewsAPI, RapidAPI, Mailreach, OpenAI, Vapi, ElevenLabs, Twilio, Recall.ai, Zoom, Calendly, HubSpot, Salesforce, Slack, Stripe, and IP-check services.
 
 Our primary database is managed by Neon in the EU and US. Transfers of UK or EU data rely on safeguards such as Standard Contractual Clauses.
 
@@ -109,7 +109,7 @@ tests/test_privacy_docs_truth.py reads this section.
 
 **"The emails you approved" (§3).** Daily send approval is locked on for every channel outside the test environment (`app/services/daily_send_approval.py`, `locked_on`; `tests/test_send_approval_locked_on.py`): the admin settings that used to switch it off, or leave email out, have no effect in a deployment. A message a person approved one by one is a human decision and is not held again.
 
-**Providers named in §5, by integration.** Gmail API, Calendar / Meet and Postmaster Tools (Google); Firebase Cloud Messaging; Unipile (LinkedIn); RapidAPI (LinkedIn posts fallback: a prospect's public LinkedIn profile address); WhatsApp Business Cloud API (Meta); Apollo; Hunter; NewsAPI (a prospect's company name); Mailreach (your sending mailbox address); OpenAI (strategy synthesis only, when an administrator enables it; never Gmail data); Vapi; ElevenLabs; Twilio; Recall.ai; Zoom; Calendly; HubSpot; Salesforce; Slack; Stripe. "IP-check services" are ipapi.co and ipinfo.io (country at the identity step) and IPQualityScore and proxycheck.io (VPN check at sign-up and sign-in).
+**Providers named in §5, by integration.** Gmail API, Calendar / Meet and Postmaster Tools (Google); Microsoft Graph (Microsoft 365 mailbox connect: the mailbox address only, via OAuth; connect-only today, not yet used to send or read mail — `app/integrations/microsoft365.py`, `docs/features/microsoft365-connect.md`); Firebase Cloud Messaging; Unipile (LinkedIn); RapidAPI (LinkedIn posts fallback: a prospect's public LinkedIn profile address); WhatsApp Business Cloud API (Meta); Apollo; Hunter; NewsAPI (a prospect's company name); Mailreach (your sending mailbox address); OpenAI (strategy synthesis only, when an administrator enables it; never Gmail data); Vapi; ElevenLabs; Twilio; Recall.ai; Zoom; Calendly; HubSpot; Salesforce; Slack; Stripe. "IP-check services" are ipapi.co and ipinfo.io (country at the identity step) and IPQualityScore and proxycheck.io (VPN check at sign-up and sign-in).
 
 **Not in §5, and why.** AegisAudit, PostIQ and SIGNALFORGE: separately run tools an administrator can connect. Today Vectorae only checks their health and, for PostIQ and SIGNALFORGE, the key; no draft or personal data is sent (`app/api/tool_integrations.py`; the tasks in `app/workers/tool_integration_tasks.py` are not called). If that changes, they must be added to §5.
 
