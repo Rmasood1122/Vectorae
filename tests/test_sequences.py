@@ -43,6 +43,48 @@ class TestEnrollment:
         db_session.commit()
         assert engine.enroll_leads(db_session, email_sequence, now=NOW) == 2
 
+    def test_enroll_with_lead_ids_enrolls_only_those_leads(
+        self, client, db_session, email_sequence, verified_leads, gmail_account, fake_claude,
+    ):
+        """sequence-management-ui: the lead picker narrows enrollment to the
+        leads a person chose, not every matching lead."""
+        wanted = [str(verified_leads[0].id), str(verified_leads[2].id)]
+        resp = client.post(f"/sequences/{email_sequence.id}/enroll",
+                           json={"lead_ids": wanted})
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["enrolled"] == 2
+        enrolled_ids = {str(e.lead_id) for e in db_session.execute(
+            select(m.SequenceEnrollment).where(
+                m.SequenceEnrollment.sequence_id == email_sequence.id)
+        ).scalars()}
+        assert enrolled_ids == set(wanted)
+
+    def test_enroll_with_another_strategys_lead_id_is_a_no_op(
+        self, client, db_session, email_sequence, verified_leads, gmail_account, fake_claude,
+        verified_strategy,
+    ):
+        """R-C4: enroll_leads already scopes to this sequence's own strategy
+        BEFORE applying lead_ids, so another strategy's lead id enrolls
+        nobody rather than leaking across tenants."""
+        from app.db import models as models_mod
+
+        other_strategy = models_mod.Strategy(
+            product_id=verified_strategy.product_id, flow_type=verified_strategy.flow_type,
+            status=models_mod.StrategyStatus.VERIFIED)
+        db_session.add(other_strategy)
+        db_session.flush()
+        other_lead = models_mod.Lead(
+            strategy_id=other_strategy.id, source="apollo", external_id="other",
+            full_name="Other Lead", email="other@co.com",
+            status=models_mod.LeadStatus.VERIFIED)
+        db_session.add(other_lead)
+        db_session.commit()
+
+        resp = client.post(f"/sequences/{email_sequence.id}/enroll",
+                           json={"lead_ids": [str(other_lead.id)]})
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["enrolled"] == 0
+
 
 class TestHardStops:
     """replied / unsubscribed / bounced / meeting_booked — a stopped

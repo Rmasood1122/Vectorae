@@ -31,6 +31,7 @@ export function CreateSequenceModal({
   const toast = useToast();
   const qc = useQueryClient();
   const [name, setName] = useState("TopLine Outreach");
+  const [durationDays, setDurationDays] = useState("");
   const [steps, setSteps] = useState<Step[]>([
     {
       step_no: 1,
@@ -55,6 +56,11 @@ export function CreateSequenceModal({
     },
   ]);
 
+  const parsedDays = Number(durationDays);
+  const campaignDurationDays = durationDays.trim() && Number.isFinite(parsedDays)
+    && parsedDays >= 1 && parsedDays <= 365
+    ? Math.floor(parsedDays) : undefined;
+
   const create = useMutation({
     mutationFn: () =>
       createSequence(strategyId, {
@@ -64,6 +70,7 @@ export function CreateSequenceModal({
           template,
           delay_days,
         })),
+        campaignDurationDays,
       }),
     onSuccess: () => {
       toast("Sequence created!", "success");
@@ -89,6 +96,22 @@ export function CreateSequenceModal({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., TopLine Outreach"
+            />
+          </div>
+
+          <div>
+            <Label htmlFor="duration-days">
+              Run this campaign for (days, optional — leave blank for no limit)
+            </Label>
+            <Input
+              id="duration-days"
+              type="number"
+              min={1}
+              max={365}
+              value={durationDays}
+              onChange={(e) => setDurationDays(e.target.value)}
+              placeholder="e.g. 30"
+              className="w-28"
             />
           </div>
 

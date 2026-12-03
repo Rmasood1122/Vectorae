@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import ClassVar, Literal
 
 from pydantic import ConfigDict, Field
@@ -69,7 +70,9 @@ from app.db.models import (
     Sequence,
     SequenceEnrollment,
     SequenceReview,
+    SequenceStatus,
     SequenceStep,
+    Strategy,
     User,
     WhatsAppStepKind,
     WhatsAppTemplate,
@@ -390,3 +393,59 @@ def append_steps(db: Session, sequence: Sequence, steps: list[NewStep], *, owner
     if commit:
         db.commit()
     return summary
+
+
+# --------------------------------------------------------------------------
+# Campaign duration (sequence-campaign-duration)
+# --------------------------------------------------------------------------
+
+
+def end_expired_campaigns(db: Session, *, now: datetime | None = None) -> dict:
+    """Beat sweep: every ACTIVE sequence whose `campaign_ends_at` has passed
+    is marked COMPLETED.
+
+    This is the first automatic writer of a stopped `Sequence.status`
+    (GAP-LV-15 noted that nothing in app/, scripts/ or frontend/src ever set
+    one). It deliberately reuses the existing GAP-LV-08 gate rather than
+    inventing a new one: STOPPED_SEQUENCE_STATUSES already makes
+    `sequence_engine.enroll_leads` raise SequenceStopped and makes
+    outreach_tasks leave a still-queued message unsent (`sequence_completed`).
+    `COMPLETED`, not `PAUSED`, because it is final (the deadline already
+    passed; nothing resumes it) and two other call sites
+    (app/api/email_network.py, app/services/doctor_pipeline_health.py) already
+    test `!= SequenceStatus.COMPLETED` to mean "still live" -- PAUSED would
+    need auditing both.
+
+    A sequence with no `campaign_ends_at` (the default, NULL = no limit) is
+    never touched, and this does not give a sequence a manual pause/resume
+    control -- that is GAP-LV-15's own still-open question.
+    """
+    now = now or datetime.now(timezone.utc)
+    ended = db.execute(
+        select(Sequence).where(
+            Sequence.status == SequenceStatus.ACTIVE,
+            Sequence.campaign_ends_at.is_not(None),
+            Sequence.campaign_ends_at <= now,
+        )
+    ).scalars().all()
+    for sequence in ended:
+        sequence.status = SequenceStatus.COMPLETED
+    db.commit()
+
+    if ended:
+        from app.services import notifications  # noqa: PLC0415
+        from app.workers import notification_tasks  # noqa: PLC0415
+
+        for sequence in ended:
+            strategy = db.get(Strategy, sequence.strategy_id)
+            owner = notifications.owner_of_strategy(db, strategy)
+            if owner is not None:
+                notification_tasks.enqueue_event(
+                    owner, "campaign_ended", title="Campaign ended",
+                    body=f"“{sequence.name}” reached its campaign end "
+                        "date and has stopped sending.",
+                    deep_link=f"/campaigns?strategy={sequence.strategy_id}&tab=sequences",
+                    data={"sequenceId": str(sequence.id),
+                         "strategyId": str(sequence.strategy_id)},
+                )
+    return {"ended": len(ended), "sequence_ids": [str(s.id) for s in ended]}

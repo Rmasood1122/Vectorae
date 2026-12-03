@@ -470,6 +470,9 @@ export interface SequenceOut {
   status: string;
   booking_url: string | null;
   steps: SequenceStepOut[];
+  /** sequence-campaign-duration: when set, the campaign auto-stops after
+   *  this instant (null = no limit). */
+  campaign_ends_at?: string | null;
 }
 
 // --------------------------------------------------------------------------
