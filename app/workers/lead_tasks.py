@@ -1198,7 +1198,9 @@ def finalize_lead_batch(self, _prev=None, *, batch_id: str, resume: bool = False
     def impl(session: Session, bid: uuid.UUID) -> dict:
         return finalize_lead_batch_impl(session, bid, resume=resume)
 
-    return _run_stage(impl, batch_id, self)
+    result = _run_stage(impl, batch_id, self)
+    _enroll_standing(batch_id)   # after the stage returned; never raises (end of file)
+    return result
 
 
 #: LeadBatch.source_provider of a batch made for a CSV import. Never a real
@@ -1421,5 +1423,44 @@ def auto_discover_leads(self):
         session.rollback()
         logger.exception("auto_discover_leads failed")
         raise self.retry(exc=exc, countdown=300)
+    finally:
+        session.close()
+
+
+# --------------------------------------------------------------------------
+# Standing sequence. At the END of the file on purpose: docs cite this module
+# by line number (M-77), and code inserted above them drifts every citation.
+# --------------------------------------------------------------------------
+
+
+def _enroll_standing(batch_id: str) -> None:
+    """Called by finalize_lead_batch once the stage has returned, outside its
+    retry handling: the batch is finalized whatever enrolment does next.
+
+    Standing sequence (docs/features/standing-sequence.md): enrol the
+    strategy's newly verified leads into its auto_enroll sequence, if it has
+    one. Never raises -- sourcing has succeeded, and a failure here must not
+    fail or retry the finalize stage. Its own session, so a broken enrolment
+    cannot leave the stage's session dirty. Logs ids and counts only."""
+    session = SessionLocal()
+    try:
+        from app.db.models import Strategy as _Strategy  # noqa: PLC0415
+        from app.services import standing_enrollment  # noqa: PLC0415
+
+        batch = session.get(LeadBatch, uuid.UUID(batch_id))
+        if batch is None or batch.stage is not BatchStage.FINALIZED:
+            return                    # skipped or stopped (spend cap): not finalized
+        strategy = session.get(_Strategy, batch.strategy_id)
+        if strategy is None or not standing_enrollment.has_standing_sequence(
+                session, strategy.id):
+            return
+        outcome = standing_enrollment.enroll_new_leads(session, strategy)
+        logger.info("standing_enrollment batch=%s strategy=%s sequence=%s enrolled=%s "
+                    "held_back=%s reason=%s", batch_id, strategy.id, outcome["sequence_id"],
+                    outcome["enrolled"], outcome["held_back"],
+                    (outcome["reason"] or "").split(":")[0] or None)
+    except Exception:
+        session.rollback()
+        logger.exception("standing_enrollment_failed batch=%s", batch_id)
     finally:
         session.close()

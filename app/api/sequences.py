@@ -34,7 +34,7 @@ from app.db.models import (
     WhatsAppTemplate,
     WhatsAppTemplateStatus,
 )
-from app.services import sequence_admin
+from app.services import rbac, sequence_admin, standing_enrollment
 from app.services import sequence_engine as engine
 from app.services.whatsapp_templates import TemplateError, _validate_variable_descriptions
 
@@ -155,6 +155,33 @@ class SequenceCreate(BaseModel):
         description="Optional: run this campaign for N days, then stop it "
                     "automatically (no more enrollment or sends). Omitted = "
                     "no limit. Can also be set on first enroll if left unset here.")
+    # --- Standing sequence (docs/features/standing-sequence.md) ------------
+    auto_enroll: bool = Field(
+        default=False,
+        description="Enroll every newly verified lead of this strategy into this "
+                    "sequence automatically when its batch finishes. Needs the two "
+                    "confirmation fields below. One per strategy per channel.")
+    # LEGAL GUARD (app/services/standing_enrollment.py): confirmed once here
+    # and STORED, instead of on every enroll call. Optional in the schema so
+    # a missing one gets the guard's own 422, not a bare "field required".
+    auto_enroll_confirmed: bool | None = Field(
+        default=None, description="Must be true when auto_enroll is true: you confirm a "
+        "lawful basis to contact the leads it will enroll (text at GET "
+        "/launch/standing-lawful-basis)")
+    auto_enroll_text_version: str | None = Field(
+        default=None, max_length=60,
+        description="The version of the confirmation text you were shown")
+
+
+class SequencePatch(BaseModel):
+    """A PARTIAL sequence update: every field optional, nothing defaulted
+    (the StepPatch rule -- a creation model here would be a PUT). Only
+    `auto_enroll` is changeable today; the two confirmation fields are read
+    only when it is being switched ON."""
+
+    auto_enroll: bool | None = None
+    auto_enroll_confirmed: bool | None = None
+    auto_enroll_text_version: str | None = Field(default=None, max_length=60)
 
 
 class StepOut(StepIn):
@@ -230,6 +257,9 @@ class SequenceOut(BaseModel):
     steps: list[StepOut]
     audience: str = "prospects"
     campaign_ends_at: datetime | None = None
+    auto_enroll: bool = False
+    auto_enroll_confirmed_at: datetime | None = None
+    auto_enroll_text_version: str | None = None
 
 
 class EnrollRequest(BaseModel):
@@ -305,14 +335,59 @@ def launch_lawful_basis(current_user: User = Depends(get_current_user)) -> dict:
     return launch_consent.text()
 
 
+@router.get("/launch/standing-lawful-basis")
+def standing_lawful_basis(current_user: User = Depends(get_current_user)) -> dict:
+    """The confirmation text a person must accept to switch automatic
+    enrolment on for a sequence (`auto_enroll`)."""
+    return standing_enrollment.lawful_basis()
+
+
+STANDING_FORBIDDEN = ("Switching on automatic enrolment needs the account owner or a "
+                      "workspace manager, signed in (not a personal API key): it launches "
+                      "outreach without a separate approval.")
+
+
+def _require_standing_actor(request: Request) -> None:
+    """Who may switch auto-enrol ON: the Autopilot opt-in rule. An SDR's
+    launch needs a manager's approval and a standing sequence would enrol
+    without one; an API key cannot confirm a lawful basis."""
+    if (getattr(request.state, "auth_via", None) == "api_key"
+            or not rbac.at_least(_role(request), "manager")):
+        raise HTTPException(status_code=403, detail={
+            "error": "standing_enrollment_forbidden", "message": STANDING_FORBIDDEN})
+
+
+def _standing_http_error(exc: standing_enrollment.StandingEnrollmentError) -> HTTPException:
+    if isinstance(exc, standing_enrollment.ConfirmationRequired):
+        return HTTPException(status_code=422, detail={
+            "error": "standing_confirmation_required", "message": str(exc)})
+    if isinstance(exc, standing_enrollment.StandingSequenceExists):
+        return HTTPException(status_code=409, detail={
+            "error": "standing_sequence_exists", "message": str(exc),
+            "sequence_id": str(exc.sequence_id)})
+    return HTTPException(status_code=409, detail={
+        "error": "standing_sequence_unavailable", "message": str(exc)})
+
+
 @router.post("/strategies/{strategy_id}/sequences", response_model=SequenceOut, status_code=201)
 def create_sequence(
     strategy_id: uuid.UUID,
     body: SequenceCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Sequence:
     strategy = _owned_strategy(db, strategy_id, current_user)
+    if body.auto_enroll:
+        # Refused BEFORE anything is created (the Autopilot opt-in order).
+        _require_standing_actor(request)
+        try:
+            standing_enrollment.check_switch_on(
+                db, strategy_id=strategy.id, channel=body.channel, audience=body.audience,
+                confirmed=body.auto_enroll_confirmed,
+                text_version=body.auto_enroll_text_version)
+        except standing_enrollment.StandingEnrollmentError as exc:
+            raise _standing_http_error(exc) from None
     # The per-step shape rules live in sequence_admin, so a step appended
     # later (append_steps) is held to exactly what one created here is.
     try:
@@ -381,6 +456,18 @@ def create_sequence(
                             followup_enabled=s.followup_enabled,
                             followup_delay_hours=s.followup_delay_hours,
                             linkedin_action=s.linkedin_action))
+    if body.auto_enroll:
+        # One commit for the sequence, its confirmation and both audit rows.
+        try:
+            standing_enrollment.set_auto_enroll(
+                db, sequence, enabled=True, confirmed=body.auto_enroll_confirmed,
+                text_version=body.auto_enroll_text_version,
+                actor_id=_actor(request, current_user).id, owner_id=current_user.id,
+                request=request)
+        except standing_enrollment.StandingEnrollmentError as exc:
+            db.rollback()
+            raise _standing_http_error(exc) from None
+        return sequence
     db.commit()
     db.refresh(sequence)
     return sequence
@@ -712,6 +799,42 @@ def list_approvals(
         "note": s.approval_note,
         "lead_statuses": (s.approval_payload_json or {}).get("lead_statuses", []),
     } for s, name in rows]
+
+
+@router.patch("/sequences/{sequence_id}", response_model=SequenceOut)
+def update_sequence(
+    sequence_id: uuid.UUID,
+    body: SequencePatch,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Sequence:
+    """Partially update a sequence. Only the fields you send change.
+
+    `auto_enroll: true` switches automatic enrolment ON and needs
+    `auto_enroll_confirmed: true` + the current `auto_enroll_text_version`
+    (422 `standing_confirmation_required`); a second standing sequence on the
+    same strategy and channel is 409 `standing_sequence_exists`. `false`
+    switches it off and needs no confirmation. Nothing is enrolled by this
+    call: the next finished lead batch is (docs/features/standing-sequence.md).
+    """
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    provided = body.model_dump(exclude_unset=True)
+    wanted = provided.get("auto_enroll")
+    if wanted is None or (wanted is False and not sequence.auto_enroll):
+        return sequence                     # nothing asked for, or already off
+    if wanted:
+        _require_standing_actor(request)
+    try:
+        return standing_enrollment.set_auto_enroll(
+            db, sequence, enabled=wanted,
+            confirmed=provided.get("auto_enroll_confirmed"),
+            text_version=provided.get("auto_enroll_text_version"),
+            actor_id=_actor(request, current_user).id, owner_id=current_user.id,
+            request=request)
+    except standing_enrollment.StandingEnrollmentError as exc:
+        db.rollback()
+        raise _standing_http_error(exc) from None
 
 
 @router.get("/sequences/{sequence_id}", response_model=None)

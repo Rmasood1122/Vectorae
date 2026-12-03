@@ -1505,6 +1505,24 @@ class Sequence(TimestampMixin, Base):
     campaign_ends_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # --- Standing sequence (migration 0120, docs/features/standing-sequence.md)
+    # auto_enroll = "every newly verified lead of this strategy is enrolled
+    # here when its batch finalizes". The four auto_enroll_* columns are the
+    # lawful-basis confirmation given ONCE when it was switched on -- who,
+    # when, the text version and the exact text, the same shape as
+    # AutopilotLaunch. app/services/standing_enrollment.py enrols nothing
+    # unless the stored version equals the current one.
+    auto_enroll: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    auto_enroll_confirmed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    auto_enroll_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    auto_enroll_text_version: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    auto_enroll_confirmed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     strategy: Mapped["Strategy"] = relationship(back_populates="sequences")
     steps: Mapped[list["SequenceStep"]] = relationship(
