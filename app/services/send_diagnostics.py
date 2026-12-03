@@ -5,7 +5,9 @@ Spec: docs/features/autopilot-launch.md section 3.3.
 
 SAME CHECKS AS THE SEND PATH, NOT A COPY OF IT. Each reason reads the
 function or the data its gate reads: plans.check_send_channel, the owner's
-Gmail account (and the token failures the send path recorded on it),
+sender in the send path's own order -- an active custom SMTP mailbox first,
+Gmail only when there is none (and the token failures the send path recorded
+on it) --
 daily_send_approval's own
 `_channel_hold`, compliance_rules.resolve for the next due lead (empty
 window, consent required, the resolved send window and daily cap -- never the
@@ -20,8 +22,9 @@ every reason code it can emit to its gate by also driving send_message_impl
 meta-test fails if a new code has no pinned test.
 
 `channel_readiness` is also what Autopilot uses to decide which channels it
-may launch (app/services/autopilot.py), so "Autopilot is waiting for Gmail"
-and the panel's "Gmail is not connected" are the same check.
+may launch (app/services/autopilot.py), so "Autopilot is waiting for a
+sending mailbox" and the panel's "Gmail is not connected and there is no
+custom SMTP mailbox" are the same check.
 
 READ-ONLY. Nothing here writes, sends, or calls a model or a vendor.
 """
@@ -37,6 +40,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     ChannelType,
+    CustomSmtpAccount,
     EnrollmentStatus,
     GmailAccount,
     Lead,
@@ -148,6 +152,61 @@ def gmail_token_failed(session: Session, account_id) -> bool:
                 and _TOKEN_FAILURE.search(latest[1]))
 
 
+def smtp_mailbox_counts(session: Session, owner_id) -> tuple[int, int]:
+    """(active, switched off) custom SMTP mailboxes of this account."""
+    rows = session.execute(
+        select(CustomSmtpAccount.is_active, func.count(CustomSmtpAccount.id))
+        .where(CustomSmtpAccount.user_id == owner_id)
+        .group_by(CustomSmtpAccount.is_active)).all()
+    active = sum(int(n) for is_active, n in rows if is_active)
+    return active, sum(int(n) for is_active, n in rows if not is_active)
+
+
+def _email_sender_missing(session: Session, owner_id) -> list[dict]:
+    """Why this account has no email sender; [] when it has one.
+
+    THE SEND PATH'S OWN ORDER (`_account_for_strategy` in
+    app/workers/outreach_tasks.py, founder decision 2026-11-24): an ACTIVE
+    custom SMTP mailbox comes first and Gmail is used ONLY when there is
+    none. So with an active mailbox the account is ready whatever state Gmail
+    is in -- a Gmail row with a dead token beside thirty SMTP mailboxes is
+    not this account's problem -- and a switched-off mailbox is no sender at
+    all, exactly as `custom_smtp_service.list_accounts` treats it.
+
+    Account-level, like the rest of `channel_readiness`: a mailbox that is at
+    its daily cap, or outside one client's sending-domain pool, is a
+    per-message deferral the send path writes on the row
+    (`sending deferred: ...`), not a missing prerequisite.
+    """
+    active, inactive = smtp_mailbox_counts(session, owner_id)
+    if active:
+        return []
+    account = session.execute(
+        select(GmailAccount.id).where(GmailAccount.user_id == owner_id).limit(1)
+    ).first()
+    if account is not None:
+        if gmail_token_failed(session, account[0]):
+            return [_reason("gmail_token_invalid",
+                            "Google refused your Gmail connection (revoked or expired).",
+                            "Reconnect Gmail, or add a custom SMTP mailbox.",
+                            INTEGRATIONS_LINK)]
+        return []
+    if inactive:
+        return [_reason("smtp_mailboxes_inactive",
+                        f"Your {inactive} custom SMTP mailbox(es) are all switched off, "
+                        "and Gmail is not connected.",
+                        "Switch a mailbox back on (a rejected login switches one off "
+                        "automatically; check its password first), or connect Gmail.",
+                        INTEGRATIONS_LINK, count=inactive)]
+    # The code predates custom SMTP and is kept: app/services/doctor.py and
+    # docs/features/autopilot-launch.md key on it. It means "no sender at all".
+    return [_reason("gmail_not_connected",
+                    "Gmail is not connected and there is no custom SMTP mailbox, so "
+                    "nothing can send email.",
+                    "Add a custom SMTP mailbox, or connect the Gmail account Vectorae "
+                    "should send from.", INTEGRATIONS_LINK)]
+
+
 def channel_readiness(session: Session, owner_id, channel: str) -> list[dict]:
     """The prerequisites `channel` is missing for this account; [] = ready.
     Account-level only (no lead, no strategy)."""
@@ -159,17 +218,7 @@ def channel_readiness(session: Session, owner_id, channel: str) -> list[dict]:
     if plan is not None:
         missing.append(plan)
     if channel == "email":
-        account = session.execute(
-            select(GmailAccount.id).where(GmailAccount.user_id == owner_id).limit(1)
-        ).first()
-        if account is None:
-            missing.append(_reason("gmail_not_connected", "Gmail is not connected.",
-                                   "Connect the Gmail account Vectorae should send from.",
-                                   INTEGRATIONS_LINK))
-        elif gmail_token_failed(session, account[0]):
-            missing.append(_reason("gmail_token_invalid",
-                                   "Google refused your Gmail connection (revoked or expired).",
-                                   "Reconnect Gmail.", INTEGRATIONS_LINK))
+        missing.extend(_email_sender_missing(session, owner_id))
     elif channel == "linkedin":
         # L0: nothing to configure. LinkedIn steps become tasks the user
         # performs (/linkedin-tasks); there is no account to connect.
@@ -348,7 +397,9 @@ def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: s
     if channel == "email" and owner_id is not None:
         from app.services import deliverability_autopilot, mailbox_health  # noqa: PLC0415
 
-        account = session.execute(
+        # Gmail's health and allowance matter only when Gmail IS the sender:
+        # with an active custom SMTP mailbox the send path never picks it.
+        account = None if smtp_mailbox_counts(session, owner_id)[0] else session.execute(
             select(GmailAccount).where(GmailAccount.user_id == owner_id)).scalars().first()
         if account is not None:
             health = mailbox_health.gate(session, account.user_id, str(account.id))

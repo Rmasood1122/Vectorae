@@ -21,7 +21,57 @@ mailboxes meant for cold outreach were never chosen.
    It stays `scheduled`: not failed, not dropped, and **no fallback to Gmail**. The
    reason is on `messages.error` (prefix `sending deferred: `) until it sends.
 3. **No active SMTP mailbox** -> the user's Gmail account, as before.
-4. **Neither** -> `RuntimeError("no sending account ...")`, as before.
+4. **Neither** -> the message is **deferred** (`deferred_no_sender`), see
+   "No sender at all" below. `_account_for_strategy` still raises for its other
+   callers: `send_holds.NoSenderAccount`, a `RuntimeError` subclass with the
+   same "no sending account ..." text.
+
+## No sender at all (added 2026-12-03)
+
+Rule 4 used to end in a bare `RuntimeError`. Only `SenderPoolUnavailable` was caught,
+so the send task rolled back, retried three times and gave up; the message stayed
+`scheduled` with `messages.error` NULL and the next sweep did the same, for ever,
+with nothing anywhere saying why.
+
+Now the send path catches `NoSenderAccount` and defers, by the same rule as case 2 --
+never failed, never dropped:
+
+| | |
+|---|---|
+| Result | `deferred_no_sender` (returned, not raised: no Celery retry) |
+| Status | stays `scheduled`; nothing is rendered and no model is called |
+| `messages.error` | prefix `no sending account: ` (`send_holds.NO_SENDER_PREFIX`) plus the remedy |
+| `scheduled_at` | now + 1 hour (`outreach_tasks.NO_SENDER_RETRY`) |
+| Cleared | when a later attempt finds a sender |
+
+One hour rather than "tomorrow's window": the remedy is a person connecting a
+mailbox, and the queue should resume soon after. An account whose SMTP mailboxes are
+all switched off and that has no Gmail is in this case too (an inactive mailbox is
+not a sender).
+
+**The daily-cap deferral says why.** A message moved to the next day's window
+because the mailbox's allowance was used up (`deferred_cap`) carried no reason. It now
+carries `daily sending limit: ...` (`send_holds.DAILY_CAP_PREFIX`), cleared with the
+other sender deferrals. *When* it moves is unchanged.
+
+Tests: `tests/test_no_sender_deferral.py`.
+
+## "Why isn't this sending?" follows the same order (added 2026-12-03)
+
+`send_diagnostics.channel_readiness(..., "email")` read `GmailAccount` only, so an
+account sending through SMTP mailboxes was told "Gmail is not connected" and Autopilot
+(which launches a channel on the same function) waited for a Gmail it did not need.
+It now reads the sender in the order above:
+
+| Account has | Email readiness |
+|---|---|
+| an active SMTP mailbox (Gmail in any state) | ready |
+| no active SMTP mailbox, Gmail connected | ready, or `gmail_token_invalid` |
+| only switched-off SMTP mailboxes, no Gmail | `smtp_mailboxes_inactive` (blocking) |
+| nothing | `gmail_not_connected` (blocking; the code is kept, the words now name both fixes) |
+
+Gmail's health pause and daily allowance are reported only when Gmail is the sender.
+Tests: `tests/test_send_diagnostics.py` (`TestEmailReadinessFollowsTheSendPath`).
 
 ## What had to change for the rule to be safe
 
@@ -62,7 +112,7 @@ that was not asked for 8BITMIME.
 **If failures deactivate every mailbox, rule 3 applies: the user has no active SMTP
 mailbox, so the next send uses Gmail.** That is the documented rule, not a special
 case, but it means a pool retired by bad credentials silently hands sending back to
-Gmail (or to `RuntimeError` when there is none).
+Gmail (or, when there is none, to the rule-4 deferral).
 
 ## Why one PR (R-C2)
 
@@ -83,4 +133,10 @@ safe in production, without the others.
   pick the same mailbox before either commits its claim, overshooting a cap by at
   most (workers - 1). No message is sent twice.
 - The sealed `tests/test_unsubscribe_headers_raw.py` has no `SmtpChannel` case;
-  adding one is a gate PR (R-G5). `send_diagnostics` still knows Gmail only.
+  adding one is a gate PR (R-G5).
+- **The panel does not report an SMTP pool at its cap.** That is a per-message
+  deferral whose reason is on the row (`sending deferred: ...`), not a readiness
+  reason; `send_diagnostics` reports account-level sender problems only.
+- **The sender deferrals are not on the Needs-approval tab or the "On hold" badge.**
+  `pending_items` and `send_holds.hold_of` list fixed sets; the reason is on
+  `messages.error` and, for no sender at all, in the diagnostics panel.

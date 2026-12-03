@@ -51,7 +51,7 @@ from app.services.message_personalization import (
     render_whatsapp_variables,
 )
 from app.services.reply_classification import classify_reply
-from app.services import compliance_rules, reengagement
+from app.services import compliance_rules, reengagement, send_holds
 from app.services.custom_smtp_service import SEND_FAILED_PREFIX as _SMTP_SEND_FAILED
 from app.services import whatsapp_optin as optin_svc
 from app.services.whatsapp_window import window_state_for_lead
@@ -109,7 +109,7 @@ def _account_for_strategy(
     if gmail_account is not None:
         return gmail_account
 
-    raise RuntimeError(
+    raise send_holds.NoSenderAccount(
         f"no sending account for user of strategy {strategy.id} — "
         "connect a Gmail account via /integrations/gmail/auth-url "
         "or add a custom SMTP account via /smtp-accounts"
@@ -816,7 +816,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             message.error = f"{_POOL_DEFERRED}{exc}"
             session.commit()
             return "deferred_cap"
-        if (message.error or "").startswith(_POOL_DEFERRED):
+        except send_holds.NoSenderAccount:
+            return _defer_no_sender(session, strategy, message, now)
+        if (message.error or "").startswith(_SENDER_DEFERRALS):
             message.error = None   # an earlier deferral's reason no longer applies
         # Part 1 Feature 4: per-mailbox deliverability health. A PAUSED mailbox
         # defers the message to tomorrow's window -- deferred, never dropped,
@@ -865,6 +867,7 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 message.error = f"mailbox paused: {health['reason'] or 'deliverability health'}"
                 session.commit()
                 return "deferred_mailbox_paused"
+            message.error = send_holds.DAILY_CAP_REASON   # why it moved to tomorrow
             session.commit()
             return "deferred_cap"
 
@@ -958,8 +961,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                     if outcome_source is None:
                         outcome_source = email_network_messages.OPENER_SOURCE
                 else:
-                    outbound = _render_email_outbound(session, strategy, lead,
-                                                      sequence, message, now=now)
+                    outbound = _render_email_outbound(session, strategy, lead, sequence,
+                                                      message, now=now, sender_account=account)
                     model_written_email = True
             # F03: an email without both RFC 8058 one-click unsubscribe
             # headers never transmits (ComplianceError -> FAILED below).
@@ -993,6 +996,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             # brief that forbade it in those exact words was broken by the
             # very next render (see the module's third-check comment).
             generated_copy_guard.check_research(outbound.subject, outbound.body)
+            # A fourth, same remedy: copy signed with a placeholder ("[Your
+            # Name]") instead of the sender. Held; see _hold_signoff_placeholder.
+            generated_copy_guard.check_signoff(outbound.subject, outbound.body)
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -1166,6 +1172,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             session.commit()
             return "held_copy_claims_research"
 
+        held = _hold_signoff_placeholder(session, strategy, lead, message, exc, now)
+        if held is not None:
+            return held
+
         # Only the model-written email path raises this, so the phone branch
         # above cannot reach it and never writes status/error twice.
         if isinstance(exc, GeneratedCopyNotAnEmail):
@@ -1319,7 +1329,8 @@ def _audit(session: Session, strategy: Strategy, lead: Lead, message: Message,
 
 def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
                            sequence: Sequence, message: Message,
-                           now: datetime | None = None) -> OutboundMessage:
+                           now: datetime | None = None,
+                           sender_account=None) -> OutboundMessage:
     # Tag the scheduling link with the owning tenant so the Calendly webhook
     # can resolve the booking back to THIS account instead of guessing by
     # email across every tenant. This is the only place a booking link reaches
@@ -1344,9 +1355,15 @@ def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
     booking_url = tag_booking_url(sequence.booking_url, owner_id)
     used: dict = {}
     render_kwargs = {"why_now": pick.block} if pick.block else {}
-    subject, body = render_message(session, strategy, lead,
-                                   _step_of(session, message), booking_url,
-                                   inputs_out=used, **render_kwargs)
+    # The mailbox this email leaves from: its display name is the name in the
+    # From header, so it is the name the copy is signed with. Named through a
+    # context, not an argument, so render_message is called exactly as before.
+    from app.services import sender_identity  # noqa: PLC0415
+
+    with sender_identity.sending_from(sender_account):
+        subject, body = render_message(session, strategy, lead,
+                                       _step_of(session, message), booking_url,
+                                       inputs_out=used, **render_kwargs)
     # Feature A1: every claim about the prospect must be backed by stored data.
     # BEFORE the compliance footer is appended, so the footer is never parsed
     # for claims and never altered.
@@ -2745,3 +2762,71 @@ def _strategy_scope(strategy_id) -> tuple:
     return (Lead.strategy_id == strategy_id,
             Message.sequence_id.in_(
                 select(Sequence.id).where(Sequence.strategy_id == strategy_id)))
+
+
+# --------------------------------------------------------------------------
+# Sender deferrals and the sign-off hold. At the END of this module on
+# purpose: docs cite lines of send_message_impl by number, and these are
+# called from it, so keeping the bodies here keeps those lines where they are.
+# --------------------------------------------------------------------------
+
+#: Every `message.error` prefix that says "deferred because of the SENDER".
+#: Cleared together when a sender is found again.
+_SENDER_DEFERRALS: tuple[str, ...] = (_POOL_DEFERRED,) + send_holds.SENDER_DEFERRAL_PREFIXES
+
+#: How long a message waits when its account has no sender at all. An hour,
+#: not "tomorrow's window": the remedy is a person connecting a mailbox, and
+#: the queue should resume soon after they do -- while one cheap check an hour
+#: replaces the failed task, three Celery retries and a re-dispatch on every
+#: sweep that the bare RuntimeError used to cost.
+NO_SENDER_RETRY = timedelta(hours=1)
+
+
+def _defer_no_sender(session: Session, strategy: Strategy, message: Message,
+                     now: datetime) -> str:
+    """The account has no sender at all: DEFER, with the reason on the row.
+
+    Deferred, never failed, never dropped -- the rule every other sender
+    problem follows. The message is still SCHEDULED (this runs before the
+    claim), so only its time and reason change; nothing was rendered and no
+    model was called. Returns without raising, so the Celery task does not
+    retry."""
+    message.scheduled_at = now + NO_SENDER_RETRY
+    message.error = send_holds.NO_SENDER_REASON
+    session.commit()
+    logger.warning("message %s deferred: no sending account for strategy %s",
+                   message.id, strategy.id)
+    return "deferred_no_sender"
+
+
+def _hold_signoff_placeholder(session: Session, strategy: Strategy, lead: Lead,
+                              message: Message, exc: Exception,
+                              now: datetime) -> str | None:
+    """HOLD a model-written email signed with a placeholder; None for any
+    other exception.
+
+    Same disposition as the attachment and research claims, for the same
+    reasons: the cause is fixable (a display name on the mailbox or the
+    profile, or the step brief), so failing it would discard a lead one edit
+    rescues. Status goes back to SCHEDULED -- send_message_impl sets SENDING
+    before rendering, so moving only scheduled_at strands the row in SENDING
+    and it is never dispatched again."""
+    from app.services.generated_copy_guard import (  # noqa: PLC0415
+        SIGNOFF_ERROR_PREFIX,
+        SIGNOFF_RETRY,
+        GeneratedCopySignoffPlaceholder,
+    )
+
+    if not isinstance(exc, GeneratedCopySignoffPlaceholder):
+        return None
+    message.status = MessageStatus.SCHEDULED
+    message.scheduled_at = now + SIGNOFF_RETRY
+    message.error = (
+        f"{SIGNOFF_ERROR_PREFIX}the copy is signed with a placeholder, not a sender "
+        f"({', '.join(exc.placeholders)}). Add a display name to the sending mailbox "
+        "or your profile, or edit the step brief so it does not carry the placeholder."
+    )[:2000]
+    _audit(session, strategy, lead, message, "held_copy_signoff_placeholder",
+           extra={"placeholders": exc.placeholders[:20]})
+    session.commit()
+    return "held_copy_signoff_placeholder"

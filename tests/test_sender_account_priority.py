@@ -105,11 +105,22 @@ class TestPriority:
 
     def test_neither_account_raises(self, db_session, fake_claude, wired, email_sequence,
                                     verified_leads, verified_strategy):
-        msg = _enroll(db_session, email_sequence)[0]
+        """REQUIREMENT CHANGED 2026-12-03 (production-readiness sweep, "no sender
+        at all fails silently for ever"; spec section "No sender at all" in
+        docs/features/sender-account-priority.md). This test used to assert
+        that send_message_impl itself raised the RuntimeError. That raise was
+        the defect: the task retried three times, the row kept `error` NULL and
+        every sweep repeated it. The lookup still raises (first assertion, same
+        match as before); the SEND now defers. The SCHEDULED assertion is kept.
+        Full coverage: tests/test_no_sender_deferral.py."""
         with pytest.raises(RuntimeError, match="no sending account"):
-            wired.send_message_impl(db_session, msg.id, now=NOW)
+            wired._account_for_strategy(db_session, verified_strategy)
+        msg = _enroll(db_session, email_sequence)[0]
+        assert wired.send_message_impl(db_session, msg.id, now=NOW) == "deferred_no_sender"
         db_session.refresh(msg)
         assert msg.status == m.MessageStatus.SCHEDULED
+        assert (msg.error or "").startswith("no sending account: ")
+        assert wired.used == [] and msg.sender_ref is None
 
 
 class TestClientDomainPool:

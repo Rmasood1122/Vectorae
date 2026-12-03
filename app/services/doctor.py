@@ -126,11 +126,13 @@ FAIL_TEXT = ("Stopped by the Doctor: no progress for {minutes} minutes{why}. "
 # Send-diagnostics reasons about the ACCOUNT, not one campaign: reported once
 # with the number of campaigns they stop, instead of once per campaign.
 ACCOUNT_LEVEL_REASONS = frozenset({
-    "gmail_not_connected", "gmail_token_invalid", "channel_not_in_plan",
+    "gmail_not_connected", "gmail_token_invalid", "smtp_mailboxes_inactive",
+    "channel_not_in_plan",
     "whatsapp_not_configured", "whatsapp_no_template", "phone_calling_off",
     "owner_missing", "autopilot_flag_off",
 })
-CRITICAL_REASONS = frozenset({"gmail_not_connected", "gmail_token_invalid"})
+CRITICAL_REASONS = frozenset({"gmail_not_connected", "gmail_token_invalid",
+                              "smtp_mailboxes_inactive"})
 
 PROVIDER_LABELS = {
     "apollo": "Apollo (lead search)", "hunter": "Hunter (email finding)",

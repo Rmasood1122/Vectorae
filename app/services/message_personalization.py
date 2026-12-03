@@ -151,6 +151,23 @@ LEAD:
 {context}{booking_line}
 Write the email for THIS lead now."""
 
+#: The last line of _PROMPT. The sender block goes in front of it.
+_CLOSING = "Write the email for THIS lead now."
+
+
+def _with_sender(prompt: str, sender_block: str) -> str:
+    """`prompt` with the sender block placed before its closing instruction.
+
+    A SEPARATE block rather than a new {placeholder} in _PROMPT, on purpose:
+    the template's field list is pinned by callers and tests that format it
+    themselves (tests/test_outbound_injection_containment.py), and the block
+    is built entirely by sender_identity.prompt_block, which delimits every
+    user-entered value (R-L5)."""
+    if prompt.endswith(_CLOSING):
+        return f"{prompt[:-len(_CLOSING)]}{sender_block}\n\n{_CLOSING}"
+    return f"{prompt}\n\n{sender_block}"
+
+
 # A hard ceiling on a generated email body. The prompt asks for under 140
 # words; this leaves room for normal variance and refuses a runaway answer.
 MAX_BODY_WORDS = 200
@@ -249,6 +266,14 @@ def render_message(
 ) -> tuple[str, str]:
     """Returns (subject, body) — the caller persists them before sending.
 
+    The prompt names the SENDER (app/services/sender_identity.py): name,
+    company and product as delimited facts plus the sign-off rule, so the
+    model signs with the name on record or with none -- never an invented
+    one. The email send path names the mailbox the message leaves from with
+    `sender_identity.sending_from(account)` around this call -- its display
+    name is the name in the From header -- rather than through a new
+    argument, so this function is called exactly as before.
+
     F02 Signal Radar: `why_now` is signal_radar.prompt_block() for the one
     signal offered to this email (its untrusted text already delimited), or
     None. Only the email send path passes it.
@@ -265,7 +290,8 @@ def render_message(
     filled with what the message was written from, for messages.personalization_json.
     """
     from app.services import (  # noqa: PLC0415
-        loom_video, personalization_context, style_profile, voice_profiler,
+        loom_video, personalization_context, sender_identity, style_profile,
+        voice_profiler,
     )
 
     enrichment = lead.enrichment_json or {}
@@ -297,11 +323,12 @@ def render_message(
     template, voice_profile_used = voice_profiler.brief_for_strategy(
         session, strategy, step.template)
     used["voice_profile"] = voice_profile_used
+    identity = sender_identity.for_strategy(session, strategy)
     if inputs_out is not None:
         inputs_out.update(used)
     data = get_client().complete_json(
         system=_SYSTEM + voice,
-        prompt=_PROMPT.format(
+        prompt=_with_sender(_PROMPT.format(
             notice=prompt_safety.NOTICE,
             context=f"{context}\n\n" if context else "",
             step_no=step.step_no,
@@ -316,7 +343,7 @@ def render_message(
             company=prompt_safety.inline(lead.company or "their company"),
             enrichment=prompt_safety.inline(str(highlights)[:1500]),
             booking_line=booking_line,
-        ),
+        ), sender_identity.prompt_block(identity)),
         schema=MESSAGE_SCHEMA,
     )
     subject = str(data.get("subject") or "").strip() or "Quick question"
