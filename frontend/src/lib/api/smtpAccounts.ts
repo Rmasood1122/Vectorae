@@ -10,7 +10,9 @@ export interface SmtpAccount {
   use_tls: boolean;
   daily_limit: number;
   is_active: boolean;
-  created_at: string;
+  /** Not sent by GET /smtp-accounts today (app/api/smtp_accounts.py
+   *  SmtpAccountOut has no such field); do not rely on it. */
+  created_at?: string;
 }
 
 export interface CreateSmtpAccountPayload {
@@ -24,8 +26,14 @@ export interface CreateSmtpAccountPayload {
   daily_limit?: number;
 }
 
-export async function listSmtpAccounts(): Promise<SmtpAccount[]> {
-  return apiClient.get<SmtpAccount[]>("/smtp-accounts");
+/** Active mailboxes only by default, which is what the send path picks from.
+ *  `includeInactive` adds the switched-off ones, for the management card. */
+export async function listSmtpAccounts(
+  opts: { includeInactive?: boolean } = {},
+): Promise<SmtpAccount[]> {
+  return apiClient.get<SmtpAccount[]>(
+    opts.includeInactive ? "/smtp-accounts?include_inactive=true" : "/smtp-accounts",
+  );
 }
 
 export async function createSmtpAccount(payload: CreateSmtpAccountPayload): Promise<SmtpAccount> {
@@ -36,13 +44,63 @@ export async function deleteSmtpAccount(id: string): Promise<void> {
   await apiClient.delete(`/smtp-accounts/${id}`);
 }
 
+/** A partial update: the server touches only the fields sent. A password is
+ *  re-encrypted and never returned; sending one does not switch the mailbox on. */
+export interface SmtpAccountPatch {
+  daily_limit?: number;
+  is_active?: boolean;
+  display_name?: string;
+  smtp_password?: string;
+}
+
 export async function patchSmtpAccount(
   id: string,
-  patch: { daily_limit?: number; is_active?: boolean; display_name?: string },
+  patch: SmtpAccountPatch,
 ): Promise<SmtpAccount> {
   return apiClient.patch<SmtpAccount>(`/smtp-accounts/${id}`, patch);
 }
 
 export async function testSmtpAccount(id: string): Promise<{ ok: boolean; detail?: string }> {
   return apiClient.post<{ ok: boolean; detail?: string }>(`/smtp-accounts/${id}/test`);
+}
+
+export interface InactiveMailbox {
+  account: SmtpAccount;
+  /** Another row, active or not, has the same address. */
+  duplicate: boolean;
+  /** One of those other rows is ACTIVE: switching this one on as well would
+   *  give one real mailbox two daily send limits. */
+  blockedByActive: boolean;
+}
+
+function addressKey(account: SmtpAccount): string {
+  return account.email_address.trim().toLowerCase();
+}
+
+/** Split the list for the card: what is sending, and what is switched off.
+ *  The server stores no reason for `is_active = false`, so none is derived. */
+export function groupMailboxes(accounts: SmtpAccount[]): {
+  active: SmtpAccount[];
+  inactive: InactiveMailbox[];
+} {
+  const total = new Map<string, number>();
+  const activeAddresses = new Set<string>();
+  for (const a of accounts) {
+    const key = addressKey(a);
+    total.set(key, (total.get(key) ?? 0) + 1);
+    if (a.is_active) activeAddresses.add(key);
+  }
+  return {
+    active: accounts.filter((a) => a.is_active),
+    inactive: accounts
+      .filter((a) => !a.is_active)
+      .map((account) => {
+        const key = addressKey(account);
+        return {
+          account,
+          duplicate: (total.get(key) ?? 0) > 1,
+          blockedByActive: activeAddresses.has(key),
+        };
+      }),
+  };
 }

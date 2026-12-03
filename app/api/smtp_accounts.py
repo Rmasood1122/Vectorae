@@ -1,10 +1,14 @@
 """Custom SMTP accounts API — connect up to 12 email accounts per user.
 
 POST   /smtp-accounts           add an account (encrypts password at rest)
-GET    /smtp-accounts           list accounts (no passwords returned)
+GET    /smtp-accounts           list ACTIVE accounts; ?include_inactive=true adds
+                                the switched-off ones (no passwords returned)
 DELETE /smtp-accounts/{id}      soft-delete (deactivate) an account
-PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active
+PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active,
+                                smtp_password (re-encrypted, never returned)
 POST   /smtp-accounts/{id}/test verify SMTP credentials by opening a connection
+
+Spec for the inactive-mailbox handling: docs/features/inactive-mailboxes.md.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.rate_limiting import enforce_rate_limit
 from app.db.base import get_db
 from app.db.models import CustomSmtpAccount, User
 from app.services.smtp_channel import SmtpChannel
@@ -23,6 +28,15 @@ from app.services import custom_smtp_service as svc
 from app.services.custom_smtp_service import SmtpServiceError
 
 router = APIRouter(tags=["smtp-accounts"])
+
+#: The login test opens an outbound connection (up to 10 s) to a host the
+#: caller chose. Sized so one pass over a full set of mailboxes (50, each
+#: tested and then tested again by "Switch back on") fits inside the window.
+TEST_LIMIT_SETTING = "RATE_LIMIT_CRM_WRITE"
+
+#: Checked in the handler, not as a Field constraint: FastAPI's 422 body
+#: echoes the rejected `input`, and this input is a password (R-S1).
+PASSWORD_MAX_CHARS = 1024
 
 
 class SmtpAccountIn(BaseModel):
@@ -40,6 +54,7 @@ class SmtpAccountPatch(BaseModel):
     display_name: str | None = Field(default=None, max_length=200)
     daily_limit: int | None = Field(default=None, ge=1, le=500)
     is_active: bool | None = None
+    smtp_password: str | None = None
 
 
 class SmtpAccountOut(BaseModel):
@@ -100,10 +115,14 @@ def create_smtp_account(
 
 @router.get("/smtp-accounts", response_model=list[SmtpAccountOut])
 def list_smtp_accounts(
+    include_inactive: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[SmtpAccountOut]:
-    accounts = svc.list_accounts(db, current_user.id)
+    """The caller's mailboxes. Active only by default (unchanged for existing
+    callers); `include_inactive=true` adds the ones that are switched off, so
+    a mailbox retired by a rejected login can be found and re-enabled."""
+    accounts = svc.list_accounts(db, current_user.id, include_inactive=include_inactive)
     return [SmtpAccountOut.model_validate(a) for a in accounts]
 
 
@@ -128,13 +147,25 @@ def update_smtp_account(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> SmtpAccountOut:
+    """Partial update: only the fields the caller sent are touched (M-75), so
+    a new password does not switch the mailbox on and switching it on does not
+    need the password. Nothing here tests the login -- POST .../test does."""
     account = _get_account_or_404(account_id, current_user.id, db)
-    if body.display_name is not None:
-        account.display_name = body.display_name
-    if body.daily_limit is not None:
-        account.daily_limit = body.daily_limit
-    if body.is_active is not None:
-        account.is_active = body.is_active
+    sent = body.model_dump(exclude_unset=True)
+    password = sent.get("smtp_password")
+    if password is not None and not 1 <= len(password) <= PASSWORD_MAX_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"smtp_password must be 1 to {PASSWORD_MAX_CHARS} characters",
+        )
+    if sent.get("display_name") is not None:
+        account.display_name = sent["display_name"]
+    if sent.get("daily_limit") is not None:
+        account.daily_limit = sent["daily_limit"]
+    if sent.get("is_active") is not None:
+        account.is_active = sent["is_active"]
+    if password is not None:
+        svc.set_password(db, account, password)
     db.commit()
     db.refresh(account)
     return SmtpAccountOut.model_validate(account)
@@ -146,6 +177,10 @@ def test_smtp_account(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
+    """Log in to the mailbox with its stored credentials. Sends no mail and
+    changes nothing on the row. The failure text is fixed: `health_check`
+    reports a bool, so no provider text can reach the response."""
+    enforce_rate_limit(str(current_user.id), "smtp_account_test", TEST_LIMIT_SETTING)
     account = _get_account_or_404(account_id, current_user.id, db)
     channel = SmtpChannel(account)
     ok = channel.health_check()
