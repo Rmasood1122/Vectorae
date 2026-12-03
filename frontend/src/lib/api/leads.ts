@@ -20,13 +20,34 @@ export function listAllLeads(params: {
 
 export function listLeads(
   strategyId: string,
-  params: { status?: LeadStatus; page?: number } = {},
+  params: { status?: LeadStatus; limit?: number; offset?: number } = {},
 ): Promise<{ items: LeadOut[]; total: number; limit: number; offset: number }> {
   const q = new URLSearchParams();
   if (params.status) q.set("status", params.status);
-  if (params.page) q.set("page", String(params.page));
+  if (params.limit != null) q.set("limit", String(params.limit));
+  if (params.offset != null) q.set("offset", String(params.offset));
   const qs = q.toString();
   return api(`/strategies/${strategyId}/leads${qs ? `?${qs}` : ""}`);
+}
+
+/** Every lead of this strategy, following `total`/`offset` until every page
+ *  has been fetched. `listLeads` alone returns at most one page (the
+ *  backend's default `limit` is 50) -- a caller that needs the whole
+ *  strategy, not a page of it, must call this instead of looping by hand. */
+export async function listAllLeadsForStrategy(
+  strategyId: string,
+  params: { status?: LeadStatus } = {},
+): Promise<LeadOut[]> {
+  const limit = 200;
+  let offset = 0;
+  const out: LeadOut[] = [];
+  for (;;) {
+    const page = await listLeads(strategyId, { ...params, limit, offset });
+    out.push(...page.items);
+    offset += page.items.length;
+    if (page.items.length === 0 || offset >= page.total) break;
+  }
+  return out;
 }
 
 /** GAP-UI-01: restarts verify -> finalize for this strategy's lead batches
