@@ -110,6 +110,7 @@ OWNERSHIP: dict[str, list[str]] = {
     "linkedin_consents": ["user_id"],
     "linkedin_tasks": ["user_id"],
     "mailbox_health": ["user_id"],
+    "microsoft365_accounts": ["user_id"],
     "doctor_actions": ["user_id"],                 # Doctor: automatic repairs on the account
     "meeting_prep_briefs": ["user_id"],
     "pilot_scorecards": ["user_id"],               # F09 weekly scorecards

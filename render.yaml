@@ -185,6 +185,14 @@ services:
         sync: false
       - key: ADMIN_EMAIL
         sync: false
+      # --- Microsoft 365 connect (docs/features/microsoft365-connect.md) ---
+      # Entra ID app registration, work/school accounts only. Paste in the
+      # Render dashboard. No redirect-URI var: it is PUBLIC_BASE_URL above +
+      # /integrations/microsoft365/callback.
+      - key: MICROSOFT_CLIENT_ID
+        sync: false
+      - key: MICROSOFT_CLIENT_SECRET
+        sync: false
 
   # ---------------------------------------------------------------------------
   # Worker — Celery worker + health server in one starter service. Beat is NOT

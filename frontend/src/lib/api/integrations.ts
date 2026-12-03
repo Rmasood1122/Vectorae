@@ -9,6 +9,11 @@ export interface IntegrationStatus {
      *  for Google Meet links). "unknown" = no scopes recorded. */
     calendar_access?: "granted" | "missing" | "unknown" | "not_connected";
   };
+  microsoft365: {
+    connected: boolean;
+    email: string | null;
+    healthy: boolean | null;
+  };
   whatsapp: {
     configured: boolean;
     phone_number_id: string | null;
@@ -27,6 +32,12 @@ export function getIntegrations(): Promise<IntegrationStatus> {
 // typed as { url }, so the Connect Gmail button navigated to "undefined".
 export function gmailAuthUrl(): Promise<{ auth_url: string }> {
   return api("/integrations/gmail/auth-url");
+}
+
+// Connect-only (docs/features/microsoft365-connect.md): same { auth_url,
+// state } contract as gmailAuthUrl above.
+export function microsoft365AuthUrl(): Promise<{ auth_url: string }> {
+  return api("/integrations/microsoft365/auth-url");
 }
 
 export function testConnection(

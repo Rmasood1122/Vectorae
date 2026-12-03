@@ -34,6 +34,7 @@ from app.db.models import (
     GmailAccount,
     Lead,
     LeadStatus,
+    Microsoft365Account,
     Product,
     Sequence,
     Strategy,
@@ -182,6 +183,10 @@ def integrations_status(
     ).scalars().first()
     from app.integrations.google_meet import calendar_scope_state  # noqa: PLC0415
 
+    ms365_account = db.execute(
+        select(Microsoft365Account).where(Microsoft365Account.user_id == current_user.id)
+    ).scalars().first()
+
     return {
         "gmail": {
             "connected": account is not None,
@@ -190,6 +195,13 @@ def integrations_status(
             # Feature 7: "missing" = connected before calendar.events was
             # requested; Settings offers a reconnect for Google Meet links.
             "calendar_access": calendar_scope_state(account),
+        },
+        "microsoft365": {
+            "connected": ms365_account is not None,
+            "email": ms365_account.email_address if ms365_account else None,
+            # Connect-only (docs/features/microsoft365-connect.md): this is
+            # NOT an outreach send account yet, unlike gmail/whatsapp above.
+            "healthy": None,  # populated by POST /integrations/microsoft365/test
         },
         "whatsapp": {
             "configured": bool(settings.whatsapp_access_token
@@ -226,6 +238,11 @@ def test_integration(
             account = get_account(db, current_user)
             return {"healthy": GmailChannel(account=account,
                                             session=db).health_check()}
+        if provider == "microsoft365":
+            from app.integrations.microsoft365 import Microsoft365Channel, get_account
+            account = get_account(db, current_user)
+            return {"healthy": Microsoft365Channel(account=account,
+                                                    session=db).health_check()}
     except Exception:
         return {"healthy": False}
     raise HTTPException(status_code=404, detail="unknown provider")

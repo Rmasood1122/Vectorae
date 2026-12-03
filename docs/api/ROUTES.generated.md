@@ -274,6 +274,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/integrations/hubspot/callback` | public | `app.api.crm_integrations` | `hubspot_callback` |
 | PUT | `/integrations/hubspot/settings` | user | `app.api.crm_integrations` | `update_settings` |
 | POST | `/integrations/hubspot/sync` | user | `app.api.crm_integrations` | `sync_now` |
+| GET | `/integrations/microsoft365/auth-url` | user | `app.api.integrations_microsoft365` | `microsoft365_auth_url` |
+| GET | `/integrations/microsoft365/callback` | public | `app.api.integrations_microsoft365` | `microsoft365_callback` |
+| GET | `/integrations/microsoft365/status` | user | `app.api.integrations_microsoft365` | `microsoft365_status` |
 | DELETE | `/integrations/salesforce` | user | `app.api.crm_integrations` | `disconnect` |
 | GET | `/integrations/salesforce/auth-url` | user | `app.api.crm_integrations` | `salesforce_auth_url` |
 | GET | `/integrations/salesforce/callback` | public | `app.api.crm_integrations` | `salesforce_callback` |

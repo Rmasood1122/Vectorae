@@ -1599,6 +1599,32 @@ def gmail_account(db_session, verified_strategy):
 
 
 @pytest.fixture()
+def microsoft365_account(db_session, verified_strategy):
+    """Connect-only (docs/features/microsoft365-connect.md): no warm-up ramp
+    to backdate against, unlike gmail_account above -- this is not yet a
+    send channel.
+
+    M-69: get_valid_access_token compares token_expires_at against the REAL
+    wall clock (datetime.now(timezone.utc)), not the fixed NOW used
+    elsewhere in this file for functions that take an explicit `now=`
+    override. Pinning this to NOW + 1h (2026-08-11) would already read as
+    expired against any later real clock -- it must be real-time-relative.
+    """
+    from app.services import crypto
+    product = db_session.get(m.Product, verified_strategy.product_id)
+    account = m.Microsoft365Account(
+        user_id=product.user_id,
+        email_address="sender@founder-org.onmicrosoft.com",
+        token_ciphertext=crypto.encrypt_json({"access_token": "at", "refresh_token": "rt"}),
+        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        scopes="openid profile offline_access User.Read",
+    )
+    db_session.add(account)
+    db_session.commit()
+    return account
+
+
+@pytest.fixture()
 def verified_leads(db_session, verified_strategy):
     leads = []
     for i in range(3):

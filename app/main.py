@@ -26,6 +26,7 @@ from app.api.auth import router as auth_router
 from app.api.analytics import router as analytics_router
 from app.api.ui_support import router as ui_support_router
 from app.api.integrations import router as integrations_router
+from app.api.integrations_microsoft365 import router as microsoft365_router
 from app.api.sequences import router as sequences_router
 from app.api.unsubscribe import router as unsubscribe_router
 from app.api.webhooks import router as webhooks_router                    # Calendly inbound (M3)
@@ -256,6 +257,7 @@ app.include_router(strategies_advanced_router)   # M8-C4/C5 additions (/strategi
 app.include_router(plans_router)                 # GET /plans (public)
 app.include_router(leads_router)
 app.include_router(integrations_router)
+app.include_router(microsoft365_router)         # /integrations/microsoft365/* (connect-only)
 app.include_router(sequences_router)
 app.include_router(unsubscribe_router)
 app.include_router(webhooks_router)              # POST /webhooks/calendly (M3)

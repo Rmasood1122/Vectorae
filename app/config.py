@@ -127,6 +127,18 @@ class Settings(BaseSettings):
     # Refresh the access token when it expires within this many seconds.
     gmail_token_refresh_leeway_seconds: int = 120
 
+    # --- Microsoft 365 OAuth (connect-only; docs/features/microsoft365-connect.md) ---
+    # Work/school (Entra ID organizational) accounts only -- the app
+    # registration's "Supported account types" must be set accordingly.
+    # No microsoft_redirect_uri field: the redirect is derived from
+    # PUBLIC_BASE_URL via app/api/crm_integrations.py:redirect_uri(), the
+    # same helper the HubSpot/Salesforce connect flows use, so there is
+    # nothing here to drift out of sync with that setting.
+    microsoft_client_id: str = ""
+    microsoft_client_secret: str = ""
+    # Refresh the access token when it expires within this many seconds.
+    microsoft_token_refresh_leeway_seconds: int = 120
+
     # --- Outreach compliance & sending (M3) --------------------------------
     public_base_url: str = "http://localhost:8000"  # used in unsubscribe links
     sender_identity: str = "2897 N. Druid Hills Rd. #299, Atlanta, GA 30329"  # CAN-SPAM footer identity

@@ -6,7 +6,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "@/lib/theme/ThemeProvider";
 import { saveTheme, uploadBackground } from "@/lib/api/themes";
 import { useIntegrations, useSuppression } from "@/lib/api/hooks";
-import { testConnection, addSuppression, gmailAuthUrl } from "@/lib/api/integrations";
+import {
+  testConnection,
+  addSuppression,
+  gmailAuthUrl,
+  microsoft365AuthUrl,
+} from "@/lib/api/integrations";
 import { PRESETS, PRESET_LABELS } from "@/lib/theme/presets";
 import { DEFAULT_THEME } from "@/lib/theme/types";
 import type { Theme } from "@/lib/theme/types";
@@ -299,6 +304,18 @@ function IntegrationsSettings() {
     }
   }
 
+  async function connectMicrosoft365() {
+    try {
+      const { auth_url } = await microsoft365AuthUrl();
+      if (!auth_url) {
+        throw new Error("Microsoft 365 connection is not configured on the server");
+      }
+      window.location.href = auth_url;
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  }
+
   return (
     <AsyncState isLoading={isLoading} error={error}>
       {data && (
@@ -333,6 +350,32 @@ function IntegrationsSettings() {
                     : data.gmail.calendar_access === "missing"
                       ? "Reconnect for Calendar"
                       : "Reconnect"}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Microsoft 365 — connect-only (docs/features/microsoft365-connect.md):
+              work/school accounts, not yet a send channel. */}
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 p-gutter">
+              <div>
+                <p className="font-medium text-sm">Microsoft 365</p>
+                <p className="text-xs text-muted-foreground">
+                  {data.microsoft365.connected
+                    ? `Connected: ${data.microsoft365.email}`
+                    : "Not connected (work/school accounts only)"}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {data.microsoft365.connected && (
+                  <Button size="sm" variant="outline" disabled={testing === "microsoft365"}
+                          onClick={() => test("microsoft365")}>
+                    {testing === "microsoft365" ? "Testing…" : "Test"}
+                  </Button>
+                )}
+                <Button size="sm" onClick={connectMicrosoft365}>
+                  {data.microsoft365.connected ? "Reconnect" : "Connect"}
                 </Button>
               </div>
             </CardContent>
