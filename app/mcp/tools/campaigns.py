@@ -400,7 +400,10 @@ def register(server) -> None:
                 criteria = extract_icp_criteria(call.db, strategy)
                 ensure_pattern_key(call.db, strategy, criteria)
             from app.services import business_dataset  # noqa: PLC0415
-            if business_dataset.count(call.db, criteria) == 0:
+            # Criteria the dataset cannot filter on (titles / sizes only) match
+            # nothing: counting them would count the whole dataset.
+            if (not business_dataset.can_filter(criteria)
+                    or business_dataset.count(call.db, criteria) == 0):
                 raise HTTPException(status_code=409, detail={
                     "error": "dataset_no_match",
                     "message": (

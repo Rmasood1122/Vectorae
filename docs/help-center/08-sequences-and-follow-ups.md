@@ -12,6 +12,9 @@ sources:
   - app/api/sequences.py
   - app/api/sequence_reviews.py
   - app/services/sequence_engine.py
+  - app/services/standing_enrollment.py
+  - docs/features/standing-sequence.md
+  - frontend/src/components/campaigns/AutoEnroll.tsx
   - app/services/adversarial_review.py
   - app/services/conversion_probability.py
   - app/services/send_windows.py
@@ -114,7 +117,7 @@ When the strategy is verified, Autopilot:
 3. runs the same checks as **Launch** (plan, pre-launch review, sending-domain checks);
 4. enrolls only the `verified` leads its own search found, each on one channel, and schedules step 1 at the best time to send.
 
-Autopilot never contacts leads you added or verified by hand, leads from an earlier search, or people flagged by job-change tracking: those are only ever enrolled by you. Leads it found that can never be contacted (for example suppressed or excluded) are counted on the Autopilot card and are not reported as launched.
+Autopilot never contacts leads you added or verified by hand, leads from an earlier search, or people flagged by job-change tracking: those are enrolled only by you, or by a sequence you have switched automatic enrolment on for (see "Can a sequence enrol new leads by itself?" below). Leads it found that can never be contacted (for example suppressed or excluded) are counted on the Autopilot card and are not reported as launched.
 
 Autopilot does not skip anything. It can only be turned on while **daily send approval** is on for every channel it uses (email alone for email only; email, LinkedIn and WhatsApp for all channels), and if daily send approval is turned off later, Autopilot pauses, tells you, and its messages wait until approval is back. Every message still waits for your daily send approval and passes every check before it is sent. If your spend limits refuse the lead search, Autopilot tells you and tries again the next day. If verification needs your review, Autopilot waits for you. If a channel is not ready (for example Gmail is not connected, no LinkedIn account is connected, or your plan does not include it), Autopilot starts the channels that are ready, tells you by email and notification what to connect, and starts the waiting channel by itself once it is ready. WhatsApp is only used for people who opted in, and only with the approved WhatsApp template you choose in the Autopilot card; until you choose one, the WhatsApp channel waits. You can turn Autopilot off at any time; to stop messages already scheduled, pause the campaign.
 
@@ -125,6 +128,16 @@ Every send also passes the daily cap, the suppression check and, where triggered
 Yes. When you turn Autopilot on you choose the channels it uses: **Email only** (the default) or **Email, LinkedIn and WhatsApp**. Email only needs nothing but a connected mailbox: no WhatsApp template, no LinkedIn and no other setup, and Autopilot never builds, sends or asks you to connect anything else. It also needs daily send approval on email only. The text you confirm names only the channels you chose.
 
 If you switch a running Autopilot to email only, the LinkedIn and WhatsApp messages it had already scheduled are held, not sent. They go again only if you switch back to all channels and confirm that text.
+
+## Can a sequence enrol new leads by itself?
+
+Yes, for an email sequence, without Autopilot. On the **Campaigns** page each sequence has the switch **Enrol new verified leads automatically**; you can also turn it on when you create a sequence. Switching it on asks for a number of days (30 by default, 365 at most) and for your confirmation that you have a lawful basis to email the people Vectorae finds and verifies for the strategy. Only the account owner or a workspace manager can switch it on, and a strategy can have one such sequence.
+
+While it is on, Vectorae enrols the strategy's `verified` leads that are not in any of the strategy's sequences into that sequence: leads verified before you switched it on, leads you added by hand and leads from earlier searches included. It does this about once an hour, when a lead search finishes and when you press **Run Pipeline**. A limited number are enrolled at a time and only those it can reach (an email address, not suppressed or excluded), so not every lead is enrolled and not straight away; the rest wait for a later run. The same checks as **Launch** apply, and every message still waits for your daily send approval and passes every check before it is sent.
+
+It is email only: a sequence with a LinkedIn or WhatsApp step cannot be switched on. It also cannot be on while Autopilot is on for the same strategy.
+
+After the end date nobody new is enrolled, and people already enrolled keep receiving their remaining steps. Vectorae tells the account owner by email and notification when that happens, or when something you need to act on stops it from enrolling. Press **Change end date** on the sequence to continue; that asks for the confirmation again. Switching it off stops new enrolments only: to stop messages already scheduled, pause the campaign.
 
 ## What stops or pauses a sequence?
 

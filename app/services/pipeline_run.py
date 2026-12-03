@@ -103,8 +103,9 @@ _SOURCING_TEXT = {
     OWNER_NOT_FOUND: "The account that owns this strategy was not found.",
 }
 
-#: How many of a strategy's most recent batches are read for criteria.
-_ICP_LOOKBACK = 20
+#: Page size of the newest-first walk over a strategy's batches for criteria.
+#: NOT a limit on how far back the walk goes (see known_icp).
+_ICP_PAGE = 50
 
 
 def _now() -> datetime:
@@ -160,24 +161,46 @@ def refusal(strategy: Strategy, what: str = "run-outbound") -> str | None:
 
 def known_icp(db: Session, strategy_id: uuid.UUID) -> dict | None:
     """The lead-search criteria already on record for this strategy, or None.
-    No model call: Autopilot's cached criteria first (what `update_icp`
-    edits), then the strategy's most recent batch that carries any."""
-    from app.services import autopilot  # noqa: PLC0415
+    No model call, in this order:
+      1. Autopilot's cached criteria (what `update_icp` edits);
+      2. the strategy's most recent batch that carries any -- however many
+         newer batches carry none. Every daily batch made before the daily
+         job passed criteria has none, so a fixed look-back (it was 20
+         batches) read "no criteria" for a strategy sourced daily for three
+         weeks, and the daily job then skipped it for ever (GAP-OUT-18);
+      3. the ICP `ensure_pattern_key` stored on the strategy row at its first
+         lead search (icp_extraction.stored_icp) -- canonical form, so
+         lower-cased. Reached only when no batch carries criteria.
+    "Carries any" is "would filter a search" (lead_tasks.has_search_criteria):
+    NULL, `{}` and `{"titles": []}` do not."""
+    from app.services import autopilot, icp_extraction  # noqa: PLC0415
     from app.workers.lead_tasks import has_search_criteria  # noqa: PLC0415
 
     row = autopilot.row_for(db, strategy_id)
     if row is not None and has_search_criteria(row.icp_json):
         return dict(row.icp_json)
-    recent = db.execute(
-        select(LeadBatch.icp_criteria_json)
-        .where(LeadBatch.strategy_id == strategy_id)
-        .order_by(LeadBatch.created_at.desc())
-        .limit(_ICP_LOOKBACK)
-    ).scalars().all()
-    for criteria in recent:
-        # "Carries any" is "would filter a search": `{"titles": []}` does not.
-        if has_search_criteria(criteria):
-            return dict(criteria)
+    # SQL drops the rows that never had the column set; the emptiness rule
+    # itself stays in ONE place (has_search_criteria) and is applied here,
+    # because `{}`, JSON null and keys holding empty lists are not portable
+    # to filter on across the JSON column's backends.
+    offset = 0
+    while True:
+        page = db.execute(
+            select(LeadBatch.icp_criteria_json)
+            .where(LeadBatch.strategy_id == strategy_id,
+                   LeadBatch.icp_criteria_json.isnot(None))
+            .order_by(LeadBatch.created_at.desc(), LeadBatch.id)
+            .limit(_ICP_PAGE).offset(offset)
+        ).scalars().all()
+        for criteria in page:
+            if has_search_criteria(criteria):
+                return dict(criteria)
+        if len(page) < _ICP_PAGE:
+            break
+        offset += _ICP_PAGE
+    stored = icp_extraction.stored_icp(db.get(Strategy, strategy_id))
+    if has_search_criteria(stored):
+        return dict(stored)
     return None
 
 
@@ -213,6 +236,26 @@ def _in_flight(db: Session, strategy: Strategy, batch_id, now: datetime) -> dict
 
 
 def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime) -> dict:
+    """The sourcing step: decide (`_decide_sourcing`), then END THE
+    TRANSACTION.
+
+    The decision takes a row lock on the strategy. A refusal returned with
+    that lock still held -- through the enrolment step's launch gate and any
+    model call, until whatever committed first -- and the worker's daily job
+    for the strategy waited on it. Committed, not rolled back: nothing the
+    session holds unflushed is lost. A started batch has committed already,
+    so this is then a no-op; a raise is left to `_step`, which rolls back."""
+    answer = _decide_sourcing(db, strategy, errors, now)
+    try:
+        db.commit()                     # releases the strategy row lock
+    except Exception:  # noqa: BLE001 -- the answer above is still true; release anyway
+        db.rollback()
+        logger.exception("pipeline_run sourcing_release_failed strategy=%s", strategy.id)
+    return answer
+
+
+def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
+                     now: datetime) -> dict:
     """Start one discovery batch unless one is running or it is refused.
     Cheapest check first; nothing is created before the last one passes.
 
@@ -348,7 +391,7 @@ _ENROLLMENT_TEXT = {
     "owner_not_found": _SOURCING_TEXT[OWNER_NOT_FOUND],
     "auto_enroll_ended": ("Nobody new was enrolled: automatic enrolment reached its end "
                           "date. People already enrolled keep receiving their remaining "
-                          "steps. Switch it on again to continue."),
+                          "steps. Set a new end date to continue."),
     "autopilot_on": ("Nobody was enrolled by the standing sequence: Autopilot is on for "
                      "this strategy and enrols its leads itself. Turn Autopilot off to let "
                      "the standing sequence enrol them."),
@@ -408,13 +451,19 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
                         _sourcing(STEP_ERROR, STEP_ERROR)))
 
     # 2. Enrolment into the standing sequence ---------------------------------
-    def _enroll() -> tuple[bool, dict | None]:
-        if not standing_enrollment.has_standing_sequence(db, strategy_id):
-            return False, None
-        return True, standing_enrollment.enroll_new_leads(db, strategy, now=now)
-
-    has_standing, enrollment = _step(db, "enrollment", strategy, errors, _enroll,
-                                     (False, None))
+    # Two steps under one name, so a run that RAISES still reports that the
+    # strategy has a standing sequence: `standing_sequence: true`, `enrollment:
+    # null` and "enrollment" in `errors` is "it has one and enrolling failed".
+    # Nothing is said about how many were enrolled -- a run that fails
+    # part-way has stored what it wrote on the sequence itself.
+    has_standing = _step(
+        db, "enrollment", strategy, errors,
+        lambda: standing_enrollment.has_standing_sequence(db, strategy_id), False)
+    enrollment = None
+    if has_standing:
+        enrollment = _step(
+            db, "enrollment", strategy, errors,
+            lambda: standing_enrollment.enroll_new_leads(db, strategy, now=now), None)
     result["standing_sequence"] = has_standing
     result["enrollment"] = enrollment
     enrolled = int((enrollment or {}).get("enrolled") or 0)

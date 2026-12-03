@@ -178,11 +178,11 @@ The same is true of copy-guard holds: a hold exists only after a render.
 
 **Limits of what is listed:**
 
-- **The flagged-leads link is not filtered yet.** The item links to
-  `/leads?strategy=<id>&status=flagged`, but the Leads page reads neither parameter today:
-  it opens unfiltered and the person picks the Flagged tab themselves, across all
-  strategies. Making the page honour the two parameters is a small change to
-  `frontend/src/app/(app)/leads/page.tsx`, which was outside this change.
+- **The flagged-leads link is filtered.** The item links to
+  `/leads?strategy=<id>&status=flagged`, and the Leads page reads both parameters
+  (`filtersFromQuery` in `frontend/src/app/(app)/leads/page.tsx`): it opens on that
+  strategy's flagged leads. A `strategy` value that is not shaped like an id is ignored,
+  and the page says so.
 - A `held_message` item links to one lead's page only when one lead is affected. With
   several, it links to the campaign's sequences tab, which does not list the held messages;
   each is visible on its lead's conversation ("On hold" badge).

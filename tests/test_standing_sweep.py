@@ -123,22 +123,71 @@ class TestWhatIsSwept:
 
         assert standing.sweep(db_session, now=NOW)["strategies"] == 0
 
-    def test_a_sequence_past_its_end_date_is_not_swept(
-            self, db_session, fake_claude, monkeypatch):
-        """One second before the end it is swept; AT the end it is not. Both
-        halves, so dropping the end-date condition fails this test."""
+    def test_a_sequence_is_swept_until_its_end_date_and_enrols_nobody_after(
+            self, db_session, fake_claude):
+        """One second before the end it enrols; AT the end it enrols nobody.
+
+        Was `test_a_sequence_past_its_end_date_is_not_swept`, which also
+        asserted the sweep never VISITS an expired sequence. That expectation
+        changed with the requirement below (the outcome and the owner notice
+        must not depend on a batch or a click); that nobody is enrolled at or
+        after the end date is unchanged and still asserted here."""
         _user, _strategy, sequence, leads = _account(db_session, "alpha")
         ends_at = standing._aware(sequence.auto_enroll_ends_at)
         assert ends_at == NOW + timedelta(days=30)
 
-        with monkeypatch.context() as patched:
-            patched.setattr(standing, "enroll_new_leads", lambda *a, **k: pytest.fail(
-                "an expired sequence was visited"))
-            assert standing.sweep(db_session, now=ends_at)["strategies"] == 0
+        at_end = standing.sweep(db_session, now=ends_at)
+        assert at_end["enrolled"] == 0
         assert _enrolled(db_session, sequence) == set()
 
+        sequence.auto_enroll_last_reason = None             # as before any run
+        db_session.commit()
         inside = standing.sweep(db_session, now=ends_at - timedelta(seconds=1))
         assert (inside["strategies"], inside["enrolled"]) == (1, 2)
+        assert _enrolled(db_session, sequence) == {lead.id for lead in leads}
+
+    def test_an_expired_sequence_is_visited_once_so_the_owner_is_told(
+            self, db_session, fake_claude, mailbox, queued_jobs, monkeypatch):
+        """The "auto-enrol ended" outcome and its owner notice were written
+        only by the finalize hook or a Run Pipeline click: a strategy with no
+        batch and no click ended silently. The sweep now visits a sequence
+        past its end date until that outcome is stored -- once -- and then
+        leaves it alone."""
+        user, _strategy, sequence, _leads = _account(db_session, "alpha", leads=2)
+        ends_at = standing._aware(sequence.auto_enroll_ends_at)
+
+        def notices():
+            return [msg for msg in mailbox if "utomatic enrolment" in msg["subject"]]
+
+        first = standing.sweep(db_session, now=ends_at + timedelta(minutes=5))
+
+        assert (first["strategies"], first["enrolled"]) == (1, 0)
+        db_session.refresh(sequence)
+        assert sequence.auto_enroll_last_reason == standing.AUTO_ENROLL_ENDED
+        assert _enrolled(db_session, sequence) == set(), "nobody is enrolled after the end"
+        assert len(notices()) == 1 and notices()[0]["to"] == user.email
+        assert "end date" in notices()[0]["text"]
+
+        monkeypatch.setattr(standing, "enroll_new_leads", lambda *a, **k: pytest.fail(
+            "an expired sequence that has been told was visited again"))
+        for hour in (1, 2, 30):
+            later = standing.sweep(db_session, now=ends_at + timedelta(hours=hour))
+            assert later["strategies"] == 0
+        assert len(notices()) == 1, "told once, not every hour"
+
+    def test_a_new_end_date_is_swept_again(self, db_session, fake_claude):
+        user, _strategy, sequence, leads = _account(db_session, "alpha")
+        ends_at = standing._aware(sequence.auto_enroll_ends_at)
+        after = ends_at + timedelta(hours=1)
+        standing.sweep(db_session, now=after)
+        assert _enrolled(db_session, sequence) == set()
+
+        standing.set_auto_enroll(db_session, sequence, enabled=True, confirmed=True,
+                                 text_version=standing.VERSION, actor_id=user.id,
+                                 owner_id=user.id, now=after)
+        result = standing.sweep(db_session, now=after + timedelta(hours=1))
+
+        assert (result["strategies"], result["enrolled"]) == (1, 2)
         assert _enrolled(db_session, sequence) == {lead.id for lead in leads}
 
     def test_a_row_with_no_end_date_is_not_swept(self, db_session, fake_claude):

@@ -55,11 +55,12 @@ Three callers:
 
 ## The hourly sweep (decision F)
 
-`standing_enrollment.sweep(db, *, now=None)` finds, in one query over the `auto_enroll` index, the strategies that have a sequence with `auto_enroll` on and `auto_enroll_ends_at` later than now, and calls `enroll_new_leads` for each. It returns `{"strategies", "enrolled", "held_back", "in_progress", "failed"}`: strategies visited, leads enrolled and held back in total, runs that found another run in progress, and strategies whose run raised.
+`standing_enrollment.sweep(db, *, now=None)` finds, in one query over the `auto_enroll` index, the strategies that have a sequence with `auto_enroll` on and either `auto_enroll_ends_at` later than now, or an end date that has passed while `auto_enroll_last_reason` is not yet `auto_enroll_ended`, and calls `enroll_new_leads` for each. It returns `{"strategies", "enrolled", "held_back", "in_progress", "failed"}`: strategies visited, leads enrolled and held back in total, runs that found another run in progress, and strategies whose run raised.
 
 - A strategy whose run raises is logged (its id and the exception's class, nothing else) and counted in `failed`; the others still run.
 - A strategy that cannot enrol right now (paused campaign, stale confirmation, Autopilot on) **is** visited: the run refuses it, which is what stores the reason on the sequence and tells the owner once.
-- A sequence that is past its end date, or has no end date, is **not** visited.
+- A sequence past its end date is visited until its stored outcome is `auto_enroll_ended`, normally once: that run enrols nobody, stores the outcome and tells the owner. After that it is not visited. One that is refused for an earlier reason at that moment (paused, stale confirmation) keeps being visited, as a sequence inside its period is, and is told once per reason. A new end date makes it current again.
+- A sequence with no end date is **not** visited.
 - The discovery query spans every account, like the campaign-duration sweep. It yields strategy ids only; each run is scoped to its own strategy.
 
 The Celery task `app.workers.sequence_tasks.standing_enrollment_sweep` runs it from beat entry `standing-enrollment-sweep`, once an hour in the same slot as `end-expired-campaigns`, on the `default` queue. The task is not retried: the next hourly run picks up whatever one run missed.
@@ -225,7 +226,7 @@ Added after the service, in `frontend/src/components/campaigns/AutoEnroll.tsx` (
 - **It does not enrol faster than the sweep and the caps allow.** Leads the caps hold back wait for the next run, at most an hour later. With the default 50 per run a 1,000-lead backlog takes about twenty hourly runs.
 - **It does not see a lead that becomes `verified` outside a batch** (a person moving a `flagged` lead to `verified` on the board) until the next run, at most an hour later.
 - **It does not enrol anything at the moment it is switched on.** The backlog is picked up by the next run.
-- **The sweep does not visit a sequence past its end date.** So the `auto_enroll_ended` outcome is stored, and its notice sent, only when a batch finalizes or Run Pipeline is pressed after the end date. The end date itself is on the sequence from the moment it is switched on.
+- **The sweep does not retry an end-date notice whose delivery failed.** It visits an expired sequence until `auto_enroll_ended` is stored, and the outcome is stored whether or not the email or push got through. A later batch finalizing, or Run Pipeline, still retries the notice. The end date itself is on the sequence from the moment it is switched on.
 - **It does not wait for a run in progress.** A caller that gets `run_in_progress` is not queued; the next hourly sweep covers it.
 - **It does not remove anyone when it is switched off or reaches its end date.** People already enrolled keep receiving their remaining steps. To stop them, remove the leads, pause the campaign, or let a campaign duration complete the sequence.
 - **It does not enrol `flagged` leads**, including dataset leads that Autopilot will take when flagged. Only `verified` is enrollable (`sequence_engine.ENROLLABLE_STATUSES`).

@@ -177,6 +177,28 @@ def test_dataset_no_match_raises_tool_error(world, db_session):
     assert "dataset" in text.lower() or "match" in text.lower()
 
 
+def test_criteria_the_dataset_cannot_filter_on_are_no_match(world, db_session):
+    """GAP-OUT-17: an ICP of job titles only names nothing the dataset can be
+    filtered on, so `count` is the whole dataset (5 here). That is not a
+    match: the tool refuses and creates no batch."""
+    _make_verified(db_session, world.mine.strategy)
+
+    with (_mock_sourcing_path(dataset_count=5),
+          patch("app.services.icp_extraction.extract_icp_criteria",
+                return_value={"titles": ["Owner"], "industries": [], "locations": [],
+                              "keywords": [], "company_size_ranges": []})):
+        result = call_tool(
+            world.me,
+            "source_dataset_leads",
+            {"strategy_id": str(world.mine.strategy.id)},
+            scope=WRITE,
+        )
+
+    assert result.is_error
+    assert "match" in error_text_safe(result).lower()
+    assert db_session.query(m.LeadBatch).count() == 0
+
+
 def test_max_leads_zero_is_refused(world, db_session):
     """max_leads=0 is out of range (1–500) and must be caught before any DB
     write; the strategy need not be VERIFIED to hit this guard."""

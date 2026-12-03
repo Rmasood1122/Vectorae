@@ -289,6 +289,36 @@ class TestSourcing:
         assert body["nothing_happened"] is True
         assert "Find leads" in body["nothing_happened_reason"]
 
+    @pytest.mark.parametrize("criteria, source", [
+        ({"titles": ["Owner"]}, "apollo"),
+        ({"company_size_ranges": ["11,50"]}, "apollo"),
+        ({"titles": ["Owner"], "industries": ["fire protection"]}, "dataset"),
+    ])
+    def test_criteria_the_dataset_cannot_filter_on_go_to_the_provider(
+            self, client, db_session, verified_strategy, criteria, source):
+        """GAP-OUT-17: titles or sizes only is no dataset filter, so the
+        button's batch must not be the dataset's first fifty businesses."""
+        from app.services import business_dataset
+
+        dataset = m.BusinessDataset(name="Registry", source_url="https://example.com/x.json")
+        db_session.add(dataset)
+        db_session.commit()
+        business_dataset.import_rows(db_session, dataset, iter([
+            {"license_type": "Fire Protection", "license_number": "FP1",
+             "business_name": "Example Fire Co", "business_phone_number": "(512) 555-0101",
+             "business_address_city_state_zip": "AUSTIN TX 78701"},
+            {"license_type": "Barber", "license_number": "B2",
+             "business_name": "Example Cuts", "business_phone_number": "(512) 555-0102",
+             "business_address_city_state_zip": "AUSTIN TX 78702"}]))
+        _batch(db_session, verified_strategy, m.BatchStage.FINALIZED, icp=criteria)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "started", body
+        batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
+        assert batch.icp_criteria_json == criteria
+        assert batch.source_provider == source
+
     def test_autopilots_cached_icp_wins_over_an_older_batch(
             self, client, db_session, verified_strategy, with_icp):
         """update_icp writes the Autopilot row; its text promises the next
@@ -302,6 +332,102 @@ class TestSourcing:
 
         batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
         assert batch.icp_criteria_json == newer
+
+
+#: Every way a batch can carry "no criteria": the column never set (SQL NULL,
+#: every daily batch before this branch), set to None (JSON null), an empty
+#: dict, and keys holding nothing.
+NO_CRITERIA = (..., None, {}, {"titles": [], "industries": []})
+
+
+def _criteria_less(db, strategy, n, *, newest=NOW):
+    """`n` finished batches without criteria, each a day older than the last,
+    the newest at `newest`."""
+    for i in range(n):
+        icp = NO_CRITERIA[i % len(NO_CRITERIA)]
+        batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=50,
+                            stage=m.BatchStage.FINALIZED, source_provider="fakesource",
+                            verifier_provider="fakeverifier",
+                            created_at=newest - timedelta(days=i),
+                            updated_at=newest - timedelta(days=i))
+        if icp is not ...:
+            batch.icp_criteria_json = icp
+        db.add(batch)
+    db.commit()
+
+
+class TestCriteriaOlderThanManyDailyBatches:
+    """GAP-OUT-18. Every daily batch made before this branch has no criteria,
+    and `known_icp` read only the strategy's last 20 batches -- so a strategy
+    whose last 20 were daily ones had "no criteria on record" and the daily
+    job, which now skips such a strategy, would stop sourcing for it on
+    deploy with only a log line."""
+
+    def test_the_newest_batch_with_criteria_is_found_behind_25_without(
+            self, db_session, verified_strategy):
+        _batch(db_session, verified_strategy, m.BatchStage.FINALIZED,
+               icp={"titles": ["Older"]}, touched=NOW - timedelta(days=90))
+        _batch(db_session, verified_strategy, m.BatchStage.FINALIZED, icp=ICP,
+               touched=NOW - timedelta(days=60))
+        _criteria_less(db_session, verified_strategy, 25)
+
+        assert pipeline_run.known_icp(db_session, verified_strategy.id) == ICP
+
+    def test_the_button_then_sources_with_them(self, client, db_session, verified_strategy):
+        _batch(db_session, verified_strategy, m.BatchStage.FINALIZED, icp=ICP,
+               touched=NOW - timedelta(days=60))
+        _criteria_less(db_session, verified_strategy, 25)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "started", body
+        batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
+        assert batch.icp_criteria_json == ICP
+
+    def test_another_strategys_criteria_are_never_borrowed(
+            self, db_session, verified_strategy):
+        _, theirs, _ = _other_tenant(db_session)
+        _batch(db_session, theirs, m.BatchStage.FINALIZED, icp=ICP)
+        _criteria_less(db_session, verified_strategy, 3)
+
+        assert pipeline_run.known_icp(db_session, verified_strategy.id) is None
+
+    def test_the_strategys_own_stored_icp_is_the_last_fallback(
+            self, db_session, verified_strategy, fake_claude):
+        """`ensure_pattern_key` stored the ICP of the first lead search on the
+        strategy row (pattern_inputs_json). Read with no model call."""
+        from app.services import icp_extraction
+
+        verified_strategy.pattern_inputs_json = icp_extraction.canonical_pattern_payload(
+            ICP, {"channels": ["email"]})
+        db_session.commit()
+        _criteria_less(db_session, verified_strategy, 3)
+        calls_before = fake_claude.completions
+
+        found = pipeline_run.known_icp(db_session, verified_strategy.id)
+
+        assert found["industries"] == ["fire protection"] and found["titles"] == ["owner"]
+        assert fake_claude.completions == calls_before, "no model call"
+
+    def test_a_batch_with_criteria_wins_over_the_stored_icp(
+            self, db_session, verified_strategy):
+        from app.services import icp_extraction
+
+        verified_strategy.pattern_inputs_json = icp_extraction.canonical_pattern_payload(
+            {"titles": ["First Ever"]}, {})
+        db_session.commit()
+        _batch(db_session, verified_strategy, m.BatchStage.FINALIZED, icp=ICP)
+
+        assert pipeline_run.known_icp(db_session, verified_strategy.id) == ICP
+
+    def test_a_stored_icp_that_holds_nothing_is_still_no_criteria(
+            self, db_session, verified_strategy):
+        from app.services import icp_extraction
+
+        verified_strategy.pattern_inputs_json = icp_extraction.canonical_pattern_payload({}, {})
+        db_session.commit()
+
+        assert pipeline_run.known_icp(db_session, verified_strategy.id) is None
 
 
 # --------------------------------------------------------------------------
@@ -613,6 +739,99 @@ class TestService:
         assert sends == [str(mine.id)]
 
 
+    def test_a_raising_enrolment_still_says_there_is_a_standing_sequence(
+            self, db_session, test_user, verified_strategy, with_icp, email_sequence,
+            monkeypatch):
+        """It answered `standing_sequence: false` -- "you have none" -- for a
+        strategy that has one whose run had just failed."""
+        _stand(db_session, email_sequence, test_user)
+
+        def boom(db, strategy, **kw):
+            raise RuntimeError("enrol exploded")
+
+        monkeypatch.setattr(standing, "enroll_new_leads", boom)
+
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
+
+        assert result["standing_sequence"] is True
+        assert result["enrollment"] is None
+        assert result["errors"] == ["enrollment"] and result["ok"] is False
+        assert "Failed: enrollment" in result["summary"]
+        assert "no standing sequence" not in result["summary"]
+        assert "enrol exploded" not in str(result)
+        assert result["sourcing"] == "started", "the other steps still ran"
+
+
+class TestTheStrategyLockIsNotHeldPastSourcing:
+    """`_source` returned a refusal still holding SELECT ... FOR UPDATE on the
+    strategy, through the enrolment step (launch gate, model calls) until
+    something committed, so the worker's daily job for that strategy waited.
+    SQLite ignores FOR UPDATE, so the ORDER is what is asserted: the
+    transaction that took the lock ends before the enrolment step starts."""
+
+    @pytest.fixture()
+    def order(self, db_session, monkeypatch) -> list[str]:
+        from sqlalchemy import event
+
+        seen: list[str] = []
+        real_lock = standing.lock_strategy
+        real_has = standing.has_standing_sequence
+
+        def lock(db, strategy_id):
+            seen.append("lock")
+            return real_lock(db, strategy_id)
+
+        def has(db, strategy_id):
+            seen.append("enrolment")
+            return real_has(db, strategy_id)
+
+        def ended(session, transaction):
+            if transaction.parent is None and "lock" in seen:
+                seen.append("transaction_end")
+
+        monkeypatch.setattr(standing, "lock_strategy", lock)
+        monkeypatch.setattr(standing, "has_standing_sequence", has)
+        event.listen(db_session, "after_transaction_end", ended)
+        yield seen
+        event.remove(db_session, "after_transaction_end", ended)
+
+    def _check(self, order):
+        assert order[0] == "lock"
+        assert "transaction_end" in order[:order.index("enrolment")], order
+
+    def test_no_criteria(self, db_session, test_user, verified_strategy, order):
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
+        assert result["sourcing_reason"] == "no_icp"
+        self._check(order)
+
+    def test_a_batch_in_flight(self, db_session, test_user, verified_strategy, order):
+        _batch(db_session, verified_strategy, m.BatchStage.SOURCING, icp=ICP)
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
+        assert result["sourcing"] == "in_flight"
+        self._check(order)
+
+    def test_autopilot_sources(self, db_session, test_user, verified_strategy, with_icp,
+                               order):
+        db_session.add(m.AutopilotLaunch(strategy_id=verified_strategy.id, enabled=True))
+        db_session.commit()
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
+        assert result["sourcing_reason"] == "autopilot_sources"
+        self._check(order)
+
+    def test_nothing_unflushed_is_lost_by_releasing(
+            self, db_session, test_user, verified_strategy, order):
+        """Released by COMMIT, not rollback: a change the caller's session
+        held when the button was pressed is still there."""
+        verified_strategy.campaign_pause_reason = "set before the run"   # not flushed
+
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
+
+        assert result["sourcing"] == "refused"
+        db_session.rollback()
+        db_session.refresh(verified_strategy)
+        assert verified_strategy.campaign_pause_reason == "set before the run"
+
+
 # --------------------------------------------------------------------------
 # The clock (B2): one reading, handed to every step
 # --------------------------------------------------------------------------
@@ -900,7 +1119,12 @@ class TestEveryEnrolmentReasonHasASentence:
             return pipeline_run._enrollment_text({"enrolled": 0, "reason": reason})
 
         assert "end date" in say(standing.AUTO_ENROLL_ENDED)
-        assert "Switch it on again" in say(standing.AUTO_ENROLL_ENDED)
+        # Was "Switch it on again". Requirement changed: in the ended state the
+        # switch is still ON, and the control that continues it is "Change end
+        # date" -- the web app's sentence and this one now say the same thing.
+        assert "Set a new end date" in say(standing.AUTO_ENROLL_ENDED)
+        assert say(standing.AUTO_ENROLL_ENDED).endswith(
+            standing.NOTICE[standing.AUTO_ENROLL_ENDED].split(". ")[-1])
         assert "Turn Autopilot off" in say(standing.AUTOPILOT_ON)
         assert "email only" in say(standing.CHANNEL_NOT_EMAIL)
 

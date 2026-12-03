@@ -250,6 +250,56 @@ class TestTheDailyJobNeverSearchesUnfiltered:
         assert fresh.source_provider == business_dataset.choose_source(db_session, ICP)
         assert no_chain == [str(fresh.id)]
 
+    @pytest.mark.parametrize("criteria, source", [
+        ({"titles": ["Owner"]}, "apollo"),
+        ({"company_size_ranges": ["11,50"]}, "apollo"),
+        ({"titles": ["Owner"], "industries": ["fire protection"]}, "dataset"),
+    ])
+    def test_criteria_the_dataset_cannot_filter_on_go_to_the_provider(
+            self, db_session, no_chain, criteria, source) -> None:
+        """GAP-OUT-17. The dataset filters on industries, keywords and
+        locations only; for titles-only criteria every record "matched", so
+        the daily batch was fifty arbitrary businesses from the dataset."""
+        dataset = m.BusinessDataset(name="Registry", source_url="https://example.com/x.json")
+        db_session.add(dataset)
+        db_session.commit()
+        business_dataset.import_rows(db_session, dataset, iter([
+            {"license_type": "Fire Protection", "license_number": "FP1",
+             "business_name": "Example Fire Co", "business_phone_number": "(512) 555-0101",
+             "business_address_city_state_zip": "AUSTIN TX 78701"},
+            {"license_type": "Barber", "license_number": "B2",
+             "business_name": "Example Cuts", "business_phone_number": "(512) 555-0102",
+             "business_address_city_state_zip": "AUSTIN TX 78702"}]))
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.FINALIZED, icp=criteria)
+
+        assert lead_tasks.auto_discover_leads_impl(db_session)["started"] == 1
+
+        fresh = db_session.query(m.LeadBatch).filter(
+            m.LeadBatch.stage == m.BatchStage.SOURCING).one()
+        assert fresh.icp_criteria_json == criteria
+        assert fresh.source_provider == source
+
+    def test_criteria_behind_25_daily_batches_without_any_are_still_found(
+            self, db_session, no_chain) -> None:
+        """GAP-OUT-18. Every daily batch made before this fix has no criteria.
+        Reading only the last 20 batches, the job would have counted this
+        strategy as `no_icp` from the day of the deploy, for ever."""
+        strategy = _strategy(db_session)
+        with_criteria = _batch(db_session, strategy, m.BatchStage.FINALIZED)
+        with_criteria.created_at = NOW - timedelta(days=40)
+        for day in range(25):
+            db_session.add(m.LeadBatch(
+                strategy_id=strategy.id, requested_leads=50, stage=m.BatchStage.FINALIZED,
+                created_at=NOW - timedelta(days=day)))      # criteria never set
+        db_session.commit()
+
+        result = lead_tasks.auto_discover_leads_impl(db_session)
+        assert result["started"] == 1 and not result.get("no_icp"), result
+        fresh = db_session.query(m.LeadBatch).filter(
+            m.LeadBatch.stage == m.BatchStage.SOURCING).one()
+        assert fresh.icp_criteria_json == ICP
+
     def test_autopilots_cached_criteria_win_as_they_do_for_the_button(
             self, db_session) -> None:
         strategy = _strategy(db_session)

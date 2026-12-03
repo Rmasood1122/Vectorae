@@ -82,7 +82,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session
 from sqlalchemy.orm.attributes import flag_modified
@@ -187,7 +187,7 @@ _NOTICE = {
     CAMPAIGN_ENDED: "The sequence's campaign duration has ended.",
     AUTO_ENROLL_ENDED: "Automatic enrolment reached its end date. People already enrolled "
                        "keep receiving their remaining steps; nobody new is enrolled. "
-                       "Switch it on again to continue.",
+                       "Set a new end date to continue.",
     AUTOPILOT_ON: "Autopilot is on for this strategy and enrols its leads itself. Turn "
                   "Autopilot off to let this sequence enrol them.",
     CHANNEL_NOT_EMAIL: "The sequence now has a step that is not email. Automatic "
@@ -1048,7 +1048,8 @@ def _run(db: Session, strategy: Strategy, now: datetime, result: dict) -> dict:
 
 def sweep(db: Session, *, now: datetime | None = None) -> dict:
     """Run `enroll_new_leads` for every strategy that has a standing sequence
-    switched on and not past its auto-enrol end date. The hourly beat task
+    switched on and either not past its auto-enrol end date, or past it with
+    that outcome not stored yet. The hourly beat task
     (app/workers/sequence_tasks.py) calls this, so enrolment does not depend
     on a lead batch finalizing or on anyone pressing Run Pipeline.
 
@@ -1063,13 +1064,25 @@ def sweep(db: Session, *, now: datetime | None = None) -> dict:
     strategy ids only; each run is then scoped to its own strategy (R-C4), and
     a sequence that cannot enrol (paused campaign, stale confirmation, ...)
     is refused inside that run, which stores the reason and tells the owner
-    once. A sequence PAST its end date is not visited at all."""
+    once.
+
+    A sequence PAST its end date is visited until its stored outcome says so
+    (`auto_enroll_last_reason == auto_enroll_ended`), and then left alone: the
+    run enrols nobody (`_refusal`), stores the outcome and tells the owner,
+    so the end of the period does not wait for a batch or a click to be
+    reported. Normally that is ONE visit. A sequence that is refused for an
+    earlier reason (paused, stale confirmation) keeps being visited, exactly
+    as one inside its period is, and is told once per reason. A notice whose
+    delivery failed is not retried from here -- the finalize hook and Run
+    Pipeline still retry it. A new end date makes it `> now` again."""
     now = _aware(now or _now())
     strategy_ids = db.execute(
         select(Sequence.strategy_id)
         .where(Sequence.auto_enroll.is_(True),
                Sequence.auto_enroll_ends_at.is_not(None),
-               Sequence.auto_enroll_ends_at > now)
+               or_(Sequence.auto_enroll_ends_at > now,
+                   Sequence.auto_enroll_last_reason.is_(None),
+                   Sequence.auto_enroll_last_reason != AUTO_ENROLL_ENDED))
         .distinct().order_by(Sequence.strategy_id)).scalars().all()
     totals = {"strategies": 0, "enrolled": 0, "held_back": 0, "in_progress": 0,
               "failed": 0}

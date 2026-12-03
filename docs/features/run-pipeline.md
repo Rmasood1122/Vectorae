@@ -50,7 +50,9 @@ Leads found by step 1 are not ready when the request returns. The chain runs on 
 
 ### Where the search criteria come from
 
-`pipeline_run.known_icp` makes no model call. It returns Autopilot's cached criteria (`autopilot_launches.icp_json`, which the `update_icp` tool edits) when there are any, otherwise the criteria of the strategy's most recent batch that carries some. The source (`dataset` or the provider) is chosen from those criteria by `business_dataset.choose_source`, as Find leads does.
+`pipeline_run.known_icp` makes no model call. It returns Autopilot's cached criteria (`autopilot_launches.icp_json`, which the `update_icp` tool edits) when there are any, otherwise the criteria of the strategy's most recent batch that carries some, however many newer batches carry none (every daily batch made before the daily job passed criteria has none, and a fixed look-back of 20 batches would have read "no criteria" after three weeks of daily sourcing: GAP-OUT-18). When no batch carries any, it returns the ICP that `ensure_pattern_key` stored on the strategy row at its first lead search (`icp_extraction.stored_icp`; canonical form, so lower-cased). "Carries some" is `lead_tasks.has_search_criteria`: NULL, `{}` and keys holding empty lists do not. The source (`dataset` or the provider) is chosen from those criteria by `business_dataset.choose_source`, as Find leads does; criteria that hold only job titles or company sizes go to the provider, because the dataset cannot filter on them (GAP-OUT-17, `docs/features/business-dataset.md`).
+
+The sourcing step ends its transaction before the next step starts, whatever it decided. A refusal used to return still holding the strategy's row lock through the enrolment step, so the worker's daily job for that strategy waited. It is a commit, not a rollback, so nothing the session held unflushed is lost.
 
 With no criteria on record the answer is `refused` / `no_icp`. Pressing **Find leads** once puts criteria on record.
 
@@ -112,7 +114,7 @@ HTTP 202. `ok`, `summary`, `nothing_happened` and one group of fields per step:
 }
 ```
 
-- `enrollment` is `null` when the strategy has no standing sequence (`standing_sequence: false`); the summary says so. Otherwise it is the standing service's dict, unchanged: `already_enrolled` counts leads someone else enrolled first, and `detail` is the launch gate's refusal in full when `reason` starts with `launch_refused`.
+- `enrollment` is `null` when the strategy has no standing sequence (`standing_sequence: false`); the summary says so. It is also `null`, with `standing_sequence: true` and `"enrollment"` in `errors`, when the strategy has one and the enrolment run raised; nothing is then said about how many were enrolled (the run stores what it wrote on the sequence). Otherwise it is the standing service's dict, unchanged: `already_enrolled` counts leads someone else enrolled first, and `detail` is the launch gate's refusal in full when `reason` starts with `launch_refused`.
 - When nobody was enrolled, the summary gives the reason as a sentence. Every reason the standing service can return has one (`pipeline_run._ENROLLMENT_TEXT`, then the standing service's own owner notice); a test reads the reasons out of that service's source and fails when one has none.
 - `autopilot` is `queued`, `off` or `error`. `advance_queued` is kept for the existing web client and is now the real value.
 - `messages_dispatched_now` counts messages handed to the send task for this strategy. Each still passes every send-time check, daily send approval included, so "dispatched" is not "sent".

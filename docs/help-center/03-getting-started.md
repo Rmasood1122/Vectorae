@@ -6,6 +6,8 @@ last_verified: 2026-10-18
 owner: help-center
 sources:
   - app/api/auth.py
+  - app/services/custom_smtp_service.py
+  - frontend/src/components/settings/SmtpAccountsCard.tsx
   - app/services/auth.py
   - app/services/email_verification.py
   - app/services/network_guard.py
@@ -98,7 +100,7 @@ Yes. Without a paid plan the app does not open: Vectorae shows you the **Pricing
 
 ## How do I connect Gmail?
 
-Go to **Settings**, open the **Integrations** tab, and press **Connect** on the Gmail card. Google asks you to approve access. Email outreach cannot be sent until a Gmail account is connected. The Gmail article covers this in detail.
+Go to **Settings**, open the **Integrations** tab, and press **Connect** on the Gmail card. Google asks you to approve access. Email outreach cannot be sent until a Gmail account is connected or a custom email account is added (the **Custom email accounts** card in **Settings**). The Gmail article covers this in detail.
 
 ## How do I create my first product and strategy?
 

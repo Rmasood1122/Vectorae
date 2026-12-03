@@ -12,6 +12,8 @@ sources:
   - app/integrations/google_meet.py
   - app/services/sequence_engine.py
   - app/workers/outreach_tasks.py
+  - app/services/custom_smtp_service.py
+  - frontend/src/components/settings/SmtpAccountsCard.tsx
   - app/workers/celery_app.py
   - app/services/reply_classification.py
   - app/services/compliance_rules.py
@@ -37,6 +39,8 @@ sources:
 
 Vectorae sends outreach email from the Gmail account you connect, automatically, inside a send window and a daily limit that grows slowly while the account warms up. This article covers connecting and reconnecting Gmail, the daily caps, send windows, what is added to every email, and what happens when emails bounce.
 
+If you have added custom email accounts (the **Custom email accounts** card in **Settings**), outreach email is sent from those first. Gmail is used only when you have no active custom email account. When every active custom email account has reached its daily limit, the email waits; it is not sent from Gmail instead.
+
 ## How do I connect Gmail?
 
 1. Go to **Settings** and open the **Integrations** tab.
@@ -56,7 +60,7 @@ Press **Reconnect** on the Gmail card when:
 - the card says "Calendar access missing — reconnect to create Google Meet links. Your Gmail access is kept." The button then reads **Reconnect for Calendar**. Accounts connected before calendar access was added need this once;
 - Vectorae asks you to "Reconnect Gmail in Settings to allow saving drafts" after a meeting.
 
-Use **Test** on the Gmail card to check whether the connection is healthy. If no Gmail account is connected, email steps are not sent.
+Use **Test** on the Gmail card to check whether the connection is healthy. If no Gmail account is connected and you have no active custom email account, email steps are not sent.
 
 ## How many emails will Vectorae send per day?
 
