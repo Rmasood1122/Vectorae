@@ -12,10 +12,19 @@ sequence had to press Enroll after every batch, for ever.
 
 WHAT IT DOES
 A sequence carries `auto_enroll` and `auto_enroll_ends_at`. A run of
-`enroll_new_leads` (called when a lead batch finalizes) enrols the strategy's
-VERIFIED leads that are in NO sequence of that strategy -- ones verified
-before switch-on included -- into the standing sequence, paced by the same
-caps Autopilot uses (app/services/outreach_segment.py).
+`enroll_new_leads` enrols the strategy's VERIFIED leads that are in NO
+sequence of that strategy -- ones verified before switch-on included -- into
+the standing sequence, paced by the same caps Autopilot uses
+(app/services/outreach_segment.py). Three callers: the lead chain's finalize
+hook, the Run Pipeline service, and the hourly `sweep` below (beat entry
+`standing-enrollment-sweep`), so it does not depend on a batch or a click.
+
+ONE RUN PER STRATEGY AT A TIME. `sequence_engine.enroll_leads` commits once
+PER LEAD, so a run is many transactions and a row lock cannot cover it. A run
+therefore holds a PostgreSQL advisory lock keyed on the strategy for its whole
+duration (`_run_lock`); a second run does not wait, it returns
+`run_in_progress`. What a run reports, activates and audits is counted from
+the rows THIS run wrote, never from a return value or an exception.
 
 "FOR A MONTH" BOUNDS ENROLMENT ONLY. Switching on sets `auto_enroll_ends_at`
 to now + N days (DEFAULT_DAYS = 30). After it nobody new is enrolled
@@ -25,7 +34,9 @@ untouched control that stops the whole sequence.
 
 IT DOES NOT STOP SILENTLY. Every run writes its outcome to the sequence
 (`auto_enroll_last_*`), and a refusal a person must act on is sent to the
-account owner by email and push -- once per distinct reason, not per run.
+account owner by email and push -- once per distinct reason, not per run, and
+marked as told only AFTER a delivery succeeded. The notice is a fixed
+sentence per reason: never a lead, never free text typed by a user.
 
 LEGAL GUARD -- the confirmation is given ONCE and STORED, never skipped.
 Switching auto_enroll on needs `confirmed=True` plus the CURRENT text version
@@ -37,7 +48,9 @@ the list of leads", and a standing sequence enrols people nobody has read
 yet -- so this module has its own text. `enroll_new_leads` refuses unless the
 stored version equals VERSION: bump VERSION when TEXT changes and every
 standing sequence stops enrolling until a person confirms again, exactly as
-Autopilot pauses. Each run that enrols anyone adds its own audit row.
+Autopilot pauses. A run that attempts anyone commits a "run started" audit
+row BEFORE the first enrolment and a "run finished" row after the last, so a
+crash in between leaves a record of what was about to be sent.
 
 EMAIL ONLY, AND NEVER BESIDE AUTOPILOT. Autopilot checks a WhatsApp opt-in
 and phone consent before it assigns a lead to those channels; this path does
@@ -62,12 +75,16 @@ is resolved from the strategy itself (notifications.owner_of_strategy).
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
+import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.db.models import (
@@ -75,7 +92,7 @@ from app.db.models import (
     ChannelType,
     ComplianceAuditLog,
     Lead,
-    LeadStatus,
+    Message,
     Sequence,
     SequenceEnrollment,
     SequenceStatus,
@@ -119,8 +136,16 @@ AUDIT_ON = "standing_enrollment_on"
 AUDIT_OFF = "standing_enrollment_off"
 SECURITY_ON = "sequence.auto_enroll_on"
 SECURITY_OFF = "sequence.auto_enroll_off"
-#: One row per enrolment run that enrolled at least one lead.
-AUDIT_RUN = "standing_enrollment_run"
+#: A run that attempts at least one lead writes TWO compliance rows linked by
+#: `checks_json["run_id"]` (the table is append-only, so the first row is never
+#: updated): STARTED is committed before the first enrolment, FINISHED after
+#: the last with the count this run actually wrote. A STARTED row with no
+#: FINISHED row is a run that died in between. compliance_audit_log.decision
+#: is String(30): both names fit, the longer "standing_enrollment_run_*" would
+#: not on PostgreSQL.
+AUDIT_RUN_STARTED = "standing_run_started"
+AUDIT_RUN_FINISHED = "standing_run_finished"
+AUDIT_RUN = AUDIT_RUN_FINISHED
 SECURITY_RUN = "sequence.auto_enroll_run"
 #: event_bus.EVENTS key the owner is told with (push / Slack), beside an email.
 NOTIFY_EVENT = "campaign_paused"
@@ -138,9 +163,16 @@ LAUNCH_REFUSED = "launch_refused"
 AUTO_ENROLL_ENDED = "auto_enroll_ended"
 AUTOPILOT_ON = "autopilot_on"
 CHANNEL_NOT_EMAIL = "channel_not_email"
+#: Another run for the same strategy holds the run lock. Not a refusal: that
+#: run is doing the work, and this one read and wrote nothing.
+RUN_IN_PROGRESS = "run_in_progress"
+#: enroll_leads raised something unexpected and nobody was enrolled. The
+#: exception is re-raised to the caller after the run has been recorded.
+RUN_ERROR = "run_error"
 
-#: Reasons that are not a stop: nobody is told about these.
-_QUIET_REASONS = frozenset({NO_STANDING_SEQUENCE, NO_NEW_LEADS, OWNER_NOT_FOUND})
+#: Reasons that are not a stop a person can act on: nobody is told about these.
+_QUIET_REASONS = frozenset({NO_STANDING_SEQUENCE, NO_NEW_LEADS, OWNER_NOT_FOUND,
+                            RUN_IN_PROGRESS, RUN_ERROR})
 
 #: What the owner reads, by reason (the part before any ":"). No lead data.
 _NOTICE = {
@@ -161,6 +193,22 @@ _NOTICE = {
     CHANNEL_NOT_EMAIL: "The sequence now has a step that is not email. Automatic "
                        "enrolment is email only for now.",
 }
+
+#: The launch gate's refusal is free text (it can quote a pause reason a user
+#: typed, a domain, a plan name), so it is NEVER put in a notification. The
+#: owner reads one of these fixed sentences, chosen by category; the gate's
+#: own words stay in the stored outcome and the API (`detail`).
+LAUNCH_PHONE = "phone_not_verified"
+LAUNCH_REVIEW = "review_blocked"
+LAUNCH_OTHER = "other"
+_LAUNCH_NOTICE = {
+    LAUNCH_PHONE: "Your phone number is not verified. Verify it so outreach can start.",
+    LAUNCH_REVIEW: "The pre-send review blocked this sequence's content. Open the "
+                   "sequence review to see why.",
+    LAUNCH_OTHER: "The launch checks refused it. Open the sequence in Vectorae to read "
+                  "the reason.",
+}
+_DEFAULT_NOTICE = "It cannot enrol leads right now."
 
 
 class StandingEnrollmentError(ValueError):
@@ -229,13 +277,18 @@ def lawful_basis() -> dict:
 # --------------------------------------------------------------------------
 
 
-def _standing_sequences(db: Session, strategy_id) -> list[Sequence]:
-    """The strategy's auto_enroll sequences, oldest first (a stable order)."""
-    return list(db.execute(
-        select(Sequence)
-        .where(Sequence.strategy_id == strategy_id, Sequence.auto_enroll.is_(True))
-        .order_by(Sequence.created_at, Sequence.id)
-    ).scalars().all())
+def _standing_sequences(db: Session, strategy_id, *, fresh: bool = False) -> list[Sequence]:
+    """The strategy's auto_enroll sequences, oldest first (a stable order).
+
+    `fresh` overwrites rows this session already holds with what the database
+    says now (the sessions here do not expire on commit): a run asks for it
+    after taking the run lock, so its checks read today's row."""
+    query = (select(Sequence)
+             .where(Sequence.strategy_id == strategy_id, Sequence.auto_enroll.is_(True))
+             .order_by(Sequence.created_at, Sequence.id))
+    if fresh:
+        query = query.execution_options(populate_existing=True)
+    return list(db.execute(query).scalars().all())
 
 
 def has_standing_sequence(db: Session, strategy_id) -> bool:
@@ -475,89 +528,293 @@ def _lock_statement(strategy_id):
 
 
 def _lock_strategy(db: Session, strategy_id) -> None:
-    """Row lock on the strategy, held until the transaction ends: a second
-    standing run for the same strategy waits here instead of reading the same
-    candidates. (SQLite ignores FOR UPDATE; the unique constraint on
-    sequence_enrollments is the backstop everywhere.)"""
+    """Row lock on the strategy, held until the CURRENT TRANSACTION ends.
+
+    NOT what serialises an enrolment run -- `enroll_leads` commits per lead,
+    which would release this after the first one; `_run_lock` does that. Kept
+    for callers whose check-and-insert is one transaction
+    (lead_tasks.start_discovery_batch, pipeline_run). SQLite ignores FOR
+    UPDATE."""
     db.execute(_lock_statement(strategy_id))
 
 
-def _enroll_segment(db: Session, sequence: Sequence, lead_ids: list,
-                    now: datetime) -> tuple[int, int]:
-    """(enrolled, already_enrolled) for `lead_ids`.
+#: Public names, no behaviour of their own. `lock_strategy`:
+#: lead_tasks.start_discovery_batch and pipeline_run take the same row lock so
+#: "is a batch in flight?" and the insert cannot be raced. `NOTICE`: the
+#: owner-facing sentence per reason, reused by pipeline_run's summary.
+lock_strategy = _lock_strategy
+NOTICE = _NOTICE
 
-    `enroll_leads` writes the whole segment in one transaction, so one lead
-    another run enrolled first (a unique-constraint IntegrityError) would
-    lose all of it. Then each lead is tried alone: the raced one counts as
-    already enrolled and the rest are enrolled. Raises SequenceStopped."""
+
+# --------------------------------------------------------------------------
+# One run per strategy at a time
+# --------------------------------------------------------------------------
+
+_LOCK_NAMESPACE = "vectorae.standing_enrollment"
+
+#: The non-PostgreSQL fallback (the SQLite test suite, one process): strategy
+#: lock keys with a run in flight.
+_LOCAL_RUNS: set[int] = set()
+_LOCAL_GUARD = threading.Lock()
+
+
+def _lock_key(strategy_id) -> int:
+    """A stable signed 64-bit key for `strategy_id` (advisory locks take a
+    bigint). sha256, not hash(): Python salts hash() per process, and the API
+    and the worker must compute the same key."""
+    digest = hashlib.sha256(f"{_LOCK_NAMESPACE}:{strategy_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _try_lock_statement(key: int):
+    """Take the advisory lock if it is free; never waits. True when taken."""
+    return select(func.pg_try_advisory_xact_lock(key))
+
+
+@contextlib.contextmanager
+def _run_lock(db: Session, strategy_id):
+    """Yield True when this caller now holds the strategy's run lock, False
+    when another run holds it (the caller must then do nothing). Never waits.
+
+    PostgreSQL: an advisory lock taken on a connection of its OWN, inside a
+    transaction that stays open until the run is over. Why not the session's
+    connection, and why transaction-level:
+
+      * `db` cannot hold it. SessionLocal (app/db/base.py) is a plain
+        sessionmaker over a pooled engine, so every `commit()` hands the
+        connection back to the pool and the next statement may be given a
+        different one -- and `enroll_leads` commits once per lead. A lock
+        "on the session's connection" would be on whichever connection the
+        first statement happened to get.
+      * production's DATABASE_URL is Neon's POOLED endpoint (render.yaml,
+        PgBouncer): there even one client connection is moved between server
+        connections at every transaction end, so a session-level advisory
+        lock (pg_advisory_lock / pg_advisory_unlock) can be taken on one
+        backend and "released" on another, and leak. A transaction that stays
+        open pins one backend, and pg_try_advisory_xact_lock is released by
+        the server when that transaction ends -- on close, on rollback, and
+        when the process or the connection dies. There is no unlock to
+        forget.
+
+    The lock connection runs no other statement, so the session's commits do
+    not touch it. Cost: one extra pooled connection per run. If that
+    connection is lost mid-run the lock is released early; the unique
+    constraint on (sequence, lead) and the run's own count still hold.
+
+    Anything else (SQLite in tests): an in-process set, same contract."""
+    key = _lock_key(strategy_id)
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if engine.dialect.name != "postgresql":
+        with _LOCAL_GUARD:
+            held = key not in _LOCAL_RUNS
+            if held:
+                _LOCAL_RUNS.add(key)
+        try:
+            yield held
+        finally:
+            if held:
+                with _LOCAL_GUARD:
+                    _LOCAL_RUNS.discard(key)
+        return
+    connection = engine.connect()
+    try:
+        yield bool(connection.execute(_try_lock_statement(key)).scalar())
+    finally:
+        # Ends the transaction, which is what releases the lock.
+        try:
+            connection.close()
+        except Exception:  # noqa: BLE001 -- a dead connection has released it already
+            logger.warning("standing_enrollment_lock_close_failed strategy=%s", strategy_id)
+            with contextlib.suppress(Exception):
+                connection.invalidate()
+
+
+# --------------------------------------------------------------------------
+# What a run wrote
+# --------------------------------------------------------------------------
+
+
+def _enroll_segment(db: Session, sequence: Sequence, lead_ids: list,
+                    now: datetime) -> dict:
+    """Enrol `lead_ids` and report what THIS call wrote:
+    {"enrolled", "messages", "already_enrolled", "stopped", "error"}.
+
+    `enroll_leads` is NOT one transaction: `_schedule_step_message` commits
+    after every lead. So when a lead someone else enrolled first raises the
+    unique constraint's IntegrityError, the leads before it are already
+    committed and their emails scheduled -- and `enroll_leads`' return value
+    is lost with the exception. Nothing here trusts a return value or an
+    exception: the enrolment rows this session flushes for this sequence are
+    collected as they are written, and the counts are what the database holds
+    of them afterwards.
+
+    After an IntegrityError each lead is tried alone, so one raced lead does
+    not cost the leads behind it. `stopped`: the sequence was paused or
+    completed under the run (SequenceStopped). `error`: any other exception,
+    returned for the caller to re-raise once the run is recorded. Never
+    raises."""
     from app.services import sequence_engine as engine  # noqa: PLC0415
 
+    flushed: list = []
+
+    def collect(session, _context) -> None:
+        for row in session.new:
+            if isinstance(row, SequenceEnrollment) and row.sequence_id == sequence.id:
+                flushed.append(row.id)
+
+    # The real Session even when `db` is a proxy around one.
+    target = object_session(sequence) or db
+    outcome = {"enrolled": 0, "messages": 0, "already_enrolled": 0, "stopped": False,
+               "error": None}
+    event.listen(target, "after_flush", collect)
     try:
-        return engine.enroll_leads(db, sequence, now=now, lead_ids=lead_ids), 0
-    except IntegrityError:
-        db.rollback()
-    enrolled = 0
-    for lead_id in lead_ids:
         try:
-            enrolled += engine.enroll_leads(db, sequence, now=now, lead_ids=[lead_id])
+            engine.enroll_leads(db, sequence, now=now, lead_ids=lead_ids)
         except IntegrityError:
             db.rollback()
+            for lead_id in lead_ids:
+                try:
+                    engine.enroll_leads(db, sequence, now=now, lead_ids=[lead_id])
+                except IntegrityError:
+                    db.rollback()
+    except engine.SequenceStopped:
+        # Stopped between the refusal check and here (the expiry sweep).
+        db.rollback()
+        outcome["stopped"] = True
+    except Exception as exc:  # noqa: BLE001 -- recorded, then re-raised by the caller
+        db.rollback()
+        outcome["error"] = exc
+    finally:
+        event.remove(target, "after_flush", collect)
+
+    if flushed:
+        # Read back: a flushed row that was rolled back is not there.
+        mine = select(SequenceEnrollment.lead_id).where(
+            SequenceEnrollment.id.in_(flushed), SequenceEnrollment.sequence_id == sequence.id)
+        outcome["enrolled"] = int(db.execute(
+            select(func.count()).select_from(mine.subquery())).scalar_one() or 0)
+        steps = sorted(sequence.steps, key=lambda step: step.step_no)
+        if steps and outcome["enrolled"]:
+            outcome["messages"] = int(db.execute(
+                select(func.count(Message.id))
+                .where(Message.sequence_id == sequence.id,
+                       Message.step_no == steps[0].step_no,
+                       Message.lead_id.in_(mine))).scalar_one() or 0)
     taken = int(db.execute(
         select(func.count(func.distinct(SequenceEnrollment.lead_id)))
         .join(Sequence, Sequence.id == SequenceEnrollment.sequence_id)
         .where(Sequence.strategy_id == sequence.strategy_id,
                SequenceEnrollment.lead_id.in_(lead_ids))).scalar_one() or 0)
-    return enrolled, max(taken - enrolled, 0)
+    outcome["already_enrolled"] = max(taken - outcome["enrolled"], 0)
+    return outcome
 
 
-def _audit_run(db: Session, sequence: Sequence, owner_id, enrolled: int,
-               now: datetime) -> None:
-    """One audit row for a run that enrolled someone: under whose stored
-    confirmation, which version, which sequence, how many. Counts and ids of
-    the sequence and the confirmer only -- never a lead (R-S5). The caller
-    commits."""
-    from app.services import security_audit  # noqa: PLC0415
-
+def _run_checks(sequence: Sequence, run_id: str, attempted: int, now: datetime) -> dict:
+    """What both audit rows of a run say: under whose stored confirmation,
+    which version, which sequence, how many were about to be enrolled. Ids of
+    the sequence and the confirmer and counts only -- never a lead (R-S5)."""
     confirmed_at = _aware(sequence.auto_enroll_confirmed_at)
     confirmer = sequence.auto_enroll_confirmed_by_user_id
+    return {"run_id": run_id, "sequence_id": str(sequence.id),
+            "strategy_id": str(sequence.strategy_id),
+            "confirmed_by_user_id": str(confirmer) if confirmer else None,
+            "confirmed_at": confirmed_at.isoformat() if confirmed_at else None,
+            "text_version": sequence.auto_enroll_text_version,
+            "attempted": attempted, "at": now.isoformat()}
+
+
+def _audit_started(db: Session, sequence: Sequence, owner_id, run_id: str,
+                   attempted: int, now: datetime) -> None:
+    """The "run started" row. The caller COMMITS it before the first
+    enrolment, so emails scheduled by a run that then dies are on record."""
     db.add(ComplianceAuditLog(
         user_id=owner_id, lead_id=None, message_id=None, channel=AUDIT_CHANNEL,
-        region=None, regime=None, decision=AUDIT_RUN,
-        checks_json={"sequence_id": str(sequence.id),
-                     "strategy_id": str(sequence.strategy_id),
-                     "confirmed_by_user_id": str(confirmer) if confirmer else None,
-                     "confirmed_at": confirmed_at.isoformat() if confirmed_at else None,
-                     "text_version": sequence.auto_enroll_text_version,
-                     "enrolled": enrolled, "at": now.isoformat()}))
+        region=None, regime=None, decision=AUDIT_RUN_STARTED,
+        checks_json=_run_checks(sequence, run_id, attempted, now)))
+
+
+def _audit_finished(db: Session, sequence: Sequence, owner_id, run_id: str,
+                    attempted: int, wrote: dict, now: datetime) -> None:
+    """The "run finished" row for `run_id`, with what the run actually wrote,
+    and one security event. Written for every started run, a run that ended
+    up enrolling nobody included. The caller commits."""
+    from app.services import security_audit  # noqa: PLC0415
+
+    error = wrote["error"]
+    db.add(ComplianceAuditLog(
+        user_id=owner_id, lead_id=None, message_id=None, channel=AUDIT_CHANNEL,
+        region=None, regime=None, decision=AUDIT_RUN_FINISHED,
+        checks_json={**_run_checks(sequence, run_id, attempted, now),
+                     "enrolled": wrote["enrolled"],
+                     "messages_scheduled": wrote["messages"],
+                     "already_enrolled": wrote["already_enrolled"],
+                     # The exception's class only: its text can quote a row.
+                     "error": type(error).__name__ if error is not None else None}))
     # user_id stays None: no person acted at this moment; the confirmer is in
-    # the compliance row above.
+    # the compliance rows.
     security_audit.record(
         db, action=SECURITY_RUN, owner_user_id=owner_id, target_type="sequence",
         target_id=sequence.id,
-        details={"text_version": sequence.auto_enroll_text_version, "enrolled": enrolled})
+        details={"text_version": sequence.auto_enroll_text_version,
+                 "enrolled": wrote["enrolled"]})
+
+
+# --------------------------------------------------------------------------
+# Telling the owner
+# --------------------------------------------------------------------------
+
+
+def _launch_category(detail: str | None) -> str:
+    """Which fixed sentence a launch-gate refusal gets. Matched on the two
+    refusals autopilot.launch_gate itself words; everything else is `other`."""
+    text = (detail or "").strip()
+    if text.startswith("Verify your phone number"):
+        return LAUNCH_PHONE
+    if text.startswith("The pre-send review blocked"):
+        return LAUNCH_REVIEW
+    return LAUNCH_OTHER
+
+
+def notice_key(reason: str, detail: str | None = None) -> str:
+    """The key a stop is remembered and told under: the reason code, plus the
+    category for a launch refusal. Never the gate's free text."""
+    code = reason.split(":")[0]
+    if code == LAUNCH_REFUSED:
+        return f"{LAUNCH_REFUSED}:{_launch_category(detail)}"
+    return code
+
+
+def notice_text(key: str) -> str:
+    """The fixed sentence the owner reads for `key` (see notice_key)."""
+    code, _, category = key.partition(":")
+    if code == LAUNCH_REFUSED:
+        return _LAUNCH_NOTICE.get(category, _LAUNCH_NOTICE[LAUNCH_OTHER])
+    return _NOTICE.get(code, _DEFAULT_NOTICE)
 
 
 def _notify_stopped(db: Session, strategy: Strategy, sequence: Sequence, owner_id,
                     reason: str, detail: str | None, now: datetime) -> bool:
-    """Tell the owner auto-enrol stopped -- once per distinct `reason` (the
-    Autopilot rule, autopilot._notify): email, plus push through the event
-    bus. What was told is stored on the sequence. Never raises, never names a
-    lead."""
-    if owner_id is None or reason.split(":")[0] in _QUIET_REASONS:
+    """Tell the owner auto-enrol stopped -- once per distinct stop
+    (`notice_key`; the Autopilot rule, autopilot._notify): email, plus push
+    through the event bus.
+
+    The "already told" marker is stored only AFTER a delivery succeeded (the
+    email was accepted, or the push was queued). When both fail nothing is
+    stored, so the next run tries again -- a lost notice is not lost for good.
+    Returns whether the owner was told by this call. Never raises. The words
+    are a fixed sentence per stop: no lead, and none of `detail`."""
+    code = reason.split(":")[0]
+    if owner_id is None or code in _QUIET_REASONS:
         return False
-    notified = dict(sequence.auto_enroll_notified_json or {})
-    if reason in notified:
+    key = notice_key(reason, detail)
+    if key in (sequence.auto_enroll_notified_json or {}):
         return False
-    notified[reason] = now.isoformat()
-    sequence.auto_enroll_notified_json = notified
-    flag_modified(sequence, "auto_enroll_notified_json")
-    db.commit()
-    key = reason.split(":")[0]
-    why = detail or _NOTICE.get(key, "It cannot enrol leads right now.")
     title = "Automatic enrolment stopped"
     body = (f"Automatic enrolment into the sequence “{sequence.name}” is not "
-            f"enrolling leads. {why}")
+            f"enrolling leads. {notice_text(key)}")
     link = f"/strategies/detail?id={strategy.id}"
+    delivered = False
     try:
         owner = db.get(User, owner_id)
         if owner is not None and owner.email and not owner.is_suspended:
@@ -571,37 +828,61 @@ def _notify_stopped(db: Session, strategy: Strategy, sequence: Sequence, owner_i
             email_sender.send_email(
                 to=owner.email, subject=f"Vectorae: {title.lower()}", text=text,
                 html="".join(f"<p>{escape(p)}</p>" for p in text.split("\n\n")))
-    except Exception as exc:  # noqa: BLE001 -- the push and the stored reason still stand
+            delivered = True
+    except Exception as exc:  # noqa: BLE001 -- the push may still get through
         logger.warning("standing_enrollment_notice_email_failed sequence=%s error=%s",
                        sequence.id, type(exc).__name__)
     try:
         from app.workers import notification_tasks  # noqa: PLC0415
 
-        notification_tasks.enqueue_event(
-            owner_id, NOTIFY_EVENT, title=title, body=body, deep_link=link,
-            data={"strategyId": str(strategy.id), "sequenceId": str(sequence.id),
-                  "reason": key}, webhook_payload=None)
+        # False = the broker refused it and an inline delivery was attempted,
+        # whose own failure is swallowed there: not a delivery we can count.
+        if notification_tasks.enqueue_event(
+                owner_id, NOTIFY_EVENT, title=title, body=body, deep_link=link,
+                data={"strategyId": str(strategy.id), "sequenceId": str(sequence.id),
+                      "reason": code}, webhook_payload=None):
+            delivered = True
     except Exception:  # noqa: BLE001
         logger.exception("standing_enrollment_notice_push_failed sequence=%s", sequence.id)
+    if not delivered:
+        logger.warning("standing_enrollment_notice_undelivered sequence=%s reason=%s",
+                       sequence.id, key)
+        return False
+    try:
+        notified = dict(sequence.auto_enroll_notified_json or {})
+        notified[key] = now.isoformat()
+        sequence.auto_enroll_notified_json = notified
+        flag_modified(sequence, "auto_enroll_notified_json")
+        db.commit()
+    except Exception:  # noqa: BLE001 -- told but unmarked: the worst case is told twice
+        db.rollback()
+        logger.exception("standing_enrollment_notice_mark_failed sequence=%s", sequence.id)
     return True
 
 
 def _record_run(db: Session, strategy: Strategy, owner_id, outcomes: dict,
                 now: datetime) -> None:
     """Store each sequence's outcome on its row, then tell the owner about a
-    stop. `outcomes` is {sequence: (reason, detail, enrolled)}. A sequence
+    stop. `outcomes` is {sequence: (reason, detail, enrolled, held_back)};
+    `held_back` is None when the run never got as far as pacing. A sequence
     that was open forgets what it told, so a stop that comes back is told
     again."""
-    for sequence, (reason, _detail, enrolled) in outcomes.items():
+    for sequence, (reason, _detail, enrolled, held_back) in outcomes.items():
         sequence.auto_enroll_last_run_at = now
         sequence.auto_enroll_last_reason = reason
         sequence.auto_enroll_last_enrolled = enrolled
+        sequence.auto_enroll_last_held_back = held_back
         if (reason is None or reason == NO_NEW_LEADS) and sequence.auto_enroll_notified_json:
             sequence.auto_enroll_notified_json = None
     db.commit()
-    for sequence, (reason, detail, _enrolled) in outcomes.items():
+    for sequence, (reason, detail, _enrolled, _held_back) in outcomes.items():
         if reason:
             _notify_stopped(db, strategy, sequence, owner_id, reason, detail, now)
+
+
+# --------------------------------------------------------------------------
+# The run
+# --------------------------------------------------------------------------
 
 
 def enroll_new_leads(db: Session, strategy: Strategy, *,
@@ -616,31 +897,61 @@ def enroll_new_leads(db: Session, strategy: Strategy, *,
     `detail` is the launch gate's refusal in full when `reason` starts with
     `launch_refused` (also in `reason`, after the colon), else None.
     `held_back` counts eligible leads the pacing caps left for a later run --
-    they are not dropped and not marked. `already_enrolled` counts leads a
-    concurrent run enrolled first.
+    they are not dropped and not marked. `already_enrolled` counts leads of
+    the segment someone else enrolled first.
 
-    Every run stores its outcome on the sequence, a run that enrolled anyone
-    writes one audit row, and a stop a person must act on is sent to the
-    owner once per distinct reason.
+    `enrolled` is the number of enrolment rows THIS run wrote, read back from
+    the database -- the DRAFT -> ACTIVE move, the stored outcome and the audit
+    rows are derived from the same number.
 
-    Idempotent: an enrolled lead is no longer a candidate, the strategy row is
-    locked while candidates are read and enrolled, and the unique constraint
-    on (sequence, lead) backs both.
+    One run per strategy at a time (`_run_lock`). When another run holds the
+    lock this one does not wait: it returns `reason: run_in_progress`,
+    enrolled 0, having read and written nothing; nothing is stored and nobody
+    is told. Every refusal is checked AFTER the lock is taken.
+
+    Every other run stores its outcome on the sequence; a run that attempts
+    anyone commits a "run started" audit row before the first enrolment and a
+    "run finished" row after the last; and a stop a person must act on is sent
+    to the owner once per distinct reason.
+
+    An unexpected exception from `enroll_leads` is re-raised AFTER the run has
+    been finished and stored, so what it wrote before failing is on record.
 
     Email only, so a strategy has at most one standing sequence; the loop
     still serves several oldest first (a race at switch-on can leave two),
     from ONE paced segment so the caps bound the run. `sequence_id` is the
     first sequence that enrolled, else the first one considered.
     """
-    from app.services import notifications, outreach_segment  # noqa: PLC0415
-    from app.services import sequence_engine as engine  # noqa: PLC0415
-
     now = _aware(now or _now())
     result = {"sequence_id": None, "enrolled": 0, "held_back": 0, "reason": None,
               "already_enrolled": 0, "detail": None}
-    # Before anything is read: a second run for this strategy waits here.
-    _lock_strategy(db, strategy.id)
-    sequences = _standing_sequences(db, strategy.id)
+    # Before the lock: a strategy with no standing sequence (most of them, on
+    # every finalized batch) must not cost a second connection.
+    first = db.execute(
+        select(Sequence.id)
+        .where(Sequence.strategy_id == strategy.id, Sequence.auto_enroll.is_(True))
+        .order_by(Sequence.created_at, Sequence.id).limit(1)).scalar()
+    if first is None:
+        result["reason"] = NO_STANDING_SEQUENCE
+        return result
+    with _run_lock(db, strategy.id) as held:
+        if not held:
+            result["sequence_id"] = str(first)
+            result["reason"] = RUN_IN_PROGRESS
+            logger.info("standing_enrollment_run_in_progress strategy=%s", strategy.id)
+            return result
+        return _run(db, strategy, now, result)
+
+
+def _run(db: Session, strategy: Strategy, now: datetime, result: dict) -> dict:
+    """`enroll_new_leads` with the run lock held."""
+    from app.services import notifications, outreach_segment  # noqa: PLC0415
+
+    # Everything below reads what is true NOW, under the lock: the run that
+    # held it before us may have paused, ended or switched off what the
+    # caller's session loaded earlier.
+    db.refresh(strategy)
+    sequences = _standing_sequences(db, strategy.id, fresh=True)
     if not sequences:
         result["reason"] = NO_STANDING_SEQUENCE
         return result
@@ -648,14 +959,14 @@ def enroll_new_leads(db: Session, strategy: Strategy, *,
     owner_id = notifications.owner_of_strategy(db, strategy)
     owner = db.get(User, owner_id) if owner_id is not None else None
 
-    outcomes: dict = {}                 # sequence -> (reason, detail, enrolled)
+    outcomes: dict = {}      # sequence -> (reason, detail, enrolled, held_back)
     open_sequences: list[Sequence] = []
     for sequence in sequences:
         reason, detail = _refusal(db, strategy, sequence, owner, now)
         if reason is None:
             open_sequences.append(sequence)
         else:
-            outcomes[sequence] = (reason, detail, 0)
+            outcomes[sequence] = (reason, detail, 0, None)
 
     def first_refusal() -> tuple[str | None, str | None]:
         for sequence in sequences:
@@ -668,9 +979,6 @@ def enroll_new_leads(db: Session, strategy: Strategy, *,
         _record_run(db, strategy, owner_id, outcomes, now)
         return result
 
-    # The launch gate may have committed or rolled back (releasing the lock):
-    # take it again, and hold it from this read to enroll_leads' commit.
-    _lock_strategy(db, strategy.id)
     candidates = _candidates(db, strategy)
     eligible_ids: set = set()
     per_sequence: dict = {}
@@ -681,31 +989,43 @@ def enroll_new_leads(db: Session, strategy: Strategy, *,
         eligible_ids.update(lead.id for lead in mine)
     eligible = [lead for lead in candidates if lead.id in eligible_ids]
     segment = outreach_segment.select_for(db, eligible)
-    result["held_back"] = len(eligible) - len(segment)
+    held_back = len(eligible) - len(segment)
+    result["held_back"] = held_back
 
     enrolled_sequence = None
+    failure: Exception | None = None
     for sequence in open_sequences:
         lead_ids = [lead.id for lead in segment if lead.id in per_sequence[sequence.id]]
         if not lead_ids:
-            outcomes[sequence] = (NO_NEW_LEADS, None, 0)
+            outcomes[sequence] = (NO_NEW_LEADS, None, 0, held_back)
             continue
-        try:
-            new, already = _enroll_segment(db, sequence, lead_ids, now)
-        except engine.SequenceStopped:
-            # Stopped between the check above and here (the expiry sweep).
-            db.rollback()
-            outcomes[sequence] = (f"sequence_{sequence.status.value}", None, 0)
-            continue
-        result["already_enrolled"] += already
+        run_id = str(uuid.uuid4())
+        # Committed BEFORE anyone is enrolled: enroll_leads commits per lead,
+        # so a crash from here on leaves scheduled emails AND this row.
+        _audit_started(db, sequence, owner_id, run_id, len(lead_ids), now)
+        db.commit()
+        wrote = _enroll_segment(db, sequence, lead_ids, now)
+        new = wrote["enrolled"]
+        if new and sequence.status is SequenceStatus.DRAFT:
+            sequence.status = SequenceStatus.ACTIVE     # as a manual launch does
+        _audit_finished(db, sequence, owner_id, run_id, len(lead_ids), wrote, now)
+        db.commit()
+        result["already_enrolled"] += wrote["already_enrolled"]
+        result["enrolled"] += new
         if new:
-            if sequence.status is SequenceStatus.DRAFT:
-                sequence.status = SequenceStatus.ACTIVE     # as a manual launch does
-            _audit_run(db, sequence, owner_id, new, now)
-            db.commit()
+            reason = None
             if enrolled_sequence is None:
                 enrolled_sequence = sequence
-        outcomes[sequence] = (None if new else NO_NEW_LEADS, None, new)
-        result["enrolled"] += new
+        elif wrote["stopped"]:
+            reason = f"sequence_{sequence.status.value}"
+        elif wrote["error"] is not None:
+            reason = RUN_ERROR
+        else:
+            reason = NO_NEW_LEADS
+        outcomes[sequence] = (reason, None, new, held_back)
+        if wrote["error"] is not None:
+            failure = wrote["error"]
+            break
     if enrolled_sequence is not None:
         result["sequence_id"] = str(enrolled_sequence.id)
     else:
@@ -716,4 +1036,58 @@ def enroll_new_leads(db: Session, strategy: Strategy, *,
         else:
             result["reason"], result["detail"] = refusal
     _record_run(db, strategy, owner_id, outcomes, now)
+    if failure is not None:
+        raise failure
     return result
+
+
+# --------------------------------------------------------------------------
+# The sweep (unattended running)
+# --------------------------------------------------------------------------
+
+
+def sweep(db: Session, *, now: datetime | None = None) -> dict:
+    """Run `enroll_new_leads` for every strategy that has a standing sequence
+    switched on and not past its auto-enrol end date. The hourly beat task
+    (app/workers/sequence_tasks.py) calls this, so enrolment does not depend
+    on a lead batch finalizing or on anyone pressing Run Pipeline.
+
+    Returns {"strategies", "enrolled", "held_back", "in_progress", "failed"}:
+    strategies visited, leads enrolled and held back in total, runs skipped
+    because another run held the strategy's lock, and strategies whose run
+    raised. One strategy raising is logged (ids and the exception class only)
+    and does not stop the others.
+
+    Discovery is ONE query over the `auto_enroll` index, for every account at
+    once -- this is a system sweep, like end_expired_campaigns. It yields
+    strategy ids only; each run is then scoped to its own strategy (R-C4), and
+    a sequence that cannot enrol (paused campaign, stale confirmation, ...)
+    is refused inside that run, which stores the reason and tells the owner
+    once. A sequence PAST its end date is not visited at all."""
+    now = _aware(now or _now())
+    strategy_ids = db.execute(
+        select(Sequence.strategy_id)
+        .where(Sequence.auto_enroll.is_(True),
+               Sequence.auto_enroll_ends_at.is_not(None),
+               Sequence.auto_enroll_ends_at > now)
+        .distinct().order_by(Sequence.strategy_id)).scalars().all()
+    totals = {"strategies": 0, "enrolled": 0, "held_back": 0, "in_progress": 0,
+              "failed": 0}
+    for strategy_id in strategy_ids:
+        totals["strategies"] += 1
+        try:
+            strategy = db.get(Strategy, strategy_id)
+            if strategy is None:
+                continue
+            outcome = enroll_new_leads(db, strategy, now=now)
+        except Exception as exc:  # noqa: BLE001 -- one strategy must not stop the rest
+            db.rollback()
+            totals["failed"] += 1
+            logger.error("standing_enrollment_sweep_failed strategy=%s error=%s",
+                         strategy_id, type(exc).__name__)
+            continue
+        totals["enrolled"] += int(outcome["enrolled"] or 0)
+        totals["held_back"] += int(outcome["held_back"] or 0)
+        if outcome["reason"] == RUN_IN_PROGRESS:
+            totals["in_progress"] += 1
+    return totals

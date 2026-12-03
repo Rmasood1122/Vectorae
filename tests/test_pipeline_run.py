@@ -38,17 +38,38 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.db import models as m
+from app.services import lead_batch_resume, pipeline_run, spend_guard, system_settings
 from app.services import sequence_engine as engine
-from app.services import spend_guard, system_settings
 from app.services import standing_enrollment as standing
 from app.workers import autopilot_tasks, lead_tasks, outreach_tasks
 
 ICP = {"titles": ["Owner"], "industries": ["fire protection"], "locations": ["Texas"]}
 
+#: THE clock of every test in this file (M-69): a Wednesday, 10:17 UTC. The
+#: service reads the time once (`pipeline_run._now`, pinned by the autouse
+#: `clock` fixture) and hands it to enrolment and dispatch, and every
+#: timestamp a test compares against is built from this constant -- never
+#: from the wall clock. Minute :17 leaves the stagger window open; the tests
+#: that need a closed one (:03) or a weekend night pass their own `now`.
+NOW = datetime(2026, 12, 2, 10, 17, tzinfo=timezone.utc)
+#: Three minutes past the hour: `_stagger_window_seconds` is 0 there, so only
+#: the first first-touch message of a dispatch goes out.
+STAGGER_CLOSED = datetime(2026, 12, 2, 10, 3, 10, tzinfo=timezone.utc)
+SATURDAY_NIGHT = datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)
+
 
 # --------------------------------------------------------------------------
 # Seams: every publish point is recorded, none reaches a broker
 # --------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch) -> datetime:
+    """The route and the connector tools have no `now` argument: they run at
+    `pipeline_run._now()`. Pinned here, so no test depends on the minute, the
+    hour or the weekday it happens to run at."""
+    monkeypatch.setattr(pipeline_run, "_now", lambda: NOW, raising=False)
+    return NOW
 
 
 @pytest.fixture(autouse=True)
@@ -81,10 +102,13 @@ def sends(monkeypatch) -> list[str]:
 # --------------------------------------------------------------------------
 
 
-def _batch(db, strategy, stage, *, icp=None) -> m.LeadBatch:
+def _batch(db, strategy, stage, *, icp=None, touched=NOW) -> m.LeadBatch:
+    """`touched` pins created_at/updated_at: left to the database they are the
+    wall clock, which the stalled-batch report would then be compared with."""
     batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=50, stage=stage,
                         icp_criteria_json=icp, source_provider="fakesource",
-                        verifier_provider="fakeverifier")
+                        verifier_provider="fakeverifier", created_at=touched,
+                        updated_at=touched)
     db.add(batch)
     db.commit()
     return batch
@@ -106,7 +130,7 @@ def _due_message(db, sequence, lead, *, minutes_ago=5, step_no=1) -> m.Message:
     row = m.Message(sequence_id=sequence.id, lead_id=lead.id, channel=m.ChannelType.EMAIL,
                     step_no=step_no, template="brief", subject="Hello", body="body",
                     status=m.MessageStatus.SCHEDULED,
-                    scheduled_at=datetime.now(timezone.utc) - timedelta(minutes=minutes_ago))
+                    scheduled_at=NOW - timedelta(minutes=minutes_ago))
     db.add(row)
     db.commit()
     return row
@@ -143,11 +167,11 @@ def _run(client, strategy):
 
 
 def _stand(db, sequence, user):
-    """Switch auto-enrol on today: the route enrols at the real clock, and a
-    confirmation given at a fixed past instant can have run out by then."""
+    """Switch auto-enrol on at NOW; its period ends DEFAULT_DAYS after NOW,
+    and every run in this file enrols at a pinned time inside it."""
     return standing.set_auto_enroll(
         db, sequence, enabled=True, confirmed=True, text_version=standing.VERSION,
-        actor_id=user.id, owner_id=user.id, now=datetime.now(timezone.utc))
+        actor_id=user.id, owner_id=user.id, now=NOW)
 
 
 @pytest.fixture()
@@ -242,6 +266,9 @@ class TestSourcing:
         db_session.add(m.ApiUsage(
             user_id=test_user.id, provider="anthropic", model="fake", purpose="pipeline",
             calls=1, input_tokens=0, output_tokens=0, cost_micros=2_000_000,
+            # The one wall-clock timestamp in this file, on purpose: the Spend
+            # Guard reads month-to-date usage at ITS own clock, which has no
+            # seam, so the usage row must be in that clock's month.
             ts=datetime.now(timezone.utc)))
         db_session.commit()
 
@@ -377,7 +404,7 @@ class TestDispatch:
         enrollment = m.SequenceEnrollment(
             sequence_id=theirs.sequence_id, lead_id=theirs.lead_id,
             status=m.EnrollmentStatus.PAUSED,
-            paused_until=datetime.now(timezone.utc) - timedelta(hours=1))
+            paused_until=NOW - timedelta(hours=1))
         db_session.add(enrollment)
         db_session.commit()
 
@@ -406,13 +433,16 @@ class TestDispatch:
         enrollment = m.SequenceEnrollment(
             sequence_id=theirs.sequence_id, lead_id=theirs.lead_id,
             status=m.EnrollmentStatus.PAUSED,
-            paused_until=datetime.now(timezone.utc) - timedelta(hours=1))
+            paused_until=NOW - timedelta(hours=1))
         db_session.add(enrollment)
         db_session.commit()
         queued: list[str] = []
 
+        # `now` is pinned: with the wall clock this failed at minutes :02-:03
+        # and :32-:33 of every hour, when the stagger window is too short for
+        # a second first-touch message and it is held for the next sweep.
         out = outreach_tasks.dispatch_due_messages_impl(
-            db_session, enqueue=lambda mid, countdown: queued.append(mid))
+            db_session, NOW, enqueue=lambda mid, countdown: queued.append(mid))
 
         assert set(out) == {str(mine.id), str(theirs.id)} == set(queued)
         db_session.refresh(enrollment)
@@ -430,12 +460,12 @@ class TestDispatch:
             queued.append(mid)
 
         out = outreach_tasks.dispatch_due_messages_impl(
-            db_session, enqueue=record, strategy_id=their_strategy.id)
+            db_session, NOW, enqueue=record, strategy_id=their_strategy.id)
         assert out == [str(theirs.id)] == queued
 
         queued.clear()
         out = outreach_tasks.dispatch_due_messages_impl(
-            db_session, enqueue=record, strategy_id=verified_strategy.id)
+            db_session, NOW, enqueue=record, strategy_id=verified_strategy.id)
         assert out == [str(mine.id)]
 
     def test_a_paused_campaign_still_dispatches_nothing_when_scoped(
@@ -445,7 +475,7 @@ class TestDispatch:
         db_session.commit()
 
         out = outreach_tasks.dispatch_due_messages_impl(
-            db_session, enqueue=lambda mid, countdown: None,
+            db_session, NOW, enqueue=lambda mid, countdown: None,
             strategy_id=verified_strategy.id)
 
         assert out == []
@@ -531,11 +561,9 @@ class TestService:
     def test_run_reports_every_step_for_one_strategy(
             self, db_session, test_user, verified_strategy, with_icp, email_sequence,
             verified_leads, gmail_account, fake_claude, chains, advances, sends):
-        from app.services import pipeline_run
-
         _stand(db_session, email_sequence, test_user)
 
-        result = pipeline_run.run(db_session, verified_strategy, test_user)
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
 
         assert set(result) >= {"strategy_id", "ok", "summary", "nothing_happened",
                                "nothing_happened_reason", "sourcing", "sourcing_reason",
@@ -553,12 +581,8 @@ class TestService:
         """A weekend night is outside every send window. Enrolment still
         happens -- the step is scheduled for the next window, not refused --
         and `now` reaches the standing service."""
-        from app.services import pipeline_run
-
         _stand(db_session, email_sequence, test_user)
-        today = datetime.now(timezone.utc)
-        saturday_night = (today + timedelta(days=(5 - today.weekday()) % 7 + 7)).replace(
-            hour=23, minute=30, second=0, microsecond=0)
+        saturday_night = SATURDAY_NIGHT
 
         result = pipeline_run.run(db_session, verified_strategy, test_user,
                                   now=saturday_night, enqueue=lambda mid, countdown: None)
@@ -572,8 +596,6 @@ class TestService:
     def test_a_failing_step_is_reported_not_hidden_and_the_rest_still_run(
             self, db_session, test_user, verified_strategy, with_icp, email_sequence,
             verified_leads, sends, monkeypatch):
-        from app.services import pipeline_run
-
         mine = _due_message(db_session, email_sequence, verified_leads[0])
 
         def boom(db, strategy_id):
@@ -581,7 +603,7 @@ class TestService:
 
         monkeypatch.setattr(autopilot_tasks, "enqueue_advance", boom)
 
-        result = pipeline_run.run(db_session, verified_strategy, test_user)
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
 
         assert result["ok"] is False
         assert result["errors"] == ["autopilot"]
@@ -589,3 +611,347 @@ class TestService:
         assert "broker down" not in str(result), "exception text must not reach a response"
         assert result["sourcing"] == "started"
         assert sends == [str(mine.id)]
+
+
+# --------------------------------------------------------------------------
+# The clock (B2): one reading, handed to every step
+# --------------------------------------------------------------------------
+
+
+class TestTheClock:
+    def test_the_route_runs_every_step_at_the_services_one_clock(
+            self, client, db_session, test_user, verified_strategy, with_icp,
+            email_sequence, verified_leads, gmail_account, fake_claude, monkeypatch):
+        """The route passes no `now`. The service reads `_now()` ONCE and
+        hands that instant to enrolment and to dispatch, so a click is judged
+        at one moment -- and a test can pin it."""
+        seen: dict = {}
+        real_enroll = standing.enroll_new_leads
+        real_dispatch = outreach_tasks.dispatch_due_messages_impl
+
+        def enroll(db, strategy, **kw):
+            seen["enroll"] = kw.get("now")
+            return real_enroll(db, strategy, **kw)
+
+        def dispatch(db, now=None, enqueue=None, **kw):
+            seen["dispatch"] = now
+            return real_dispatch(db, now, enqueue, **kw)
+
+        monkeypatch.setattr(standing, "enroll_new_leads", enroll)
+        monkeypatch.setattr(outreach_tasks, "dispatch_due_messages_impl", dispatch)
+        _stand(db_session, email_sequence, test_user)
+
+        assert _run(client, verified_strategy).status_code == 202
+
+        assert seen == {"enroll": NOW, "dispatch": NOW}
+
+    def test_a_weekend_night_click_through_the_route_still_enrols(
+            self, client, db_session, test_user, verified_strategy, with_icp,
+            email_sequence, verified_leads, gmail_account, fake_claude, monkeypatch):
+        monkeypatch.setattr(pipeline_run, "_now", lambda: SATURDAY_NIGHT)
+        _stand(db_session, email_sequence, test_user)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["enrollment"]["enrolled"] == 3
+        assert body["messages_dispatched_now"] == 0, "first steps wait for a send window"
+
+
+# --------------------------------------------------------------------------
+# M1: a batch that could not be published; a batch that looks stuck
+# --------------------------------------------------------------------------
+
+
+class TestABatchThatDidNotStart:
+    def test_a_failed_publish_is_reported_truthfully_and_does_not_block(
+            self, client, db_session, verified_strategy, with_icp, monkeypatch):
+        published: list[str] = []
+
+        def broker_down(batch_id):
+            raise ConnectionError("broker down at amqp://secret-host")
+
+        monkeypatch.setattr(lead_tasks, "start_lead_chain", broker_down)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "error" and body["sourcing_reason"] == "publish_failed"
+        assert body["ok"] is False and body["errors"] == ["sourcing"]
+        assert "secret-host" not in str(body), "exception text must not reach a response"
+        batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
+        assert batch.stage is m.BatchStage.FAILED, "left at SOURCING it blocks for ever"
+        assert batch.error == lead_tasks.PUBLISH_FAILED_ERROR
+        # A batch row exists, so "could not be started" would be untrue.
+        assert "could not be started" not in body["summary"]
+        assert "marked failed" in body["summary"]
+
+        monkeypatch.setattr(lead_tasks, "start_lead_chain", published.append)
+        again = _run(client, verified_strategy).json()
+        assert again["sourcing"] == "started" and len(published) == 1
+
+    def test_a_forecast_that_cannot_be_linked_does_not_hide_a_running_batch(
+            self, client, db_session, verified_strategy, with_icp, chains, monkeypatch):
+        from app.api import spend_guard as spend_guard_api
+
+        def boom(db, row, **kw):
+            raise RuntimeError("link failed")
+
+        monkeypatch.setattr(spend_guard_api, "link", boom)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "started" and len(chains) == 1
+        assert body["sourcing_batch_id"] == chains[0]
+        assert body["ok"] is False and body["errors"] == ["sourcing"]
+        assert "could not be started" not in body["summary"]
+        assert "link failed" not in str(body)
+
+    def test_an_error_before_any_batch_exists_still_says_not_started(
+            self, client, db_session, verified_strategy, with_icp, chains, monkeypatch):
+        def boom(db, strategy_id):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(lead_tasks, "strategy_lead_room", boom)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "error" and body["errors"] == ["sourcing"]
+        assert "could not be started" in body["summary"]
+        assert chains == [] and len(_batches(db_session, verified_strategy)) == 1
+
+
+class TestAStalledBatchIsReported:
+    def _window(self) -> timedelta:
+        return lead_batch_resume._active_window()
+
+    def test_a_batch_untouched_for_longer_than_the_window_is_called_stuck(
+            self, client, db_session, verified_strategy, with_icp, chains):
+        last_moved = NOW - self._window() - timedelta(minutes=1)
+        stuck = _batch(db_session, verified_strategy, m.BatchStage.SOURCING, icp=ICP,
+                       touched=last_moved)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "in_flight"
+        assert body["sourcing_reason"] == "batch_in_flight"
+        assert body["sourcing_batch_id"] == str(stuck.id)
+        assert body["sourcing_stalled_since"] == last_moved.isoformat()
+        assert "stuck" in body["summary"] and "Stuck leads" in body["summary"]
+        # Reported, never auto-failed: it may still be running (M-46).
+        db_session.refresh(stuck)
+        assert stuck.stage is m.BatchStage.SOURCING and stuck.error is None
+        assert chains == []
+
+    def test_a_batch_that_moved_inside_the_window_is_just_running(
+            self, client, db_session, verified_strategy, with_icp):
+        _batch(db_session, verified_strategy, m.BatchStage.ENRICHING, icp=ICP,
+               touched=NOW - self._window() + timedelta(minutes=1))
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "in_flight"
+        assert body["sourcing_stalled_since"] is None
+        assert "stuck" not in body["summary"]
+
+    def test_the_key_is_always_present(self, client, verified_strategy, with_icp):
+        assert _run(client, verified_strategy).json()["sourcing_stalled_since"] is None
+
+
+# --------------------------------------------------------------------------
+# M2: no double spend
+# --------------------------------------------------------------------------
+
+
+class TestNoDoubleSpend:
+    def test_the_strategy_row_is_locked_before_the_in_flight_check(
+            self, client, db_session, verified_strategy, with_icp, monkeypatch):
+        order: list[str] = []
+        real_check = lead_tasks.batch_in_flight
+        real_lock = getattr(standing, "lock_strategy", lambda db, sid: None)
+
+        def lock(db, strategy_id):
+            assert strategy_id == verified_strategy.id
+            order.append("lock")
+            return real_lock(db, strategy_id)
+
+        def check(db, strategy_id):
+            order.append("in_flight")
+            return real_check(db, strategy_id)
+
+        monkeypatch.setattr(standing, "lock_strategy", lock, raising=False)
+        monkeypatch.setattr(lead_tasks, "batch_in_flight", check)
+
+        assert _run(client, verified_strategy).json()["sourcing"] == "started"
+
+        assert order[:2] == ["lock", "in_flight"], order
+        # ...and locked again right before the insert: the spend forecast in
+        # between may commit, which releases the first lock.
+        last = max(i for i, step in enumerate(order) if step == "in_flight")
+        assert order[last - 1] == "lock", order
+
+    def test_a_batch_that_appears_after_the_first_check_is_not_doubled(
+            self, client, db_session, verified_strategy, with_icp, chains, monkeypatch):
+        """The race, replayed: another caller (the daily job) commits its
+        batch between this click's in-flight check and its insert."""
+        from app.api import spend_guard as spend_guard_api
+
+        real_guard = spend_guard_api.guard_enrichment_run
+        theirs: list[m.LeadBatch] = []
+
+        def guard_then_lose_the_race(db, user, strategy, requested):
+            forecast = real_guard(db, user, strategy, requested)
+            theirs.append(_batch(db, strategy, m.BatchStage.SOURCING, icp=ICP))
+            return forecast
+
+        monkeypatch.setattr(spend_guard_api, "guard_enrichment_run",
+                            guard_then_lose_the_race)
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "in_flight"
+        assert body["sourcing_batch_id"] == str(theirs[0].id)
+        assert chains == [], "a second batch pays the providers twice (M-46)"
+        assert len(_batches(db_session, verified_strategy)) == 2      # with_icp + theirs
+
+    def test_with_autopilot_enabled_the_button_does_not_source_itself(
+            self, client, db_session, verified_strategy, with_icp, chains, advances):
+        """Autopilot sources its own batch when it advances and never asks
+        whether one is in flight, so one click would start two."""
+        db_session.add(m.AutopilotLaunch(strategy_id=verified_strategy.id, enabled=True))
+        db_session.commit()
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "refused"
+        assert body["sourcing_reason"] == "autopilot_sources"
+        assert "Autopilot" in body["sourcing_message"]
+        assert chains == [] and len(_batches(db_session, verified_strategy)) == 1
+        assert advances == [str(verified_strategy.id)], "Autopilot is still nudged"
+        assert body["autopilot"] == "queued"
+        assert "Autopilot does the lead search" in body["summary"]
+
+    def test_a_disabled_autopilot_row_does_not_stop_the_button(
+            self, client, db_session, verified_strategy, with_icp, chains):
+        db_session.add(m.AutopilotLaunch(strategy_id=verified_strategy.id, enabled=False))
+        db_session.commit()
+
+        assert _run(client, verified_strategy).json()["sourcing"] == "started"
+        assert len(chains) == 1
+
+
+# --------------------------------------------------------------------------
+# M3: every reason enrolment can give has a sentence a person can act on
+# --------------------------------------------------------------------------
+
+
+def _standing_reasons() -> set[str]:
+    """Every reason code `standing_enrollment` can put in a result, found in
+    its SOURCE rather than listed here -- a hand-kept list is the thing that
+    went stale (`auto_enroll_ended`, `autopilot_on` and `channel_not_email`
+    were added there and read "Nobody was enrolled (auto enroll ended)").
+
+    The module-level reason constants (the block from NO_STANDING_SEQUENCE to
+    `_QUIET_REASONS`), the keys of its owner notices, and the
+    `sequence_<status>` code of every stopped status."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(standing))
+    assigned = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            assigned[node.targets[0].id] = node
+    first = assigned["NO_STANDING_SEQUENCE"].lineno
+    last = assigned["_QUIET_REASONS"].lineno
+    reasons = {node.value.value for node in assigned.values()
+               if first <= node.lineno < last and isinstance(node.value, ast.Constant)
+               and isinstance(node.value.value, str)}
+    reasons |= set(standing._NOTICE) | set(standing._QUIET_REASONS)
+    reasons |= {f"sequence_{status.value}" for status in engine.STOPPED_SEQUENCE_STATUSES}
+    return reasons
+
+
+class TestEveryEnrolmentReasonHasASentence:
+    def test_the_reasons_are_really_found(self):
+        found = _standing_reasons()
+        assert {standing.NO_NEW_LEADS, standing.AUTO_ENROLL_ENDED, standing.AUTOPILOT_ON,
+                standing.CHANNEL_NOT_EMAIL, standing.LAUNCH_REFUSED,
+                standing.CONFIRMATION_STALE, "sequence_paused",
+                "sequence_completed"} <= found
+        assert len(found) >= 14
+
+    @pytest.mark.parametrize("reason", sorted(_standing_reasons()))
+    def test_a_reason_reads_as_a_sentence_not_as_its_code(self, reason):
+        outcome = {"sequence_id": "x", "enrolled": 0, "held_back": 0, "reason": reason,
+                   "already_enrolled": 0, "detail": None}
+        if reason == standing.LAUNCH_REFUSED:
+            outcome["reason"] = f"{reason}: Connect a sending mailbox first."
+            outcome["detail"] = "Connect a sending mailbox first."
+
+        text = pipeline_run._enrollment_text(outcome)
+
+        assert text and text[0].isupper() and text.rstrip().endswith(".")
+        assert reason not in text, "the raw code is not a sentence"
+        assert not text.startswith("Nobody was enrolled ("), (
+            f"{reason!r} fell through to the generic fallback: {text!r}")
+
+    def test_the_three_that_were_missing_say_what_to_do(self):
+        def say(reason):
+            return pipeline_run._enrollment_text({"enrolled": 0, "reason": reason})
+
+        assert "end date" in say(standing.AUTO_ENROLL_ENDED)
+        assert "Switch it on again" in say(standing.AUTO_ENROLL_ENDED)
+        assert "Turn Autopilot off" in say(standing.AUTOPILOT_ON)
+        assert "email only" in say(standing.CHANNEL_NOT_EMAIL)
+
+    def test_an_ended_auto_enrol_period_reads_properly_in_the_summary(
+            self, client, db_session, test_user, verified_strategy, with_icp,
+            email_sequence, verified_leads, gmail_account):
+        _stand(db_session, email_sequence, test_user)
+        email_sequence.auto_enroll_ends_at = NOW - timedelta(days=1)
+        db_session.commit()
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["enrollment"]["reason"] == standing.AUTO_ENROLL_ENDED
+        assert "auto enroll ended" not in body["summary"]
+        assert "end date" in body["summary"]
+
+    def test_an_unknown_reason_still_never_breaks_the_summary(self):
+        text = pipeline_run._enrollment_text({"enrolled": 0, "reason": "something_new"})
+        assert text == "Nobody was enrolled (something new)."
+
+
+# --------------------------------------------------------------------------
+# The summary says when first messages are being spaced out
+# --------------------------------------------------------------------------
+
+
+class TestStaggeredFirstMessages:
+    def test_the_held_first_messages_are_counted_and_explained(
+            self, db_session, test_user, verified_strategy, with_icp, email_sequence,
+            verified_leads, sends):
+        for lead in verified_leads:
+            m_row = _due_message(db_session, email_sequence, lead)
+            m_row.scheduled_at = STAGGER_CLOSED - timedelta(minutes=5)
+        db_session.commit()
+
+        result = pipeline_run.run(db_session, verified_strategy, test_user,
+                                  now=STAGGER_CLOSED)
+
+        assert result["messages_dispatched_now"] == 1 and len(sends) == 1
+        assert result["messages_held_for_next_sweep"] == 2
+        assert "1 due message(s) handed to sending" in result["summary"]
+        assert "2 more" in result["summary"] and "next" in result["summary"]
+
+    def test_nothing_held_says_nothing_about_spacing(
+            self, db_session, test_user, verified_strategy, with_icp, email_sequence,
+            verified_leads, sends):
+        for lead in verified_leads:
+            _due_message(db_session, email_sequence, lead)
+
+        result = pipeline_run.run(db_session, verified_strategy, test_user, now=NOW)
+
+        assert result["messages_dispatched_now"] == 3
+        assert result["messages_held_for_next_sweep"] == 0
+        assert "more" not in result["summary"]

@@ -18,7 +18,11 @@ A third caller, `run_outbound_in_workspace`, raised for every caller.
 WHAT `run` DOES, FOR ONE STRATEGY
   1. Sourcing. If no lead batch of the strategy is in flight, start ONE --
      the daily job's batch (lead_tasks.start_discovery_batch, the daily job's
-     size). Never a second while one runs: that pays providers twice (M-46).
+     size, the same criteria). Never a second while one runs: that pays
+     providers twice (M-46), so the strategy row is locked from the in-flight
+     check to the insert, and a strategy whose Autopilot is enabled is left
+     to Autopilot, which sources its own batch. An in-flight batch that has
+     not moved for a while is reported as looking stuck, never failed here.
   2. Enrolment. If the strategy has a standing sequence, enrol its verified,
      not-yet-enrolled leads (standing_enrollment.enroll_new_leads); its
      result is reported unchanged.
@@ -45,10 +49,10 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ComplianceError
@@ -77,9 +81,21 @@ PLAN_LEAD_ROOM = "plan_lead_room"
 NO_ICP = "no_icp"
 OWNER_NOT_FOUND = "owner_not_found"
 SPEND_REFUSED = "spend_guard_refused"
+AUTOPILOT_SOURCES = "autopilot_sources"
+PUBLISH_FAILED = "publish_failed"
+FORECAST_NOT_LINKED = "forecast_not_linked"
 
 _SOURCING_TEXT = {
     BATCH_IN_FLIGHT: "A lead search for this strategy is already running.",
+    AUTOPILOT_SOURCES: ("Autopilot does the lead search for this strategy, so Run Pipeline "
+                        "did not start one of its own. Turn Autopilot off to search from "
+                        "this button."),
+    PUBLISH_FAILED: ("A lead search was created but could not be handed to the worker, so "
+                     "it was marked failed: nothing was searched and nothing was spent. "
+                     "Run the pipeline again."),
+    FORECAST_NOT_LINKED: ("The lead search is running, but its spend forecast could not be "
+                          "attached to it."),
+    STEP_ERROR: "The lead search could not be started.",
     PLAN_LEAD_ROOM: ("Your plan's lead limit for this strategy is reached, so no new "
                      "leads were searched for. Upgrade the plan or remove leads."),
     NO_ICP: ("This strategy has no lead-search criteria on record yet, so no search was "
@@ -89,6 +105,34 @@ _SOURCING_TEXT = {
 
 #: How many of a strategy's most recent batches are read for criteria.
 _ICP_LOOKBACK = 20
+
+
+def _now() -> datetime:
+    """The service's ONE clock reading per run (tests pin this)."""
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def stalled_after() -> timedelta:
+    """How long an in-flight batch may go without its row changing before a
+    click REPORTS it as looking stuck.
+
+    It is the recovery services' own heartbeat window (lead_batch_resume and
+    lead_recovery: twice the hard step limit), reused on purpose: a batch
+    older than this is exactly one the recovery routes stop treating as
+    running, so "it looks stuck, recover it" is said when recovery will act.
+    This is only a report. It is NOT a fourth "is this batch running?" rule
+    (M-46 lists three and says not to merge them): `batch_in_flight` alone
+    still decides whether a new batch may start, and nothing here fails or
+    resets a batch."""
+    from app.services import lead_batch_resume  # noqa: PLC0415
+
+    return lead_batch_resume._active_window()
 
 
 def rate_identity(user_id, strategy_id) -> str:
@@ -119,9 +163,10 @@ def known_icp(db: Session, strategy_id: uuid.UUID) -> dict | None:
     No model call: Autopilot's cached criteria first (what `update_icp`
     edits), then the strategy's most recent batch that carries any."""
     from app.services import autopilot  # noqa: PLC0415
+    from app.workers.lead_tasks import has_search_criteria  # noqa: PLC0415
 
     row = autopilot.row_for(db, strategy_id)
-    if row is not None and isinstance(row.icp_json, dict) and row.icp_json:
+    if row is not None and has_search_criteria(row.icp_json):
         return dict(row.icp_json)
     recent = db.execute(
         select(LeadBatch.icp_criteria_json)
@@ -130,29 +175,69 @@ def known_icp(db: Session, strategy_id: uuid.UUID) -> dict | None:
         .limit(_ICP_LOOKBACK)
     ).scalars().all()
     for criteria in recent:
-        if isinstance(criteria, dict) and criteria:
+        # "Carries any" is "would filter a search": `{"titles": []}` does not.
+        if has_search_criteria(criteria):
             return dict(criteria)
     return None
 
 
 def _sourcing(status: str, reason: str | None = None, *, message: str | None = None,
-              batch_id=None, requested: int | None = None) -> dict:
+              batch_id=None, requested: int | None = None,
+              stalled_since: datetime | None = None) -> dict:
     return {"sourcing": status, "sourcing_reason": reason,
             "sourcing_message": message or _SOURCING_TEXT.get(reason or ""),
             "sourcing_batch_id": str(batch_id) if batch_id is not None else None,
-            "sourcing_requested_leads": requested}
+            "sourcing_requested_leads": requested,
+            "sourcing_stalled_since": stalled_since.isoformat() if stalled_since else None}
 
 
-def _source(db: Session, strategy: Strategy) -> dict:
+def _in_flight(db: Session, strategy: Strategy, batch_id, now: datetime) -> dict:
+    """The answer for a strategy with a batch running -- and, when that batch
+    has not moved for longer than `stalled_after()`, the truth that it looks
+    stuck and where to recover it. The batch is not touched: it may be
+    mid-run (M-46), and failing it here would let a second one double-spend."""
+    row = db.execute(
+        select(LeadBatch.updated_at, LeadBatch.created_at)
+        .where(LeadBatch.id == batch_id, LeadBatch.strategy_id == strategy.id)
+    ).first()
+    last_moved = _aware((row.updated_at or row.created_at) if row is not None else None)
+    if last_moved is None or now - last_moved <= stalled_after():
+        return _sourcing(IN_FLIGHT, BATCH_IN_FLIGHT, batch_id=batch_id)
+    return _sourcing(
+        IN_FLIGHT, BATCH_IN_FLIGHT, batch_id=batch_id, stalled_since=last_moved,
+        message=("A lead search for this strategy is listed as running but has not moved "
+                 f"since {last_moved:%Y-%m-%d %H:%M} UTC, so it looks stuck. No new search "
+                 "starts while it is listed. To recover it, open the strategy's page and "
+                 "use the Stuck leads card (Resume verification); if that has nothing to "
+                 "resume, ask your administrator to clear the stuck search."))
+
+
+def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime) -> dict:
     """Start one discovery batch unless one is running or it is refused.
-    Cheapest check first; nothing is created before the last one passes."""
+    Cheapest check first; nothing is created before the last one passes.
+
+    A failure AFTER a batch row exists is answered here, with what is true
+    about that row, and recorded in `errors`; anything raised earlier is left
+    to `_step`, whose "could not be started" is then accurate."""
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
-    from app.services import business_dataset, notifications  # noqa: PLC0415
+    from app.services import (  # noqa: PLC0415
+        business_dataset,
+        notifications,
+        standing_enrollment,
+    )
     from app.workers import lead_tasks  # noqa: PLC0415
 
+    # Row lock on the strategy BEFORE the in-flight check (as the daily job
+    # takes it): a click racing another click, or the daily job, waits here.
+    standing_enrollment.lock_strategy(db, strategy.id)
     running = lead_tasks.batch_in_flight(db, strategy.id)
     if running is not None:
-        return _sourcing(IN_FLIGHT, BATCH_IN_FLIGHT, batch_id=running)
+        return _in_flight(db, strategy, running, now)
+    if standing_enrollment.autopilot_is_on(db, strategy.id):
+        # Autopilot's advance (queued by step 3 of this same click) sources
+        # its own batch and never asks `batch_in_flight`, so starting one
+        # here as well is two paid searches from one click.
+        return _sourcing(REFUSED, AUTOPILOT_SOURCES)
     room = lead_tasks.strategy_lead_room(db, strategy.id)
     if room is not None and room <= 0:
         # The chain enforces this per lead, but only AFTER the provider search
@@ -176,11 +261,48 @@ def _source(db: Session, strategy: Strategy) -> dict:
         return _sourcing(REFUSED, str(detail.get("error") or SPEND_REFUSED),
                          message=str(detail.get("message")
                                      or "Lead sourcing was refused by your spend limits."))
-    batch = lead_tasks.start_discovery_batch(
-        db, strategy.id, icp_criteria=criteria,
-        source_provider=business_dataset.choose_source(db, criteria))
-    spend_guard_api.link(db, forecast, batch_id=batch.id)
-    return _sourcing(STARTED, batch_id=batch.id, requested=batch.requested_leads)
+    try:
+        # Locks the strategy row again and re-asks `batch_in_flight` in the
+        # same transaction as the insert: the forecast above may have
+        # committed, which released the first lock.
+        batch = lead_tasks.start_discovery_batch(
+            db, strategy.id, icp_criteria=criteria,
+            source_provider=business_dataset.choose_source(db, criteria))
+    except lead_tasks.DiscoveryInFlight as exc:
+        return _in_flight(db, strategy, exc.batch_id, now)
+    except lead_tasks.NoSearchCriteria:
+        return _sourcing(REFUSED, NO_ICP)
+    except lead_tasks.DiscoveryPublishFailed as exc:
+        # Logged with its traceback where it happened. The batch is FAILED,
+        # so it blocks neither the next click nor the daily job.
+        errors.append("sourcing")
+        return _sourcing(STEP_ERROR, PUBLISH_FAILED, batch_id=exc.batch_id)
+    batch_id, requested = batch.id, batch.requested_leads
+    try:
+        spend_guard_api.link(db, forecast, batch_id=batch_id)
+    except Exception:  # noqa: BLE001 -- the batch IS running; say so, and say this failed
+        db.rollback()
+        logger.exception("pipeline_run forecast_link_failed strategy=%s batch=%s",
+                         strategy.id, batch_id)
+        errors.append("sourcing")
+        return _sourcing(STARTED, FORECAST_NOT_LINKED, batch_id=batch_id,
+                         requested=requested)
+    return _sourcing(STARTED, batch_id=batch_id, requested=requested)
+
+
+def _due_count(db: Session, strategy_id, now: datetime) -> int:
+    """This strategy's SCHEDULED messages due at `now` -- the rows dispatch
+    selects (same scope: outreach_tasks._strategy_scope). Read before the
+    dispatch so the ones it holds back for the stagger can be counted."""
+    from app.db.models import Lead, Message, MessageStatus  # noqa: PLC0415
+    from app.workers import outreach_tasks  # noqa: PLC0415
+
+    return int(db.execute(
+        select(func.count(Message.id))
+        .join(Lead, Lead.id == Message.lead_id)
+        .where(Message.status == MessageStatus.SCHEDULED, Message.scheduled_at <= now,
+               *outreach_tasks._strategy_scope(strategy_id))
+    ).scalar_one() or 0)
 
 
 # --------------------------------------------------------------------------
@@ -203,10 +325,13 @@ def _step(db: Session, name: str, strategy: Strategy, errors: list[str], fn, fai
         return failed
 
 
-#: A person's words for the standing-enrolment reason codes that are stable
-#: (app/services/standing_enrollment.py). Keyed by the STRING, not the
-#: constant, and with a generic fallback: a reason added there must never
-#: break this module, only read less well until it is listed.
+#: A person's words for each standing-enrolment reason
+#: (app/services/standing_enrollment.py), keyed by the STRING. Every reason
+#: that service can return has an entry here or in its own owner notices
+#: (standing_enrollment.NOTICE, used for any code not listed) --
+#: tests/test_pipeline_run.py reads the reasons out of that module's source
+#: and fails when one has no sentence. The generic fallback stays, so a
+#: reason added there can never break a run; it only fails that test.
 _ENROLLMENT_TEXT = {
     "no_new_leads": "No verified lead is waiting to be enrolled.",
     "no_standing_sequence": "This strategy has no standing sequence.",
@@ -214,17 +339,35 @@ _ENROLLMENT_TEXT = {
                              "record; switch automatic enrolment off and on to confirm."),
     "confirmation_stale": ("The standing sequence's lawful-basis confirmation is for an "
                            "older text; switch automatic enrolment off and on to confirm."),
-    "campaign_paused": "The campaign is paused.",
+    "campaign_paused": "The campaign is paused. Resume it to enrol leads again.",
     "campaign_ended": "The standing sequence's campaign has ended.",
-    "sequence_pending_approval": "The standing sequence is waiting for approval.",
+    "sequence_pending_approval": ("A launch of the standing sequence is waiting for a "
+                                  "manager's approval, so nobody was enrolled."),
     "sequence_paused": "The standing sequence is paused.",
     "sequence_completed": "The standing sequence is completed, so it takes no new leads.",
     "owner_not_found": _SOURCING_TEXT[OWNER_NOT_FOUND],
+    "auto_enroll_ended": ("Nobody new was enrolled: automatic enrolment reached its end "
+                          "date. People already enrolled keep receiving their remaining "
+                          "steps. Switch it on again to continue."),
+    "autopilot_on": ("Nobody was enrolled by the standing sequence: Autopilot is on for "
+                     "this strategy and enrols its leads itself. Turn Autopilot off to let "
+                     "the standing sequence enrol them."),
+    "channel_not_email": ("Nobody was enrolled: the standing sequence now has a step that "
+                          "is not email, and automatic enrolment is email only for now. "
+                          "Remove that step or switch automatic enrolment off."),
+    "launch_refused": "Enrolment was refused by the launch checks.",
+    "run_in_progress": ("Another enrolment run for this strategy is already in progress, "
+                        "so this click enrolled nobody itself; that run is enrolling the "
+                        "waiting leads."),
+    "run_error": ("The enrolment run failed part-way and enrolled nobody. Run the pipeline "
+                  "again; if it keeps failing, ask your administrator to check the logs."),
 }
 
 
 def _enrollment_text(outcome: dict | None) -> str | None:
     """Why enrolment enrolled nobody, in a person's words; None if it did."""
+    from app.services import standing_enrollment  # noqa: PLC0415
+
     if outcome is None:
         return ("This strategy has no standing sequence, so new leads are not enrolled "
                 "automatically. Switch on automatic enrolment on one sequence.")
@@ -232,9 +375,11 @@ def _enrollment_text(outcome: dict | None) -> str | None:
         return None
     reason = str(outcome.get("reason") or "no_new_leads")
     code, _, tail = reason.partition(":")
-    if code == "launch_refused":
-        return "Enrolment was refused: " + str(outcome.get("detail") or tail).strip()
-    return _ENROLLMENT_TEXT.get(code, f"Nobody was enrolled ({code.replace('_', ' ')}).")
+    refused = str(outcome.get("detail") or tail).strip()
+    if code == "launch_refused" and refused:
+        return "Enrolment was refused: " + refused
+    return (_ENROLLMENT_TEXT.get(code) or standing_enrollment.NOTICE.get(code)
+            or f"Nobody was enrolled ({code.replace('_', ' ')}).")
 
 
 def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = None,
@@ -242,20 +387,25 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     """Run the pipeline for ONE strategy and report every step.
 
     `strategy` is already ownership-checked and has passed `refusal`; `user`
-    is who pressed the button (logged by id only). `now` and `enqueue` are
-    the dispatch seams tests use. Never raises for a refused step."""
+    is who pressed the button (logged by id only). `now` is the ONE instant
+    the whole run is judged at -- `_now()` when not given -- and is handed to
+    the stalled-batch report, enrolment and dispatch alike; `enqueue` is the
+    dispatch seam tests use. Never raises for a refused step."""
     from app.services import standing_enrollment  # noqa: PLC0415
     from app.workers import autopilot_tasks  # noqa: PLC0415
     from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
 
     errors: list[str] = []
     strategy_id = strategy.id
+    now = _aware(now) if now is not None else _now()
 
     # 1. Sourcing -------------------------------------------------------------
+    # `_step`'s fallback is for a failure BEFORE any batch row exists; one
+    # after it is answered by `_source` itself, with what is true of the row.
     result: dict = {"strategy_id": str(strategy_id)}
-    result.update(_step(db, "sourcing", strategy, errors, lambda: _source(db, strategy),
-                        _sourcing(STEP_ERROR, STEP_ERROR,
-                                  message="The lead search could not be started.")))
+    result.update(_step(db, "sourcing", strategy, errors,
+                        lambda: _source(db, strategy, errors, now),
+                        _sourcing(STEP_ERROR, STEP_ERROR)))
 
     # 2. Enrolment into the standing sequence ---------------------------------
     def _enroll() -> tuple[bool, dict | None]:
@@ -276,10 +426,17 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     result["advance_queued"] = bool(queued)      # the field older clients read
 
     # 4. Dispatch: this strategy's due messages only --------------------------
-    dispatched = _step(
-        db, "dispatch", strategy, errors,
-        lambda: dispatch_due_messages_impl(db, now, enqueue, strategy_id=strategy_id), [])
+    # First-touch messages are STAGGERED by the dispatch (send-stagger.md):
+    # those that do not fit before the next sweep are left SCHEDULED for it.
+    # Counted here, because "3 handed to sending" while 40 wait reads as a fault.
+    def _dispatch() -> tuple[list, int]:
+        due = _due_count(db, strategy_id, now)
+        sent = dispatch_due_messages_impl(db, now, enqueue, strategy_id=strategy_id)
+        return sent, max(due - len(sent), 0)
+
+    dispatched, held_messages = _step(db, "dispatch", strategy, errors, _dispatch, ([], 0))
     result["messages_dispatched_now"] = len(dispatched)
+    result["messages_held_for_next_sweep"] = held_messages
 
     # ---- the verdict ---------------------------------------------------------
     result["errors"] = errors
@@ -297,10 +454,19 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
         did.append(f"{len(dispatched)} due message(s) handed to sending")
     nothing = not did
     why = []
-    if result["sourcing"] != STARTED and result["sourcing_message"]:
+    # A clean start has no message; a start with a problem (reason set) does.
+    if result["sourcing_message"] and (result["sourcing"] != STARTED
+                                       or result["sourcing_reason"]):
         why.append(result["sourcing_message"])
     if not enrolled and "enrollment" not in errors:
         why.append(_enrollment_text(enrollment))
+    if held_messages:
+        from app.config import settings  # noqa: PLC0415
+
+        why.append(f"{held_messages} more first message(s) are due and were not handed over "
+                   "yet: first messages are spaced out rather than sent at once, so the "
+                   "rest follow at the next sending sweep (within about "
+                   f"{settings.beat_sweep_minutes} minutes).")
     result["nothing_happened"] = nothing
     result["nothing_happened_reason"] = " ".join(w for w in why if w) if nothing else None
     failed = ("Failed: " + ", ".join(errors) + ". ") if errors else ""

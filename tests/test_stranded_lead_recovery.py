@@ -430,6 +430,14 @@ class TestAnExhaustedStageIsTerminal:
         verified_strategy.campaign_state = sequence_engine.CAMPAIGN_ACTIVE
         db_session.commit()
         batch = _batch(db_session, verified_strategy, error=None)
+        # Setup only: the daily job no longer starts a batch for a strategy
+        # with NO lead-search criteria on record (an unfiltered provider
+        # search -- tests/test_auto_discovery_deadlock.py,
+        # TestTheDailyJobNeverSearchesUnfiltered), so this strategy's batch
+        # carries some. What is asserted below is unchanged.
+        batch.icp_criteria_json = {"titles": ["Owner"], "locations": ["Texas"]}
+        batch.updated_at = STALE            # stays pinned, as _batch pins it
+        db_session.commit()
         batch_id = batch.id
         assert lead_tasks.auto_discover_leads_impl(db_session) == {"started": 0, "skipped": 1}
 

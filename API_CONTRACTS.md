@@ -72,7 +72,7 @@ from `app/config.py` (overridable by env). Exceeded → 429, `Retry-After`,
 | `RATE_LIMIT_LEADS_SOURCE` 5 | user; user + strategy for `pipeline_run` | `leads_source`, `customers_import`, `pipeline_run` (`POST /strategies/{id}/run-outbound` and the `run_outbound` connector tools, one bucket per strategy) |
 | `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute |
 | `RATE_LIMIT_AGENT_RUN` 120 | user | `agent_run` |
-| `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions |
+| `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions, `smtp_account_test` (`POST /smtp-accounts/{id}/test`) |
 | `RATE_LIMIT_CALENDAR_WRITE` 300 | user | `calendar_write` |
 | `RATE_LIMIT_AUTH` 10 | account / IP | password confirm, auth endpoints |
 | `RATE_LIMIT_OTP_SEND` 5, `RATE_LIMIT_OTP_VERIFY` 10 | user / phone | phone OTP |

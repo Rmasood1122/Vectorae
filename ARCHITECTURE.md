@@ -168,6 +168,7 @@ flowchart TD
 | Provider 5xx | `app/core/circuit_breaker.py`, tenacity retries | Step retried, then task error row | circuit breaker thresholds in env |
 | Bounce spike | `BOUNCE_RATE_PAUSE_THRESHOLD` | Campaign → `paused_bounce_rate` | automatic pause |
 | AI spend overrun | spend guard | `monthly_spend_cap_reached` / per-plan daily cap | `app/services/spend_guard.py` |
+| Standing-sequence sweep overlaps another enrolment run (beat entry `standing-enrollment-sweep`, hourly; the finalize hook and Run Pipeline call the same service) | the later run returns `run_in_progress`; `standing_enrollment_sweep_complete` log line carries `in_progress` and `failed` counts | none: the run holding the lock does the work, the next hourly sweep picks up the rest | PostgreSQL advisory lock per strategy on its own connection (`app/services/standing_enrollment.py` `_run_lock`); unique `(sequence_id, lead_id)` as backstop; `standing_run_started` / `standing_run_finished` audit rows show a run that died in between |
 | Second Alembic head | `quick_gate.sh` migrations step, `verify-backend-postgres` | deploy breaks at boot | gate |
 | Dependency drift image vs CI | `tests/test_dependency_pins.py` | image fails at import (structlog, psycopg incidents) | pins mirrored in `pyproject.toml` and `requirements.txt` |
 

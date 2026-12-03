@@ -276,6 +276,9 @@ class SequenceOut(BaseModel):
     auto_enroll_last_run_at: datetime | None = None
     auto_enroll_last_reason: str | None = None
     auto_enroll_last_enrolled: int | None = None
+    # Eligible leads the pacing caps left for the next run (null = the last
+    # run was refused before pacing).
+    auto_enroll_last_held_back: int | None = None
 
 
 class EnrollRequest(BaseModel):
@@ -388,7 +391,8 @@ def _standing_http_error(exc: standing_enrollment.StandingEnrollmentError) -> HT
         return HTTPException(status_code=409, detail={
             "error": "standing_autopilot_on", "message": str(exc)})
     if isinstance(exc, standing_enrollment.DurationInvalid):
-        return HTTPException(status_code=422, detail=str(exc))
+        return HTTPException(status_code=422, detail={
+            "error": "standing_duration_invalid", "message": str(exc)})
     return HTTPException(status_code=409, detail={
         "error": "standing_sequence_unavailable", "message": str(exc)})
 

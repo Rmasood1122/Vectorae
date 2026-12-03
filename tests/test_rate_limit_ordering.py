@@ -38,6 +38,9 @@ RATE_LIMITED_ROUTES = [
     ("/sequences/{sequence_id}/steps", "POST"),  # append steps to a live cadence
     # Run Pipeline can start a paid sourcing batch (docs/features/run-pipeline.md).
     ("/strategies/{strategy_id}/run-outbound", "POST"),
+    # Opens an outbound SMTP connection to a caller-chosen host
+    # (docs/features/inactive-mailboxes.md).
+    ("/smtp-accounts/{account_id}/test", "POST"),
 ]
 
 

@@ -42,10 +42,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.db import models as m
-from app.services import autopilot, sequence_engine
+from app.services import autopilot, business_dataset, sequence_engine
+from app.services import standing_enrollment as standing
 from app.workers import lead_tasks
 
 NOW = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)
+
+#: The lead-search criteria on record for a strategy built here. Every batch
+#: `_batch` makes carries them unless a test says otherwise: since the B1 fix
+#: (see TestTheDailyJobNeverSearchesUnfiltered) the daily job starts nothing
+#: for a strategy with none, so a strategy needs some for the in-flight rule
+#: below to be what decides the outcome.
+ICP = {"titles": ["Owner"], "industries": ["fire protection"], "locations": ["Texas"]}
 
 LIVE_STAGES = (m.BatchStage.SOURCING, m.BatchStage.ENRICHING,
                m.BatchStage.QUALIFYING, m.BatchStage.FINDING_EMAILS,
@@ -75,9 +83,9 @@ def _strategy(db) -> m.Strategy:
     return strategy
 
 
-def _batch(db, strategy, stage, *, error=None, updated=None) -> m.LeadBatch:
+def _batch(db, strategy, stage, *, error=None, updated=None, icp=ICP) -> m.LeadBatch:
     batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=50,
-                        stage=stage, error=error)
+                        stage=stage, error=error, icp_criteria_json=icp)
     db.add(batch)
     db.commit()
     if updated is not None:                      # onupdate would overwrite it
@@ -216,6 +224,192 @@ class TestDeliberatelyNotAutopilotsPredicate:
         strategy = _strategy(db_session)
         batch = _batch(db_session, strategy, stage)
         assert autopilot._batch_done(batch, NOW) is True
+
+
+class TestTheDailyJobNeverSearchesUnfiltered:
+    """B1 (compliance). The daily job created its batch with NO criteria, and
+    `source_leads_impl` then searched the provider with `{}`: fifty people
+    with no title, industry or location filter. With a standing sequence
+    (docs/features/standing-sequence.md) those people are enrolled and
+    emailed when the batch finalizes. The job now uses the criteria and the
+    source the Run Pipeline button uses, skips a strategy that has none, and
+    `start_discovery_batch` refuses empty criteria for every caller."""
+
+    def test_the_daily_batch_carries_the_criteria_on_record(
+            self, db_session, no_chain) -> None:
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.FINALIZED)
+
+        assert lead_tasks.auto_discover_leads_impl(db_session)["started"] == 1
+
+        fresh = db_session.query(m.LeadBatch).filter(
+            m.LeadBatch.stage == m.BatchStage.SOURCING).one()
+        assert fresh.icp_criteria_json == ICP, "an unfiltered provider search"
+        # The source the button would choose for these criteria, not blindly
+        # the configured provider.
+        assert fresh.source_provider == business_dataset.choose_source(db_session, ICP)
+        assert no_chain == [str(fresh.id)]
+
+    def test_autopilots_cached_criteria_win_as_they_do_for_the_button(
+            self, db_session) -> None:
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.FINALIZED)
+        newer = {"titles": ["Facilities Manager"], "locations": ["Ohio"]}
+        db_session.add(m.AutopilotLaunch(strategy_id=strategy.id, enabled=False,
+                                         icp_json=newer))
+        db_session.commit()
+
+        lead_tasks.auto_discover_leads_impl(db_session)
+
+        fresh = db_session.query(m.LeadBatch).filter(
+            m.LeadBatch.stage == m.BatchStage.SOURCING).one()
+        assert fresh.icp_criteria_json == newer
+
+    @pytest.mark.parametrize("on_record", [None, {}, {"titles": [], "locations": []},
+                                           {"unknown_key": "x"}],
+                             ids=["none", "empty", "empty-lists", "no-search-key"])
+    def test_a_strategy_without_criteria_is_skipped_and_counted(
+            self, db_session, no_chain, caplog, on_record) -> None:
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.FINALIZED, icp=on_record)
+
+        with caplog.at_level("WARNING", logger=lead_tasks.logger.name):
+            result = lead_tasks.auto_discover_leads_impl(db_session)
+
+        assert result == {"started": 0, "skipped": 0, "no_icp": 1}
+        assert no_chain == []
+        assert db_session.query(m.LeadBatch).count() == 1, "no batch may be created"
+        warned = [r.getMessage() for r in caplog.records if "no_icp" in r.getMessage()]
+        assert len(warned) == 1 and str(strategy.id) in warned[0]
+        assert "leadpilot.dev" not in warned[0], "ids only, never a person (R-S5)"
+
+    def test_one_strategy_without_criteria_does_not_stop_the_others(
+            self, db_session, no_chain) -> None:
+        bare = _strategy(db_session)
+        other = m.Strategy(product_id=bare.product_id, flow_type=m.FlowType.NO_CLIENTS,
+                           campaign_state=sequence_engine.CAMPAIGN_ACTIVE)
+        db_session.add(other)
+        db_session.commit()
+        _batch(db_session, other, m.BatchStage.FINALIZED)
+
+        result = lead_tasks.auto_discover_leads_impl(db_session)
+
+        assert result == {"started": 1, "skipped": 0, "no_icp": 1}
+        assert db_session.query(m.LeadBatch).filter(
+            m.LeadBatch.strategy_id == bare.id).count() == 0
+
+    @pytest.mark.parametrize("criteria", [None, {}, {"titles": [], "keywords": []},
+                                          {"unknown_key": "x"}],
+                             ids=["none", "empty", "empty-lists", "no-search-key"])
+    def test_start_discovery_batch_refuses_empty_criteria(
+            self, db_session, no_chain, criteria) -> None:
+        """No caller can start an unfiltered search by omission."""
+        strategy = _strategy(db_session)
+
+        with pytest.raises(lead_tasks.NoSearchCriteria):
+            if criteria is None:
+                lead_tasks.start_discovery_batch(db_session, strategy.id)
+            else:
+                lead_tasks.start_discovery_batch(db_session, strategy.id,
+                                                 icp_criteria=criteria)
+
+        assert db_session.query(m.LeadBatch).count() == 0
+        assert no_chain == []
+
+
+class TestABatchThatCouldNotBePublished:
+    """M1. The batch row is committed before its chain is published. When the
+    publish raised, the row stayed at SOURCING with no chain behind it and
+    blocked the daily job and the Run Pipeline button for ever."""
+
+    def test_it_is_marked_failed_and_the_failure_is_raised(
+            self, db_session, monkeypatch) -> None:
+        strategy = _strategy(db_session)
+
+        def broker_down(batch_id):
+            raise ConnectionError("broker down")
+
+        monkeypatch.setattr(lead_tasks, "start_lead_chain", broker_down)
+
+        with pytest.raises(lead_tasks.DiscoveryPublishFailed) as raised:
+            lead_tasks.start_discovery_batch(db_session, strategy.id, icp_criteria=ICP)
+
+        batch = db_session.query(m.LeadBatch).one()
+        assert raised.value.batch_id == batch.id
+        assert batch.stage is m.BatchStage.FAILED
+        assert batch.error and "broker down" not in batch.error
+        assert lead_tasks.batch_in_flight(db_session, strategy.id) is None
+
+    def test_the_next_daily_run_starts_a_batch(self, db_session, monkeypatch) -> None:
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.FINALIZED)
+        published: list[str] = []
+
+        def broker_down(batch_id):
+            raise ConnectionError("broker down")
+
+        monkeypatch.setattr(lead_tasks, "start_lead_chain", broker_down)
+        with pytest.raises(lead_tasks.DiscoveryPublishFailed):
+            lead_tasks.auto_discover_leads_impl(db_session)
+        db_session.rollback()
+
+        monkeypatch.setattr(lead_tasks, "start_lead_chain", published.append)
+        assert lead_tasks.auto_discover_leads_impl(db_session)["started"] == 1
+        assert len(published) == 1
+
+
+class TestNoSecondBatchByARace:
+    """M2(a). "Is one in flight?" and the insert were two statements with
+    nothing between them: two callers could both read "none" and both pay."""
+
+    def test_the_strategy_row_is_locked_before_the_in_flight_check(
+            self, db_session, monkeypatch) -> None:
+        strategy = _strategy(db_session)
+        _batch(db_session, strategy, m.BatchStage.FINALIZED)
+        order: list[tuple] = []
+        real_check = lead_tasks.batch_in_flight
+        real_lock = getattr(standing, "lock_strategy", lambda db, sid: None)
+
+        def lock(db, strategy_id):
+            order.append(("lock", strategy_id))
+            return real_lock(db, strategy_id)
+
+        def check(db, strategy_id):
+            order.append(("in_flight", strategy_id))
+            return real_check(db, strategy_id)
+
+        monkeypatch.setattr(standing, "lock_strategy", lock, raising=False)
+        monkeypatch.setattr(lead_tasks, "batch_in_flight", check)
+
+        lead_tasks.auto_discover_leads_impl(db_session)
+
+        assert order and order[0] == ("lock", strategy.id), order
+        # ...and again immediately before the insert, in the same transaction.
+        last_check = max(i for i, step in enumerate(order) if step[0] == "in_flight")
+        assert order[last_check - 1] == ("lock", strategy.id), order
+
+    def test_the_lock_is_a_row_lock_on_the_strategy(self, db_session) -> None:
+        """SQLite ignores FOR UPDATE, so the statement itself is asserted."""
+        from sqlalchemy.dialects import postgresql
+
+        strategy = _strategy(db_session)
+        sql = str(standing._lock_statement(strategy.id).compile(
+            dialect=postgresql.dialect()))
+        assert "FOR UPDATE" in sql and "strategies" in sql
+        assert standing.lock_strategy is standing._lock_strategy
+
+    def test_start_discovery_batch_refuses_a_second_batch_itself(
+            self, db_session, no_chain) -> None:
+        """A caller that asked, and then lost the race: the batch that won is
+        named and nothing is created."""
+        strategy = _strategy(db_session)
+        running = _batch(db_session, strategy, m.BatchStage.ENRICHING)
+
+        with pytest.raises(lead_tasks.DiscoveryInFlight) as raised:
+            lead_tasks.start_discovery_batch(db_session, strategy.id, icp_criteria=ICP)
+
+        assert raised.value.batch_id == running.id
+        assert db_session.query(m.LeadBatch).count() == 1 and no_chain == []
 
 
 class _frozen:

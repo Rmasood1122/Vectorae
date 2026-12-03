@@ -21,12 +21,24 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.db import models as m
+from app.services import pipeline_run
 from app.workers import lead_tasks, outreach_tasks
 from tests.conftest import auth_headers
 from tests.mcp.conftest import call_tool, data, error_text
 
 ICP = {"titles": ["Owner"], "industries": ["fire protection"], "locations": ["Texas"]}
 WRITE = "leadpilot:read leadpilot:write"
+
+#: THE clock of every test in this file (M-69): the tools and the route run at
+#: `pipeline_run._now()`, pinned by the autouse `clock` fixture, and every
+#: timestamp compared against it is built from this constant.
+NOW = datetime(2026, 12, 2, 10, 17, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch) -> datetime:
+    monkeypatch.setattr(pipeline_run, "_now", lambda: NOW, raising=False)
+    return NOW
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +67,7 @@ def sends(monkeypatch) -> list[str]:
 def _batch(db, strategy, stage, *, icp=None) -> m.LeadBatch:
     batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=50, stage=stage,
                         icp_criteria_json=icp, source_provider="fakesource",
-                        verifier_provider="fakeverifier")
+                        verifier_provider="fakeverifier", created_at=NOW, updated_at=NOW)
     db.add(batch)
     db.commit()
     return batch
@@ -65,7 +77,7 @@ def _due_message(db, sequence, lead) -> m.Message:
     row = m.Message(sequence_id=sequence.id, lead_id=lead.id, channel=m.ChannelType.EMAIL,
                     step_no=1, template="brief", subject="Hello", body="body",
                     status=m.MessageStatus.SCHEDULED,
-                    scheduled_at=datetime.now(timezone.utc) - timedelta(minutes=5))
+                    scheduled_at=NOW - timedelta(minutes=5))
     db.add(row)
     db.commit()
     return row

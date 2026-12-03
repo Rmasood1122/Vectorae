@@ -505,7 +505,8 @@ def run_outbound(
     All of it is `pipeline_run.run` (docs/features/run-pipeline.md), which the
     `run_outbound` connector tools call too:
       1. starts ONE lead-sourcing batch unless one is already in flight or it
-         is refused (plan lead room, spend cap, no search criteria on record);
+         is refused (Autopilot enabled, plan lead room, spend cap, no search
+         criteria on record); a batch that looks stuck is reported as such;
       2. enrols verified, not-yet-enrolled leads into the strategy's standing
          sequence, if it has one;
       3. nudges Autopilot and says whether anything was queued;

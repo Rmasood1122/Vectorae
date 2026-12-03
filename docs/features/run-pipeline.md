@@ -1,6 +1,6 @@
 # Run Pipeline: one click, one strategy, the truth about what happened
 
-**Route** `POST /strategies/{strategy_id}/run-outbound` (the Pipeline page's "Run Pipeline" button) · **Connector tools** `run_outbound`, `run_outbound_in_workspace` · **Service** `app/services/pipeline_run.py` (`run`, `refusal`, `known_icp`, `rate_identity`) · **Workers** `app/workers/lead_tasks.py` (`batch_in_flight`, `start_discovery_batch`), `app/workers/outreach_tasks.py` (`dispatch_due_messages_impl(strategy_id=...)`, `_strategy_scope`) · **Tests** `tests/test_pipeline_run.py`, `tests/mcp/test_run_outbound_tools.py` · **Rules** R-C4, R-C6, R-C7, R-L1, R-L6
+**Route** `POST /strategies/{strategy_id}/run-outbound` (the Pipeline page's "Run Pipeline" button) · **Connector tools** `run_outbound`, `run_outbound_in_workspace` · **Service** `app/services/pipeline_run.py` (`run`, `refusal`, `known_icp`, `rate_identity`, `stalled_after`) · **Workers** `app/workers/lead_tasks.py` (`batch_in_flight`, `start_discovery_batch`, `has_search_criteria`, `auto_discover_leads_impl`), `app/workers/outreach_tasks.py` (`dispatch_due_messages_impl(strategy_id=...)`, `_strategy_scope`) · **Tests** `tests/test_pipeline_run.py`, `tests/mcp/test_run_outbound_tools.py`, `tests/test_auto_discovery_deadlock.py` · **Rules** R-C4, R-C6, R-C7, R-L1, R-L6
 
 ## The requirement
 
@@ -24,7 +24,7 @@ Measured on the base commit; the failing run of the new tests is the record.
 
 The route, and both connector tools, call `pipeline_run.run(db, strategy, user)`. For that one strategy, in this order:
 
-1. **Sourcing.** If no lead batch of the strategy is in flight, start one. It is the daily job's batch: the same function (`lead_tasks.start_discovery_batch`), the same size (`AUTO_DISCOVERY_LEADS_PER_RUN`) and the same in-flight rule (`lead_tasks.batch_in_flight`: any stage other than `FINALIZED` or `FAILED`). The daily job was changed to call those two functions instead of holding the code inline; what it does is unchanged.
+1. **Sourcing.** If no lead batch of the strategy is in flight, start one. It is the daily job's batch: the same function (`lead_tasks.start_discovery_batch`), the same size (`AUTO_DISCOVERY_LEADS_PER_RUN`), the same criteria and source (`pipeline_run.known_icp`, `business_dataset.choose_source`) and the same in-flight rule (`lead_tasks.batch_in_flight`: any stage other than `FINALIZED` or `FAILED`). A strategy whose Autopilot is enabled is not sourced by the button at all (see "No double spend").
 2. **Enrolment.** If the strategy has a standing sequence (`docs/features/standing-sequence.md`), call `standing_enrollment.enroll_new_leads`. Its dict is returned unchanged under `enrollment`.
 3. **Autopilot.** The same `enqueue_advance` call as before. Its real return value is reported.
 4. **Dispatch.** Enqueue this strategy's due `scheduled` messages, and no other strategy's.
@@ -36,12 +36,15 @@ Leads found by step 1 are not ready when the request returns. The chain runs on 
 | `sourcing` | `sourcing_reason` | When |
 |---|---|---|
 | `started` | `null` | A batch was created and its chain published. `sourcing_batch_id`, `sourcing_requested_leads`. |
-| `in_flight` | `batch_in_flight` | A batch of this strategy is still running. `sourcing_batch_id` is that batch. Nothing is started: a second batch pays the providers twice (M-46). |
+| `in_flight` | `batch_in_flight` | A batch of this strategy is still running. `sourcing_batch_id` is that batch. Nothing is started: a second batch pays the providers twice (M-46). When that batch looks stuck, `sourcing_stalled_since` is set (see "A batch that looks stuck"). |
+| `refused` | `autopilot_sources` | Autopilot is enabled for the strategy. Autopilot sources its own batch, so the button does not. |
 | `refused` | `plan_lead_room` | `lead_tasks.strategy_lead_room` is 0: the plan's `max_leads_per_strategy` is reached. |
 | `refused` | `no_icp` | No lead-search criteria are on record for the strategy. |
 | `refused` | `monthly_spend_cap_reached` | The F07 forecast for the batch does not fit the account's monthly cap (`spend_guard_api.guard_enrichment_run`, the check the Find-leads button and Autopilot use). The refused forecast is stored, as it is for them. |
 | `refused` | `owner_not_found` | The strategy's product has no owner row. |
-| `error` | `error` | The step raised. See "A failing step". |
+| `error` | `publish_failed` | The batch row was created but its chain could not be handed to the worker. The batch has been marked `FAILED` (`sourcing_batch_id` names it), nothing was searched or spent, and the next click can start one. `ok` is `false`. |
+| `error` | `error` | The step raised before any batch existed. See "A failing step". |
+| `started` | `forecast_not_linked` | The batch is running, but its spend forecast could not be attached to it. `ok` is `false`, `errors` holds `sourcing`. |
 
 `sourcing_message` carries the sentence a person can read.
 
@@ -49,11 +52,34 @@ Leads found by step 1 are not ready when the request returns. The chain runs on 
 
 `pipeline_run.known_icp` makes no model call. It returns Autopilot's cached criteria (`autopilot_launches.icp_json`, which the `update_icp` tool edits) when there are any, otherwise the criteria of the strategy's most recent batch that carries some. The source (`dataset` or the provider) is chosen from those criteria by `business_dataset.choose_source`, as Find leads does.
 
-With no criteria on record the answer is `refused` / `no_icp`. **This is where the button differs from the daily job on purpose.** The daily job creates its batch with no criteria and the configured provider, and `source_leads_impl` then searches with `{}`: an unfiltered provider search. That was already true and is not changed here (see "Not changed"). A click must not start an unfiltered search whose leads the standing sequence would then enrol and write to, so it reuses the criteria a person or the research already produced, and refuses when there are none. Pressing **Find leads** once puts criteria on record.
+With no criteria on record the answer is `refused` / `no_icp`. Pressing **Find leads** once puts criteria on record.
+
+"Criteria" means criteria that would filter a search: at least one of `titles`, `industries`, `locations`, `company_size_ranges`, `keywords` holds a value (`lead_tasks.has_search_criteria`). `{}` and `{"titles": []}` both build an empty provider query, which returns arbitrary people.
+
+### The daily job uses the same criteria, and no batch starts without any
+
+The daily job (`leadpilot.leads.auto_discover`) used to create its batch with no criteria and the configured provider. `source_leads_impl` then searched with `{}`: fifty people with no title, industry or location filter. With a standing sequence those people were enrolled when the batch finalized, and emailed.
+
+Now, for each active strategy, the daily job reads `known_icp` and chooses the source with `choose_source`, exactly as the button does. A strategy with no criteria on record is skipped: the job logs a warning (`auto_discover_leads no_icp strategy=<id>`, ids only) and counts it. The job's return is `{"started": N, "skipped": N}` as before, plus `"no_icp": N` when at least one strategy was skipped for that reason. The key is absent when the count is zero.
+
+`start_discovery_batch` refuses empty criteria for every caller: it raises `NoSearchCriteria` and creates nothing. There is no default, so a new caller cannot start an unfiltered search by leaving the argument out.
+
+### No double spend
+
+Two things could start two paid searches for one strategy.
+
+- **A race.** "Is a batch in flight?" and the insert were two statements. The button and the daily job now take a row lock on the strategy (`SELECT ... FOR UPDATE`, `standing_enrollment.lock_strategy`) before the in-flight check. `start_discovery_batch` takes it again and asks `batch_in_flight` again in the same transaction as the insert, and raises `DiscoveryInFlight` when another batch got there first; the button then answers `in_flight` with that batch's id. The second lock is needed because the spend forecast between the two may commit, which releases the first. SQLite ignores `FOR UPDATE`, so the tests assert the order of the calls and the statement, and replay the race by committing a batch between the check and the insert.
+- **Autopilot.** With Autopilot enabled and no batch of its own yet, one click started the button's batch and queued an Autopilot advance that sources another (`autopilot.advance` does not ask `batch_in_flight`). The button now answers `refused` / `autopilot_sources` for a strategy whose Autopilot is enabled and leaves the search to Autopilot. The nudge in step 3 is unchanged.
+
+### A batch that looks stuck
+
+An in-flight batch whose row has not changed for longer than `pipeline_run.stalled_after()` is reported: `sourcing` stays `in_flight`, `sourcing_stalled_since` is the ISO time the row last changed, and the summary says the search looks stuck and to use the strategy page's Stuck leads card. The window is the recovery services' own heartbeat window (`lead_batch_resume._active_window`, twice the hard step limit), so the report appears when those routes stop treating the batch as running.
+
+This is a report only. The batch is not failed or reset, and `batch_in_flight` alone still decides whether a new batch may start. M-46 lists three "is this batch running?" rules that answer different questions; this adds none.
 
 ### Checks that are stricter than the daily job's
 
-The daily job checks nothing before it creates a batch; the plan's lead room and the monthly spend cap are enforced inside the chain (`source_leads_impl` per lead, `spend_guard.batch_scope` per provider call). Those still apply to a batch started here. The click adds two checks before a batch exists, so a refusal is said out loud instead of appearing as a batch that silently adds nothing:
+The daily job checks only the in-flight rule and the criteria before it creates a batch; the plan's lead room and the monthly spend cap are enforced inside the chain (`source_leads_impl` per lead, `spend_guard.batch_scope` per provider call). Those still apply to a batch started here. The click adds two checks before a batch exists, so a refusal is said out loud instead of appearing as a batch that silently adds nothing:
 
 - plan lead room, because the chain's own check runs after the provider search has been paid for;
 - the F07 forecast, because every other user-triggered sourcing path has it.
@@ -74,24 +100,35 @@ HTTP 202. `ok`, `summary`, `nothing_happened` and one group of fields per step:
   "sourcing_message": null,
   "sourcing_batch_id": "…",
   "sourcing_requested_leads": 50,
+  "sourcing_stalled_since": null,
   "standing_sequence": true,
-  "enrollment": {"sequence_id": "…", "enrolled": 12, "held_back": 0, "reason": null},
+  "enrollment": {"sequence_id": "…", "enrolled": 12, "held_back": 0, "reason": null,
+                 "already_enrolled": 0, "detail": null},
   "autopilot": "off",
   "advance_queued": false,
   "messages_dispatched_now": 3,
+  "messages_held_for_next_sweep": 0,
   "errors": []
 }
 ```
 
-- `enrollment` is `null` when the strategy has no standing sequence (`standing_sequence: false`); the summary says so.
+- `enrollment` is `null` when the strategy has no standing sequence (`standing_sequence: false`); the summary says so. Otherwise it is the standing service's dict, unchanged: `already_enrolled` counts leads someone else enrolled first, and `detail` is the launch gate's refusal in full when `reason` starts with `launch_refused`.
+- When nobody was enrolled, the summary gives the reason as a sentence. Every reason the standing service can return has one (`pipeline_run._ENROLLMENT_TEXT`, then the standing service's own owner notice); a test reads the reasons out of that service's source and fails when one has none.
 - `autopilot` is `queued`, `off` or `error`. `advance_queued` is kept for the existing web client and is now the real value.
 - `messages_dispatched_now` counts messages handed to the send task for this strategy. Each still passes every send-time check, daily send approval included, so "dispatched" is not "sent".
+- `messages_held_for_next_sweep` counts due messages the dispatch did not hand over. First-touch messages are spaced out (`docs/features/send-stagger.md`), and those that do not fit before the next sweep stay scheduled for it. When it is above zero the summary says how many and that they follow at the next sweep.
 - `nothing_happened` is `true` when no batch was started, nobody was enrolled, Autopilot was not queued and no message was dispatched. `nothing_happened_reason` joins the sourcing sentence and the enrolment sentence. An in-flight batch with nothing else to do is reported as nothing happened, with that reason.
 - `ok` is `false` only when a step raised.
 
 ### A failing step
 
 Each step runs on its own. A step that raises is logged with its traceback, the session is rolled back, the step's name is appended to `errors`, and the later steps still run: a batch that was started must not be hidden behind a 500 from the dispatch. Exception text never reaches the response. A `ComplianceError` is not caught (R-L6).
+
+The sourcing step says "could not be started" only when no batch row exists. A failure after the row was created is reported as what is true of that row: `publish_failed` (the batch is `FAILED`) or `forecast_not_linked` (the batch is running).
+
+### One clock per run
+
+`run` reads the time once (`pipeline_run._now()`, or its `now` argument) and hands that instant to the stuck-batch report, to enrolment and to dispatch. The route and the connector tools pass no `now`. The Spend Guard forecast, the rate limiter and the launch gate read their own clocks.
 
 ### Refusals of the whole call
 
@@ -126,14 +163,22 @@ No new error code.
 
 ## Not changed, and worth knowing
 
-- **The daily job still sources with no criteria.** `auto_discover_leads_impl` creates its batch without `icp_criteria_json` and with `settings.lead_source_provider`, so its search is unfiltered and never uses the shared dataset. With a standing sequence, those leads are enrolled when the batch finalizes. Reported, not fixed here (R-C1).
-- **A batch whose chain could not be published stays in flight.** `start_discovery_batch` commits the batch and then publishes. If publishing raises, the batch is left at `SOURCING` with no chain; it blocks the daily job and this button until something moves it. The click reports `sourcing: "error"`. The daily job had the same order before the extraction.
-- **Two clicks at the same instant can both pass the in-flight check.** The check and the insert are not one statement. The per-strategy rate limit narrows this; it does not close it, and it does not cover a click racing the daily job.
+- **A stuck batch is reported, not cleared.** Nothing here fails or resets it. A batch that died during sourcing with no leads cannot be resumed from the Stuck leads card either (M-46), and it keeps blocking the button and the daily job until someone clears it.
+- **The daily job does not look at Autopilot.** The button leaves an Autopilot strategy's sourcing to Autopilot; the daily job still starts its own batch for such a strategy, and Autopilot's advance still does not ask `batch_in_flight`. `app/services/autopilot.py` was not changed.
+- **The daily job stops at the first batch it cannot publish.** That batch is marked `FAILED` and the exception propagates, so the task retries once after five minutes and the strategies after it wait for the retry.
+- **A strategy with no criteria on record gets no leads from the daily job** until someone presses Find leads once (or Autopilot records criteria). It is logged and counted, not notified to the owner.
+- **The row lock is held until the transaction ends.** A click that starts nothing keeps the strategy row locked until the request's next commit or its end.
 - **The web client still has to show the result.** `frontend/src/app/(app)/pipeline/page.tsx` adds up `messages_dispatched_now` and swallows every non-2xx answer, so the per-strategy `summary` and the 409 / 429 are not shown to anyone yet.
 
 ## Tests
 
 `tests/test_pipeline_run.py`: one click starts one batch with the criteria on record; a second click, and every live stage, starts nothing; a `FAILED` batch does not block; plan room, spend cap and missing criteria are each refused with their reason and create nothing; the standing result is passed through, including a refusal; Autopilot off is `off` and on is `queued`; dispatch touches only this strategy's messages and leaves another account's message and paused enrollment alone; the beat's unscoped dispatch is unchanged; another account's strategy is 404; both 409s; the rate limit is per strategy; a failing step is reported by name and the rest still run.
+
+Also in `tests/test_pipeline_run.py`: the route runs every step at the service's one clock; a failed publish is `error` / `publish_failed`, leaves the batch `FAILED` and does not block the next click; a stuck batch is reported and left alone; the strategy row is locked before the in-flight check and a batch that appears after it is not doubled; an enabled Autopilot is `refused` / `autopilot_sources`; every standing-enrolment reason has a sentence; held first messages are counted and explained.
+
+`tests/test_auto_discovery_deadlock.py`: the daily batch carries the criteria and source on record; a strategy without criteria is skipped, logged and counted as `no_icp`; `start_discovery_batch` refuses empty criteria and a second batch; a batch that could not be published is `FAILED` and the next run starts one.
+
+Every test in the two Run Pipeline files runs at a pinned clock (`NOW`), and each timestamp a test compares against is built from it. The one exception is the usage row of the spend-cap test, which must fall in the month the Spend Guard's own clock reads.
 
 `tests/mcp/test_run_outbound_tools.py`: both tools return the service's result, write one audit row, dispatch only the caller's strategy, refuse another account's strategy, share the route's rate limit; the workspace tool needs the write scope.
 

@@ -20,8 +20,13 @@ Also here (same revision; it is not on master yet):
 * auto_enroll_last_run_at / _last_reason / _last_enrolled -- the outcome of
   the last enrolment run, so a standing sequence that stopped enrolling says
   why on the sequence itself.
+* auto_enroll_last_held_back -- eligible leads the pacing caps left for the
+  next run, so the UI can say "N more waiting". NULL when the last run was
+  refused before pacing.
 * auto_enroll_notified_json -- {"<reason>": "<iso ts>"}: the owner is told
   once per distinct reason, not on every run (autopilot_launches.notified_json).
+* ix_sequences_auto_enroll -- the hourly standing sweep
+  (standing_enrollment.sweep) finds every switched-on sequence in one query.
 
 Additive and backward compatible: auto_enroll is NOT NULL with a constant
 server default (false -- no rewrite on PostgreSQL >= 11, and every existing
@@ -42,6 +47,7 @@ branch_labels = None
 depends_on = None
 
 FK_NAME = "fk_sequences_auto_enroll_confirmed_by_user_id_users"
+INDEX_NAME = "ix_sequences_auto_enroll"
 
 
 def upgrade() -> None:
@@ -61,15 +67,20 @@ def upgrade() -> None:
                                    sa.DateTime(timezone=True), nullable=True))
         batch.add_column(sa.Column("auto_enroll_last_reason", sa.Text(), nullable=True))
         batch.add_column(sa.Column("auto_enroll_last_enrolled", sa.Integer(), nullable=True))
+        batch.add_column(sa.Column("auto_enroll_last_held_back", sa.Integer(),
+                                   nullable=True))
         batch.add_column(sa.Column("auto_enroll_notified_json", sa.JSON(), nullable=True))
         batch.create_foreign_key(FK_NAME, "users", ["auto_enroll_confirmed_by_user_id"],
                                  ["id"], ondelete="SET NULL")
+        batch.create_index(INDEX_NAME, ["auto_enroll"])
 
 
 def downgrade() -> None:
     with op.batch_alter_table("sequences") as batch:
+        batch.drop_index(INDEX_NAME)
         batch.drop_constraint(FK_NAME, type_="foreignkey")
         batch.drop_column("auto_enroll_notified_json")
+        batch.drop_column("auto_enroll_last_held_back")
         batch.drop_column("auto_enroll_last_enrolled")
         batch.drop_column("auto_enroll_last_reason")
         batch.drop_column("auto_enroll_last_run_at")

@@ -1512,8 +1512,10 @@ class Sequence(TimestampMixin, Base):
     # when, the text version and the exact text, the same shape as
     # AutopilotLaunch. app/services/standing_enrollment.py enrols nothing
     # unless the stored version equals the current one.
+    # Indexed: the hourly standing sweep finds every switched-on sequence in
+    # one query (standing_enrollment.sweep).
     auto_enroll: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=false(), nullable=False
+        Boolean, default=False, server_default=false(), nullable=False, index=True
     )
     auto_enroll_confirmed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -1535,6 +1537,9 @@ class Sequence(TimestampMixin, Base):
     )
     auto_enroll_last_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     auto_enroll_last_enrolled: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Eligible leads the pacing caps left for the next run ("N more waiting").
+    # NULL when the last run was refused before pacing.
+    auto_enroll_last_held_back: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # {"<reason>": "<iso ts>"} -- the owner is told once per distinct reason.
     auto_enroll_notified_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
