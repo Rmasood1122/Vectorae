@@ -165,9 +165,10 @@ export default function PrivacyPage() {
               </li>
               <li>
                 <strong className="text-white">Used when a feature needs it:</strong> Google (Gmail API,
-                Calendar, Meet, Postmaster Tools, Firebase Cloud Messaging), Unipile, Meta, Apollo, Hunter,
-                NewsAPI, RapidAPI, Mailreach, OpenAI, Vapi, ElevenLabs, Twilio, Recall.ai, Zoom, Calendly,
-                HubSpot, Salesforce, Slack, Stripe, and IP-check services.
+                Calendar, Meet, Postmaster Tools, Firebase Cloud Messaging), Microsoft (Microsoft Graph,
+                Entra ID), Unipile, Meta, Apollo, Hunter, NewsAPI, RapidAPI, Mailreach, OpenAI, Vapi,
+                ElevenLabs, Twilio, Recall.ai, Zoom, Calendly, HubSpot, Salesforce, Slack, Stripe, and
+                IP-check services.
               </li>
             </ul>
             <p>

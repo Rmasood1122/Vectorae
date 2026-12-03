@@ -80,7 +80,7 @@ PROCESSOR_NAMES = {
     "google_meet": ["Calendar / Meet"], "google_postmaster": ["Postmaster Tools"],
     "hubspot": ["HubSpot"], "hunter": ["Hunter"],
     "ip_intelligence": ["IPQualityScore", "proxycheck.io"],
-    "mailreach": ["Mailreach"], "newsapi": ["NewsAPI"],
+    "mailreach": ["Mailreach"], "microsoft365": ["Microsoft Graph"], "newsapi": ["NewsAPI"],
     "openai_client": ["OpenAI"], "phone_channel": ["Vapi"], "postiq": ["PostIQ"],
     "recall": ["Recall.ai"], "salesforce": ["Salesforce"], "signalforge": ["SIGNALFORGE"],
     "slack": ["Slack"], "sms": ["Twilio"], "stripe_billing": ["Stripe"],
