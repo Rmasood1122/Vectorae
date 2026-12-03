@@ -12,6 +12,12 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+/** What /team is opened with; the team-page tests below set it. */
+let query = "";
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(query),
+}));
 vi.mock("@/lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/client")>();
   return { ...actual, api: vi.fn() };
@@ -26,6 +32,7 @@ import {
   type PendingResponse,
 } from "@/lib/api/pending";
 import PendingPage from "@/app/(app)/pending/page";
+import TeamPage from "@/app/(app)/team/page";
 
 const mockedApi = vi.mocked(api);
 
@@ -178,5 +185,113 @@ describe("Needs approval page", () => {
     serve([response([])]);
     renderPage();
     expect(await screen.findByText(/nothing needs your approval/i)).toBeTruthy();
+  });
+});
+
+describe("Needs approval page: what is being approved, and by whom", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("shows a held message's subject and the start of its body on the card", async () => {
+    serve([
+      response([
+        { ...REVIEW, subject: "Quick question about inspections", body_excerpt: "Hi Sara, who owns inspections", body_truncated: true },
+      ]),
+    ]);
+    renderPage();
+    const copy = await screen.findByLabelText("Message to approve");
+    expect(within(copy).getByText("Quick question about inspections")).toBeTruthy();
+    expect(within(copy).getByText(/Hi Sara, who owns inspections/)).toBeTruthy();
+    // An excerpt is never presented as the whole message.
+    expect(within(copy).getByText(/this is the start of the message/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^approve/i })).toBeTruthy();
+  });
+
+  it("does not claim there is more when the whole body is shown", async () => {
+    serve([response([{ ...REVIEW, subject: "Hello", body_excerpt: "Short body.", body_truncated: false }])]);
+    renderPage();
+    const copy = await screen.findByLabelText("Message to approve");
+    expect(within(copy).getByText("Short body.")).toBeTruthy();
+    expect(within(copy).queryByText(/start of the message/i)).toBeNull();
+  });
+
+  it("gives a role the approve route refuses the link and the reason, not a button", async () => {
+    serve([
+      response([
+        {
+          ...DAILY,
+          approve: null,
+          approve_blocked: "Approving automatic sending needs an owner or manager in this workspace.",
+          action_url: "/send-approval",
+        },
+      ]),
+    ]);
+    renderPage();
+    expect(await screen.findByText(/needs an owner or manager/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
+    expect(screen.getByRole("link", { name: /open send approval/i }).getAttribute("href")).toBe(
+      "/send-approval",
+    );
+  });
+
+  it("renders a summary item for holds a person must clear, as a link", async () => {
+    serve([
+      response([
+        item("flagged_lead", {
+          title: "3 flagged leads in “Acme” need a decision",
+          action_url: "/leads?strategy=s1&status=flagged",
+          count: 3,
+        }),
+      ]),
+    ]);
+    renderPage();
+    const section = await screen.findByRole("region", { name: /^flagged leads \(1\)$/i });
+    expect(within(section).getByText(/3 flagged leads in/)).toBeTruthy();
+    expect(within(section).getByRole("link", { name: /review flagged leads/i }).getAttribute("href")).toBe(
+      "/leads?strategy=s1&status=flagged",
+    );
+    expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
+  });
+});
+
+describe("Team page opened from a Needs approval link", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function serveTeam(role: "owner" | "manager") {
+    mockedApi.mockImplementation(async (path: string) => {
+      if (path === "/workspaces/current") {
+        return { id: "w1", name: "Acme", slug: "acme", role, is_personal: false, approval_required: true };
+      }
+      return [];
+    });
+  }
+
+  function renderTeam(search: string) {
+    query = search;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TeamPage />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("opens the approvals tab for ?tab=approvals", async () => {
+    serveTeam("owner");
+    renderTeam("tab=approvals");
+    expect(await screen.findByText("Campaign launches")).toBeTruthy();
+    expect((await screen.findByRole("tab", { name: "Approvals" })).getAttribute("data-state")).toBe("active");
+  });
+
+  it("still opens on members with no tab, or one it does not know", async () => {
+    serveTeam("owner");
+    renderTeam("tab=nonsense");
+    expect((await screen.findByRole("tab", { name: "Members" })).getAttribute("data-state")).toBe("active");
+    expect(screen.queryByText("Campaign launches")).toBeNull();
+  });
+
+  it("does not open an owner-only tab for a manager", async () => {
+    serveTeam("manager");
+    renderTeam("tab=settings");
+    expect((await screen.findByRole("tab", { name: "Members" })).getAttribute("data-state")).toBe("active");
   });
 });

@@ -14,6 +14,7 @@ import { api } from "@/lib/api/client";
 import {
   PENDING_CATEGORIES,
   PENDING_CATEGORY_LABELS,
+  PENDING_LINK_LABELS,
   pendingApi,
   type PendingItem,
 } from "@/lib/api/pending";
@@ -42,8 +43,12 @@ describe("pending API module", () => {
       "send_approval",
       "send_review",
       "copy_guard_hold",
+      "held_message",
+      "flagged_lead",
       "reply_draft",
       "sequence_approval",
+      "autopilot_hold",
+      "mailbox_inactive",
       "inbox_reply",
       "linkedin_task",
     ]);
@@ -51,6 +56,10 @@ describe("pending API module", () => {
 
   it("has a label for every category and no label for anything else", () => {
     expect(Object.keys(PENDING_CATEGORY_LABELS).sort()).toEqual([...PENDING_CATEGORIES].sort());
+  });
+
+  it("has a link label for every category", () => {
+    expect(Object.keys(PENDING_LINK_LABELS).sort()).toEqual([...PENDING_CATEGORIES].sort());
   });
 
   it("lists from GET /pending", async () => {

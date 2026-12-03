@@ -1,6 +1,7 @@
 # Needs approval tab
 
-Status: built 2026-12-03. Owner: co-founders. Code: `app/services/pending_items.py`,
+Status: built 2026-12-03; extended the same day after an independent check (section 8).
+Owner: co-founders. Code: `app/services/pending_items.py`,
 `app/api/pending.py`, `frontend/src/app/(app)/pending/page.tsx`,
 `frontend/src/lib/api/pending.ts`. Tests: `tests/test_pending_items.py`,
 `frontend/src/tests/pendingPage.test.tsx`, `frontend/src/tests/pendingApi.test.ts`.
@@ -41,19 +42,28 @@ The page `/pending` and the route `GET /pending` existed, and the tab showed alm
      "title": "...", "detail": "...",     // `description` repeats `detail` (old field name)
      "created_at": "2026-12-03T09:00:00+00:00",
      "action_url": "/campaigns?tab=review",                 // the page that handles it
-     "approve": {"method": "POST", "path": "/send-reviews/<uuid>/approve", "body": {}}
+     "approve": {"method": "POST", "path": "/send-reviews/<uuid>/approve", "body": {}},
                                           // or null: not approvable here
+     "approve_blocked": null              // or the sentence saying who may approve,
+                                          // when the route would refuse THIS caller
+     // send_review only: "subject", "body_excerpt" (first 320 characters,
+     //   whitespace collapsed), "body_truncated"
+     // summary items (held_message, flagged_lead, autopilot_hold): "count"
   }]
 }
 ```
 
 | Category | Listed when | Approve in the tab | Handled at |
 |---|---|---|---|
-| `send_approval` | The daily send approval gate is on, today is not declined, and a gated channel has automatic messages due today that today's approval does not cover. One item per channel. | Yes: `POST /send-approval/approve` with `{"channels": ["<channel>"]}`. **Not LinkedIn** - that approval needs the risk notice read and acknowledged, so it is a link. | `/send-approval` |
-| `send_review` | A `send_reviews` row for this account is `pending`. | Yes: `POST /send-reviews/{id}/approve` with `{}` (approves the copy as written). | `/campaigns?tab=review` (read, edit or reject) |
-| `copy_guard_hold` | A message of this account is `scheduled` with the attachment-claim or research-claim guard's prefix on `error`. | **Never.** | `/campaigns?strategy=<id>&tab=sequences` |
+| `send_approval` | The daily send approval gate is on, today is not declined, today's approval does not cover the channel, and automatic messages are waiting on it: due today (`daily_send_approval.queued_counts`) **or already parked by the gate** (`scheduled` with the `daily_send_approval: ` prefix) even though their enrollment was since paused or their campaign stopped. One item per channel. | Yes: `POST /send-approval/approve` with `{"channels": ["<channel>"]}`, **for an owner or manager signed in as a person**. **Not LinkedIn** - that approval needs the risk notice read and acknowledged, so it is a link. | `/send-approval` |
+| `send_review` | A `send_reviews` row for this account is `pending`. The item carries the subject and the first 320 characters of the body the approval would send (the reviewer's edit if there is one, else the snapshot taken when the message was held). | Yes: `POST /send-reviews/{id}/approve` with `{}` (approves the copy as written). Not for a viewer. | `/campaigns?tab=review` (read, edit or reject) |
+| `copy_guard_hold` | A message of this account is `scheduled` with the attachment-claim or research-claim guard's prefix on `error`. One item per message. | **Never.** | `/campaigns?strategy=<id>&tab=sequences` |
+| `held_message` | Messages of this account that will not send until a person acts. **One item per (strategy, reason), with a count** - not one per message. Reasons, each read from the stored status and `error` prefix: Bounce Shield (`failed` + `bounce_shield: `), Champion Tracker role unverified (`failed` + `champion_tracker: `), plan limit (`failed` + `plan_limit: `), a refusal written instead of an email (`failed` + `generated copy is not an email`), a forbidden phrase (`failed` + `forbidden phrase: `), a WhatsApp step that needs a template (status `needs_template`). | **Never.** | One lead affected: `/leads/detail?id=<lead>`. Several: `/campaigns?strategy=<id>&tab=sequences`. Plan limit: `/usage`. WhatsApp: `/campaigns?strategy=<id>&tab=templates`. |
+| `flagged_lead` | Leads of this account at status `flagged`. **One item per strategy, with a count.** Only `verified` leads are enrolled and nothing promotes a flagged lead automatically; a person moves it to verified or drops it. | **Never** - decided lead by lead. | `/leads?strategy=<id>&status=flagged` (see Limits) |
 | `reply_draft` | A `reply_drafts` row for this account is `pending` and Reply Copilot is enabled. | No - a reply should be read first. | `/inbox?lead=<id>` |
-| `sequence_approval` | A sequence of this account is `pending_approval`. | No - the approve route may require a lawful-basis confirmation and runs launch checks. | `/team` |
+| `sequence_approval` | A sequence of this account is `pending_approval`. | No - the approve route may require a lawful-basis confirmation and runs launch checks. | `/team?tab=approvals` |
+| `autopilot_hold` | A strategy's Autopilot is switched on and `paused` (its confirmation text changed, or daily approval no longer covers it), or it holds messages on a channel outside the confirmed channel mode (`scheduled` + `autopilot: held -- `). One item per strategy. | No - confirming needs the lawful-basis text read. | `/strategies/detail?id=<id>` |
+| `mailbox_inactive` | A custom SMTP mailbox of this account has `is_active` false. One item per mailbox; only its address is shown. | No. | `/settings?tab=integrations` |
 | `inbox_reply` | A person's reply is unhandled (one item per lead, oldest reply). | No - it needs an answer, not an approval. | `/inbox?lead=<id>` |
 | `linkedin_task` | A `linkedin_tasks` row for this account is `pending`. | No - each task is approved beside its text and profile. | `/network` |
 
@@ -76,6 +86,15 @@ The same is true of copy-guard holds: a hold exists only after a render.
   the existing route named in the item's `approve` descriptor, unchanged. Every check that
   route makes still runs (role, personal-API-key refusal, rate limit, 409 for a decided
   review). No approval, send-path or guard code was changed (R-L1).
+- **The inline Approve is offered only to a caller the route would accept.** `GET /pending`
+  reads the caller's workspace role and whether they signed in as a person, and sets
+  `approve` to null (with the reason in `approve_blocked`) when the route named would
+  refuse them: `/send-approval/approve` needs an owner or manager and refuses a personal
+  API key; every other descriptor is a POST the workspace gate (`rbac.enforce`) decides,
+  which refuses a viewer. The route is unchanged and still decides; this only stops the
+  page offering a button that answers 403.
+- **A send review is read before it is approved.** The card shows the subject and the
+  start of the body; when the body is longer it says so and links to the review page.
 - **A copy-guard hold is not approvable.** The held copy claims something false (a file
   that cannot be attached, research that was not done). Approving it would send that claim.
   The fix is an edit to the step brief; the message is written again from the new brief at
@@ -83,17 +102,61 @@ The same is true of copy-guard holds: a hold exists only after a render.
 - **Tenancy (R-C4).** Every query filters by the account owner: on the row's own `user_id`
   (`send_reviews`, `reply_drafts`, `linkedin_tasks`, `daily_send_approvals`) or through
   lead -> strategy -> product. There is no lookup by a bare id.
-  `tests/test_pending_items.py::test_another_accounts_rows_never_appear` builds one row of
-  every category and reads the tab as a second account.
-- **Counts are totals.** At most 50 items per category are returned;
+  `tests/test_pending_items.py::test_two_populated_accounts_each_see_only_their_own_rows`
+  builds one row of every category for EACH of two accounts and asserts that each sees
+  exactly its own items and counts; `test_another_accounts_rows_never_appear` reads the
+  tab as an account with nothing.
+- **Counts are totals.** For the three summary categories the count is the number of
+  ITEMS (strategies, or strategy-reason pairs); each item's own `count` is the number of
+  leads or messages it stands for. At most 50 items per category are returned;
   `summary.by_category` is counted in SQL, and the page says "Showing 50 of 73" when they
   differ (MEMORY.md M-97: a capped list must not be presented as the whole).
 - **A refusal shows the server's sentence**, then the list is refetched - a refusal usually
   means the item changed since the page loaded.
-- Nothing is logged by this feature: titles carry lead names. The message body is never
-  put in a copy-guard item.
+- Nothing is logged by this feature: titles carry lead names and a send-review item
+  carries held copy. The message body is never put in a copy-guard or held-message item.
 
 ## 6. Limits
+
+**Still NOT listed** (each waits on a person or on configuration and is not in the tab):
+
+- A message `failed` with `ComplianceError: ...` on email, LinkedIn or phone, and any other
+  plain failure (provider error, SMTP failure). Only the reasons in the `held_message` row
+  above are listed.
+- Messages deferred because a check could not run (`... -- deferred (fails closed)`), held
+  by the send window, a daily cap, or `deferred_cap` when every mailbox is at its limit:
+  these clear without a person.
+- Messages not sending because the campaign is paused, the sequence is paused or completed,
+  or the enrollment is paused. They stay `scheduled` with nothing on the row saying so.
+- Autopilot states other than `paused`: `blocked`, `waiting_for_review` and
+  `waiting_for_channels` are shown on the strategy page only. Autopilot's
+  `autopilot: waiting -- daily send approval does not cover <channel>` hold is not listed
+  (it means the gate is switched off for that channel, an admin setting).
+- A Gmail account whose token no longer works, and a custom SMTP mailbox that is active
+  but failing (ranked last, not switched off - MEMORY.md M-72).
+- A strategy stopped at `needs_human_review`, a pending sequence content review, and a lead
+  batch that failed.
+- Leads dropped for a recoverable reason (`GET /strategies/{id}/leads/recovery`).
+
+**Limits of what is listed:**
+
+- **The flagged-leads link is not filtered yet.** The item links to
+  `/leads?strategy=<id>&status=flagged`, but the Leads page reads neither parameter today:
+  it opens unfiltered and the person picks the Flagged tab themselves, across all
+  strategies. Making the page honour the two parameters is a small change to
+  `frontend/src/app/(app)/leads/page.tsx`, which was outside this change.
+- A `held_message` item links to one lead's page only when one lead is affected. With
+  several, it links to the campaign's sequences tab, which does not list the held messages;
+  each is visible on its lead's conversation ("On hold" badge).
+- `held_message` and `flagged_lead` have no age limit: an old failure or an old flagged
+  lead stays listed until the message is released or cancelled, or the lead is moved.
+- A mailbox a person switched off on purpose is listed the same as one switched off by a
+  rejected login; the row does not record which.
+- The send-approval count adds the messages already parked to the forecast; the forecast
+  itself (`queued_counts`) is unchanged.
+- The inline-approve check mirrors the routes' rules; if a route's rule changes, the check
+  in `pending_items.approve_refusal` must change with it (the route still refuses either
+  way).
 
 - **There is no screen for editing a step brief.** `PATCH /sequences/{id}/steps/{step_no}`
   has no caller in the web app, so the copy-guard item links to the campaign's sequences
@@ -108,9 +171,6 @@ The same is true of copy-guard holds: a hold exists only after a render.
   link to the same conversation.
 - A send review whose message is no longer waiting (already cancelled or sent) is still
   listed while its row is `pending`, exactly as on `/campaigns?tab=review`.
-- Held messages of other kinds are **not** in this tab: Bounce Shield, Champion Tracker and
-  plan-limit holds (stored as `failed` with a prefix) are released elsewhere and are not
-  approvals.
 - The nav entry has no count badge. `summary.total` is there for one.
 - Inline approval of a send review approves the copy as written; editing or rejecting is on
   the review page.
@@ -122,3 +182,19 @@ The same is true of copy-guard holds: a hold exists only after a render.
 plural counters; `category` values are the fixed set above (`review_item` is gone - it was
 never emitted); each item gains `id`, `detail`, `action_url`, `approve`. The only caller in
 the repository is the page, changed in the same PR. No schema change, no new error code.
+
+## 8. Changes after the independent check (2026-12-03)
+
+| Point raised | Outcome |
+|---|---|
+| Holds a person must clear were missing | Added `held_message`, `flagged_lead`, `autopilot_hold`, `mailbox_inactive`, all link-only. |
+| Send-review cards did not show the message | The item carries `subject`, `body_excerpt`, `body_truncated`; the card renders them. |
+| Tests proved shape, not release | `TestApprovingReallyReleases` drives real messages through `send_message_impl`: held by the daily gate, by the review gate and by both copy guards, then approved through the item's own descriptor. |
+| Isolation was tested against an empty account | A two-account test populates every category for both. |
+| The sequence-approval link opened the Members tab | `/team` reads `?tab=`; the item links to `/team?tab=approvals`. |
+| The send-approval item was narrower than the hold | **Partly so.** The send path does not hold a message whose enrollment is already paused: it returns `enrollment_paused` before the daily gate (`app/workers/outreach_tasks.py`, the "hard gates" block), so `queued_counts` leaving those out matches the gate. The real gap was a message parked BEFORE its enrollment was paused or its campaign stopped: still parked, still released by an approval, and not counted. Those are now counted. |
+| The inline Approve was offered to roles the route refuses | The descriptor is withheld for them, with the reason. |
+
+No approval, send-path or guard code was changed. `GET /pending` gained a `Request`
+parameter to read the caller's role; its path, auth and response keys are otherwise as in
+section 7, with four more category keys.

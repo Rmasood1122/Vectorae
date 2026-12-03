@@ -46,6 +46,30 @@ function PendingCard({ item }: { item: PendingItem }) {
           {item.detail && (
             <p className="text-xs text-muted-foreground mt-0.5">{item.detail}</p>
           )}
+          {/* A held message is read before it is approved: the words the
+              approval would send, as the server snapshotted them. */}
+          {(item.subject || item.body_excerpt) && (
+            <blockquote
+              aria-label="Message to approve"
+              className="mt-2 rounded border border-border bg-muted px-3 py-2 text-xs"
+            >
+              {item.subject && <p className="font-medium">{item.subject}</p>}
+              {item.body_excerpt && (
+                <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                  {item.body_excerpt}
+                  {item.body_truncated && "…"}
+                </p>
+              )}
+              {item.body_truncated && (
+                <p className="mt-1 text-muted-foreground">
+                  This is the start of the message. Open it to read all of it.
+                </p>
+              )}
+            </blockquote>
+          )}
+          {item.approve_blocked && (
+            <p className="text-xs text-muted-foreground mt-1">{item.approve_blocked}</p>
+          )}
           {refusal && (
             <p role="alert" className="text-xs text-destructive mt-1">
               {refusal}
