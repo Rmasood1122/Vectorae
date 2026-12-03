@@ -161,7 +161,7 @@ def _stagger_window_seconds(now: datetime) -> int:
 
 
 def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
-                               enqueue=None) -> list[str]:
+                               enqueue=None, *, strategy_id=None) -> list[str]:
     """Resume due paused enrollments, then enqueue every due SCHEDULED
     message whose campaign is active. Returns the enqueued message ids.
 
@@ -174,15 +174,15 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     now = now or _now()
     enqueue = enqueue or (
         lambda mid, countdown: send_message.apply_async((mid,), countdown=countdown))
-
-    engine.resume_due_enrollments(session, now)
+    if strategy_id is None:   # the beat. A one-strategy run: _strategy_scope (end of file)
+        engine.resume_due_enrollments(session, now)
 
     rows = session.execute(
         select(Message, Strategy)
         .join(Lead, Lead.id == Message.lead_id)
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .where(Message.status == MessageStatus.SCHEDULED,
-               Message.scheduled_at <= now)
+               Message.scheduled_at <= now, *_strategy_scope(strategy_id))
         .order_by(Message.scheduled_at)
     ).all()
 
@@ -2710,3 +2710,38 @@ def send_reengagement_task(self, enrollment_id: str) -> str:
         raise self.retry(exc=exc, countdown=300)
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------
+# One-strategy dispatch (the Run Pipeline button). At the END of the file on
+# purpose: docs cite this module by line number (M-77), and the two lines this
+# changed inside dispatch_due_messages_impl replaced lines one for one.
+# --------------------------------------------------------------------------
+
+
+def _strategy_scope(strategy_id) -> tuple:
+    """Extra WHERE clauses that narrow dispatch_due_messages_impl to ONE
+    strategy; empty for the beat's sweep, which is therefore unchanged.
+
+    Why it exists (R-C4): POST /strategies/{id}/run-outbound and the
+    `run_outbound` connector tool called the unfiltered dispatch, so one
+    account's click enqueued every account's due messages and reported the
+    total as its own (docs/features/run-pipeline.md).
+
+    A message has no strategy_id (M-88); it belongs to a sequence and to a
+    lead, and BOTH must be this strategy's. The sequence is the scope asked
+    for; the lead is the join dispatch already reads the campaign state
+    through, so a row whose two parents disagree is left to the beat rather
+    than judged by the wrong strategy's state.
+
+    A scoped run also does NOT call `engine.resume_due_enrollments`, which
+    resumes every account's due paused enrollments and commits: the beat does
+    that within one sweep. Nothing here is a send gate -- a dispatched message
+    still goes through every check in send_message_impl."""
+    if strategy_id is None:
+        return ()
+    from app.db.models import Sequence  # noqa: PLC0415
+
+    return (Lead.strategy_id == strategy_id,
+            Message.sequence_id.in_(
+                select(Sequence.id).where(Sequence.strategy_id == strategy_id)))

@@ -69,7 +69,7 @@ from `app/config.py` (overridable by env). Exceeded → 429, `Retry-After`,
 | Setting (default/window) | Identity | Scopes using it |
 |---|---|---|
 | `RATE_LIMIT_STRATEGIES` 2 | user | `strategies` (create strategy) |
-| `RATE_LIMIT_LEADS_SOURCE` 5 | user | `leads_source`, `customers_import` |
+| `RATE_LIMIT_LEADS_SOURCE` 5 | user; user + strategy for `pipeline_run` | `leads_source`, `customers_import`, `pipeline_run` (`POST /strategies/{id}/run-outbound` and the `run_outbound` connector tools, one bucket per strategy) |
 | `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute |
 | `RATE_LIMIT_AGENT_RUN` 120 | user | `agent_run` |
 | `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions |

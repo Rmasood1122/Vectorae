@@ -21,7 +21,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence_cross_workspace",
-                          "activate_sequence_in_workspace"})
+                          "activate_sequence_in_workspace",
+                          "run_outbound_in_workspace"})
 
 
 def register(server) -> None:
@@ -30,10 +31,15 @@ def register(server) -> None:
         name="run_outbound_in_workspace",
         title="Run outbound in workspace",
         description=(
-            "Triggers the outreach pipeline for a strategy in any workspace. "
-            "Dispatches messages immediately for verified leads, queues autopilot advance. "
-            "Returns count of messages sent now."),
-        annotations=read_only("Run outbound in workspace"),
+            "Runs the pipeline for one verified, active strategy in any workspace you "
+            "can act in, exactly as run_outbound does: starts one lead-sourcing batch "
+            "unless one is in flight or it is refused, enrols new verified leads into "
+            "the standing sequence, nudges Autopilot and dispatches that strategy's due "
+            "messages. Read `summary` and `nothing_happened`. Can start paid sourcing; "
+            "rate limited per strategy. Requires leadpilot:write scope."),
+        annotations=ToolAnnotations(title="Run outbound in workspace", read_only_hint=False,
+                                    destructive_hint=True, idempotent_hint=False,
+                                    open_world_hint=False),
     )
     def run_outbound_in_workspace(
         strategy_id: str,
@@ -41,19 +47,14 @@ def register(server) -> None:
             description="Workspace id from list_workplaces"
         )],
     ) -> dict[str, Any]:
-        strategy_uuid = parse_id(strategy_id, "strategy_id")
-        with tool_call(workspace_id=workspace_id) as call:
-            strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
-            # Trigger outbound pipeline
-            result = autopilot.advance(call.db, strategy)
+        from app.mcp.tools.campaigns import run_pipeline_tool  # noqa: PLC0415
 
-        return {
-            "summary": f"Pipeline triggered for strategy {strategy_id} in workspace {workspace_id}.",
-            "strategy_id": str(strategy_id),
-            "workspace_id": workspace_id,
-            "messages_dispatched_now": result.get("messages_dispatched_now", 0),
-            "advance_queued": True,
-        }
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        # scopes.WRITE: this starts paid sourcing, enrols and dispatches. It was
+        # registered as a read tool while it raised for every caller.
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            result = run_pipeline_tool(call, "run_outbound_in_workspace", strategy_uuid)
+        return {**result, "workspace_id": workspace_id}
 
     @server.tool(
         name="list_sequences_in_workspace",

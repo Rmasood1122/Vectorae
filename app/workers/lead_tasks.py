@@ -1370,10 +1370,9 @@ def auto_discover_leads_impl(session: Session) -> dict:
     over two hours in sourcing would read as finished and we would pay a
     second provider run on the same ICP.
     """
-    from app.db.models import BatchStage, Product, Strategy  # noqa: PLC0415
+    from app.db.models import Product, Strategy  # noqa: PLC0415
     from app.services import sequence_engine  # noqa: PLC0415
 
-    terminal = [getattr(BatchStage, name) for name in _TERMINAL_STAGES]
     active_strategies = session.execute(
         select(Strategy)
         .join(Product, Product.id == Strategy.product_id)
@@ -1382,29 +1381,14 @@ def auto_discover_leads_impl(session: Session) -> dict:
 
     started = skipped = 0
     for strategy in active_strategies:
-        # Both terminal stages are excluded in SQL, so this stays a bounded
-        # existence check: every FAILED batch a strategy ever had would
-        # otherwise be loaded in full, every day, for ever.
-        running = session.execute(
-            select(LeadBatch.id)
-            .where(LeadBatch.strategy_id == strategy.id,
-                   LeadBatch.stage.not_in(terminal))
-            .limit(1)
-        ).scalar_one_or_none()
-        if running is not None:
+        # Shared with the Run Pipeline button (app/services/pipeline_run.py):
+        # one in-flight rule and one way to start a batch, defined at the end
+        # of this file.
+        if batch_in_flight(session, strategy.id) is not None:
             skipped += 1
             continue
 
-        batch = LeadBatch(
-            strategy_id=strategy.id,
-            requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
-            stage=BatchStage.SOURCING,
-            source_provider=settings.lead_source_provider,
-            verifier_provider=settings.email_verifier_provider,
-        )
-        session.add(batch)
-        session.commit()
-        start_lead_chain(str(batch.id))
+        batch = start_discovery_batch(session, strategy.id)
         started += 1
         logger.info("auto_discover_leads: started batch %s for strategy %s",
                     batch.id, strategy.id)
@@ -1464,3 +1448,59 @@ def _enroll_standing(batch_id: str) -> None:
         logger.exception("standing_enrollment_failed batch=%s", batch_id)
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------
+# Starting a discovery batch. Shared by the daily job above
+# (auto_discover_leads_impl) and the Run Pipeline button
+# (app/services/pipeline_run.py), so there is ONE in-flight rule and ONE way a
+# discovery batch is created. At the end of the file for the same reason as
+# the standing-sequence block (M-77).
+# --------------------------------------------------------------------------
+
+
+def batch_in_flight(session: Session, strategy_id: uuid.UUID) -> uuid.UUID | None:
+    """The id of a batch of this strategy that is still running, or None.
+
+    "In flight" is "not in a terminal stage" (FINALIZED, FAILED) and nothing
+    else -- see auto_discover_leads_impl for why this is deliberately not
+    `autopilot._batch_done`. Both terminal stages are excluded in SQL, so this
+    stays a bounded existence check: every FAILED batch a strategy ever had
+    would otherwise be loaded in full on every call."""
+    terminal = [getattr(BatchStage, name) for name in _TERMINAL_STAGES]
+    return session.execute(
+        select(LeadBatch.id)
+        .where(LeadBatch.strategy_id == strategy_id,
+               LeadBatch.stage.not_in(terminal))
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
+                          icp_criteria: dict | None = None,
+                          source_provider: str | None = None) -> LeadBatch:
+    """Create one AUTO_DISCOVERY_LEADS_PER_RUN-lead sourcing batch for the
+    strategy, commit it and publish its chain. Returns the batch.
+
+    The caller has already asked `batch_in_flight`: this never checks, and a
+    second batch for a strategy that has one running pays providers twice
+    (M-46). The plan's lead room and the monthly spend cap are enforced by the
+    chain itself, per lead and per provider call (source_leads_impl,
+    _run_stage's spend_guard.batch_scope).
+
+    With no keyword this is exactly what the daily job always did: no
+    ICP criteria on the batch and the configured provider. The Run Pipeline
+    button passes the strategy's criteria and the source they select."""
+    batch = LeadBatch(
+        strategy_id=strategy_id,
+        requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
+        stage=BatchStage.SOURCING,
+        source_provider=source_provider or settings.lead_source_provider,
+        verifier_provider=settings.email_verifier_provider,
+    )
+    if icp_criteria:
+        batch.icp_criteria_json = icp_criteria
+    session.add(batch)
+    session.commit()
+    start_lead_chain(str(batch.id))
+    return batch
