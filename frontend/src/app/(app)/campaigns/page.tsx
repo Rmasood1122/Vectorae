@@ -15,6 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { StrategyCalls } from "@/components/calls/CallHistory";
+import { AutoEnrollStatus, AutoEnrollSwitch } from "@/components/campaigns/AutoEnroll";
 import { CreateSequenceModal } from "@/components/campaigns/CreateSequenceModal";
 import { DeleteSequenceDialog } from "@/components/campaigns/DeleteSequenceDialog";
 import { EnrollLeadsModal } from "@/components/campaigns/EnrollLeadsModal";
@@ -297,6 +298,12 @@ function SequencesPanel({ strategyId }: { strategyId: string }) {
               </div>
             </CardHeader>
             <CardContent>
+              {/* Standing sequence: the switch, until when it is on, and what
+                  the last automatic run did (docs/features/standing-sequence.md). */}
+              <div className="mb-3 space-y-2 rounded border border-border/60 bg-muted/30 p-2">
+                <AutoEnrollSwitch strategyId={strategyId} sequence={seq} />
+                <AutoEnrollStatus sequence={seq} />
+              </div>
               <ol className="space-y-2 text-xs text-muted-foreground">
                 {seq.steps.map((s) => (
                   <li key={s.step_no} className="flex items-start gap-2">

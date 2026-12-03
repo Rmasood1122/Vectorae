@@ -60,11 +60,18 @@ export class ApiError extends Error {
   /** The machine-readable `detail.error` of a structured refusal
    *  (e.g. "daily_ai_limit_reached"); undefined for a plain string detail. */
   code?: string;
-  constructor(status: number, detail: string, code?: string) {
+  /** Seconds until the same request may be sent again: the `retry_after` of
+   *  a 429 `rate_limit_exceeded` body (app/core/rate_limiting.py). Read from
+   *  the body, not the Retry-After header -- a cross-origin response only
+   *  exposes that header when CORS lists it. Undefined when the server did
+   *  not say. */
+  retryAfter?: number;
+  constructor(status: number, detail: string, code?: string, retryAfter?: number) {
     super(detail);
     this.status = status;
     this.detail = detail;
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -182,6 +189,7 @@ export async function restoreSession(): Promise<boolean> {
 export async function normalizeError(resp: Response): Promise<ApiError> {
   let detail = `${resp.status} ${resp.statusText}`;
   let code: string | undefined;
+  let retryAfter: number | undefined;
   try {
     const data = await resp.json();
     if (typeof data.detail === "string") detail = data.detail;
@@ -201,11 +209,31 @@ export async function normalizeError(resp: Response): Promise<ApiError> {
       // Structured refusals: 402 plan_limit_exceeded, 429 daily_ai_limit_reached.
       detail = data.detail.message;
       if (typeof data.detail.error === "string") code = data.detail.error;
+    } else if (
+      data.detail &&
+      typeof data.detail === "object" &&
+      typeof data.detail.error === "string"
+    ) {
+      // A structured refusal with NO message: the request rate limiter's 429
+      // is {error: "rate_limit_exceeded", retry_after, limit, window}. The
+      // code is kept so callers can tell it from any other 429; the detail
+      // stays the status line, because there is no sentence to show.
+      code = data.detail.error;
+    }
+    if (
+      data.detail &&
+      typeof data.detail === "object" &&
+      !Array.isArray(data.detail) &&
+      typeof data.detail.retry_after === "number" &&
+      Number.isFinite(data.detail.retry_after) &&
+      data.detail.retry_after > 0
+    ) {
+      retryAfter = data.detail.retry_after;
     }
   } catch {
     /* non-JSON body — keep the status line */
   }
-  return new ApiError(resp.status, detail, code);
+  return new ApiError(resp.status, detail, code, retryAfter);
 }
 
 let refreshInflight: Promise<boolean> | null = null;

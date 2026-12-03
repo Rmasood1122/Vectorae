@@ -1,8 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { createSequence } from "@/lib/api/outreach";
+import { createSequence, standingErrorMessage } from "@/lib/api/outreach";
+import {
+  AUTO_ENROLL_LABEL,
+  AUTO_ENROLL_ROLE_HINT,
+  AutoEnrollConfirmation,
+  type AutoEnrollDraft,
+  EMPTY_AUTO_ENROLL_DRAFT,
+  SwitchControl,
+  resolveAutoEnroll,
+  useAutoEnrollForbidden,
+  useStandingLawfulBasis,
+} from "@/components/campaigns/AutoEnroll";
 import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
@@ -32,6 +43,20 @@ export function CreateSequenceModal({
   const qc = useQueryClient();
   const [name, setName] = useState("TopLine Outreach");
   const [durationDays, setDurationDays] = useState("");
+  // Standing sequence (docs/features/standing-sequence.md). This modal only
+  // creates EMAIL sequences (createSequence sends channel "email"), so the
+  // switch is always offered here; the role is the only thing that hides it.
+  const autoEnrollHintId = useId();
+  const [autoEnroll, setAutoEnroll] = useState(false);
+  const [autoEnrollDraft, setAutoEnrollDraft] =
+    useState<AutoEnrollDraft>(EMPTY_AUTO_ENROLL_DRAFT);
+  const [error, setError] = useState<string | null>(null);
+  const autoEnrollForbidden = useAutoEnrollForbidden();
+  const standingBasis = useStandingLawfulBasis(autoEnroll);
+  const autoEnrollReady = resolveAutoEnroll(autoEnrollDraft, standingBasis.data);
+  // With the switch on, nothing is created until the server's text has been
+  // confirmed: the route would answer 422 standing_confirmation_required.
+  const canCreate = !autoEnroll || autoEnrollReady !== null;
   const [steps, setSteps] = useState<Step[]>([
     {
       step_no: 1,
@@ -71,6 +96,7 @@ export function CreateSequenceModal({
           delay_days,
         })),
         campaignDurationDays,
+        autoEnroll: autoEnroll && autoEnrollReady ? autoEnrollReady : undefined,
       }),
     onSuccess: () => {
       toast("Sequence created!", "success");
@@ -78,9 +104,19 @@ export function CreateSequenceModal({
       onSuccess();
     },
     onError: (e) => {
-      toast((e as Error).message, "error");
+      // The server's own sentence, kept on screen: a refusal here creates
+      // nothing, and a toast alone is gone in a few seconds.
+      const message = standingErrorMessage(e);
+      setError(message);
+      toast(message, "error");
     },
   });
+
+  function submit() {
+    if (!canCreate || create.isPending) return;
+    setError(null);
+    create.mutate();
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -113,6 +149,33 @@ export function CreateSequenceModal({
               placeholder="e.g. 30"
               className="w-28"
             />
+          </div>
+
+          <div className="space-y-3 border-t pt-4">
+            <SwitchControl
+              checked={autoEnroll}
+              label={AUTO_ENROLL_LABEL}
+              describedBy={autoEnrollHintId}
+              disabled={autoEnrollForbidden || create.isPending}
+              onToggle={() => {
+                // Switching off withdraws the tick: a confirmation is given
+                // for the text on screen, not carried over.
+                setAutoEnroll((was) => !was);
+                setAutoEnrollDraft((d) => ({ ...d, confirmed: false }));
+              }}
+            />
+            <p id={autoEnrollHintId} className="text-xs text-muted-foreground">
+              {autoEnrollForbidden
+                ? AUTO_ENROLL_ROLE_HINT
+                : "One sequence per strategy can do this. Leave it off to enrol leads yourself."}
+            </p>
+            {autoEnroll && !autoEnrollForbidden && (
+              <AutoEnrollConfirmation
+                draft={autoEnrollDraft}
+                onChange={setAutoEnrollDraft}
+                disabled={create.isPending}
+              />
+            )}
           </div>
 
           <div className="space-y-3 border-t pt-4">
@@ -153,11 +216,15 @@ export function CreateSequenceModal({
             ))}
           </div>
 
+          {error && (
+            <p role="alert" className="text-sm text-destructive">{error}</p>
+          )}
+
           <div className="flex justify-end gap-2 pt-4">
             <Button variant="outline" onClick={onClose} disabled={create.isPending}>
               Cancel
             </Button>
-            <Button onClick={() => create.mutate()} disabled={create.isPending}>
+            <Button onClick={submit} disabled={!canCreate || create.isPending}>
               {create.isPending ? "Creating..." : "Create sequence"}
             </Button>
           </div>

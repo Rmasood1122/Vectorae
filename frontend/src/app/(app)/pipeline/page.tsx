@@ -5,8 +5,10 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listAllLeadsForStrategy, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
-import { api } from "@/lib/api/client";
+import { type PipelineRunRow, overallMessage, rowFromError, rowFromResult,
+         runPipeline } from "@/lib/api/pipelineRun";
 import { listStrategies } from "@/lib/api/strategies";
+import { getActiveWorkspace } from "@/lib/workspace";
 import type { LeadOut, LeadStatus } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -17,6 +19,7 @@ import { useToast } from "@/components/ui/toast";
 import { ScoreBadge } from "@/components/leads/ScoreBadge";
 import { FptaBadges } from "@/components/leads/FptaBadges";
 import { FunnelView } from "@/components/pipeline/FunnelView";
+import { PipelineRunPanel } from "@/components/pipeline/PipelineRunPanel";
 import { stageHelp, stageLabel } from "@/lib/plainWords";
 import { cn } from "@/lib/utils";
 
@@ -187,48 +190,76 @@ function LeadCard({
   );
 }
 
+/** What the last Run Pipeline click did. Kept in the query cache, per
+ *  workspace, rather than in component state: the panel links to the Needs
+ *  approval tab, and coming back from it must not have thrown the results
+ *  away (or re-enabled the button while a run is still going). A full page
+ *  reload does clear it. */
+interface PipelineRunSnapshot {
+  rows: PipelineRunRow[];
+  total: number;
+  running: boolean;
+}
+
 function useRunPipeline() {
   const toast = useToast();
   const qc = useQueryClient();
-  const [running, setRunning] = useState(false);
+  const key = ["pipeline-run-results", getActiveWorkspace() ?? "personal"];
+  // Never fetched: the cache entry is written by run() below.
+  const { data: snapshot } = useQuery<PipelineRunSnapshot | null>({
+    queryKey: key,
+    queryFn: () => null,
+    enabled: false,
+    gcTime: Infinity,
+  });
+  // Until the snapshot exists (listing strategies), this keeps the button off.
+  const [starting, setStarting] = useState(false);
 
-  const run = useCallback(async () => {
-    setRunning(true);
+  const run = async () => {
+    if (starting || snapshot?.running) return;
+    setStarting(true);
+    let strats: Awaited<ReturnType<typeof listStrategies>>;
     try {
       // Same workspace as the run-outbound calls below (see useAllLeads).
-      const strats = await listStrategies();
-
-      if (!strats.length) {
-        toast("No strategies found — create a campaign first", "error");
-        return;
-      }
-
-      let totalDispatched = 0;
-      for (const s of strats) {
-        try {
-          const result = await api<{
-            advance_queued: boolean;
-            messages_dispatched_now: number;
-          }>(`/strategies/${s.id}/run-outbound`, { method: "POST" });
-          totalDispatched += result.messages_dispatched_now ?? 0;
-        } catch {
-          // skip paused / unverified strategies silently
-        }
-      }
-
-      toast(
-        `Pipeline triggered for ${strats.length} campaign(s). ${totalDispatched} message(s) dispatched now.`,
-        "success",
-      );
-      qc.invalidateQueries({ queryKey: ["leads"] });
+      strats = await listStrategies();
     } catch {
-      toast("Failed to trigger pipeline", "error");
-    } finally {
-      setRunning(false);
+      toast("Could not load your campaigns, so nothing was run.", "error");
+      setStarting(false);
+      return;
     }
-  }, [toast, qc]);
+    if (!strats.length) {
+      toast("No strategies found — create a campaign first", "error");
+      setStarting(false);
+      return;
+    }
 
-  return { run, running };
+    const rows: PipelineRunRow[] = [];
+    const publish = (running: boolean) =>
+      qc.setQueryData<PipelineRunSnapshot>(key, { rows: [...rows], total: strats.length, running });
+    publish(true);
+    setStarting(false);
+    // One call per strategy, in turn, and NEVER a retry: the route allows 5
+    // calls an hour per strategy and a call can start paid lead sourcing.
+    for (const s of strats) {
+      try {
+        rows.push(rowFromResult(s, await runPipeline(s.id)));
+      } catch (err) {
+        // Shown as what it is (refused / rate limited / failed), never skipped.
+        rows.push(rowFromError(s, err));
+      }
+      publish(true);
+    }
+    publish(false);
+
+    const { message, tone } = overallMessage(rows);
+    toast(message, tone);
+    qc.invalidateQueries({ queryKey: ["leads"] });
+    qc.invalidateQueries({ queryKey: ["sequences"] });
+  };
+
+  const dismiss = () => qc.setQueryData<PipelineRunSnapshot | null>(key, null);
+
+  return { run, running: starting || !!snapshot?.running, snapshot: snapshot ?? null, dismiss };
 }
 
 type PipelineView = "board" | "funnel";
@@ -252,7 +283,8 @@ export default function PipelinePage() {
   const dragRef = useRef<{ lead: LeadOut } | null>(null);
   const [draggingOver, setDraggingOver] = useState<LeadStatus | null>(null);
   const [selected, setSelected] = useState<LeadOut | null>(null);
-  const { run: runPipeline, running: pipelineRunning } = useRunPipeline();
+  const { run: startPipelineRun, running: pipelineRunning, snapshot: pipelineRun,
+          dismiss: dismissPipelineRun } = useRunPipeline();
   // Starts as "board" so the server render and the first client render agree;
   // the remembered choice is applied right after mount.
   const [view, setView] = useState<PipelineView>("board");
@@ -309,7 +341,7 @@ export default function PipelinePage() {
           </div>
           <Button
             size="sm"
-            onClick={runPipeline}
+            onClick={startPipelineRun}
             disabled={pipelineRunning}
             aria-busy={pipelineRunning}
           >
@@ -317,6 +349,14 @@ export default function PipelinePage() {
           </Button>
         </div>
       </div>
+      {pipelineRun && (
+        <PipelineRunPanel
+          rows={pipelineRun.rows}
+          total={pipelineRun.total}
+          running={pipelineRun.running}
+          onDismiss={dismissPipelineRun}
+        />
+      )}
       <AsyncState isLoading={isLoading} error={error}
                   empty={!leads?.length}
                   emptyLabel="No leads yet. Source leads from a campaign.">
