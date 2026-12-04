@@ -15,7 +15,7 @@ import uuid
 from typing import Any, Optional
 from datetime import datetime, timezone as datetime_timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -1042,23 +1042,42 @@ def config_warnings(_admin: User = Depends(require_admin)) -> list[dict]:
 # (docs/features/two-step-verification.md). Self-contained block.
 # ---------------------------------------------------------------------------
 
+class TwoStepResetIn(BaseModel):
+    # The ADMINISTRATOR's own current 2-step verification code: required when
+    # the administrator has 2-step on. No length constraint (M-101).
+    two_step_code: Optional[str] = None
+    two_step_method: Optional[str] = None
+
+
 @router.post("/users/{user_id}/two-step/reset")
 def admin_reset_two_step(
     user_id: uuid.UUID,
     request: Request,
+    body: Optional[TwoStepResetIn] = Body(default=None),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> dict:
     """Turn 2-step verification off for one user, end every sign-in of that
     account and email it. The security audit row names this administrator.
-    API keys never reach admin routes (require_admin)."""
+    API keys never reach admin routes (require_admin).
+
+    Removing someone's second factor is the most a stolen administrator
+    session could do to an account, so it is rate limited per administrator
+    and needs the administrator's OWN current code when they have 2-step on
+    (403 `two_step_required` without one)."""
     from app.api.two_step import to_http  # noqa: PLC0415
     from app.services import two_step  # noqa: PLC0415
 
+    enforce_rate_limit(f"user:{admin.id}", "admin_two_step_reset", "RATE_LIMIT_AUTH",
+                       AUTH_WINDOW_SECONDS)
     target = db.get(User, user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="user not found")
     try:
+        if two_step.is_enabled(db, target.id):
+            two_step.step_up(db, admin, body.two_step_method if body else None,
+                             body.two_step_code if body else None,
+                             action="admin_two_step_reset", request=request)
         return two_step.admin_reset(db, target, admin, request=request)
     except two_step.TwoStepError as exc:
         raise to_http(exc) from None

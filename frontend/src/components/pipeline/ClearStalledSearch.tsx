@@ -40,6 +40,9 @@ function Search({ search }: { search: StalledSearch }) {
   return (
     <li>
       <p>{search.summary}</p>
+      {search.caution && (
+        <p role="note" className="mt-1 font-medium text-foreground">{search.caution}</p>
+      )}
       {search.next_steps.length > 0 && (
         <ul className="mt-1 list-disc space-y-0.5 pl-4">
           {search.next_steps.map((step) => (

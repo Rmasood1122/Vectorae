@@ -663,8 +663,21 @@ class TestSignInRecords:
                     if k.lower() not in {"x-request-id", "date", "x-process-time"}}
 
         assert stable(known) == stable(unknown)
-        # Nothing is written for an address with no account.
-        assert len(_events(db_session, security_audit.AUTH_SIGN_IN_FAILED)) == 1
+        # Security review M3 (2026-12-04) changed what this pinned. It used to
+        # be "nothing is written for an address with no account", which put a
+        # database write on the existing-account side only -- a timing
+        # difference that tells an attacker which addresses have accounts.
+        # Now both sides do the same work: the account gets its row, and the
+        # unknown address gets a row that names NO account and keeps NOTHING
+        # about the caller or the address typed.
+        mine = _events(db_session, security_audit.AUTH_SIGN_IN_FAILED, alice)
+        every = _events(db_session, security_audit.AUTH_SIGN_IN_FAILED)
+        assert len(mine) == 1 and len(every) == 2
+        nameless = next(e for e in every if e.user_id is None)
+        assert nameless.owner_user_id is None and nameless.target_id is None
+        assert nameless.ip is None and nameless.user_agent is None
+        assert nameless.details_json == {"attempts": 1}
+        assert "nobody.security" not in json.dumps(nameless.details_json)
 
     def test_repeated_failures_from_one_address_are_one_row(self, client, db_session, alice):
         for _ in range(4):

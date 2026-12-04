@@ -1,4 +1,5 @@
-import { api, announceSessionEnded, saveSession, ApiError } from "./client";
+import { api, announceSessionEnded, saveSession, usesCookieTransport, ApiError } from "./client";
+import { getRefreshToken } from "../auth-session";
 import type { TokenBundle, UserOut } from "./types";
 
 /** 2-step verification (app/api/two_step.py,
@@ -31,6 +32,7 @@ export const TWO_STEP_ERRORS = {
   codeExpired: "two_step_code_expired",
   resendCooldown: "two_step_resend_cooldown",
   sendLimit: "two_step_send_limit",
+  sessionUnknown: "two_step_session_unknown",
 } as const;
 
 export interface TwoStepMethodStatus {
@@ -48,7 +50,12 @@ export interface TwoStepStatus {
   methods: Record<TwoStepMethod, TwoStepMethodStatus>;
   preferred: TwoStepMethod | null;
   recovery_codes_remaining: number;
+  /** Until when changes that need a code are paused on signed-in devices
+   *  (too many wrong codes entered while signed in). */
   locked_until: string | null;
+  /** Until when signing in with a code is paused (too many wrong codes at
+   *  sign-in). The two are counted separately: neither causes the other. */
+  sign_in_locked_until?: string | null;
   code_ttl_seconds: number;
   resend_cooldown_seconds: number;
 }
@@ -78,6 +85,9 @@ export interface MethodEnabled {
   method: TwoStepMethod;
   /** Present only when this was the FIRST method: shown once, never again. */
   recovery_codes?: string[];
+  /** Present only when this was the FIRST method: how many OTHER sign-ins
+   *  (devices and connected apps) were ended by switching 2-step on. */
+  other_sign_ins_ended?: number;
 }
 
 export interface TwoStepChange {
@@ -95,25 +105,64 @@ export interface TwoStepProof {
 
 export const getTwoStepStatus = () => api<TwoStepStatus>("/auth/two-step");
 
-export const startTotp = (password: string) =>
-  api<TotpEnrolment>("/auth/two-step/totp/start", { method: "POST", body: { password } });
+/** A current second factor (or a recovery code). Needed, with the password,
+ *  to ADD a method once 2-step verification is already on. */
+export interface TwoStepFactorProof {
+  method: TwoStepFactor;
+  code: string;
+}
 
-export const confirmTotp = (code: string) =>
-  api<MethodEnabled>("/auth/two-step/totp/confirm", { method: "POST", body: { code } });
+/** Switching 2-step on signs out every OTHER sign-in, so the server has to
+ *  know which one this is. The web app's refresh cookie says so by itself;
+ *  the native app holds no cookie and names its session in the body, the way
+ *  revokeOtherSignIns does. The token is read here and sent, never kept. */
+async function thisSignIn(): Promise<{ refresh_token?: string }> {
+  if (usesCookieTransport()) return {};
+  const refresh = await getRefreshToken();
+  return refresh ? { refresh_token: refresh } : {};
+}
 
-export const startSentMethod = (method: "email" | "sms", password: string) =>
-  api<CodeSent>(`/auth/two-step/${method}/start`, { method: "POST", body: { password } });
+function enrolStartBody(password: string, proof?: TwoStepFactorProof) {
+  return proof
+    ? { password, two_step_method: proof.method, two_step_code: proof.code }
+    : { password };
+}
 
-export const confirmSentMethod = (method: "email" | "sms", code: string) =>
-  api<MethodEnabled>(`/auth/two-step/${method}/confirm`, { method: "POST", body: { code } });
+export const startTotp = async (password: string, proof?: TwoStepFactorProof) =>
+  api<TotpEnrolment>("/auth/two-step/totp/start", {
+    method: "POST", body: { ...enrolStartBody(password, proof), ...(await thisSignIn()) },
+  });
+
+export const confirmTotp = async (code: string) =>
+  api<MethodEnabled>("/auth/two-step/totp/confirm", {
+    method: "POST", body: { code, ...(await thisSignIn()) },
+  });
+
+export const startSentMethod = async (
+  method: "email" | "sms", password: string, proof?: TwoStepFactorProof,
+) =>
+  api<CodeSent>(`/auth/two-step/${method}/start`, {
+    method: "POST", body: { ...enrolStartBody(password, proof), ...(await thisSignIn()) },
+  });
+
+export const confirmSentMethod = async (method: "email" | "sms", code: string) =>
+  api<MethodEnabled>(`/auth/two-step/${method}/confirm`, {
+    method: "POST", body: { code, ...(await thisSignIn()) },
+  });
 
 /** Email or text a code for proving the second factor while signed in. */
 export const sendActionCode = (method: "email" | "sms") =>
   api<CodeSent>("/auth/two-step/code/send", { method: "POST", body: { method } });
 
-export const setPreferredMethod = (method: TwoStepMethod) =>
+/** Which method the sign-in page offers first. Like every other change to
+ *  2-step verification, it needs the password and a current second factor. */
+export const setPreferredMethod = (method: TwoStepMethod, proof: TwoStepProof) =>
   api<{ preferred: TwoStepMethod }>("/auth/two-step/preferred", {
-    method: "PUT", body: { method },
+    method: "PUT",
+    body: {
+      method, password: proof.password,
+      two_step_method: proof.method, two_step_code: proof.code,
+    },
   });
 
 export const regenerateRecoveryCodes = (proof: TwoStepProof) =>
@@ -184,6 +233,18 @@ export async function completeTwoStepLogin(
  *  too many wrong codes): the person must start again with the password. */
 export function isChallengeDead(err: unknown): boolean {
   return err instanceof ApiError && err.code === TWO_STEP_ERRORS.challengeInvalid;
+}
+
+/** What every route answers for a suspended account (app/services/auth.py):
+ *  403 with this exact detail. Since the 2026-12-04 security review the
+ *  sign-in routes answer it too -- after the password, so only someone who
+ *  has the password is told -- instead of handing out tokens or a code. */
+export const ACCOUNT_SUSPENDED_DETAIL = "account suspended";
+export const ACCOUNT_SUSPENDED_MESSAGE =
+  "This account is suspended, so it cannot be signed in to. Contact support if you think this is a mistake.";
+
+export function isAccountSuspended(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403 && err.detail === ACCOUNT_SUSPENDED_DETAIL;
 }
 
 /** True when an action was refused only for want of a 2-step code. */

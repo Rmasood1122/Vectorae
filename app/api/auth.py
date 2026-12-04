@@ -454,14 +454,24 @@ def login(request: Request, response: Response, body: LoginIn,
     network_guard.enforce_clean_network(db, request, "login", email=email)
 
     user = db.execute(select(User).where(User.email == email)).scalars().first()
-    if user is None or not auth_svc.verify_password(body.password,
-                                                    user.password_hash):
-        # one message for both cases: no account enumeration. A wrong
-        # password for a real account is noted in its security log (coalesced,
-        # never raises); the answer below is the same either way.
-        if user is not None:
-            account_security.note_failed_sign_in(db, user, request)
+    # ONE PBKDF2 on every path: an address with no account (or no password
+    # yet) is checked against a dummy hash, so the response time does not say
+    # which addresses have accounts (auth_svc.verify_login_password).
+    stored = user.password_hash if user is not None else None
+    if not auth_svc.verify_login_password(body.password, stored):
+        # One message for both cases, and the SAME bookkeeping for both: a
+        # wrong password for a real account goes in its security log, one for
+        # an unknown address in a row that names no account (both coalesced,
+        # neither ever raises). Skipping it for unknown addresses would put a
+        # database write on one side only -- a timing difference again.
+        account_security.note_failed_sign_in(db, user, request)
         raise HTTPException(status_code=401, detail="invalid email or password")
+    # AFTER the password, so a wrong password gets the identical 401 above
+    # and this is not an account-existence oracle: an erased or suspended
+    # account gets no session row, no tokens, no challenge, no emailed or
+    # texted code and no "signed in" record -- the answers /auth/refresh
+    # gives the same account (auth_sessions._live_user).
+    auth_sessions._live_user(db, user.id)
     # 2-step verification (docs/features/two-step-verification.md): for an
     # account that has it on, the password alone creates NO session and
     # returns NO tokens -- only a short-lived challenge that POST
@@ -602,6 +612,11 @@ def update_profile(body: ProfileIn, user: User = Depends(auth_svc.get_current_us
 class ChangePasswordIn(BaseModel):
     current_password: str = Field(min_length=1, max_length=256)
     new_password: str = Field(min_length=8, max_length=256)
+    # 2-step verification step-up: required when the account has 2-step on
+    # (403 `two_step_required` without it), ignored otherwise. No length
+    # constraint on purpose -- a 422 would echo the code back (M-101).
+    two_step_code: str | None = None
+    two_step_method: str | None = None
 
 
 @router.post("/auth/change-password")
@@ -621,6 +636,23 @@ def change_password(request: Request, body: ChangePasswordIn,
     if body.new_password == body.current_password:
         raise HTTPException(status_code=400,
                             detail="New password must be different from the current one.")
+    # With 2-step on, the current password alone must not be enough to take
+    # the account over: whoever holds it and a live session could otherwise
+    # set a password the owner does not know. (A RESET from the emailed link
+    # is a different route and leaves 2-step on.)
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.services import two_step  # noqa: PLC0415
+
+    if getattr(request.state, "auth_via", None) == "api_key" and two_step.is_enabled(db, user.id):
+        raise HTTPException(status_code=403, detail={
+            "error": two_step.API_KEY_REFUSED,
+            "message": "Sign in to Vectorae to change the password: an API key cannot "
+                       "pass 2-step verification."})
+    try:
+        two_step.step_up(db, user, body.two_step_method, body.two_step_code,
+                         action="password_change", request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
     user.password_hash = auth_svc.hash_password(body.new_password)
     signed_out = _sign_out_everywhere(db, user, "password_changed")
     security_audit.record(db, action=security_audit.AUTH_PASSWORD_CHANGED, request=request,

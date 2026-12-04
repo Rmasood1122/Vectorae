@@ -104,11 +104,9 @@ def _apply(client: ClientWorkspace, fields: dict) -> None:
     if "postal_address" in fields:
         from app.services import account_profile  # noqa: PLC0415
 
-        raw = fields["postal_address"]
-        try:
-            address = account_profile.clean_address(raw) if raw is not None else None
-        except account_profile.ProfileError as exc:
-            raise ClientError(str(exc)) from None
+        address, problem = account_profile.address_problem(fields["postal_address"])
+        if problem:
+            raise ClientError(problem)
         account_profile.set_address(client, address)
     for key in ("contact_name", "contact_email", "billing_email", "billing_reference",
                 "notes"):

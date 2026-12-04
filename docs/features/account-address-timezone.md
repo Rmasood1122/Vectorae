@@ -74,6 +74,15 @@ The compliance audit row (`compliance_audit.record`) checks the line that was re
 the lead's campaign and records which source it was in
 `checks_json["sender_identity_source"]`. The address itself is not copied into the audit row.
 
+`build_compliant_email` is called from four render functions in
+`app/workers/outreach_tasks.py` (sequence step, Reply Copilot answer, saved opener,
+win-back), each inside `account_profile.footer_address(session, strategy)`. The tests call
+the last three directly and assert the account's line (and a client's, when there is one)
+in each footer; a structural test fails if a fifth call site appears or one loses its
+block. The line is carried in a context variable for one build and reset in a `finally`:
+a build that raises leaves nothing behind, and the next email built prints the deployment
+line (tested through the context manager and through a render path that raises).
+
 **No send is held for a missing address.** Existing accounts keep the deployment footer.
 `account_profile.missing_fields(user)` returns `postal_address` and / or `timezone`;
 `GET /auth/me` returns it as `profile_missing`, and the profile page shows "Add your postal
@@ -86,7 +95,8 @@ checked twice.
 
 - On the way in (`account_profile.clean_address`): control characters, line breaks, Unicode
   format characters (bidi overrides, zero-width), `<`, `>` and anything that looks like a
-  link (`://`, `www.`, `http:`) are refused; each field is capped at its column length;
+  link (`://`, `www.`, `http:`) are refused, **and so is a bare domain** (below); each
+  field is capped at its column length;
   `line1`, `city`, `postal_code` and `country` are required; `region` is required for the
   United States and Canada; the country must be a real ISO code.
 - On the way out (`account_profile.format_line`): the stored columns go through the same
@@ -98,6 +108,25 @@ checked twice.
 - A refusal is a 422 with one sentence. The rules live in the service and not in pydantic
   `Field` constraints, so the answer is a sentence the form can show and never echoes the
   rejected value.
+
+**A bare domain is a link too.** Mail clients turn `evil.com` into a link with no scheme and
+no `www.`, so a domain typed into an address field would be a link in the footer of every
+email. A piece of the text is refused when it reads `name.suffix` (two or more
+dot-separated labels, none empty) and the suffix is a country code or one of a short list of
+common generic endings (`account_profile._GENERIC_SUFFIXES`): `evil.com`, `EVIL.COM`,
+`bit.ly/abc`, `pay@evil.com`, `sub.evil.co.uk`, `evil.com:8080`. The answer is "cannot
+contain something that reads as a web address (put a space after a full stop, as in
+"St. Louis")" and never echoes the value; the same check runs on the way out.
+
+Ordinary address text stays accepted, and the tests list it as negative controls written
+before the rule: `St.`, `Ave.`, `P.O. Box`, `P.O.Box`, `No. 5`, `No.5`, `Bldg. 2`, `Apt. 4B`,
+`N.W.`, `D.C.`, `U.S.A.`, `Co., Ltd.`, `Km. 12.5`, and `St.Louis` / `Ft.Worth` without a
+space. A trailing full stop ends a word, a one-letter last label is an initial, a last label
+with a digit is a number, and "Louis" is not a suffix on the list. Two known costs: the
+list is deliberately not every registered ending (`.ltd`, `.inc` and `.box` exist, and each
+one added refuses real addresses), so a domain under an unlisted ending is not caught; and
+an abbreviation run into a two-letter word that is also a country code (`Av.de la Paz`) is
+refused until it is written with a space.
 
 Nothing verifies that an address is real or that mail can be received there.
 
@@ -135,6 +164,11 @@ replaces the address, `null` clears it and an absent key leaves it alone. The re
 `postal_address` and `postal_line` (the line the footer prints, or `null` when the agency's
 address is used). Managing clients still needs a manager, and another agency's client is a
 404.
+
+A refused client address is answered with the service's own sentence.
+`client_workspaces._apply` gets it from `account_profile.address_problem`, which returns
+`(cleaned address, None)` or `(None, the sentence)` and never raises, so the error is not
+built from exception text inside an `except` (the scan in `tests/test_gaps_sweep_2.py`).
 
 **There is no web form for a client's address.** The Clients page has a two-field "add a
 client" form and no edit form for any client field; the address is reachable through the API

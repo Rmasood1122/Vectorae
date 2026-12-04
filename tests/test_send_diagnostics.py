@@ -413,6 +413,41 @@ def _smtp(db, user_id, name="one", **kwargs):
     return account
 
 
+class TestARemovedMailboxIsNoMailbox:
+    """A removed mailbox (credentials erased, `removed_at` set) cannot be
+    switched back on, so it is neither an active sender nor a switched-off
+    one (docs/features/inactive-mailboxes.md)."""
+
+    def _remove(self, db, user_id, name="gone"):
+        from app.services import custom_smtp_service
+
+        account = _smtp(db, user_id, name=name)
+        custom_smtp_service.remove_account(db, account.id, user_id, now=NOW)
+        db.commit()
+        return account
+
+    def test_it_is_counted_as_neither_active_nor_switched_off(self, db_session, test_user):
+        self._remove(db_session, test_user.id)
+        _smtp(db_session, test_user.id, name="off", is_active=False)
+
+        assert diag.smtp_mailbox_counts(db_session, test_user.id) == (0, 1)
+
+    def test_removed_only_with_gmail_connected_is_ready(self, db_session, test_user,
+                                                        gmail_account):
+        self._remove(db_session, test_user.id)
+
+        assert _email_codes(db_session, test_user.id) == []
+
+    def test_removed_only_without_gmail_is_not_told_to_switch_a_mailbox_on(
+            self, db_session, test_user):
+        self._remove(db_session, test_user.id)
+
+        codes = _email_codes(db_session, test_user.id)
+
+        assert "smtp_mailboxes_inactive" not in codes
+        assert codes == ["gmail_not_connected"]
+
+
 def _email_codes(db, user_id):
     return [r["code"] for r in diag.channel_readiness(db, user_id, "email")]
 

@@ -100,10 +100,20 @@ def no_redis_limits(monkeypatch):
         monkeypatch.setattr(core_settings, name, 0)
 
 
+# The sign-in each test account acts from. Switching 2-step on ends every
+# OTHER sign-in (M1), so the enrolment routes must be told which one is
+# asking: _as() sends this session's refresh token the way the web app does.
+_SIGN_IN: dict = {}
+
+
 def _account(db, email, password_hash, **extra):
+    from app.services import auth_sessions  # noqa: PLC0415
+
     user = m.User(email=email, password_hash=password_hash, email_verified=True, **extra)
     db.add(user)
     db.commit()
+    tokens = auth_sessions.issue_session_tokens(db, user)
+    _SIGN_IN[user.id] = (tokens.refresh_token, tokens.family_id)
     return user
 
 
@@ -124,7 +134,9 @@ def api(anon_client):
 
 
 def _as(user):
-    return auth_headers(user)
+    refresh, _family = _SIGN_IN[user.id]
+    return {**auth_headers(user), "X-Auth-Transport": "cookie",
+            "Cookie": f"{settings.auth_refresh_cookie_name}={refresh}"}
 
 
 def _login(api, email=ALICE, password=PASSWORD, **extra):
@@ -157,8 +169,12 @@ def _last_code(messages, key="text"):
 
 
 def _sessions(db, user):
+    """Every session row of the account EXCEPT the sign-in the test itself
+    acts from (_SIGN_IN): what a flow under test created."""
     db.expire_all()
-    return db.execute(select(m.AuthSession).where(m.AuthSession.user_id == user.id)).scalars().all()
+    own = _SIGN_IN[user.id][1]
+    return db.execute(select(m.AuthSession).where(
+        m.AuthSession.user_id == user.id, m.AuthSession.family_id != own)).scalars().all()
 
 
 def _events(db, action, user=None):
@@ -244,7 +260,8 @@ class TestEnrolTotp:
         stored = db_session.execute(select(m.TwoStepRecoveryCode.code_hash)).scalars().all()
         assert len(stored) == 10 and not set(stored) & set(codes)
         assert [e.details_json for e in _events(
-            db_session, security_audit.AUTH_TWO_STEP_METHOD_ENABLED, alice)] == [{"method": "totp"}]
+            db_session, security_audit.AUTH_TWO_STEP_METHOD_ENABLED, alice)] == [
+                {"method": "totp", "sign_ins_ended": 0}]
         # The account is told, with no code or secret in the mail.
         assert mailbox and mailbox[-1]["to"] == ALICE
         sent = mailbox[-1]["text"] + mailbox[-1]["html"] + mailbox[-1]["subject"]
@@ -275,12 +292,49 @@ class TestEnrolTotp:
             monkeypatch.undo()
             crypto._get_fernet.cache_clear()
 
-    def test_existing_sign_ins_are_not_ended_by_enabling(
-            self, api, db_session, two_step, alice, clock):
-        before = _login(api).json()
-        _enable_totp(api, two_step, alice, clock)
-        refreshed = api.post("/auth/refresh", json={"refresh_token": before["refresh_token"]})
-        assert refreshed.status_code == 200, refreshed.text
+    def test_enabling_ends_every_other_sign_in_and_keeps_this_one(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        """Security review M1 (replaces "existing sign-ins are not ended by
+        enabling"): a sign-in that existed before 2-step was switched on never
+        met the second step, so it is ended; only the one that switched it on
+        is kept."""
+        from app.services import auth_sessions  # noqa: PLC0415
+
+        other = _login(api).json()
+        connector = auth_sessions.start_connector_session(
+            db_session, alice, client_id="client-1", scope="leadpilot:read offline_access")
+        db_session.commit()
+        start = api.post("/auth/two-step/totp/start", json={"password": PASSWORD},
+                         headers=_as(alice))
+        done = api.post("/auth/two-step/totp/confirm", headers=_as(alice), json={
+            "code": _code(two_step, start.json()["secret"], clock)})
+        assert done.status_code == 200, done.text
+        assert done.json()["other_sign_ins_ended"] == 2
+        # The other browser cannot renew itself...
+        refused = api.post("/auth/refresh", json={"refresh_token": other["refresh_token"]})
+        assert refused.status_code == 401, refused.text
+        # ...the connected app is disconnected, access token included...
+        assert auth_sessions.connector_session_live(
+            db_session, session_id=connector.session.id,
+            family_id=connector.session.family_id, user_id=alice.id) is False
+        with pytest.raises(auth_sessions.OAuthGrantError):
+            auth_sessions.rotate_connector(db_session, connector.refresh_token,
+                                           client_id="client-1")
+        # ...and the sign-in that switched it on still refreshes.
+        mine = api.post("/auth/refresh", json={"refresh_token": _SIGN_IN[alice.id][0]})
+        assert mine.status_code == 200, mine.text
+        db_session.expire_all()
+        reasons = {row.revoked_reason for row in db_session.execute(
+            select(m.AuthSession).where(m.AuthSession.user_id == alice.id,
+                                        m.AuthSession.revoked_at.is_not(None))).scalars()}
+        assert "two_step_enabled" in reasons
+        grants = db_session.execute(select(m.TwoStepSessionGrant.reason)).scalars().all()
+        assert grants == ["enrolled_here"]
+        # The account is told in plain words, API keys included.
+        told = mailbox[-1]["text"]
+        assert "signed out" in told and "API keys were not changed" in told
+        assert len(_events(db_session, security_audit.AUTH_TWO_STEP_OTHERS_SIGNED_OUT,
+                           alice)) == 1
 
     def test_an_api_key_cannot_enrol_or_read(self, api, db_session, alice, clock):
         _row, key = api_keys_svc.create(db_session, alice.id, "Zap")
@@ -690,10 +744,14 @@ class TestRecoveryAndDisable:
     def test_removing_one_of_two_methods_keeps_two_step_on(
             self, api, db_session, two_step, alice, clock, mailbox):
         secret, _ = _enable_totp(api, two_step, alice, clock)
-        api.post("/auth/two-step/email/start", json={"password": PASSWORD}, headers=_as(alice))
+        # H1: adding a method to an account that has 2-step on needs a factor.
+        api.post("/auth/two-step/email/start", headers=_as(alice), json={
+            "password": PASSWORD, "two_step_code": _code(two_step, secret, clock)})
+        clock.advance(seconds=30)
         second = api.post("/auth/two-step/email/confirm", json={"code": _last_code(mailbox)},
                           headers=_as(alice))
         assert second.status_code == 200 and "recovery_codes" not in second.json()
+        assert "other_sign_ins_ended" not in second.json()
         removed = api.post("/auth/two-step/methods/totp/disable", json={
             "password": PASSWORD, "method": "totp", "code": _code(two_step, secret, clock)},
             headers=_as(alice))
@@ -885,8 +943,12 @@ class TestSecretsStaySecret:
         secret, recovery = _enable_totp(api, two_step, alice, clock)
         secrets_seen += [secret, *recovery]
         for method, outbox, key in (("email", mailbox, "text"), ("sms", sms_outbox, "body")):
-            api.post(f"/auth/two-step/{method}/start", json={"password": PASSWORD},
-                     headers=_as(alice))
+            step_up = _code(two_step, secret, clock)
+            secrets_seen.append(step_up)
+            started = api.post(f"/auth/two-step/{method}/start", headers=_as(alice), json={
+                "password": PASSWORD, "two_step_code": step_up})
+            assert started.status_code == 200, started.text
+            clock.advance(seconds=30)
             secrets_seen.append(_last_code(outbox, key))
             api.post(f"/auth/two-step/{method}/confirm", json={"code": secrets_seen[-1]},
                      headers=_as(alice))

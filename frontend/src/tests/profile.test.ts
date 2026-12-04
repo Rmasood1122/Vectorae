@@ -35,6 +35,28 @@ describe("wire", () => {
   });
 });
 
+describe("password change with 2-step verification on (security review M4)", () => {
+  it("sends the current code beside the two passwords, and nothing extra without one", async () => {
+    await changePassword("old-pass-1", "new-pass-2", { method: "totp", code: "135790" });
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({
+      current_password: "old-pass-1", new_password: "new-pass-2",
+      two_step_method: "totp", two_step_code: "135790",
+    });
+    await changePassword("old-pass-1", "new-pass-2");
+    expect(Object.keys(JSON.parse(calls[1].init.body as string))).toEqual(
+      ["current_password", "new_password"]);
+  });
+  it("shows the server's sentence when a code is needed or wrong", () => {
+    const need = "Enter a current 2-step verification code to do this.";
+    expect(passwordErrorMessage(new ApiError(403, need, "two_step_required"))).toBe(need);
+    expect(passwordErrorMessage(new ApiError(
+      400, "That code is not right. Check it and try again.", "two_step_code_invalid")))
+      .toBe("That code is not right. Check it and try again.");
+    // Any other 403 keeps the generic sentence.
+    expect(passwordErrorMessage(new ApiError(403, "account suspended"))).toMatch(/Try again/);
+  });
+});
+
 describe("data export (GDPR)", () => {
   it("POSTs the password to /me/data-export", async () => {
     await exportMyData("my-pass-1");

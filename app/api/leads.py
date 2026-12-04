@@ -64,6 +64,21 @@ def _owned_lead(db: Session, lead_id: uuid.UUID, current_user: User) -> Lead:
     return lead
 
 
+def _refuse_if_search_running(db: Session, strategy: Strategy, *, lock: bool = False) -> None:
+    """409 `lead_search_in_flight` when a lead search of the strategy is in
+    flight (pipeline_run.refuse_if_search_running: the rule the connector's
+    source_dataset_leads tool shares). A refusal under the lock ends the
+    transaction first, so the row lock is not held past the response."""
+    from app.services import pipeline_run  # noqa: PLC0415
+
+    try:
+        pipeline_run.refuse_if_search_running(db, strategy, lock=lock)
+    except pipeline_run.SearchInFlight as running:
+        if lock:
+            db.rollback()
+        raise HTTPException(status_code=409, detail=running.detail()) from None
+
+
 # Rate limited: each call spends paid Apollo/Hunter credits.
 @router.post("/strategies/{strategy_id}/leads/source", response_model=LeadBatchOut,
              status_code=202)
@@ -90,6 +105,11 @@ def source_leads_for_strategy(
                 "be sourced for a strategy that passed all 10 verification passes"
             ),
         )
+
+    # One search at a time (M-46): refused here, cheaply, before the ICP model
+    # call and the spend forecast; checked again under the strategy row lock
+    # just before the batch row is written.
+    _refuse_if_search_running(db, strategy)
 
     # Plan limit (max_leads_per_strategy): refuse when the strategy is full,
     # otherwise ask for no more than the room left. The worker re-checks per
@@ -137,6 +157,9 @@ def source_leads_for_strategy(
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
 
     forecast = spend_guard_api.guard_enrichment_run(db, current_user, strategy, requested)
+    # The lock is held from here to the commit of the new row, so a second
+    # click, Run Pipeline or the daily job cannot start a batch beside it.
+    _refuse_if_search_running(db, strategy, lock=True)
     batch = LeadBatch(
         strategy_id=strategy.id,
         requested_leads=requested,
@@ -215,8 +238,12 @@ def clear_stalled_lead_search(
     inside the window, `no_stalled_lead_search` when none is in flight. An
     applied clear writes one security audit row.
     """
-    enforce_rate_limit(str(current_user.id), lead_search_recovery.RATE_SCOPE,
-                       lead_search_recovery.RATE_SETTING)
+    enforce_rate_limit(str(current_user.id), *lead_search_recovery.rate_bucket(
+        body.dry_run if body is not None else True))
+    # ^ First statement, as tests/test_rate_limit_ordering.py requires of every
+    # limited route (the limiter comes before any lookup, the ownership check
+    # included). A preview is counted in its own, generous bucket, so previews
+    # can never use up the slots of an apply.
     strategy = _owned_strategy(db, strategy_id, current_user)
     dry_run = body.dry_run if body is not None else True
     report = lead_search_recovery.clear_stalled(

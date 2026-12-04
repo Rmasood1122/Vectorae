@@ -20,8 +20,24 @@ answers that exist to show them once (enrolment start, recovery codes).
 LIMITS LIVE IN THE DATABASE. The Redis rate limiter fails open (ERRORS.md
 ERR-D5), so the limits that matter are rows: five wrong codes kill a sign-in
 challenge; LOCK_THRESHOLD wrong codes inside LOCK_WINDOW_SECONDS lock the
-account's second step for LOCK_SECONDS (time-boxed: nobody is locked out for
-ever); SENDS_PER_HOUR bounds emailed and texted codes per account.
+second step for LOCK_SECONDS (time-boxed: nobody is locked out for ever);
+SENDS_PER_HOUR bounds emailed and texted codes per account. Every one of
+them is COUNTED BEFORE THE CODE IS LOOKED AT, by one conditional UPDATE that
+only succeeds while the count is under the limit, so two requests racing on
+the same row cannot both get a guess the limit would have refused.
+
+TWO LOCKS, NOT ONE. Wrong codes at SIGN-IN (which needs the password) count
+on failed_attempts / locked_until; wrong codes on a step-up or an enrolment
+made with a signed-in session count on step_up_failed_attempts /
+step_up_locked_until. A stolen session or access token can therefore pause
+step-ups, and can never lock the owner out of signing in.
+
+ONCE 2-STEP IS ON, THE PASSWORD IS NOT ENOUGH TO CHANGE IT. Adding a method,
+changing the preferred one, new recovery codes, removing a method and
+turning it off all need the password AND a current second factor (or a
+recovery code). Only the very first enrolment is password-only -- and it ends
+every other sign-in of the account (_enable), so nobody who was already
+signed in keeps a session that never met the second step.
 
 SIGN-IN. /auth/login, after the password, calls start_challenge() instead of
 creating a session. The challenge is a signed token with its own `typ`, so it
@@ -100,9 +116,23 @@ LOGIN = "login"
 ENROLL = "enroll"
 ACTION = "action"
 
+# Emailed / texted SIGN-IN codes are also counted per network address. Past
+# SENDS_PER_HOUR an address that has had fewer than SENDS_RESERVED_PER_ADDRESS
+# sign-in codes this hour still gets one, up to SENDS_PER_HOUR_CEILING for the
+# account: someone who knows the password cannot spend the whole allowance
+# from one address and leave the owner with no code.
+SENDS_RESERVED_PER_ADDRESS = 2
+SENDS_PER_HOUR_CEILING = 20
+# Repeated wrong codes: email the account once per window (no code in it).
+FAILURE_NOTICE_THRESHOLD = 3
+FAILURE_NOTICE_WINDOW_SECONDS = 3600
+
 GRANT_SECOND_STEP = "second_step"
-GRANT_PRE_EXISTING = "pre_existing"
+# The one sign-in that switched 2-step on. Every other sign-in is ended then.
+GRANT_ENROLLED_HERE = "enrolled_here"
 ADMIN_RESET_REASON = "two_step_admin_reset"
+# auth_sessions.revoked_reason for the sign-ins ended when 2-step is switched on.
+ENABLED_REASON = "two_step_enabled"
 
 # Machine-readable refusals (ERRORS.md section 3).
 API_KEY_REFUSED = "two_step_api_key_refused"
@@ -122,17 +152,22 @@ NOT_ENABLED = "two_step_not_enabled"
 SMS_NOT_CONFIGURED = "two_step_sms_not_configured"
 PHONE_NOT_VERIFIED = "two_step_phone_not_verified"
 EMAIL_UNAVAILABLE = "two_step_email_unavailable"
+SESSION_UNKNOWN = "two_step_session_unknown"
 
 ERROR_CODES = (
     API_KEY_REFUSED, PASSWORD_INCORRECT, REQUIRED, CODE_INVALID, CODE_EXPIRED, LOCKED,
     CHALLENGE_INVALID, RESEND_COOLDOWN, SEND_LIMIT, SEND_FAILED, METHOD_NOT_ENABLED,
     ALREADY_ENABLED, NOT_STARTED, NOT_ENABLED, SMS_NOT_CONFIGURED, PHONE_NOT_VERIFIED,
-    EMAIL_UNAVAILABLE,
+    EMAIL_UNAVAILABLE, SESSION_UNKNOWN,
 )
 
 WRONG_CODE = "That code is not right. Check it and try again."
 CHALLENGE_DEAD = "This sign-in has expired or was already used. Sign in again."
 TOO_MANY_WRONG = "Too many wrong codes. Sign in again with your password."
+SESSION_UNKNOWN_MESSAGE = (
+    "Switching 2-step verification on signs out every other device and connected app, "
+    "and we could not tell which sign-in this request came from, so nothing was changed. "
+    "Sign in again and retry.")
 
 
 class TwoStepError(Exception):
@@ -147,6 +182,15 @@ class TwoStepError(Exception):
         self.status_code = status_code
         self.retry_after = retry_after
         self.extra = extra or {}
+
+
+class AccountSuspended(TwoStepError):
+    """The account is suspended: no challenge is honoured and no code is
+    sent. The API answers it exactly as every other route answers a suspended
+    account -- 403 "account suspended" (app/services/auth.py)."""
+
+    def __init__(self):
+        super().__init__("account_suspended", "account suspended", 403)
 
 
 def _now() -> datetime:
@@ -318,13 +362,22 @@ def status(db: Session, user: User, *, now: datetime | None = None) -> dict:
             "unavailable_reason": problem.message if problem is not None else None,
             "destination": _masked_destination(user, name),
         }
-    locked = _aware(row.locked_until) if row is not None else None
+    # Two locks (see the module docstring). `locked_until` is the one that
+    # stops THIS signed-in person's step-ups; `sign_in_locked_until` is the
+    # sign-in second step, which someone with the password can trip.
+    step_lock = _aware(row.step_up_locked_until) if row is not None else None
+    sign_in_lock = _aware(row.locked_until) if row is not None else None
+
+    def running(lock: datetime | None) -> str | None:
+        return lock.isoformat() if lock is not None and lock > now else None
+
     return {
         "enabled": bool(enabled_methods(row)),
         "methods": methods,
         "preferred": _preferred(row) if row is not None else None,
         "recovery_codes_remaining": _recovery_remaining(db, user.id),
-        "locked_until": locked.isoformat() if locked is not None and locked > now else None,
+        "locked_until": running(step_lock),
+        "sign_in_locked_until": running(sign_in_lock),
         "code_ttl_seconds": CODE_TTL_SECONDS,
         "resend_cooldown_seconds": RESEND_COOLDOWN_SECONDS,
     }
@@ -335,41 +388,136 @@ def status(db: Session, user: User, *, now: datetime | None = None) -> dict:
 # --------------------------------------------------------------------------
 
 
-def _check_lock(row: TwoStepSettings, now: datetime) -> None:
-    locked = _aware(row.locked_until)
-    if locked is not None and locked > now:
-        wait = max(int((locked - now).total_seconds()), 1)
-        raise TwoStepError(LOCKED, "Too many wrong codes. 2-step verification is paused "
-                           "for this account for a few minutes; try again later.", 429,
-                           retry_after=wait)
+# Which three columns of two_step_settings hold which lock.
+_LOCK_COLUMNS = {
+    LOGIN: ("failed_attempts", "failed_window_started_at", "locked_until"),
+    ACTION: ("step_up_failed_attempts", "step_up_window_started_at", "step_up_locked_until"),
+}
 
 
-def _note_failure(db: Session, row: TwoStepSettings, now: datetime) -> None:
-    """Count one wrong code; lock the second step at the threshold. Commits."""
-    started = _aware(row.failed_window_started_at)
-    if started is None or now - started > timedelta(seconds=LOCK_WINDOW_SECONDS):
+def lock_scope(purpose: str) -> str:
+    """LOGIN for the sign-in second step; ACTION for everything done with a
+    signed-in session (step-ups and enrolment confirms)."""
+    return LOGIN if purpose == LOGIN else ACTION
+
+
+def _locked_error(wait: int) -> TwoStepError:
+    return TwoStepError(LOCKED, "Too many wrong codes. 2-step verification is paused "
+                        "for this account for a few minutes; try again later.", 429,
+                        retry_after=max(int(wait), 1))
+
+
+def _reserve_attempt(db: Session, row: TwoStepSettings, now: datetime, scope: str) -> None:
+    """Count one guess BEFORE the code is looked at, or raise LOCKED.
+
+    One conditional UPDATE: it adds to the count only while the lock is not
+    running and the count is under LOCK_THRESHOLD, so of two requests racing
+    on the same row exactly as many get a guess as the limit allows. A right
+    code clears the count (_clear_failures); a wrong one leaves it and, at
+    the threshold, starts the lock (_note_failure). Does not commit."""
+    count_name, window_name, locked_name = _LOCK_COLUMNS[scope]
+    count = getattr(TwoStepSettings, count_name)
+    window = getattr(TwoStepSettings, window_name)
+    locked = getattr(TwoStepSettings, locked_name)
+    # A window that has run out starts again from nothing.
+    db.execute(update(TwoStepSettings)
+               .where(TwoStepSettings.id == row.id, window.is_not(None),
+                      window <= now - timedelta(seconds=LOCK_WINDOW_SECONDS))
+               .values(**{count_name: 0, window_name: None})
+               .execution_options(synchronize_session=False))
+    reserved = db.execute(
+        update(TwoStepSettings)
+        .where(TwoStepSettings.id == row.id, or_(locked.is_(None), locked <= now),
+               count < LOCK_THRESHOLD)
+        .values(**{count_name: count + 1, window_name: func.coalesce(window, now)})
+        .execution_options(synchronize_session=False)).rowcount
+    if reserved:
+        return
+    until = _aware(db.execute(select(locked).where(TwoStepSettings.id == row.id)).scalar())
+    if until is None or until <= now:
+        # At the threshold with no lock running (two guesses raced to it).
+        until = now + timedelta(seconds=LOCK_SECONDS)
         db.execute(update(TwoStepSettings).where(TwoStepSettings.id == row.id)
-                   .values(failed_attempts=1, failed_window_started_at=now)
+                   .values(**{locked_name: until, count_name: 0, window_name: None})
                    .execution_options(synchronize_session=False))
-    else:
-        # In SQL, so two concurrent wrong codes both count.
-        db.execute(update(TwoStepSettings).where(TwoStepSettings.id == row.id)
-                   .values(failed_attempts=TwoStepSettings.failed_attempts + 1)
-                   .execution_options(synchronize_session=False))
-    db.flush()
-    db.refresh(row)
-    if row.failed_attempts >= LOCK_THRESHOLD:
-        row.locked_until = now + timedelta(seconds=LOCK_SECONDS)
-        row.failed_attempts = 0
-        row.failed_window_started_at = None
-        logger.warning("two_step.locked", user_id=str(row.user_id))
     db.commit()
+    raise _locked_error((until - now).total_seconds())
 
 
-def _clear_failures(row: TwoStepSettings) -> None:
-    if row.failed_attempts or row.failed_window_started_at is not None:
-        row.failed_attempts = 0
-        row.failed_window_started_at = None
+def _refund_attempt(db: Session, row: TwoStepSettings, scope: str) -> None:
+    """Give back a reserved guess that turned out not to be one (the code had
+    expired, say). Does not commit."""
+    count_name = _LOCK_COLUMNS[scope][0]
+    count = getattr(TwoStepSettings, count_name)
+    db.execute(update(TwoStepSettings).where(TwoStepSettings.id == row.id, count > 0)
+               .values(**{count_name: count - 1})
+               .execution_options(synchronize_session=False))
+
+
+def _note_failure(db: Session, user: User, row: TwoStepSettings, now: datetime,
+                  scope: str) -> None:
+    """The guess _reserve_attempt counted was wrong: start the lock at the
+    threshold, and tell the account by email once repeated wrong codes add
+    up. Commits."""
+    count_name, window_name, locked_name = _LOCK_COLUMNS[scope]
+    count = getattr(TwoStepSettings, count_name)
+    failures = int(db.execute(select(count).where(TwoStepSettings.id == row.id)).scalar() or 0)
+    locked = db.execute(
+        update(TwoStepSettings)
+        .where(TwoStepSettings.id == row.id, count >= LOCK_THRESHOLD)
+        .values(**{locked_name: now + timedelta(seconds=LOCK_SECONDS), count_name: 0,
+                   window_name: None})
+        .execution_options(synchronize_session=False)).rowcount
+    if locked:
+        logger.warning("two_step.locked", user_id=str(row.user_id), scope=scope)
+    notify = False
+    if failures >= FAILURE_NOTICE_THRESHOLD:
+        notice = TwoStepSettings.failure_notice_sent_at
+        notify = bool(db.execute(
+            update(TwoStepSettings)
+            .where(TwoStepSettings.id == row.id,
+                   or_(notice.is_(None),
+                       notice <= now - timedelta(seconds=FAILURE_NOTICE_WINDOW_SECONDS)))
+            .values(failure_notice_sent_at=now)
+            .execution_options(synchronize_session=False)).rowcount)
+    db.commit()
+    db.refresh(row)
+    if notify:
+        _notify_failures(user, scope)
+
+
+def _clear_failures(db: Session, row: TwoStepSettings, scope: str) -> None:
+    """A right code: the count for this lock starts again. Does not commit."""
+    count_name, window_name, _locked = _LOCK_COLUMNS[scope]
+    db.execute(update(TwoStepSettings).where(TwoStepSettings.id == row.id)
+               .values(**{count_name: 0, window_name: None})
+               .execution_options(synchronize_session=False))
+
+
+def _notify_failures(user: User, scope: str) -> None:
+    """Repeated wrong codes: the owner should know. Fixed wording, no code,
+    nothing of what was typed. Never raises."""
+    from app.services.email_sender import send_email  # noqa: PLC0415
+
+    subject = "Wrong 2-step verification codes on your Vectorae account"
+    if scope == LOGIN:
+        first = ("Someone entered your Vectorae password correctly and then entered wrong "
+                 "2-step verification codes several times. They were not signed in.")
+        second = ("If this was you, there is nothing to do. If it was not, someone knows "
+                  "your password: change it now from Settings, Security.")
+    else:
+        first = ("Wrong 2-step verification codes were entered several times from a device "
+                 "that is signed in to your Vectorae account. The action they were for was "
+                 "refused.")
+        second = ("If this was you, there is nothing to do. If it was not, change your "
+                  "password from Settings, Security: that signs out every device.")
+    text = f"{first}\n\n{second}\n"
+    html = ('<!doctype html><html><body style="font-family:system-ui,-apple-system,'
+            f"sans-serif\"><p>{first}</p><p>{second}</p></body></html>")
+    try:
+        send_email(to=user.email, subject=subject, html=html, text=text)
+    except Exception as exc:  # the refusal stands; only the notice is lost
+        logger.error("two_step.failure_notice_failed", error=type(exc).__name__)
 
 
 # --------------------------------------------------------------------------
@@ -493,8 +641,27 @@ def _deliver_code(user: User, method: str, code: str) -> None:
     send_email(to=user.email, subject=subject, html=html, text=text)
 
 
+def _send_cap_reached(db: Session, user: User, purpose: str, ip: str | None,
+                      now: datetime) -> int | None:
+    """Seconds to wait when this account may be sent no further code right
+    now, else None. See SENDS_RESERVED_PER_ADDRESS for the reserve."""
+    hour_ago = now - timedelta(hours=1)
+    recent = (TwoStepCode.user_id == user.id, TwoStepCode.created_at > hour_ago)
+    total, oldest = db.execute(select(func.count(), func.min(TwoStepCode.created_at))
+                               .where(*recent)).one()
+    total = int(total)
+    if total < SENDS_PER_HOUR:
+        return None
+    wait = max(int(((_aware(oldest) or now) + timedelta(hours=1) - now).total_seconds()), 1)
+    if purpose != LOGIN or not ip or total >= SENDS_PER_HOUR_CEILING:
+        return wait
+    from_here = int(db.execute(select(func.count()).where(
+        *recent, TwoStepCode.purpose == LOGIN, TwoStepCode.ip == ip)).scalar_one())
+    return None if from_here < SENDS_RESERVED_PER_ADDRESS else wait
+
+
 def _issue_code(db: Session, user: User, method: str, purpose: str, binding: str,
-                now: datetime) -> dict:
+                now: datetime, *, ip: str | None = None) -> dict:
     """Create, store (hashed) and send one code. Commits before the send, so
     the code is durable by the time it can be typed."""
     problem = _unavailable(user, method)
@@ -508,12 +675,8 @@ def _issue_code(db: Session, user: User, method: str, purpose: str, binding: str
                                "before asking for another.", 429,
                                retry_after=max(int((available - now).total_seconds()), 1))
     hour_ago = now - timedelta(hours=1)
-    sent = db.execute(select(func.count(), func.min(TwoStepCode.created_at))
-                      .where(TwoStepCode.user_id == user.id,
-                             TwoStepCode.created_at > hour_ago)).one()
-    if int(sent[0]) >= SENDS_PER_HOUR:
-        oldest = _aware(sent[1]) or now
-        wait = max(int((oldest + timedelta(hours=1) - now).total_seconds()), 1)
+    wait = _send_cap_reached(db, user, purpose, ip, now)
+    if wait is not None:
         raise TwoStepError(SEND_LIMIT, "Too many codes were sent to this account in the "
                            "last hour. Try again later, or use another method.", 429,
                            retry_after=wait)
@@ -521,10 +684,14 @@ def _issue_code(db: Session, user: User, method: str, purpose: str, binding: str
     db.execute(delete(TwoStepCode).where(TwoStepCode.user_id == user.id,
                                          TwoStepCode.created_at <= hour_ago)
                .execution_options(synchronize_session=False))
-    # Only the newest code for a purpose may ever verify.
+    # Only the newest code for THIS purpose and binding may ever verify. The
+    # binding is part of the filter on purpose: a sign-in code belongs to one
+    # challenge, and asking for a code on another challenge (which anyone who
+    # knows the password can do) must not expire the one the owner is typing.
     db.execute(update(TwoStepCode)
                .where(TwoStepCode.user_id == user.id, TwoStepCode.purpose == purpose,
-                      TwoStepCode.method == method, TwoStepCode.consumed_at.is_(None),
+                      TwoStepCode.method == method, TwoStepCode.binding == binding,
+                      TwoStepCode.consumed_at.is_(None),
                       TwoStepCode.expires_at > now)
                .values(expires_at=now).execution_options(synchronize_session=False))
     code = f"{secrets.randbelow(10 ** CODE_DIGITS):0{CODE_DIGITS}d}"
@@ -532,7 +699,8 @@ def _issue_code(db: Session, user: User, method: str, purpose: str, binding: str
     row = TwoStepCode(id=uuid.uuid4(), user_id=user.id, purpose=purpose, method=method,
                       binding=binding,
                       code_hash=_code_hash(user.id, purpose, method, binding, code),
-                      expires_at=expires, attempts=0, created_at=now)
+                      expires_at=expires, attempts=0, created_at=now,
+                      ip=(ip or "")[:64] or None)
     db.add(row)
     db.commit()
     try:
@@ -563,12 +731,19 @@ def _sent_code_accept(db: Session, user: User, method: str, purpose: str, bindin
         raise TwoStepError(CODE_EXPIRED, "That code has expired. Ask for a new one.")
     if state != "live":
         return False
+    # Count the guess first, in one conditional UPDATE: a code gets
+    # CODE_MAX_ATTEMPTS looks in total, however many requests race for them.
+    reserved = db.execute(update(TwoStepCode)
+                          .where(TwoStepCode.id == row.id,
+                                 TwoStepCode.attempts < CODE_MAX_ATTEMPTS,
+                                 TwoStepCode.consumed_at.is_(None))
+                          .values(attempts=TwoStepCode.attempts + 1)
+                          .execution_options(synchronize_session=False)).rowcount
+    if not reserved:
+        return False
     candidate = _digits(code)
     actual = _code_hash(user.id, purpose, method, binding, candidate) if candidate else ""
     if not actual or not hmac.compare_digest(row.code_hash, actual):
-        db.execute(update(TwoStepCode).where(TwoStepCode.id == row.id)
-                   .values(attempts=TwoStepCode.attempts + 1)
-                   .execution_options(synchronize_session=False))
         return False
     claimed = db.execute(update(TwoStepCode)
                          .where(TwoStepCode.id == row.id, TwoStepCode.consumed_at.is_(None))
@@ -617,7 +792,8 @@ def verify_factor(db: Session, user: User, method: str | None, code: str | None,
     if method != RECOVERY and method not in methods:
         raise TwoStepError(METHOD_NOT_ENABLED, "That method is not switched on for this "
                            "account.")
-    _check_lock(row, now)
+    scope = lock_scope(purpose)
+    _reserve_attempt(db, row, now, scope)
     try:
         if method == TOTP:
             accepted = _totp_accept(db, row, code, now)
@@ -626,13 +802,15 @@ def verify_factor(db: Session, user: User, method: str | None, code: str | None,
         else:
             accepted = _sent_code_accept(db, user, method, purpose, binding, code, now)
     except TwoStepError:
+        _refund_attempt(db, row, scope)     # an expired code is not a guess
         db.commit()
         raise
     if not accepted:
-        _note_failure(db, row, now)
+        _note_failure(db, user, row, now, scope)
         raise TwoStepError(CODE_INVALID, WRONG_CODE)
+    _clear_failures(db, row, scope)
+    db.flush()
     db.refresh(row)
-    _clear_failures(row)
     if method == RECOVERY:
         security_audit.record(
             db, action=security_audit.AUTH_TWO_STEP_RECOVERY_USED, request=request,
@@ -669,47 +847,106 @@ _METHOD_WORDS = {TOTP: "an authenticator app", EMAIL: "codes by email",
                  SMS: "codes by text message"}
 
 
-def _grant_live_sign_ins(db: Session, user_id) -> None:
-    """2-step was just switched on: the sign-ins that already exist keep
-    working (a product choice, stated on the screen). Each gets a grant."""
-    families = db.execute(
-        select(AuthSession.family_id).where(AuthSession.user_id == user_id,
-                                            AuthSession.revoked_at.is_(None)).distinct()
-    ).scalars().all()
-    for family_id in families:
-        grant_family(db, user_id, family_id, GRANT_PRE_EXISTING)
+def _session_unknown() -> TwoStepError:
+    return TwoStepError(SESSION_UNKNOWN, SESSION_UNKNOWN_MESSAGE, 409)
+
+
+def _live_family(db: Session, user_id, family_id, now: datetime) -> bool:
+    """Is this one of the account's own sign-ins, still live, and a web or
+    app sign-in (not a connector)?"""
+    if family_id is None:
+        return False
+    return db.execute(select(AuthSession.id).where(
+        AuthSession.user_id == user_id, AuthSession.family_id == family_id,
+        AuthSession.revoked_at.is_(None), AuthSession.expires_at > now,
+        AuthSession.oauth_client_id.is_(None)).limit(1)).first() is not None
+
+
+def _require_first_enrolment_session(db: Session, user: User, row: TwoStepSettings | None,
+                                     keep_family_id, now: datetime) -> None:
+    """The FIRST enrolment ends every other sign-in, so it must know which
+    sign-in is making it. Refused -- before anything is shown, sent or
+    consumed -- when it does not, rather than guessing."""
+    if not enabled_methods(row) and not _live_family(db, user.id, keep_family_id, now):
+        raise _session_unknown()
+
+
+def _end_other_sign_ins(db: Session, user: User, keep_family_id, now: datetime) -> int:
+    """2-step was just switched on: every OTHER sign-in of the account -- web,
+    mobile and connected apps -- is ended, and the one that switched it on is
+    the only one granted. A session that existed before never met the second
+    step, so it must not go on renewing itself. API keys are separate
+    credentials and are left alone. Returns how many sign-ins ended."""
+    from app.services import auth_sessions  # noqa: PLC0415
+
+    ended = auth_sessions.revoke_other_families(db, user.id, keep_family_id,
+                                                ENABLED_REASON, now)
+    db.execute(delete(TwoStepSessionGrant).where(TwoStepSessionGrant.user_id == user.id)
+               .execution_options(synchronize_session=False))
+    grant_family(db, user.id, keep_family_id, GRANT_ENROLLED_HERE)
+    return ended
+
+
+def _drop_other_pending(db: Session, user: User, row: TwoStepSettings, method: str,
+                        now: datetime) -> None:
+    """An enrolment STARTED while 2-step was off needed only the password. It
+    must not be finished after 2-step is on, so the first method to be
+    switched on discards every other half-finished one."""
+    if method != TOTP:
+        row.pending_secret_encrypted = None
+        row.pending_secret_at = None
+    db.execute(update(TwoStepCode)
+               .where(TwoStepCode.user_id == user.id, TwoStepCode.purpose == ENROLL,
+                      TwoStepCode.consumed_at.is_(None), TwoStepCode.expires_at > now)
+               .values(expires_at=now).execution_options(synchronize_session=False))
 
 
 def _enable(db: Session, user: User, row: TwoStepSettings, method: str, now: datetime,
-            request: Request | None) -> dict:
+            request: Request | None, keep_family_id=None) -> dict:
     """Switch `method` on. The FIRST method also creates the recovery codes
-    (returned once) and grants the existing sign-ins. Commits, then notifies."""
+    (returned once) and ends every other sign-in. Commits, then notifies."""
     first = not enabled_methods(row)
+    if first and not _live_family(db, user.id, keep_family_id, now):
+        raise _session_unknown()
     setattr(row, f"{method}_enabled_at", now)
     if row.preferred_method not in METHODS or first:
         row.preferred_method = method
-    _clear_failures(row)
+    _clear_failures(db, row, ACTION)
     out: dict = {"status": "enabled", "method": method}
+    details: dict = {"method": method}
     if first:
+        _drop_other_pending(db, user, row, method, now)
         out["recovery_codes"] = _new_recovery_codes(db, user.id)
-        _grant_live_sign_ins(db, user.id)
+        ended = _end_other_sign_ins(db, user, keep_family_id, now)
+        out["other_sign_ins_ended"] = ended
+        details["sign_ins_ended"] = ended
+        # Its own row: auth_sessions refuses a pre-session refresh token
+        # issued before it (auth_sessions.legacy_token_ended).
+        security_audit.record(db, action=security_audit.AUTH_TWO_STEP_OTHERS_SIGNED_OUT,
+                              request=request, user_id=user.id, target_type="user",
+                              target_id=user.id, details={"sign_ins_ended": ended})
     security_audit.record(db, action=security_audit.AUTH_TWO_STEP_METHOD_ENABLED,
                           request=request, user_id=user.id, target_type="user",
-                          target_id=user.id, details={"method": method})
+                          target_id=user.id, details=details)
     db.commit()
     _notify(user, "2-step verification was switched on for your Vectorae account using "
-            f"{_METHOD_WORDS[method]}." if first else
+            f"{_METHOD_WORDS[method]}. Every other device and connected app was signed "
+            "out and has to sign in again. API keys were not changed." if first else
             f"A 2-step verification method was added to your Vectorae account: "
             f"{_METHOD_WORDS[method]}.")
     return out
 
 
-def start_totp(db: Session, user: User, *, now: datetime | None = None) -> dict:
+def start_totp(db: Session, user: User, *, keep_family_id=None,
+               now: datetime | None = None) -> dict:
     """A new authenticator secret, shown ONCE. Nothing is switched on until
-    confirm_totp proves the app shows the right code."""
+    confirm_totp proves the app shows the right code. The caller (the route)
+    has checked the password and, when 2-step is already on, a current second
+    factor (require_factor_to_change)."""
     from app.core import crypto  # noqa: PLC0415
 
     now = now or _now()
+    _require_first_enrolment_session(db, user, _settings(db, user.id), keep_family_id, now)
     row = _settings(db, user.id, create=True)
     if row.totp_enabled_at is not None:
         raise TwoStepError(ALREADY_ENABLED, "An authenticator app is already switched on. "
@@ -724,7 +961,7 @@ def start_totp(db: Session, user: User, *, now: datetime | None = None) -> dict:
             "expires_in_seconds": PENDING_SECRET_TTL_SECONDS}
 
 
-def confirm_totp(db: Session, user: User, code: str | None, *,
+def confirm_totp(db: Session, user: User, code: str | None, *, keep_family_id=None,
                  request: Request | None = None, now: datetime | None = None) -> dict:
     from app.core import crypto  # noqa: PLC0415
 
@@ -738,28 +975,32 @@ def confirm_totp(db: Session, user: User, code: str | None, *,
             or now - started > timedelta(seconds=PENDING_SECRET_TTL_SECONDS)):
         raise TwoStepError(NOT_STARTED, "Start setting up the authenticator app again: "
                            "the key shown earlier is no longer valid.", 409)
-    _check_lock(row, now)
+    _require_first_enrolment_session(db, user, row, keep_family_id, now)
+    _reserve_attempt(db, row, now, ACTION)
     candidate = _digits(code)
     step = (_matching_step(crypto.decrypt(row.pending_secret_encrypted), candidate, now)
             if candidate else None)
     if step is None:
-        _note_failure(db, row, now)
+        _note_failure(db, user, row, now, ACTION)
         raise TwoStepError(CODE_INVALID, WRONG_CODE)
+    db.flush()
+    db.refresh(row)
     row.secret_encrypted = row.pending_secret_encrypted
     row.pending_secret_encrypted = None
     row.pending_secret_at = None
     row.totp_last_step = step        # the confirming code cannot sign in as well
-    return _enable(db, user, row, TOTP, now, request)
+    return _enable(db, user, row, TOTP, now, request, keep_family_id)
 
 
-def start_sent_method(db: Session, user: User, method: str, *,
+def start_sent_method(db: Session, user: User, method: str, *, keep_family_id=None,
                       now: datetime | None = None) -> dict:
     """Send the code that proves the account's email address or verified
-    phone number can receive one."""
+    phone number can receive one. Same preconditions as start_totp."""
     now = now or _now()
     problem = _unavailable(user, method)
     if problem is not None:
         raise problem
+    _require_first_enrolment_session(db, user, _settings(db, user.id), keep_family_id, now)
     row = _settings(db, user.id, create=True)
     if getattr(row, f"{method}_enabled_at") is not None:
         raise TwoStepError(ALREADY_ENABLED, "That method is already switched on.", 409)
@@ -768,25 +1009,29 @@ def start_sent_method(db: Session, user: User, method: str, *,
 
 
 def confirm_sent_method(db: Session, user: User, method: str, code: str | None, *,
-                        request: Request | None = None, now: datetime | None = None) -> dict:
+                        keep_family_id=None, request: Request | None = None,
+                        now: datetime | None = None) -> dict:
     now = now or _now()
     row = _settings(db, user.id)
     if row is None:
         raise TwoStepError(NOT_STARTED, "Ask for a code first.", 409)
     if getattr(row, f"{method}_enabled_at") is not None:
         raise TwoStepError(ALREADY_ENABLED, "That method is already switched on.", 409)
-    _check_lock(row, now)
+    _require_first_enrolment_session(db, user, row, keep_family_id, now)
+    _reserve_attempt(db, row, now, ACTION)
     try:
         accepted = _sent_code_accept(db, user, method, ENROLL,
                                      _binding(_destination(user, method)), code, now)
     except TwoStepError:
+        _refund_attempt(db, row, ACTION)
         db.commit()
         raise
     if not accepted:
-        _note_failure(db, row, now)
+        _note_failure(db, user, row, now, ACTION)
         raise TwoStepError(CODE_INVALID, WRONG_CODE)
+    db.flush()
     db.refresh(row)
-    return _enable(db, user, row, method, now, request)
+    return _enable(db, user, row, method, now, request, keep_family_id)
 
 
 def send_action_code(db: Session, user: User, method: str, *,
@@ -802,6 +1047,8 @@ def send_action_code(db: Session, user: User, method: str, *,
 
 
 def set_preferred(db: Session, user: User, method: str) -> dict:
+    """Which method the sign-in page offers first. Caller has proved password
+    and factor."""
     row = _settings(db, user.id)
     if method not in enabled_methods(row):
         raise TwoStepError(METHOD_NOT_ENABLED, "That method is not switched on for this "
@@ -849,6 +1096,22 @@ def step_up(db: Session, user: User, method: str | None, code: str | None, *,
                           target_id=user.id, details={"action": action, "method": used})
     db.commit()
     return used
+
+
+def require_factor_to_change(db: Session, user: User, method: str | None,
+                             code: str | None, *, action: str,
+                             request: Request | None = None,
+                             now: datetime | None = None) -> str | None:
+    """The gate in front of ADDING to 2-step (a new method). While 2-step is
+    off there is nothing to prove beyond the password the route has already
+    checked (returns None). Once ANY method is on, a current second factor --
+    or a recovery code -- is required, exactly as for removing one: otherwise
+    whoever has the password and a live session could enrol a factor of their
+    own and then use it to sign in and turn 2-step off."""
+    if not is_enabled(db, user.id):
+        return None
+    return step_up(db, user, method, code, action=action, request=request,
+                   must_be_enabled=True, now=now)
 
 
 # --------------------------------------------------------------------------
@@ -1007,27 +1270,42 @@ def _load_challenge(db: Session, token: str | None,
     user = db.get(User, user_id)
     if user is None or is_tombstone(user) or _issued_before_password_change(user, claims):
         raise _dead()
+    # Suspended between the password and the code: nothing more happens for
+    # this account -- no code is sent, no session is created.
+    if user.is_suspended:
+        raise AccountSuspended()
     return row, user
 
 
 def send_login_code(db: Session, token: str | None, method: str, *,
-                    now: datetime | None = None) -> dict:
+                    ip: str | None = None, now: datetime | None = None) -> dict:
     """Email or text a code for a live challenge."""
     now = now or _now()
     challenge, user = _load_challenge(db, token, now)
     if method not in SENT_METHODS or method not in enabled_methods(_settings(db, user.id)):
         raise TwoStepError(METHOD_NOT_ENABLED, "That method is not switched on for this "
                            "account.")
-    if challenge.sends >= CHALLENGE_MAX_SENDS:
+    # Counted first, in one conditional UPDATE (see _reserve_attempt).
+    reserved = db.execute(update(TwoStepChallenge)
+                          .where(TwoStepChallenge.id == challenge.id,
+                                 TwoStepChallenge.sends < CHALLENGE_MAX_SENDS)
+                          .values(sends=TwoStepChallenge.sends + 1)
+                          .execution_options(synchronize_session=False)).rowcount
+    if not reserved:
         raise TwoStepError(SEND_LIMIT, "No more codes can be sent for this sign-in. Sign "
                            "in again with your password.", 429,
                            retry_after=CHALLENGE_TTL_SECONDS)
-    out = _issue_code(db, user, method, LOGIN, str(challenge.id), now)
-    db.execute(update(TwoStepChallenge).where(TwoStepChallenge.id == challenge.id)
-               .values(sends=TwoStepChallenge.sends + 1)
-               .execution_options(synchronize_session=False))
-    db.commit()
-    return out
+    try:
+        return _issue_code(db, user, method, LOGIN, str(challenge.id), now, ip=ip)
+    except TwoStepError as exc:
+        if exc.code != SEND_FAILED:      # nothing was sent: the slot is given back
+            db.execute(update(TwoStepChallenge)
+                       .where(TwoStepChallenge.id == challenge.id,
+                              TwoStepChallenge.sends > 0)
+                       .values(sends=TwoStepChallenge.sends - 1)
+                       .execution_options(synchronize_session=False))
+        db.commit()
+        raise
 
 
 def complete_login(db: Session, token: str | None, method: str | None, code: str | None, *,
@@ -1037,18 +1315,34 @@ def complete_login(db: Session, token: str | None, method: str | None, code: str
     in, method used); the caller creates the session. Raises TwoStepError."""
     now = now or _now()
     challenge, user = _load_challenge(db, token, now)
+    # Count the guess BEFORE looking at the code, in one conditional UPDATE:
+    # a challenge gets CHALLENGE_MAX_ATTEMPTS guesses in total, however many
+    # requests race for them (the read in _load_challenge is not the limit).
+    reserved = db.execute(update(TwoStepChallenge)
+                          .where(TwoStepChallenge.id == challenge.id,
+                                 TwoStepChallenge.attempts < CHALLENGE_MAX_ATTEMPTS,
+                                 TwoStepChallenge.consumed_at.is_(None),
+                                 TwoStepChallenge.expires_at > now)
+                          .values(attempts=TwoStepChallenge.attempts + 1)
+                          .execution_options(synchronize_session=False)).rowcount
+    if not reserved:
+        db.commit()
+        raise _dead()
     try:
         used = verify_factor(db, user, method, code, purpose=LOGIN,
                              binding=str(challenge.id), request=request, now=now)
     except TwoStepError as exc:
-        if exc.code == NOT_ENABLED:
-            raise _dead() from None      # switched off meanwhile: sign in again
         if exc.code != CODE_INVALID:
+            # Not a guess (locked, expired code, method off): give it back.
+            db.execute(update(TwoStepChallenge)
+                       .where(TwoStepChallenge.id == challenge.id,
+                              TwoStepChallenge.attempts > 0)
+                       .values(attempts=TwoStepChallenge.attempts - 1)
+                       .execution_options(synchronize_session=False))
+            db.commit()
+            if exc.code == NOT_ENABLED:
+                raise _dead() from None      # switched off meanwhile: sign in again
             raise
-        db.execute(update(TwoStepChallenge).where(TwoStepChallenge.id == challenge.id)
-                   .values(attempts=TwoStepChallenge.attempts + 1)
-                   .execution_options(synchronize_session=False))
-        db.flush()
         db.refresh(challenge)
         left = max(CHALLENGE_MAX_ATTEMPTS - challenge.attempts, 0)
         security_audit.record(db, action=security_audit.AUTH_TWO_STEP_FAILED,
@@ -1090,8 +1384,8 @@ def grant_family(db: Session, user_id, family_id, reason: str) -> None:
 
 def session_allowed(db: Session, user_id, family_id) -> bool:
     """May this sign-in renew its tokens? Always, while 2-step is off. While
-    it is on: only one that passed the second step, or that already existed
-    when 2-step was switched on."""
+    it is on: only one that passed the second step, or the one that switched
+    2-step on (every other sign-in was ended at that moment)."""
     if not is_enabled(db, user_id):
         return True
     return db.execute(select(TwoStepSessionGrant.id).where(

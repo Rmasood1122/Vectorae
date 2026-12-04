@@ -25,8 +25,9 @@ USER-ENTERED TEXT IN EVERY EMAIL
 These fields are typed into a form and printed in the footer of every email
 the account sends, so they are checked twice:
   * on the way IN (`clean_address`): control characters, line breaks, angle
-    brackets and links are REFUSED, lengths are capped, the country must be a
-    real ISO code;
+    brackets, links and bare domains ("evil.com", which a mail client turns
+    into a link by itself) are REFUSED, lengths are capped, the country must
+    be a real ISO code;
   * on the way OUT (`format_line`): the same check runs again on the stored
     columns, because a row can be written around the form (a migration, an
     import, a hand edit). An address that fails it is treated as NOT SET and
@@ -84,6 +85,46 @@ _LABELS = {"line1": "Address line 1", "line2": "Address line 2", "city": "City",
            "region": "State / province", "postal_code": "Postal code",
            "country": "Country"}
 _LINK = re.compile(r"://|www\.|https?:", re.IGNORECASE)
+
+# ---- a bare domain is a link too -------------------------------------------
+# Mail clients turn "evil.com" into a link with no scheme and no "www.", so a
+# domain typed into an address field would be a link in the footer of every
+# email the account sends. A piece of the text is refused when it reads
+# name.suffix -- two or more dot-separated labels, none empty -- and the
+# suffix is one a mail client recognises: a country code or one of the common
+# generic endings below.
+#
+# What that leaves alone, on purpose (tests/test_account_address_timezone.py
+# lists them as negative controls): "St.", "Ave.", "P.O. Box", "No. 5",
+# "Bldg. 2", "U.S.A.", "D.C." -- a trailing full stop ends a word, a
+# one-letter last label is an initial, a last label with a digit is a number
+# -- and "St.Louis", "Ft.Worth", "Co.Ltd": their last word is not a suffix on
+# the list. The list is deliberately NOT every registered ending (.ltd, .inc
+# and .box exist): each one added refuses real addresses.
+#
+# What it does refuse that is not hostile: an abbreviation run into a
+# two-letter word that is also a country code ("Av.de la Paz"). The message
+# says how to write it: with a space after the full stop.
+_GENERIC_SUFFIXES = frozenset({
+    "com", "net", "org", "edu", "gov", "mil", "int", "info", "biz", "name", "pro",
+    "mobi", "app", "dev", "xyz", "online", "site", "shop", "store", "tech", "top",
+    "club", "live", "link", "click", "page", "web", "blog", "cloud", "email", "news",
+    "agency", "digital", "media", "world", "today", "life", "space", "website", "icu",
+    "vip", "work", "fun", "art", "zone", "uk", "eu", "su", "ac",
+})
+_DOMAIN_SUFFIXES = _GENERIC_SUFFIXES | frozenset(code.lower() for code in COUNTRIES)
+#: Where one candidate piece ends: white space and everything that can sit
+#: around a host name in running text or in a URL.
+_PIECE_BREAK = re.compile(r"""[\s,;()\[\]{}"'/\\?#=&:@!|]+""")
+
+
+def _reads_as_domain(text: str) -> bool:
+    for piece in _PIECE_BREAK.split(text):
+        labels = piece.strip(".-").split(".")
+        if len(labels) >= 2 and all(labels) and labels[-1].lower() in _DOMAIN_SUFFIXES:
+            return True
+    return False
+
 _ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*")
 #: Unicode categories that never belong in an address: control (Cc), format
 #: (Cf: bidi overrides, zero-width), line / paragraph separators, surrogates,
@@ -109,6 +150,9 @@ def _problem(field: str, text: str) -> str | None:
         return "cannot contain < or >"
     if _LINK.search(text):
         return "cannot contain a link"
+    if _reads_as_domain(text):
+        return ("cannot contain something that reads as a web address (put a space "
+                "after a full stop, as in \"St. Louis\")")
     if len(text) > LIMITS[field]:
         return f"must be {LIMITS[field]} characters or fewer"
     return None
@@ -144,6 +188,24 @@ def clean_address(raw) -> dict:
         raise ProfileError("State / province is required for an address in the "
                            "United States or Canada.")
     return cleaned
+
+
+#: What `address_problem` answers when a refusal carries no sentence of its own.
+ADDRESS_REFUSED = "That postal address cannot be used."
+
+
+def address_problem(raw) -> tuple[dict | None, str | None]:
+    """(cleaned address, None) or (None, the sentence to show). `raw` of None
+    means "clear the address" and gives (None, None). Never raises: a caller
+    with its own error type raises it from the returned sentence, outside any
+    `except`, so no error is ever built from exception text."""
+    if raw is None:
+        return None, None
+    try:
+        return clean_address(raw), None
+    except ProfileError as exc:
+        return None, (exc.args[0] if exc.args and isinstance(exc.args[0], str)
+                      else ADDRESS_REFUSED) or ADDRESS_REFUSED
 
 
 def clean_timezone(value) -> str:

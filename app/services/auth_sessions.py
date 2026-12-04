@@ -169,7 +169,12 @@ def revoke_other_families(db: Session, user_id: uuid.UUID, keep_family_id: uuid.
                           reason: str, now: datetime | None = None) -> int:
     """Revoke every still-live session of ONE user outside `keep_family_id`.
     Returns how many sign-ins (families) that ended. Does not commit. A
-    session that has already expired is left as it is: it ended by itself."""
+    session that has already expired is left as it is: it ended by itself.
+
+    A PRE-SESSION refresh token (no `jti`, LEGACY TOKENS above) has no row
+    here to revoke. Every caller therefore also writes one of the
+    LEGACY_ENDING_ACTIONS audit rows in the same transaction, and
+    legacy_token_ended refuses a pre-session token issued before it."""
     now = now or _now()
     live = (AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None),
             AuthSession.expires_at > now, AuthSession.family_id != keep_family_id)
@@ -219,6 +224,55 @@ def _issued_before_password_change(user: User, claims: dict) -> bool:
         return True
 
 
+# Security-audit actions that mean "every sign-in of this account except
+# (at most) one was ended at this moment". A pre-session refresh token names
+# no session, so it cannot be revoked by row; it is refused instead when it
+# was issued before the newest of these rows for its account. This is NOT
+# users.password_changed_at: that timestamp also ends the caller's own
+# session and every access token, which "sign out everywhere ELSE" must not.
+LEGACY_ENDING_ACTIONS = (
+    security_audit.AUTH_OTHER_SESSIONS_REVOKED,
+    security_audit.AUTH_TWO_STEP_OTHERS_SIGNED_OUT,
+    security_audit.AUTH_TWO_STEP_ADMIN_RESET,
+)
+
+
+def legacy_token_ended(db: Session, user_id: uuid.UUID, claims: dict) -> bool:
+    """Was this pre-session refresh token issued before the account last
+    signed out everywhere else (or had 2-step switched on, or reset by an
+    administrator)? Whole-second resolution, like
+    _issued_before_password_change; a token with no `iat` is refused once
+    such a row exists."""
+    from sqlalchemy import func  # noqa: PLC0415
+
+    from app.db.models import SecurityAuditEvent  # noqa: PLC0415
+
+    ended = _aware(db.execute(
+        select(func.max(SecurityAuditEvent.created_at)).where(
+            SecurityAuditEvent.owner_user_id == user_id,
+            SecurityAuditEvent.action.in_(LEGACY_ENDING_ACTIONS))).scalar())
+    if ended is None:
+        return False
+    try:
+        return int(claims.get("iat")) <= int(ended.timestamp())
+    except (TypeError, ValueError):
+        return True
+
+
+def family_ended(db: Session, family_id: uuid.UUID) -> bool:
+    """Has any session of this family been ended for a reason other than
+    rotation (a logout, "sign out everywhere else", a reuse detection, 2-step
+    being switched on)? revoke_family leaves already-rotated rows as they
+    were, so a rotated row alone cannot tell."""
+    return db.execute(
+        select(AuthSession.id).where(
+            AuthSession.family_id == family_id,
+            AuthSession.revoked_at.is_not(None),
+            AuthSession.revoked_reason != ROTATED,
+        ).limit(1)
+    ).first() is not None
+
+
 def _two_step():
     """app/services/two_step.py, imported late: it imports this module."""
     from app.services import two_step  # noqa: PLC0415
@@ -244,6 +298,8 @@ def rotate(db: Session, refresh_token: str, *, request: Request | None = None,
         # the second step: refused outright for an account with 2-step on.
         if _two_step().is_enabled(db, user.id):
             raise _unauthorized("session expired")
+        if legacy_token_ended(db, user.id, payload):
+            raise _unauthorized("session revoked")
         logger.info("auth: exchanging a pre-session refresh token for user %s", user_id)
         return issue_session_tokens(db, user, persistent=True, request=request, now=now)
 
@@ -264,6 +320,12 @@ def rotate(db: Session, refresh_token: str, *, request: Request | None = None,
         rotated_at = _aware(row.rotated_at)
         grace = timedelta(seconds=max(settings.auth_refresh_reuse_grace_seconds, 0))
         if row.revoked_reason == ROTATED and rotated_at is not None and now - rotated_at <= grace:
+            # The grace window is for two tabs refreshing at once. It must not
+            # outlive the sign-in: once the family has been ended (logout,
+            # "sign out everywhere else", 2-step switched on) the late copy
+            # gets nothing, not a fresh access token.
+            if family_ended(db, row.family_id):
+                raise _unauthorized("session revoked")
             user = _live_user(db, row.user_id)
             if _issued_before_password_change(user, payload):
                 raise _unauthorized("session revoked")
@@ -298,6 +360,12 @@ def rotate(db: Session, refresh_token: str, *, request: Request | None = None,
     ).rowcount
     if not claimed:
         db.rollback()
+        # Lost the race. To another refresh: the grace answer. To a revoke:
+        # nothing.
+        lost_to = db.execute(select(AuthSession.revoked_reason)
+                             .where(AuthSession.id == row.id)).scalar()
+        if lost_to != ROTATED or family_ended(db, row.family_id):
+            raise _unauthorized("session revoked")
         return IssuedTokens(user=user, access_token=auth_svc.issue_access_token(user.id),
                             refresh_token=None, persistent=row.persistent)
 

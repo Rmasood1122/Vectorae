@@ -177,6 +177,16 @@ describe("autoEnrollReasonText", () => {
   it("a run that failed part-way says so, and says what to do", () => {
     expect(autoEnrollReasonText("run_error")).toMatch(/failed/i);
     expect(autoEnrollReasonText("run_error")).toMatch(/run the pipeline again/i);
+    // Something the person can do themselves: the Doctor page, or Enroll leads.
+    expect(autoEnrollReasonText("run_error")).toMatch(/Doctor page/);
+    expect(autoEnrollReasonText("run_error")).toMatch(/Enroll leads/);
+  });
+
+  it("no reason sends the owner to an administrator", () => {
+    // The owner usually IS the administrator.
+    for (const [code, text] of Object.entries(AUTO_ENROLL_REASON_TEXT)) {
+      expect(text, code).not.toMatch(/administrator/i);
+    }
   });
 
   it("launch_refused shows the gate's own text", () => {

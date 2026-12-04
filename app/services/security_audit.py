@@ -106,6 +106,7 @@ AUTH_TWO_STEP_RECOVERY_REGENERATED = "auth.two_step_recovery_regenerated"
 AUTH_TWO_STEP_ADMIN_RESET = "auth.two_step_admin_reset"
 AUTH_TWO_STEP_STEP_UP_PASSED = "auth.two_step_step_up_passed"
 AUTH_TWO_STEP_STEP_UP_FAILED = "auth.two_step_step_up_failed"
+AUTH_TWO_STEP_OTHERS_SIGNED_OUT = "auth.two_step_others_signed_out"
 
 
 def record(db: Session, *, action: str, request: Request | None = None,
@@ -195,6 +196,33 @@ ACTION_LABELS: dict[str, str] = {
     AUTH_TWO_STEP_ADMIN_RESET: "An administrator turned off 2-step verification",
     AUTH_TWO_STEP_STEP_UP_PASSED: "A 2-step verification code was accepted for a sensitive action",
     AUTH_TWO_STEP_STEP_UP_FAILED: "A wrong 2-step verification code was entered for a sensitive action",
+    AUTH_TWO_STEP_OTHERS_SIGNED_OUT: ("Every other device and connected app was signed out "
+                                      "because 2-step verification was switched on"),
+    # ---- actions declared outside this module (literal keys: the constant
+    # lives with the feature). tests/test_security_audit_labels.py reads every
+    # security_audit.record(action=...) in app/ and fails when one of them
+    # has no sentence here.
+    "admin.onboarding_email": ("An administrator asked for the onboarding email to be sent "
+                               "to an account"),
+    "admin.verification_email": ("An administrator asked for a new verification email to "
+                                 "be sent to an account"),
+    "lead_search.stalled_cleared": "A lead search that had stopped was cleared",
+    "sequence.launch_lawful_basis": "The lawful-basis statement was confirmed for a launch",
+    "sequence.auto_enroll_on": "Automatic enrolment was switched on for a sequence",
+    "sequence.auto_enroll_off": "Automatic enrolment was switched off for a sequence",
+    "sequence.auto_enroll_run": "An automatic enrolment run finished for a sequence",
+    "guardrails.exclusion_added": "An entry was added to an exclusion list",
+    "guardrails.exclusion_removed": "An entry was removed from an exclusion list",
+    "guardrails.exclusions_imported": "Entries were imported into an exclusion list",
+    "guardrails.crm_synced": "Exclusion lists were updated from the connected CRM",
+    "guardrails.library_added": "A forbidden phrase or approved claim was added",
+    "guardrails.library_removed": "A forbidden phrase or approved claim was removed",
+    "linkedin_task.created": "A LinkedIn task was created",
+    "linkedin_task.approved": "A LinkedIn task was approved",
+    "linkedin_task.opened": "A LinkedIn task was opened",
+    "linkedin_task.completed": "A LinkedIn task was marked as done",
+    "linkedin_task.cancelled": "A LinkedIn task was cancelled",
+    "linkedin_task.expired": "A LinkedIn task's approval expired",
 }
 
 # `details` is free-form and can hold model or lead text (a tool's reason, a
@@ -223,6 +251,7 @@ SAFE_DETAIL_KEYS: dict[str, tuple[str, ...]] = {
     AUTH_TWO_STEP_ADMIN_RESET: ("methods", "sessions_revoked"),
     AUTH_TWO_STEP_STEP_UP_PASSED: ("action", "method"),
     AUTH_TWO_STEP_STEP_UP_FAILED: ("action",),
+    AUTH_TWO_STEP_OTHERS_SIGNED_OUT: ("sign_ins_ended",),
 }
 
 _SAFE_STRING_MAX = 100

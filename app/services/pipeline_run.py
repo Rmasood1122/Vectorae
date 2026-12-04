@@ -167,6 +167,77 @@ def stalled_message(started: datetime | None, last_moved: datetime) -> str:
             "one. Clearing deletes no lead.")
 
 
+# --------------------------------------------------------------------------
+# "A search is already running": the one refusal every paid batch start shares
+# --------------------------------------------------------------------------
+
+#: The 409 `detail.error` of a batch start refused because one is in flight
+#: (the Find-leads route and the source_dataset_leads connector tool).
+SEARCH_IN_FLIGHT_ERROR = "lead_search_in_flight"
+
+SEARCH_RUNNING_TEXT = ("A lead search for this strategy is already running, so a second one "
+                       "was not started: two searches at once pay for the same leads twice. "
+                       "Wait for it to finish, then try again.")
+CLEAR_STALLED_HINT = ('Open this strategy\'s Stuck leads card and press "Clear stuck '
+                      'search", then try again.')
+
+
+class SearchInFlight(Exception):
+    """A lead batch of the strategy is in flight, so no new one may start.
+    `message` is the sentence for the person; `stalled_since` is set (and
+    `action` is ACTION_CLEAR_STALLED) when that batch stopped moving."""
+
+    def __init__(self, batch_id, *, message: str, stalled_since: datetime | None = None):
+        super().__init__(f"lead batch {batch_id} is in flight")
+        self.batch_id = batch_id
+        self.message = message
+        self.stalled_since = stalled_since
+        self.action = ACTION_CLEAR_STALLED if stalled_since is not None else None
+
+    def detail(self) -> dict:
+        """The 409 body, the same for every caller."""
+        return {"error": SEARCH_IN_FLIGHT_ERROR, "message": self.message,
+                "batch_id": str(self.batch_id), "action": self.action,
+                "stalled_since": (self.stalled_since.isoformat()
+                                  if self.stalled_since else None)}
+
+
+def refuse_if_search_running(db: Session, strategy: Strategy, *, lock: bool = False,
+                             now: datetime | None = None) -> None:
+    """Raise SearchInFlight when `lead_tasks.batch_in_flight` finds a batch of
+    this (already ownership-checked) strategy; otherwise return.
+
+    `lock=True` first takes the strategy row lock the daily job, Run Pipeline
+    and the clear take (standing_enrollment.lock_strategy). Call it that way
+    IMMEDIATELY before adding the new batch row and commit straight after:
+    the lock lives until that commit, so two callers cannot both read "none"
+    and both pay the providers (M-46). `lock=False` is the cheap early
+    refusal, before any model call or forecast is paid for.
+
+    The rule lives here, not in a route, so the REST route and the connector
+    tool cannot drift apart (M-93)."""
+    from app.services import standing_enrollment  # noqa: PLC0415
+    from app.workers import lead_tasks  # noqa: PLC0415
+
+    if lock:
+        standing_enrollment.lock_strategy(db, strategy.id)
+    running = lead_tasks.batch_in_flight(db, strategy.id)
+    if running is None:
+        return
+    now = _aware(now) if now is not None else _now()
+    row = db.execute(
+        select(LeadBatch.updated_at, LeadBatch.created_at)
+        .where(LeadBatch.id == running, LeadBatch.strategy_id == strategy.id)
+    ).first()
+    last_moved = (stalled_since(row.updated_at, row.created_at, now)
+                  if row is not None else None)
+    if last_moved is None:
+        raise SearchInFlight(running, message=SEARCH_RUNNING_TEXT)
+    raise SearchInFlight(
+        running, stalled_since=last_moved,
+        message=f"{stalled_message(row.created_at, last_moved)} {CLEAR_STALLED_HINT}")
+
+
 def rate_identity(user_id, strategy_id) -> str:
     """The rate-limit identity: one bucket per account per strategy."""
     return f"{user_id}:{strategy_id}"
@@ -380,6 +451,48 @@ def _due_count(db: Session, strategy_id, now: datetime) -> int:
     ).scalar_one() or 0)
 
 
+def _duration(minutes: int) -> str:
+    if minutes < 90:
+        return f"{minutes} minutes"
+    hours = minutes / 60
+    if hours < 48:
+        return f"{hours:.0f} hours" if hours >= 10 else f"{hours:.1f}".rstrip("0").rstrip(
+            ".") + " hours"
+    return f"{hours / 24:.0f} days"
+
+
+def held_messages_text(held: int) -> str:
+    """The sentence for first messages the dispatch left for a later round.
+
+    An ESTIMATE from the held count and what one account gets out per round
+    (outreach_tasks.first_touches_per_sweep -- the dispatch's own arithmetic),
+    with its conditions said out loud. It used to promise "the rest follow at
+    the next sending sweep (within about 30 minutes)", which is false for any
+    backlog larger than one round: 396 held at the defaults is about 14
+    rounds, seven hours."""
+    from app.config import settings  # noqa: PLC0415
+    from app.workers import outreach_tasks  # noqa: PLC0415
+
+    lead_in = (f"{held} more first message(s) are due and were not handed over yet: first "
+               "messages are spaced out rather than sent at once.")
+    conditions = ("if sending stays approved and the mailboxes are within their daily "
+                  "limits.")
+    every = settings.beat_sweep_minutes
+    per_round = outreach_tasks.first_touches_per_sweep()
+    if not per_round:
+        # Stagger off: nothing is held by spacing, so say only what is known.
+        return f"{lead_in} They are tried again at the next sending round (every {every} " \
+               f"minutes), {conditions}"
+    rounds = -(-held // per_round)
+    pace = (f"About {per_round} first message(s) per account go out in each sending round "
+            f"(every {every} minutes)")
+    if rounds <= 1:
+        return (f"{lead_in} {pace}, so these should go out in the next round (in about "
+                f"{every} minutes), {conditions}")
+    return (f"{lead_in} {pace}, so these need about {rounds} more rounds (roughly "
+            f"{_duration(rounds * every)}), {conditions}")
+
+
 # --------------------------------------------------------------------------
 # The run
 # --------------------------------------------------------------------------
@@ -435,7 +548,9 @@ _ENROLLMENT_TEXT = {
                         "so this click enrolled nobody itself; that run is enrolling the "
                         "waiting leads."),
     "run_error": ("The enrolment run failed part-way and enrolled nobody. Run the pipeline "
-                  "again; if it keeps failing, ask your administrator to check the logs."),
+                  "again. If it fails again, open the Doctor page to see what is blocking "
+                  "this strategy, or enrol the waiting leads yourself with Enroll leads on "
+                  "the sequence."),
 }
 
 
@@ -542,12 +657,7 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     if not enrolled and "enrollment" not in errors:
         why.append(_enrollment_text(enrollment))
     if held_messages:
-        from app.config import settings  # noqa: PLC0415
-
-        why.append(f"{held_messages} more first message(s) are due and were not handed over "
-                   "yet: first messages are spaced out rather than sent at once, so the "
-                   "rest follow at the next sending sweep (within about "
-                   f"{settings.beat_sweep_minutes} minutes).")
+        why.append(held_messages_text(held_messages))
     result["nothing_happened"] = nothing
     result["nothing_happened_reason"] = " ".join(w for w in why if w) if nothing else None
     failed = ("Failed: " + ", ".join(errors) + ". ") if errors else ""

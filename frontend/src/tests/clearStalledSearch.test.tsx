@@ -204,6 +204,34 @@ describe("the Run Pipeline result row", () => {
     expect(clearButton()).toBeNull();
   });
 
+  it("shows the server's caution when the search moved recently", async () => {
+    // The worker may only be behind: the server says so, in its own words,
+    // before the person confirms (docs/features/stuck-lead-search.md).
+    const caution = "This search last moved 13 minutes ago. If the background worker is "
+      + "stopped or behind, its next step may only be waiting its turn, and that cannot "
+      + "be seen from here.";
+    const base = report();
+    mockedClear.mockResolvedValueOnce(report({
+      cleared: [{ ...base.cleared[0], caution }],
+    }));
+    renderOutcome(rowFromResult(STRATEGY, result()));
+
+    await userEvent.click(clearButton()!);
+
+    expect(await screen.findByRole("note")).toHaveTextContent(caution);
+    expect(screen.getByRole("button", { name: "Yes, clear it" })).toBeInTheDocument();
+  });
+
+  it("shows no caution for a search silent for days", async () => {
+    mockedClear.mockResolvedValueOnce(report());
+    renderOutcome(rowFromResult(STRATEGY, result()));
+
+    await userEvent.click(clearButton()!);
+
+    expect(await screen.findByText(SEARCH_SUMMARY)).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
   it("Cancel applies nothing", async () => {
     mockedClear.mockResolvedValueOnce(report());
     renderOutcome(rowFromResult(STRATEGY, result()));

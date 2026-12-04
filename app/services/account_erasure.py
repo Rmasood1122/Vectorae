@@ -163,6 +163,10 @@ DELETED: frozenset[str] = frozenset({
     "enrichment_attempts", "external_crm_connections", "external_crm_links",
     "gmail_accounts", "guardrail_exclusions", "guardrail_library", "inbound_replies",
     "microsoft365_accounts",
+    # The account's SMTP mailboxes and their encrypted passwords. Deleted with
+    # the account, as before: this table moved here from EXCLUDED_USER_TABLES
+    # when account_export began exporting it.
+    "custom_smtp_accounts",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
     "linkedin_connection_matches", "linkedin_connections", "linkedin_imports",
     "linkedin_network_messages",
@@ -215,7 +219,6 @@ EXCLUDED_USER_TABLES: dict[str, str] = {
     "email_verification_tokens": "user_id",
     "phone_verification_codes": "user_id",
     "password_reset_tokens": "user_id",   # hashed reset links (docs/features/password-reset.md)
-    "custom_smtp_accounts": "user_id",    # user-owned SMTP credentials — deleted with the account
 }
 
 # KEEP_SCRUBBED: the columns cleared on kept security rows.

@@ -83,6 +83,10 @@ export interface StalledSearch {
   leads_by_status: Record<string, number>;
   /** What can be done with the leads it holds; `message` is the sentence. */
   next_steps: { action: string; leads: number; message: string }[];
+  /** Set when the search moved recently enough that its next step may only
+   *  be waiting in the queue (a worker that is down or behind). The
+   *  server's sentence; shown as-is, as a warning. */
+  caution?: string | null;
   /** The server's sentence for this search: when it started, where it
    *  stopped, how many leads it holds. Shown as-is. */
   summary: string;

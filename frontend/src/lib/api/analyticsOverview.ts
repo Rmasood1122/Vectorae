@@ -92,6 +92,11 @@ export interface SendingCampaign {
   strategy_id: string;
   name: string;
   state: SendingState;
+  /** "no_sender": every queued message of the campaign is an email and the
+   *  account has no usable email sender, so the next round can only hold
+   *  them again. Null or absent otherwise. The state stays what the facts
+   *  say (usually "queued"). */
+  blocked?: "no_sender" | null;
   campaign_state: string;
   last_sent_at: string | null;
   sent_today: number;
@@ -114,6 +119,9 @@ export interface SendingNow {
     status: "not_required" | "pending" | "approved" | "declined";
     approved_channels: string[];
   };
+  /** Why no email can leave, in the server's words; null or absent when a
+   *  sender exists or no email is queued. */
+  sender_missing?: { code: string; title: string; fix: string | null; link: string | null } | null;
   total: number;
   limit: number;
   campaigns: SendingCampaign[];

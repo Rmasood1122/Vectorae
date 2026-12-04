@@ -2,12 +2,12 @@
 
 Signed in (the PERSON, never an API key, never a workspace owner):
   GET  /auth/two-step                              status, no secrets
-  POST /auth/two-step/totp/start                   password -> secret + otpauth URI, ONCE
+  POST /auth/two-step/totp/start                   password [+ factor] -> secret + otpauth URI, ONCE
   POST /auth/two-step/totp/confirm                 code -> on (+ recovery codes, first time)
-  POST /auth/two-step/{email|sms}/start            password -> a code is sent
+  POST /auth/two-step/{email|sms}/start            password [+ factor] -> a code is sent
   POST /auth/two-step/{email|sms}/confirm          code -> on (+ recovery codes, first time)
   POST /auth/two-step/code/send                    a code for a step-up, by email or SMS
-  PUT  /auth/two-step/preferred                    which method the sign-in page offers first
+  PUT  /auth/two-step/preferred                    password + factor -> the method offered first
   POST /auth/two-step/recovery-codes/regenerate    password + factor -> a new set, ONCE
   POST /auth/two-step/methods/{method}/disable     password + factor -> one method off
   POST /auth/two-step/disable                      password + factor -> off, everything deleted
@@ -15,6 +15,17 @@ Signed in (the PERSON, never an API key, never a workspace owner):
 Not signed in (the second half of POST /auth/login):
   POST /auth/login/2fa                             challenge + code -> the session
   POST /auth/login/2fa/send                        challenge -> a code by email or SMS
+
+[+ factor]: ONLY THE VERY FIRST ENROLMENT IS PASSWORD-ONLY. Once any method
+is on, starting another needs the password AND a current second factor or a
+recovery code (`two_step_code`, optionally `two_step_method`), like removing
+one does. Otherwise whoever knows the password and holds a live session
+could add an authenticator of their own and use it to turn 2-step off.
+
+THE FIRST ENROLMENT SIGNS OUT EVERYWHERE ELSE, so it has to know which
+sign-in is making it: the refresh cookie (web) or `refresh_token` in the body
+(native app, SDK), read exactly as /auth/sessions/revoke-others reads it. 409
+`two_step_session_unknown` when it cannot tell -- nothing is changed.
 
 Every rule lives in app/services/two_step.py; this module speaks HTTP. Each
 handler spends a rate-limit slot first (inside the handler, M-22), but the
@@ -32,6 +43,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.account_security import current_family
 from app.api.auth import _deliver, _user_out
 from app.api.deps import get_current_user
 from app.core.logging import get_logger
@@ -53,16 +65,32 @@ API_KEY_REFUSED = ("2-step verification is managed by the signed-in person: sign
 PASSWORD_INCORRECT = "Your password is incorrect."
 
 
-class PasswordIn(BaseModel):
+class EnrolStartIn(BaseModel):
     password: str
+    # Required once 2-step is already on (adding a method): a current code
+    # from a method that is on, or a recovery code. Ignored for the first
+    # enrolment. No length constraint (M-101).
+    two_step_method: str | None = None
+    two_step_code: str | None = None
+    # Body-transport clients (native app, SDK): which sign-in this is. The web
+    # app sends its refresh cookie instead.
+    refresh_token: str | None = None
 
 
 class CodeIn(BaseModel):
     code: str
+    refresh_token: str | None = None
 
 
 class MethodIn(BaseModel):
     method: str
+
+
+class PreferredIn(BaseModel):
+    method: str
+    password: str
+    two_step_method: str | None = None
+    two_step_code: str | None = None
 
 
 class ProofIn(BaseModel):
@@ -85,6 +113,9 @@ class LoginSendIn(BaseModel):
 
 def to_http(exc: TwoStepError) -> HTTPException:
     """The service's refusal as `detail={"error": code, "message": ...}`."""
+    if isinstance(exc, two_step.AccountSuspended):
+        # The one shape every route gives a suspended account (auth.py).
+        return HTTPException(status_code=403, detail="account suspended")
     detail = {"error": exc.code, "message": exc.message, **exc.extra}
     headers = None
     if exc.retry_after:
@@ -113,6 +144,18 @@ def _check_password(person: User, password: str) -> None:
             "error": two_step.PASSWORD_INCORRECT, "message": PASSWORD_INCORRECT})
 
 
+def _prove_to_add(db: Session, request: Request, person: User, body: EnrolStartIn,
+                  action: str) -> None:
+    """Password always; a current second factor too once 2-step is on."""
+    _check_password(person, body.password)
+    try:
+        two_step.require_factor_to_change(db, person, body.two_step_method,
+                                          body.two_step_code, action=action,
+                                          request=request)
+    except TwoStepError as exc:
+        raise to_http(exc) from None
+
+
 def _sent_method(method: str) -> str:
     if method not in two_step.SENT_METHODS:
         raise HTTPException(status_code=404, detail="Not Found")
@@ -138,15 +181,16 @@ def two_step_status(request: Request, db: Session = Depends(get_db),
 
 
 @router.post("/auth/two-step/totp/start")
-def start_totp(body: PasswordIn, request: Request, db: Session = Depends(get_db),
+def start_totp(body: EnrolStartIn, request: Request, db: Session = Depends(get_db),
                current_user: User = Depends(get_current_user)) -> dict:
     """The authenticator secret and its otpauth URI, shown once. Nothing is
     switched on until /totp/confirm proves the app shows the right code."""
     person = _person(request, current_user)
     _limit(person)
-    _check_password(person, body.password)
+    _prove_to_add(db, request, person, body, "method_add")
     try:
-        return two_step.start_totp(db, person)
+        return two_step.start_totp(
+            db, person, keep_family_id=current_family(db, request, person, body.refresh_token))
     except TwoStepError as exc:
         raise to_http(exc) from None
 
@@ -157,13 +201,15 @@ def confirm_totp(body: CodeIn, request: Request, db: Session = Depends(get_db),
     person = _person(request, current_user)
     _limit(person)
     try:
-        return two_step.confirm_totp(db, person, body.code, request=request)
+        return two_step.confirm_totp(
+            db, person, body.code, request=request,
+            keep_family_id=current_family(db, request, person, body.refresh_token))
     except TwoStepError as exc:
         raise to_http(exc) from None
 
 
 @router.post("/auth/two-step/{method}/start")
-def start_sent_method(method: str, body: PasswordIn, request: Request,
+def start_sent_method(method: str, body: EnrolStartIn, request: Request,
                       db: Session = Depends(get_db),
                       current_user: User = Depends(get_current_user)) -> dict:
     """Send the confirming code to the account's email address or verified
@@ -173,9 +219,11 @@ def start_sent_method(method: str, body: PasswordIn, request: Request,
     _limit(person)
     enforce_rate_limit(f"user:{person.id}", "two_step_send", "RATE_LIMIT_OTP_SEND",
                        SEND_WINDOW_SECONDS)
-    _check_password(person, body.password)
+    _prove_to_add(db, request, person, body, "method_add")
     try:
-        return two_step.start_sent_method(db, person, method)
+        return two_step.start_sent_method(
+            db, person, method,
+            keep_family_id=current_family(db, request, person, body.refresh_token))
     except TwoStepError as exc:
         raise to_http(exc) from None
 
@@ -188,7 +236,9 @@ def confirm_sent_method(method: str, body: CodeIn, request: Request,
     person = _person(request, current_user)
     _limit(person)
     try:
-        return two_step.confirm_sent_method(db, person, method, body.code, request=request)
+        return two_step.confirm_sent_method(
+            db, person, method, body.code, request=request,
+            keep_family_id=current_family(db, request, person, body.refresh_token))
     except TwoStepError as exc:
         raise to_http(exc) from None
 
@@ -213,10 +263,14 @@ def send_action_code(body: MethodIn, request: Request, db: Session = Depends(get
 
 
 @router.put("/auth/two-step/preferred")
-def set_preferred(body: MethodIn, request: Request, db: Session = Depends(get_db),
+def set_preferred(body: PreferredIn, request: Request, db: Session = Depends(get_db),
                   current_user: User = Depends(get_current_user)) -> dict:
+    """Which method the sign-in page offers first. Password + a current
+    second factor, like every other change to 2-step once it is on."""
     person = _person(request, current_user)
-    _limit(person)
+    _prove(db, request, person,
+           ProofIn(password=body.password, method=body.two_step_method,
+                   code=body.two_step_code), "preferred_change")
     try:
         return two_step.set_preferred(db, person, body.method)
     except TwoStepError as exc:
@@ -286,7 +340,8 @@ def login_send_code(body: LoginSendIn, request: Request,
     enforce_rate_limit(f"ip:{client_ip(request)}", "two_step_send", "RATE_LIMIT_OTP_SEND",
                        SEND_WINDOW_SECONDS)
     try:
-        return two_step.send_login_code(db, body.challenge, body.method)
+        return two_step.send_login_code(db, body.challenge, body.method,
+                                        ip=client_ip(request))
     except TwoStepError as exc:
         raise to_http(exc) from None
 

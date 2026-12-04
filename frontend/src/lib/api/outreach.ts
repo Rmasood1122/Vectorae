@@ -154,8 +154,9 @@ export const AUTO_ENROLL_REASON_TEXT: Record<string, string> = {
   // Stored when enrolment raised part-way: the run is recorded, then the
   // error is re-raised to whoever started it (standing_enrollment.RUN_ERROR).
   run_error:
-    "The enrolment run failed part-way and enrolled nobody. Run the pipeline again; " +
-    "if it keeps failing, ask your administrator to check the logs.",
+    "The enrolment run failed part-way and enrolled nobody. Run the pipeline again. " +
+    "If it fails again, open the Doctor page to see what is blocking this strategy, or " +
+    "enrol the waiting leads yourself with Enroll leads on this sequence.",
   // Returned, never stored: another run holds the strategy's run lock.
   run_in_progress:
     "Another enrolment run for this strategy was already in progress, so this one " +

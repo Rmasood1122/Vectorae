@@ -7,6 +7,7 @@
 `app/api/api_keys.py` · **Screen** `frontend/src/components/settings/SecuritySettings.tsx`
 (Settings, Security tab) · **Client** `frontend/src/lib/api/accountSecurity.ts` ·
 **Tests** `tests/test_account_security.py`, `tests/test_device_label.py`,
+`tests/test_two_step_hardening.py` (classes `TestS1…`, `TestS2…`, `TestS3…`, `TestM3…`),
 `frontend/src/tests/accountSecurity.test.tsx`, `frontend/src/tests/accountSecurityApi.test.ts` ·
 **Help** `docs/help-center/23-account-security.md` · **Schema** none (no migration)
 
@@ -47,7 +48,9 @@ and `ended_label`.
   `oauth_clients.client_name`, cut to 100 characters. That name is whatever an anonymous
   dynamic registration typed; it is shown as text only.
 - **Ended reasons**: `logout`, `revoked_by_user`, `revoked_by_user_others`,
-  `reuse_detected`, `connector_revoked`, `password_changed`, `password_reset`, `expired`.
+  `reuse_detected`, `connector_revoked`, `password_changed`, `password_reset`,
+  `two_step_enabled` (ended because 2-step verification was switched on from another
+  sign-in), `two_step_admin_reset`, `expired`.
 - **Last active** is the newest row's creation time, that is the last time the sign-in
   renewed its access token. Nothing records individual requests.
 
@@ -65,6 +68,11 @@ and `exp` only. So the current sign-in is read from the **refresh** token:
 
 The token's signature is checked and its `sub` must be the signed-in person; an expired
 token still names its session. Another account's cookie marks nothing.
+
+`app/api/account_security.py` (current_family) is the one function that answers "which
+sign-in is this request": the body token, else the cookie, and only when the family exists
+for this person. The 2-step enrolment routes use the same function, because switching 2-step
+verification on ends every other sign-in (`docs/features/two-step-verification.md`).
 
 ### `DELETE /auth/sessions/{family_id}` — end one sign-in
 
@@ -86,6 +94,27 @@ Ends every live sign-in of the person except the current one, **connectors inclu
 answer is **409 `current_session_unknown`** and nothing is revoked: guessing would sign
 the caller out too.
 
+**Pre-session refresh tokens are ended too** (Security-page check S3). A refresh token
+issued before migration 0052 has no `jti` and therefore no `auth_sessions` row to revoke; it
+used to survive this route. The route already writes `auth.other_sessions_revoked` in the
+same transaction as the revocation, and `auth_sessions.legacy_token_ended` now refuses a
+pre-session token whose `iat` is not later than the newest such row for its account (or the
+newest `auth.two_step_others_signed_out` / `auth.two_step_admin_reset` row). This is
+deliberately **not** `users.password_changed_at`: that timestamp also ends the caller's own
+session and every access token, which "everywhere *else*" must not do. A pre-session token
+of another account is unaffected.
+
+**The rotation grace window ends with the sign-in** (check S2). For 30 seconds
+(`AUTH_REFRESH_REUSE_GRACE_SECONDS`) after a refresh, the token that was just rotated still
+gets an access token and no refresh token, so two tabs refreshing at once both work. That
+answer used to be given even after the family had been revoked -- by this route, by
+`DELETE /auth/sessions/{id}`, or by a logout -- because `revoke_family` leaves
+already-rotated rows as they were. `auth_sessions.rotate` now refuses the grace answer when
+any row of the family was ended for a reason other than rotation
+(`auth_sessions.family_ended`), and the loser of a race against a revoke gets 401 as well. A
+legitimate double refresh is unchanged (`test_a_legitimate_double_refresh_still_works`, and
+the existing `tests/test_persistent_sessions.py` grace-window test).
+
 ### Access-token lag
 
 Ending a sign-in refuses its next refresh. The access token that device already holds is
@@ -105,9 +134,26 @@ Newest first, `limit` (1–100, default 20) and `offset`, with `total`.
   owner's or another member's events;
 - the owner also sees what members did to the owner's data. Those items have
   `by_you: false`, and their `ip` and `device` are **withheld**: the owner learns that it
-  happened, not a colleague's address.
+  happened, not a colleague's address;
+- the account also sees what a **Vectorae administrator** did to it (`admin.onboarding_email`,
+  `admin.verification_email`, `auth.two_step_admin_reset`: rows written with the
+  administrator as `user_id` and the customer as `owner_user_id`), with the same withholding.
 
-Each item: `id`, `action`, `label`, `at`, `by_you`, `ip`, `device`, `details`.
+Each item: `id`, `action`, `label`, `at`, `by_you`, `actor`, `ip`, `device`, `details`.
+
+- **Actor** (Security-page check S1): `you` | `member` | `admin` | `system`. The first build
+  had only `by_you`, and the screen said "By a member of your workspace" for everything that
+  was not the person -- including an administrator's reset of their 2-step verification.
+  `account_security._actor_kind` decides from what the actor **is**, with two lookups per
+  page (`_actor_sets`): no actor on the row → `system`; the person → `you`; an account with
+  `users.is_admin` → `admin` when the action is one only the admin panel performs
+  (`admin.*`, `auth.two_step_admin_reset`) or when that account is not a member of one of
+  the person's own workspaces; otherwise → `member`. So an administrator who is also a
+  member of the workspace is a member for ordinary work and an administrator for
+  admin-panel actions. A former member whose membership row is gone is still shown as
+  `member`: acting on another account's data is otherwise possible only for an
+  administrator. **Only the kind is returned.** The administrator's identity, address and
+  device are never sent to the customer; the screen says "By a Vectorae administrator".
 
 - **Label**: `security_audit.ACTION_LABELS` maps every action constant in that module to
   one sentence. `mcp.<tool>` reads "A connected assistant used the tool <tool>". An action
@@ -122,7 +168,7 @@ Each item: `id`, `action`, `label`, `at`, `by_you`, `ip`, `device`, `details`.
 | Action | Written when | Details |
 |---|---|---|
 | `auth.signed_in` | `/auth/login` succeeded | none; target is the session family |
-| `auth.sign_in_failed` | wrong password for an address that has an account | `attempts`, `last_attempt_at`, `more_addresses` |
+| `auth.sign_in_failed` | wrong password for an address that has an account; **also**, since the 2-step security review (M3), any failed sign-in to an address with no account, as a row that names no account | `attempts`, `last_attempt_at`, `more_addresses` |
 | `auth.session_revoked` | one sign-in ended from the Security page | `current`, `connector` |
 | `auth.other_sessions_revoked` | sign out everywhere else | `sign_ins_ended` |
 | `api_key.created` / `api_key.revoked` | a personal API key made or revoked | `name` |
@@ -136,7 +182,16 @@ per client address and at most `FAILED_SIGN_IN_ROWS_PER_WINDOW` rows in all. Eve
 failure increments `attempts` on an existing row.
 
 **No enumeration.** The 401 body and headers are identical for a known and an unknown
-address (asserted byte for byte). Nothing is written for an address with no account.
+address (asserted byte for byte). **The work is the same too** (security review M3 of
+`docs/features/two-step-verification.md`): the first build wrote a row on the
+existing-account path only, and skipped the password hash for an unknown address, so the
+response time said which addresses have accounts. Now `/auth/login` runs one PBKDF2 on every
+refused path (a dummy hash when there is no account) and `note_failed_sign_in` runs on both:
+for an unknown address it writes or increments **one row per window with `user_id` and
+`owner_user_id` null** that holds a count and nothing else -- not the address typed, not the
+caller's IP, not the user agent. Those rows match nobody's `user_id OR owner_user_id`, so
+they appear in no one's activity. `tests/test_two_step_hardening.py` asserts one hash and
+one bookkeeping call on each path (counted, not timed).
 
 **An audit failure never fails a sign-in.** Both login records are written after the
 decision, inside a `try` that rolls back and logs. The API key records do the same: a new
@@ -162,6 +217,23 @@ ended sign-ins") and **Recent activity** (paged). Signing out this device calls
 `clearSession()`, which fires `SESSION_ENDED_EVENT`; the page state also listens for that
 event and resets (M-105). Server error text is shown as sent.
 
+- **The address caveat** (check S4) is on the screen, beside the address: it is the one
+  reported by the network path and can be inaccurate or forged. Recent activity says the
+  same for the person's own events and says what is shown for someone else's.
+- **Two charts** under the sign-in list, *Sign-ins per day* and *Sign-ins by device*, from
+  `frontend/src/components/analytics/signInCharts.lazy.tsx`. They are loaded lazily, so
+  recharts is a separate chunk fetched when the Security tab renders, not part of Settings.
+  They are built **only from the page of sign-ins the list already fetched** -- no new
+  request, no new aggregate -- with the same "show ended" filter, and a sign-in is counted
+  on the day it was first seen, in the browser's time zone. Because that page is one page
+  of a longer list whenever `total` is larger, the caption says how many sign-ins were
+  counted out of how many and that it is not a full history, and each chart is passed
+  `partial` so it says so itself (M-97). Connector sign-ins are counted under the
+  connector's name.
+- **Who did it** in Recent activity: the person's own events show address and device;
+  others show "By a member of your workspace", "By a Vectorae administrator" or "By
+  Vectorae, automatically", from `actor`.
+
 ## What it does NOT do
 
 - **No location.** There is no city or country lookup. The address shown is the one
@@ -177,16 +249,30 @@ event and resets (M-105). Server error text is shown as sent.
   `/auth/signup`, or by exchanging a pre-session refresh token, appears in the sign-in
   list with no `auth.signed_in` row. Only `/auth/login` is recorded.
 - **API-key requests are not sign-ins** and are not listed.
-- **No alert.** Nothing emails or notifies the person about a new or failed sign-in.
-- **No change to how login, refresh, logout or password reset decide anything.**
-- **No two-step verification.**
+- **No alert for a new or failed sign-in.** (Repeated wrong 2-step codes do email the
+  account: `docs/features/two-step-verification.md`.)
+- **No change to how logout or password reset decide anything.** Login and refresh did
+  change after the 2026-12-04 security review: a suspended account is refused at login, the
+  grace window ends with the sign-in, and pre-session tokens are cut off (above).
+- **2-step verification** is a separate feature on the same tab
+  (`docs/features/two-step-verification.md`).
+- **No full sign-in history chart.** The charts count the loaded page only (above). A
+  per-day aggregate over every sign-in would need a new query on `GET /auth/sessions`; it
+  was not added.
 
 ## Limitations
 
-- **Timing.** `/auth/login` skips the password hash for an address with no account (it
-  did before this change), so its response time already differs. The failed-sign-in
-  record adds one small write on the existing-account path only. The bodies are identical;
-  the timing is not, and was not.
+- **Timing.** Both refused paths now run one password hash and one bookkeeping write (see
+  "No enumeration"). That makes them the same shape; it has not been measured against a
+  deployed API, and the two writes touch different rows.
+- **Rows for unknown addresses** are never pruned: one count-only row per fifteen-minute
+  window in which someone tried an address with no account.
+- **The pre-session cut-off reads the audit log.** If audit rows were ever pruned sooner
+  than `JWT_REFRESH_TTL_SECONDS`, a pruned row would stop cutting tokens off. Nothing prunes
+  them today.
+- **A former member is shown as "member".** The actor kind is computed from today's
+  membership and admin flag, not from what they were when the event happened: someone who
+  was a member then and is an administrator now is shown as an administrator for it.
 - **Growth.** Coalescing bounds the rate of failed-sign-in rows per account, not the total
   over time. With no retention rule, the table still grows with the age of the account.
 - **Index.** The activity query filters on `user_id OR owner_user_id`. Only `user_id` is

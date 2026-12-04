@@ -763,6 +763,19 @@ facts:
   phrase: At most 10 codes an hour are emailed or texted
   expr: app.services.two_step.SENDS_PER_HOUR
 - article: '23'
+  phrase: has had fewer than 2 sign-in codes in the hour
+  expr: app.services.two_step.SENDS_RESERVED_PER_ADDRESS
+- article: '23'
+  phrase: up to 20 codes an hour for the account in all
+  expr: app.services.two_step.SENDS_PER_HOUR_CEILING
+- article: '23'
+  phrase: After 3 wrong codes Vectorae emails your account address
+  expr: app.services.two_step.FAILURE_NOTICE_THRESHOLD
+- article: '23'
+  phrase: to say so, at most once an hour
+  expr: '"once" if app.services.two_step.FAILURE_NOTICE_WINDOW_SECONDS == 3600 else "not once"'
+  shows: 'most {v} an hour'
+- article: '23'
   phrase: can keep working for a short while** (15 minutes by default)
   expr: app.config.Settings.model_fields['jwt_access_ttl_seconds'].default // 60
 - article: '24'
@@ -1300,7 +1313,7 @@ facts:
   shows: '{v} times'
 - article: '06'
   phrase: retried up to 3 times, 30 seconds apart
-  expr: int(__import__('re').search(r'countdown=(\d+)', (__import__('pathlib').Path(app.__file__).parents[1] / 'app/workers/lead_tasks.py').read_text()).group(1))
+  expr: app.workers.lead_tasks.STAGE_RETRY_COUNTDOWN_SECONDS
   shows: '{v} seconds'
 - article: '33'
   phrase: '**Name**: required, up to 200 characters'

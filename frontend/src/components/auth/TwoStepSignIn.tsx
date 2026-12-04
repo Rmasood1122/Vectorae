@@ -18,6 +18,8 @@ import { useState } from "react";
 import {
   METHOD_LABEL,
   completeTwoStepLogin,
+  ACCOUNT_SUSPENDED_MESSAGE,
+  isAccountSuspended,
   isChallengeDead,
   sendLoginCode,
   twoStepErrorText,
@@ -59,6 +61,11 @@ export function TwoStepSignIn({
   }
 
   function failed(err: unknown, fallback: string) {
+    if (isAccountSuspended(err)) {
+      // Suspended after the password step: this sign-in cannot be finished.
+      onRestart(ACCOUNT_SUSPENDED_MESSAGE);
+      return;
+    }
     if (isChallengeDead(err)) {
       onRestart(twoStepErrorText(err, "This sign-in has expired. Sign in again."));
       return;

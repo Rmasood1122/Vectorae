@@ -13,7 +13,24 @@ the EMAIL_PROVIDER setting.
     smtp     Plain SMTP.                          Mailtrap sandbox locally,
                                                   any relay in production.
     console  Logs the whole message, sends none.  Local dev with no creds.
+                                                  REFUSED when APP_ENV is
+                                                  production (see below).
     memory   Appends to SENT_MESSAGES, sends none. The test suite asserts on it.
+
+WHAT IS LOGGED (R-S5)
+The "email sent" line carries the transport, the provider's message id and a
+REFERENCE to the recipient (`recipient_ref`): a short keyed hash, the same
+for the same address on this deployment, from which the address cannot be
+read back. It never carries the address, the subject or the body -- these
+emails are verification links, reset links and one-time codes, and a log
+line is read by more people than the inbox is. A caller that knows the
+account logs its user id itself.
+
+The console transport is the one exception, on purpose: its whole job is to
+show a developer the mail. So it must never run where the mail is real:
+production start-up already refuses EMAIL_PROVIDER=console
+(app/core/production_guard.py), and `_send_console` refuses again at send
+time, which also covers a worker process that never ran the start-up check.
 
 WHY THE PROVIDER IS EXPLICIT AND NOT INFERRED
 A tempting design is "use Resend if RESEND_API_KEY is set, else log". That
@@ -33,6 +50,8 @@ a resend click.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import smtplib
 import ssl
@@ -48,9 +67,13 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "EmailSendError",
     "SENT_MESSAGES",
+    "recipient_ref",
     "send_email",
     "reset_sent_messages",
 ]
+
+#: What `recipient_ref` answers when no reference can be computed.
+NO_RECIPIENT_REF = "rcpt:-"
 
 
 class EmailSendError(ClientHunterError):
@@ -69,6 +92,29 @@ SENT_MESSAGES: list[dict] = []
 def reset_sent_messages() -> None:
     """Clear the memory transport. Call between tests."""
     SENT_MESSAGES.clear()
+
+
+def recipient_ref(address: str | None) -> str:
+    """A stable reference to a recipient for LOG lines: `rcpt:` and twelve
+    hex characters of an HMAC of the lower-cased address under the
+    deployment's one signing key (app.services.auth._secret -- the key
+    phone_verification and two_step already hash with; no new secret).
+
+    The same address always gives the same reference, so the lines about one
+    recipient can be found; the address cannot be read back from it, and
+    without the key it cannot be confirmed by guessing either. Never raises:
+    a log line must not fail a send."""
+    value = (address or "").strip().lower()
+    if not value:
+        return NO_RECIPIENT_REF
+    try:
+        from app.services.auth import _secret  # noqa: PLC0415 -- the one signing key
+
+        digest = hmac.new(_secret().encode(), b"email-log-ref:" + value.encode("utf-8"),
+                          hashlib.sha256).hexdigest()
+    except Exception:  # noqa: BLE001 -- no key, no reference; the send goes on
+        return NO_RECIPIENT_REF
+    return f"rcpt:{digest[:12]}"
 
 
 def _from_header() -> str:
@@ -153,6 +199,15 @@ def _send_smtp(to: str, subject: str, html: str, text: str) -> str:
 
 
 def _send_console(to: str, subject: str, html: str, text: str) -> str:
+    # A development tool: it prints the address, the subject and the body --
+    # verification links and one-time codes included. Never in production.
+    from app.core.production_guard import is_production  # noqa: PLC0415
+
+    if is_production():
+        raise EmailSendError(
+            "EMAIL_PROVIDER=console is refused in production: it delivers nothing and "
+            "writes the whole message to the log. Set EMAIL_PROVIDER=resend (or smtp)."
+        )
     logger.warning(
         "EMAIL NOT SENT (EMAIL_PROVIDER=console). to=%s subject=%s\n"
         "----- text body -----\n%s\n---------------------",
@@ -198,11 +253,11 @@ def send_email(*, to: str, subject: str, html: str, text: str) -> str:
             f"Valid values: {', '.join(sorted(_TRANSPORTS))}."
         )
     message_id = transport(to, subject, html, text)
+    # No address, no subject, no body (see "WHAT IS LOGGED" above).
     logger.info(
-        "email sent provider=%s to=%s subject=%s message_id=%s",
+        "email sent provider=%s recipient=%s message_id=%s",
         provider,
-        to,
-        subject,
+        recipient_ref(to),
         message_id or "-",
     )
     return message_id

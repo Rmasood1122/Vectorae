@@ -89,6 +89,20 @@ def _cookie_family(request: Request, person: User) -> uuid.UUID | None:
     return _family_of_token(request.cookies.get(settings.auth_refresh_cookie_name), person)
 
 
+def current_family(db: Session, request: Request, person: User,
+                   body_token: str | None = None) -> uuid.UUID | None:
+    """The sign-in this request came from -- named by the refresh token in the
+    body, else by the refresh cookie -- when it is this person's own and still
+    exists. None when it cannot be told: callers that would end the OTHER
+    sign-ins refuse then, rather than guess. Shared with the 2-step enrolment
+    routes (app/api/two_step.py)."""
+    body = RefreshIn(refresh_token=body_token) if body_token else None
+    family = _family_of_token(_presented_refresh_token(request, body), person)
+    if family is None or account_security.sign_in_state(db, person.id, family) is None:
+        return None
+    return family
+
+
 def _lag_note() -> str:
     return ("A device that was signed out can keep working for up to "
             f"{account_security.lifetime_words()}, until its current access expires. "
@@ -158,8 +172,8 @@ def revoke_other_sessions(request: Request, body: RefreshIn | None = Body(defaul
     rather than guessing and signing this device out too."""
     person = _person(request, current_user)
     enforce_rate_limit(f"user:{person.id}", "account_security_revoke", "RATE_LIMIT_AI_ACTION")
-    keep = _family_of_token(_presented_refresh_token(request, body), person)
-    if keep is None or account_security.sign_in_state(db, person.id, keep) is None:
+    keep = current_family(db, request, person, body.refresh_token if body else None)
+    if keep is None:
         raise HTTPException(status_code=409, detail={
             "error": "current_session_unknown", "message": CURRENT_SESSION_UNKNOWN})
     ended = account_security.end_other_sign_ins(db, person, keep, request=request)

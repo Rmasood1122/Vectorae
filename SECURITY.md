@@ -51,13 +51,15 @@ The `ENCRYPTION_KEY` (Fernet symmetric key) encrypts all integration tokens stor
    curl -X POST https://yourdomain.com/api/v1/admin/rotate-encryption-key \
      -H "Authorization: Bearer <admin_jwt>"
    ```
-   This decrypts all tokens with the old key and re-encrypts with the new key. Returns `{"rotated": N, "failed": 0}`.
+   This decrypts every stored secret with the old key and re-encrypts it with the new key: integration tokens, Gmail and Microsoft 365 token sets, SMTP mailbox passwords, webhook signing secrets, encrypted tool settings and the 2-step authenticator secrets (the list is `ENCRYPTED_COLUMNS` in `app/core/crypto.py`; `tests/test_key_rotation.py` fails when a ciphertext column is missing from it). Returns `{"rotated": N, "failed": 0, "tables": {...}}` with a count per column. It is safe to run twice: a value that already decrypts under the new key alone is counted as `current` and left as it is. **Do not go on to step 6 while `failed` is not 0.**
 
 5. **Verify** that integrations still work:
    - Run a test strategy or trigger a Gmail health check at `GET /health/channels`
    - If any channel reports `needs_reauth`, the user must re-authenticate (rotation did not lose data — tokens may have been unset if they were never encrypted in the first place)
 
 6. **Remove `ENCRYPTION_KEY_PREVIOUS`** from `.env` and restart the server.
+
+   **Before you do, know what stops working.** Some ciphertext has already left the system and cannot be re-encrypted: the unsubscribe link in every email already delivered, WhatsApp opt-in links, video links and in-flight OAuth state are all tokens encrypted under the old key. They stop decrypting the moment the old key is removed, so an unsubscribe link in an email sent before the rotation would fail. Keep `ENCRYPTION_KEY_PREVIOUS` for as long as links in delivered mail must keep working, unless the old key is known to be compromised. How long that must be is a legal question that has not been reviewed.
 
 7. **Backup the new `.env`** encrypted to your secure backup location (see `BACKUP.md`).
 

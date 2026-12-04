@@ -27,6 +27,19 @@ vi.mock("@/lib/api/accountSecurity", async (importOriginal) => {
   };
 });
 
+// The two sign-in charts are loaded lazily (recharts stays out of the
+// Settings bundle). Here they are stand-ins that show the props they were
+// given, so these tests assert WHAT the page charts -- the drawing itself is
+// covered in analyticsOverviewCharts.test.tsx.
+vi.mock("@/components/analytics/signInCharts.lazy", () => ({
+  LazySignInsPerDayChart: (props: { days: unknown; timezone?: string; partial?: unknown }) => (
+    <div data-testid="per-day-chart">{JSON.stringify(props)}</div>
+  ),
+  LazySignInsByDeviceDonut: (props: { devices: unknown; partial?: unknown }) => (
+    <div data-testid="by-device-chart">{JSON.stringify(props)}</div>
+  ),
+}));
+
 import { ApiError } from "@/lib/api/client";
 import {
   ACTIVITY_PAGE_SIZE,
@@ -84,7 +97,7 @@ function event(over: Partial<ActivityItem> = {}): ActivityItem {
   return {
     id: "ev-1", action: "auth.signed_in", label: "Signed in",
     at: "2026-12-02T10:00:00+00:00", by_you: true, ip: "203.0.113.5",
-    device: "Chrome on Windows", details: {}, ...over,
+    device: "Chrome on Windows", details: {}, actor: "you", ...over,
   };
 }
 
@@ -117,6 +130,60 @@ describe("Where you're signed in", () => {
     expect(within(rows[0]).getByText(/Last active/)).toBeInTheDocument();
     expect(within(rows[1]).queryByText("This device")).not.toBeInTheDocument();
     expect(within(rows[1]).getByText(/Mozilla\/5\.0 \(Windows NT 10\.0\)/)).toBeInTheDocument();
+  });
+
+  it("says the address can be inaccurate or forged, next to it", async () => {
+    wrap(<SignedInDevices />);
+    const section = await screen.findByRole("region", { name: /Where you.re signed in/ });
+    expect(within(section).getByText(
+      /reported by the network path and can be inaccurate or forged/i)).toBeInTheDocument();
+  });
+
+  it("charts the sign-ins it has loaded, per day and by device", async () => {
+    mockedSignIns.mockResolvedValue(signInPage([
+      THIS,
+      OTHER,
+      signIn({ id: "fam-3", first_seen_at: "2026-12-02T08:00:00+00:00" }),
+      signIn({ id: "fam-4", kind: "connector", connector_name: "Claude", device: "Unknown device",
+               first_seen_at: "2026-12-02T12:00:00+00:00" }),
+    ]));
+    wrap(<SignedInDevices />);
+    const charts = await screen.findByRole("group", { name: "Sign-in charts" });
+    const perDay = JSON.parse(within(charts).getByTestId("per-day-chart").textContent ?? "{}");
+    expect(perDay.days.reduce((sum: number, d: { count: number }) => sum + d.count, 0)).toBe(4);
+    expect(perDay.days).toHaveLength(2);
+    expect(perDay.partial).toEqual({ shown: 4, total: 4 });
+    expect(typeof perDay.timezone).toBe("string");
+    const byDevice = JSON.parse(within(charts).getByTestId("by-device-chart").textContent ?? "{}");
+    expect(byDevice.devices).toEqual([
+      { device: "Chrome on Windows", count: 2 },
+      { device: "Claude", count: 1 },
+      { device: "Safari on iPhone", count: 1 },
+    ]);
+    // Nothing more was fetched for the charts.
+    expect(mockedSignIns).toHaveBeenCalledTimes(1);
+    expect(within(charts).getByText(/count only the 4 active sign-ins listed above/i))
+      .toBeInTheDocument();
+  });
+
+  it("says the charts are one page of a longer list, never a total (M-97)", async () => {
+    mockedSignIns.mockResolvedValue(signInPage([THIS, OTHER], { total: 57 }));
+    wrap(<SignedInDevices />);
+    const charts = await screen.findByRole("group", { name: "Sign-in charts" });
+    expect(within(charts).getByText(
+      /count only the 2 active sign-ins listed above, out of 57\. They are not a full history/i))
+      .toBeInTheDocument();
+    for (const id of ["per-day-chart", "by-device-chart"]) {
+      expect(JSON.parse(within(charts).getByTestId(id).textContent ?? "{}").partial)
+        .toEqual({ shown: 2, total: 57 });
+    }
+  });
+
+  it("draws no chart when there is nothing to count", async () => {
+    mockedSignIns.mockResolvedValue(signInPage([]));
+    wrap(<SignedInDevices />);
+    expect(await screen.findByText("No active sign-ins.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Sign-in charts" })).not.toBeInTheDocument();
   });
 
   it("asks for an explicit page of active sign-ins", async () => {
@@ -315,7 +382,8 @@ describe("Recent activity", () => {
       items: [
         event({ id: "a", label: "A sign-in failed (wrong password)", action: "auth.sign_in_failed",
                 details: { attempts: 4 } }),
-        event({ id: "b", label: "A strategy was deleted", by_you: false, ip: null, device: null }),
+        event({ id: "b", label: "A strategy was deleted", by_you: false, ip: null, device: null,
+                actor: "member" }),
       ],
       total: 2, limit: ACTIVITY_PAGE_SIZE, offset: 0,
     });
@@ -328,6 +396,34 @@ describe("Recent activity", () => {
     expect(within(rows[1]).getByText(/By a member of your workspace/)).toBeInTheDocument();
     expect(within(rows[1]).queryByText(/Address/)).not.toBeInTheDocument();
     expect(mockedActivity).toHaveBeenCalledWith({ limit: ACTIVITY_PAGE_SIZE, offset: 0 });
+  });
+
+  it("says who did it: a Vectorae administrator is not a member of your workspace", async () => {
+    // Security-page check S1: an admin action on the customer's account was
+    // shown as "By a member of your workspace".
+    mockedActivity.mockResolvedValue({
+      items: [
+        event({ id: "a", action: "auth.two_step_admin_reset",
+                label: "An administrator turned off 2-step verification",
+                by_you: false, ip: null, device: null, actor: "admin" }),
+        event({ id: "s", label: "Your account data was exported", by_you: false, ip: null,
+                device: null, actor: "system" }),
+        event({ id: "m", label: "A strategy was deleted", by_you: false, ip: null,
+                device: null, actor: "member" }),
+        // An answer from a server that predates `actor`.
+        { ...event({ id: "old", by_you: false, ip: null, device: null }), actor: undefined } as unknown as ActivityItem,
+      ],
+      total: 4, limit: ACTIVITY_PAGE_SIZE, offset: 0,
+    });
+    wrap(<RecentActivity />);
+    const rows = within(await screen.findByRole("list", { name: "Security events" }))
+      .getAllByRole("listitem");
+    expect(within(rows[0]).getByText(/By a Vectorae administrator/)).toBeInTheDocument();
+    expect(within(rows[0]).queryByText(/member of your workspace/)).not.toBeInTheDocument();
+    expect(within(rows[0]).queryByText(/Address/)).not.toBeInTheDocument();
+    expect(within(rows[1]).getByText(/By Vectorae, automatically/)).toBeInTheDocument();
+    expect(within(rows[2]).getByText(/By a member of your workspace/)).toBeInTheDocument();
+    expect(within(rows[3]).getByText(/By a member of your workspace/)).toBeInTheDocument();
   });
 
   it("pages with an explicit offset", async () => {

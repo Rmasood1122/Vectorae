@@ -183,6 +183,21 @@ describe("error wording", () => {
     expect(launchErrorMessage(new Error("x"))).toMatch(/connection/i);
     expect(sourceErrorMessage(new ApiError(429, "slow down"))).toMatch(/wait/i);
   });
+  it("shows the server's own sentence when a lead search is already running", () => {
+    // 409 lead_search_in_flight (app/services/pipeline_run.py): the client's
+    // parser puts detail.message in `detail` and detail.error in `code`.
+    const running = "A lead search for this strategy is already running, so a second one "
+      + "was not started: two searches at once pay for the same leads twice. Wait for it "
+      + "to finish, then try again.";
+    expect(sourceErrorMessage(new ApiError(409, running, "lead_search_in_flight")))
+      .toBe(running);
+    const stalled = "The lead search that started on 2026-11-24 stopped and never finished "
+      + "(no progress since 2026-11-24 15:53 UTC). Clear it to start a new one. Clearing "
+      + "deletes no lead. Open this strategy's Stuck leads card and press \"Clear stuck "
+      + "search\", then try again.";
+    expect(sourceErrorMessage(new ApiError(409, stalled, "lead_search_in_flight")))
+      .toMatch(/Clear stuck search/);
+  });
   it("tells the person sourcing needs a verified strategy", () => {
     expect(sourceErrorMessage(new ApiError(409, "strategy status is 'verifying'")))
       .toMatch(/verifying/);

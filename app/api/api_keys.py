@@ -75,8 +75,18 @@ def create_key(request: Request, body: KeyIn, db: Session = Depends(get_db),
     from app.api.two_step import to_http  # noqa: PLC0415
     from app.services import two_step  # noqa: PLC0415
 
+    person = getattr(request.state, "actor", None) or current_user
+    # A KEY MUST NOT MINT KEYS once 2-step is on, and must not even get to
+    # guess a code: refused before step_up, so wrong codes sent with a stolen
+    # key are never counted against the owner.
+    if (getattr(request.state, "auth_via", None) == "api_key"
+            and two_step.is_enabled(db, person.id)):
+        raise HTTPException(status_code=403, detail={
+            "error": two_step.API_KEY_REFUSED,
+            "message": "Sign in to Vectorae to create an API key: an API key cannot "
+                       "pass 2-step verification."})
     try:
-        two_step.step_up(db, getattr(request.state, "actor", None) or current_user,
+        two_step.step_up(db, person,
                          body.two_step_method, body.two_step_code,
                          action="api_key_create", request=request)
     except two_step.TwoStepError as exc:

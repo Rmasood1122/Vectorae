@@ -62,14 +62,35 @@ export interface RevokeOthersResult {
   access_token_lifetime_seconds: number;
 }
 
+export type ActivityActor = "you" | "member" | "admin" | "system";
+
+/** The words for who did it. `you` has none: the screen shows your own
+ *  address and device instead. */
+export const ACTOR_LABEL: Record<Exclude<ActivityActor, "you">, string> = {
+  member: "By a member of your workspace",
+  admin: "By a Vectorae administrator",
+  system: "By Vectorae, automatically",
+};
+
+/** An answer from a server that predates `actor` carries only `by_you`. */
+export function activityActor(item: Pick<ActivityItem, "by_you"> & { actor?: ActivityActor }): ActivityActor {
+  if (item.actor === "you" || item.actor === "member" || item.actor === "admin"
+      || item.actor === "system") return item.actor;
+  return item.by_you ? "you" : "member";
+}
+
 export interface ActivityItem {
   id: string;
   action: string;
   /** A plain sentence; the raw action name when the server has none. */
   label: string;
   at: string | null;
-  /** False = it happened to your data, done by a team member. */
+  /** False = it happened to your data, done by someone else (see `actor`). */
   by_you: boolean;
+  /** WHO did it, as far as you may be told: you, a member of your workspace,
+   *  a Vectorae administrator, or Vectorae itself (no person). The server
+   *  decides this from what the actor is; it never names the actor. */
+  actor: ActivityActor;
   ip: string | null;
   device: string | null;
   details: Record<string, string | number | boolean>;

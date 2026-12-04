@@ -120,7 +120,7 @@ State of a campaign, first match wins:
 |---|---|
 | `paused` | `strategies.campaign_state` is not `active` (paused by hand, by the bounce monitor, or stopped). The send path sends nothing for it, whatever is queued. |
 | `sending` | at least one message with status `sent` or `bounced` and `sent_at` within the last `sweep_minutes` minutes |
-| `queued` | at least one counted message with `scheduled_at` at or before `next_sweep_at` that the daily approval does not hold |
+| `queued` | at least one counted message with `scheduled_at` at or before `next_sweep_at` that the daily approval does not hold. **Queued is not a promise of a send**: the next round will *try* these messages, and the send path can still hold each one (a mailbox at its daily limit, the send window, no sender). The page's tooltip says so. |
 | `waiting_for_approval` | no such message, and at least one that the daily approval holds: either already parked by the send path (`messages.error` starts `daily_send_approval: `), or due by the next sweep, automatic (`daily_send_approval`'s own rule: not approved one by one in the review queue, not a human-approved Reply Copilot answer), on a gated channel that the decision in force (`effective_decision`) does not approve |
 | `scheduled` | counted messages exist, none before the next sweep |
 | `idle` | nothing scheduled |
@@ -133,6 +133,19 @@ of a counted message; for a parked one that is the next local midnight).
 
 `approval` reports whether the daily approval gate is on and today's decision
 (`not_required`, `pending`, `approved`, `declined`) with the approved channels.
+
+**No sender.** A campaign row also carries `blocked`: `"no_sender"` when its state is
+`queued`, every queued message is an email, and the account has no usable email sender (no
+active custom SMTP mailbox and no working Gmail); `null` otherwise. The state stays `queued`,
+because that is the fact; `blocked` says why none will leave (the send path defers each one
+with `deferred_no_sender`). The report then carries `sender_missing`, the reason in
+`send_diagnostics.channel_readiness`' own words (`code`, `title`, `fix`, `link`), and the
+page shows a "No sender" badge on those rows and the sentence above the table. It is asked
+once for the account, and only when some campaign has email queued. Other holds (a mailbox
+at its daily limit, the send window) are per message and are not surfaced here.
+
+The "Sending" tooltip says what the state means: a message of the campaign left within the
+last sending round, not that one is leaving this second.
 
 The page refetches it every 60 seconds (`SENDING_NOW_REFRESH_MS`), 1 request a minute against
 a limit of 300.
@@ -180,7 +193,7 @@ a longer history must pass `partial` so the chart says so.
 
 ## 6. Cost
 
-`overview` runs 10 statements and `sending-now` 5 on PostgreSQL, whatever the amount of data
+`overview` runs 10 statements and `sending-now` 5 on PostgreSQL (up to 8, the tested ceiling, when email is queued and the sender check runs: at most three more, once per poll, never per campaign), whatever the amount of data
 (tests assert the count does not grow and stays under a ceiling). Measured locally on
 PostgreSQL 16 with synthetic rows (40 accounts, 200,000 leads, 600,000 messages, about
 120,000 outcomes; one account = 5 campaigns, 5,000 leads, 15,000 messages): 97 ms for

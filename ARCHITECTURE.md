@@ -162,9 +162,12 @@ flowchart TD
    user-supplied URLs.
 7. **Password → session.** For an account with 2-step verification on, a correct password
    yields only a challenge; `POST /auth/login/2fa` creates the session and
-   `auth_sessions.rotate` renews only a sign-in that passed it (`app/services/two_step.py`).
-   API keys and connector sessions are separate credentials and do not cross this boundary;
-   creating either needs a fresh code (`docs/features/two-step-verification.md`).
+   `auth_sessions.rotate` renews only a sign-in that passed it, or the one sign-in that
+   switched 2-step on -- every other sign-in is ended at that moment
+   (`app/services/two_step.py`). API keys and connector sessions are separate credentials
+   and do not cross this boundary; creating either needs a fresh code, as do adding a 2-step
+   method, inviting a workspace member, changing a role and changing the password
+   (`docs/features/two-step-verification.md`).
 
 ## 9. Failure modes
 

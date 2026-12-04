@@ -129,6 +129,85 @@ class TestFailuresAndTheCap:
         assert rest["sent"] == 3 and rest["more"] is False
         assert len(mailbox) == 5
 
+    def test_addresses_that_always_fail_do_not_starve_newer_sign_ups(
+            self, db_session, mailbox, monkeypatch):
+        """The cap is on emails SENT. It used to be on accounts tried, so
+        `limit` permanently failing addresses -- always the oldest -- filled
+        every run for the whole seven-day window."""
+        for i in range(3):
+            _user(db_session, f"dead-{i}@example.com", verified_ago=timedelta(hours=9 - i))
+        for i in range(3):
+            _user(db_session, f"new-{i}@example.com", verified_ago=timedelta(hours=3 - i))
+        real_send = ob.send_email
+
+        def flaky(*, to, **kw):
+            if to.startswith("dead-"):
+                raise EmailSendError("relay refused the recipient")
+            return real_send(to=to, **kw)
+
+        monkeypatch.setattr(ob, "send_email", flaky)
+
+        first = ob.catch_up(db_session, now=NOW, limit=2)
+
+        assert (first["sent"], first["failed"], first["candidates"]) == (2, 3, 5)
+        assert first["more"] is True
+        assert _recipients(mailbox) == ["new-0@example.com", "new-1@example.com"]
+        second = ob.catch_up(db_session, now=NOW, limit=2)
+        assert second["sent"] == 1 and second["failed"] == 3
+        assert _recipients(mailbox)[-1] == "new-2@example.com"
+
+    def test_a_run_with_only_failures_is_still_bounded(self, db_session, mailbox,
+                                                       monkeypatch):
+        for i in range(12):
+            _user(db_session, f"dead-{i}@example.com", verified_ago=timedelta(hours=20 - i))
+        tried: list[str] = []
+
+        def refuse(*, to, **kw):
+            tried.append(to)
+            raise EmailSendError("relay refused the recipient")
+
+        monkeypatch.setattr(ob, "send_email", refuse)
+
+        result = ob.catch_up(db_session, now=NOW, limit=2)
+
+        assert len(tried) == 2 * ob.CATCH_UP_SCAN_FACTOR == result["candidates"]
+        assert result["sent"] == 0 and result["more"] is True and mailbox == []
+
+    def test_an_email_that_cannot_be_built_releases_its_claim(
+            self, db_session, mailbox, monkeypatch):
+        """`render` ran outside the try: a failure there kept
+        onboarding_email_sent_at set for ever with nothing sent."""
+        user = _user(db_session, "new@example.com")
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("template failed")
+
+        monkeypatch.setattr(ob, "render", broken)
+        with pytest.raises(RuntimeError, match="template failed"):
+            ob.send_once(db_session, user.id)
+
+        db_session.refresh(user)
+        assert user.onboarding_email_sent_at is None, "claim kept with nothing sent"
+        assert mailbox == []
+
+        monkeypatch.undo()
+        assert ob.send_once(db_session, user.id) == ob.SENT
+        assert _recipients(mailbox) == ["new@example.com"]
+
+    def test_a_steps_lookup_that_fails_releases_its_claim(self, db_session, mailbox,
+                                                          monkeypatch):
+        user = _user(db_session, "new@example.com")
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("lookup failed")
+
+        monkeypatch.setattr(ob, "steps_for", broken)
+        result = ob.catch_up(db_session, now=NOW)
+
+        assert result["failed"] == 1 and result["sent"] == 0
+        db_session.refresh(user)
+        assert user.onboarding_email_sent_at is None
+
     def test_the_default_cap_is_a_named_constant(self, db_session):
         assert 0 < ob.CATCH_UP_LIMIT <= 100
         assert ob.catch_up(db_session, now=NOW)["limit"] == ob.CATCH_UP_LIMIT
@@ -150,10 +229,11 @@ class TestLogsCarryNoAddress:
         with caplog.at_level(logging.DEBUG):
             ob.catch_up(db_session, now=NOW)
 
-        # The mail transport's own "email sent ... to=" line is not this
-        # feature's (app/services/email_sender.py) and is reported separately.
-        ours = [r.getMessage() for r in caplog.records
-                if r.name != "app.services.email_sender"]
+        # Every record, the mail transport's included: its "email sent" line
+        # used to carry `to=<address>` and was filtered out here as "reported
+        # separately"; it now logs a keyed reference (email_sender.recipient_ref),
+        # so the filter is gone and the assertion covers the whole sweep.
+        ours = [r.getMessage() for r in caplog.records]
         assert any("onboarding_email_catch_up" in line for line in ours)
         assert any(str(ok.id) in line for line in ours)
         assert not [line for line in ours if "example.com" in line or "@" in line]

@@ -37,6 +37,9 @@ sources:
   - frontend/src/components/settings/TwoStepSection.tsx
   - frontend/src/components/auth/TwoStepSignIn.tsx
   - docs/features/two-step-verification.md
+  - docs/features/account-security-view.md
+  - app/api/workspaces.py
+  - frontend/src/app/(app)/team/page.tsx
   - frontend/src/components/shell/Shell.tsx
   - frontend/src/lib/storage.ts
   - docs/program/BASELINE.md
@@ -72,7 +75,7 @@ These durations are deployment settings; the numbers above are the defaults.
 ## How do I sign out or change my password?
 
 - **Sign out:** use **Log out** in the app's side menu. This ends the session on the server, not just in your browser.
-- **Change password:** open **Profile**, go to **Change password**, enter your **Current password**, your **New password** and **Repeat new password**, then press **Change password**. The new password must be different from the current one. Changing it signs you out on every device, including the one you are using, and you are taken to the sign-in page. It also revokes all your personal API keys, so create new ones afterwards for any integration that needs them.
+- **Change password:** open **Profile**, go to **Change password**, enter your **Current password**, your **New password** and **Repeat new password**, then press **Change password**. The new password must be different from the current one. If 2-step verification is on for your account, the page then asks for a current code as well; enter it and press **Change password** again. Changing it signs you out on every device, including the one you are using, and you are taken to the sign-in page. It also revokes all your personal API keys, so create new ones afterwards for any integration that needs them.
 
 Password changes are limited to 10 attempts per 15 minutes, so a stolen session cannot be used to guess your old password.
 
@@ -85,7 +88,7 @@ Open **Settings** and the **Security** tab.
 **Where you're signed in** lists each sign-in to your account, newest first:
 
 - the device: the browser and operating system, worked out from what the browser reported about itself, with that raw text underneath;
-- the network address (IP address) the sign-in last came from;
+- the network address (IP address) the sign-in last came from. This is the address reported by the network path between the device and Vectorae; it can be inaccurate or forged, so treat it as a hint;
 - when it was first seen and when it was last active;
 - a **This device** badge on the one you are using.
 
@@ -95,7 +98,11 @@ Connected assistants (a Claude or ChatGPT connector you approved) are listed too
 - **Sign out everywhere else** ends every sign-in except the one you are using, connected assistants included.
 - A browser or app you sign out this way can keep working for a short while, until its current access pass runs out (see "How long do I stay signed in?"). It cannot renew it. A connected assistant stops immediately.
 
-**Recent activity** lists the security events on your account, newest first: sign-ins, failed sign-ins (a wrong password), sign-outs, password changes and resets, API keys created or revoked, connected assistants approved or disconnected, data exports, deletions and similar events. Each one shows the time and, for things you did yourself, the network address and device. Repeated failed sign-ins in a short period are shown as one entry with a count.
+Under the list are two charts, **Sign-ins per day** and **Sign-ins by device**. They count only the sign-ins shown in the list above them: one page of the list, and only active sign-ins unless **Show ended sign-ins** is ticked. When the list has more pages, the charts say how many sign-ins they counted out of how many. They are not a full history.
+
+## What does Recent activity show, and what does the Security page not do?
+
+On the same **Security** tab, **Recent activity** lists the security events on your account, newest first: sign-ins, failed sign-ins (a wrong password), sign-outs, password changes and resets, API keys created or revoked, connected assistants approved or disconnected, data exports, deletions and similar events. Each one shows the time and, for things you did yourself, the network address and device. For something done by someone else, the entry says who in general terms: **By a member of your workspace**, **By a Vectorae administrator** (for example an administrator re-sending your verification email or turning off your 2-step verification), or **By Vectorae, automatically**. It never shows that person's name, network address or device. Repeated failed sign-ins in a short period are shown as one entry with a count.
 
 What this page does not do:
 
@@ -125,9 +132,13 @@ Two-factor sign-in is available: it is called **2-step verification** and is des
 
 2-step verification is optional and off until you switch it on. With it on, signing in needs your password and then a code. Open **Settings**, the **Security** tab, and find **2-step verification**. There are three methods. You can switch on any of them, more than one if you like, and use whichever you prefer each time you sign in.
 
+Switching the first method on **signs out every other device and connected app**: only the device you are using stays signed in, and the others (other browsers, the mobile app, a connected Claude or ChatGPT assistant) have to sign in or be connected again, this time with a code. The page says so before you confirm and again afterwards, with how many were signed out, and the email you get says it too. **API keys are not signed out**: they are separate credentials, so review them in **Settings › Integrations** and revoke any you do not recognise. If Vectorae cannot tell which sign-in you are using, it changes nothing and asks you to sign in again and retry.
+
 - **Authenticator app.** Press **Set up**, confirm your password, then scan the QR code with an authenticator app (Google Authenticator, 1Password, Authy and others), or type the key shown under it. Enter the 6-digit code the app shows and press **Switch on**. Nothing is switched on until that code is accepted, so a mistake while scanning cannot lock you out. The key is shown once.
 - **Email code.** Press **Set up** and confirm your password. Vectorae emails a 6-digit code to your account address; enter it and press **Switch on**.
 - **Text message code.** Works only if your account has a verified phone number and your deployment has a text-message service. If it has none, the page says "Text-message codes are not set up on this Vectorae deployment" and the button is disabled. Otherwise it works like the email code, sent to your verified number.
+
+Once one method is on, switching on another asks for your password **and** a current code from a method you already have (or a recovery code). This is deliberate: without it, someone who knew your password and had a device still signed in could add a method of their own.
 
 The first time you switch a method on, Vectorae shows **10 recovery codes**. Each one signs you in once if you lose your phone or cannot receive a code. They are shown once and cannot be shown again: copy or download them, tick **I saved these codes**, then press **Done**. Vectorae stores only a fingerprint of each one.
 
@@ -143,20 +154,24 @@ The rules, so you know what to expect:
 - An authenticator code works once. A code from the 30 seconds before or after the current one is accepted, to allow for a clock that is slightly off.
 - An emailed or texted code works once and for 10 minutes. Only the newest code works.
 - After your password is accepted you have about 5 minutes to enter a code. After 5 wrong codes, or when the time is up, you start again with your password.
-- After 10 wrong codes within 15 minutes, codes are refused for that account for 15 minutes, then work again. Nobody is locked out permanently.
-- At most 10 codes an hour are emailed or texted to one account.
+- After 10 wrong codes within 15 minutes at sign-in, sign-in codes are refused for that account for 15 minutes, then work again. Nobody is locked out permanently.
+- Wrong codes entered on a device that is already signed in (for example while creating an API key) are counted separately, with the same numbers. They pause actions that need a code on signed-in devices. They never stop you signing in.
+- After 3 wrong codes Vectorae emails your account address to say so, at most once an hour. The email contains no code. If it was not you, someone knows your password: change it.
+- At most 10 codes an hour are emailed or texted to one account. Past that, a sign-in code asked for from a network address that has had fewer than 2 sign-in codes in the hour is still sent, up to 20 codes an hour for the account in all. This stops someone who knows your password from using up your codes from one place. Asking for a code in one sign-in attempt does not cancel the code sent for another.
 - A wrong password gets the same "invalid email or password" message whether or not 2-step verification is on.
 
 ## How do I change or turn off 2-step verification?
 
-In **Settings › Security**, under **2-step verification**: **Create new recovery codes** replaces the old set (the old codes stop working), **Remove** switches one method off, **Make default** chooses which method the sign-in page offers first, and **Turn off 2-step verification** removes it completely and deletes your authenticator key and recovery codes. Each of these except **Make default** asks for your password and a current code (or a recovery code). Vectorae emails your account address whenever 2-step verification is switched on or off, a method is added or removed, or new recovery codes are created. The email never contains a code.
+In **Settings › Security**, under **2-step verification**: **Create new recovery codes** replaces the old set (the old codes stop working), **Remove** switches one method off, **Make default** chooses which method the sign-in page offers first, and **Turn off 2-step verification** removes it completely and deletes your authenticator key and recovery codes. Each of these, **Make default** included, asks for your password and a current code (or a recovery code). Vectorae emails your account address whenever 2-step verification is switched on or off, a method is added or removed, or new recovery codes are created. The email never contains a code.
 
-If you lose every method and your recovery codes, ask an administrator of your Vectorae deployment. An administrator can turn 2-step verification off for your account. That signs your account out everywhere, emails you, and is recorded in your security activity with the administrator's name on the record. You then sign in with your password and switch 2-step verification on again.
+If you lose every method and your recovery codes, ask an administrator of your Vectorae deployment. An administrator can turn 2-step verification off for your account. That signs your account out everywhere, emails you, and is shown in your security activity as done by a Vectorae administrator (Vectorae's own record names which administrator; your activity page does not). An administrator who has 2-step verification on must enter their own current code to do this. You then sign in with your password and switch 2-step verification on again.
 
 ## What does 2-step verification not protect?
 
-- **Devices already signed in stay signed in** when you switch it on. Use **Sign out everywhere else** on the same page if you want them signed out.
-- **API keys and connected apps are separate credentials.** An API key, and an assistant you already connected (Claude or ChatGPT), keep working without a code. Revoke them if you want them gone. Creating a new API key, or approving a new connected assistant, does ask for a current code while 2-step verification is on.
+- **API keys are separate credentials.** Switching 2-step verification on does not sign out or revoke an API key, and a key is never asked for a code. Revoke the keys you do not want. While 2-step verification is on, an API key cannot create another key, invite a workspace member, change a member's role or change your password.
+- **A connected assistant you approve afterwards** (Claude or ChatGPT) is asked for a code once, when you approve it, and then keeps working without one until you disconnect it.
+- **What does ask for a current code** while 2-step verification is on: signing in, changing any 2-step setting, creating an API key, approving a connected assistant, inviting someone to your workspace, changing a member's role, and changing your password. Other settings do not, including webhooks, share links and sending mailboxes: someone using a device where you are still signed in can change those.
+- **A device that is already signed in is not asked for a code on every action.** If a signed-in device is stolen or infected, sign it out from **Where you're signed in** and change your password.
 - **A device you sign out can keep working for a short while** (15 minutes by default), until its current access pass runs out (see "How long do I stay signed in?").
 - **Text message codes are the weakest method.** A phone number can be moved to another SIM card without your phone. Prefer the authenticator app.
 - **Email codes are only as safe as your mailbox.** Anyone who can read your email can read the code, and can also reset your password.
@@ -202,14 +217,14 @@ Facts about keys:
 - A key starts with `lpk_`. Vectorae stores only a fingerprint (hash) of it, so it cannot show it to you later.
 - A key acts as you on the normal API, but it never works on administrator pages, even if your account is an administrator.
 - A key cannot download your whole account's data; that needs a signed-in person and a password.
-- A key is not asked for a 2-step verification code, and cannot change your 2-step verification settings.
+- A key is not asked for a 2-step verification code, and cannot change your 2-step verification settings. While 2-step verification is on, a key also cannot create another key.
 - Changing or resetting your password revokes every key.
 - You can have at most 10 active keys. Revoke one before creating another.
 - Use **Revoke** to disable a key immediately. Revoke any key you no longer need.
 
 ## What happens if my account is suspended?
 
-An administrator can suspend an account. While it is suspended, every request from it is refused with "account suspended", and all of its active campaigns are paused. You may still get past the sign-in page, but nothing in the app will load. When the administrator lifts the suspension, the campaigns that were paused because of it become active again. Contact support if you think your account was suspended by mistake.
+An administrator can suspend an account. While it is suspended, every request from it is refused with "account suspended", and all of its active campaigns are paused. You cannot sign in: after the right password, the sign-in page says the account is suspended, and no sign-in code is sent. (With a wrong password the page says "invalid email or password", as for any account.) When the administrator lifts the suspension, the campaigns that were paused because of it become active again. Contact support if you think your account was suspended by mistake.
 
 ## Related
 - [Getting started](03-getting-started.md)

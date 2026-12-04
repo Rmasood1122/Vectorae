@@ -7,8 +7,11 @@ by email, a code by SMS. Nothing in the schema could hold a second factor.
 * `two_step_settings` -- one row per account that has started or finished
   enrolling: the Fernet-encrypted authenticator secret (and one still waiting
   for its first code), when each method was switched on, the preferred method,
-  the last accepted time step (replay), and the per-account lockout counters.
-  The lockout lives in the database because the Redis limiter fails open.
+  the last accepted time step (replay), and the per-account lockout counters
+  -- one set for the sign-in second step and a separate set for step-ups made
+  while signed in, so guessing codes with a stolen session cannot lock the
+  owner out of signing in. The lockout lives in the database because the
+  Redis limiter fails open.
 * `two_step_recovery_codes` -- single-use recovery codes, SHA-256 only.
 * `two_step_codes` -- 6-digit codes sent by email or SMS, HMAC only, with a
   purpose and a binding. `phone_verification_codes` is NOT reused: it has no
@@ -71,6 +74,9 @@ def upgrade() -> None:
         sa.Column("preferred_method", sa.String(10), nullable=True),
         _count("failed_attempts"),
         _when("failed_window_started_at"), _when("locked_until"),
+        _count("step_up_failed_attempts"),
+        _when("step_up_window_started_at"), _when("step_up_locked_until"),
+        _when("failure_notice_sent_at"),
         _when("created_at", nullable=False, default=True),
         _when("updated_at", nullable=False, default=True),
         sa.UniqueConstraint("user_id", name="uq_two_step_settings_user_id"),
@@ -98,6 +104,7 @@ def upgrade() -> None:
         _count("attempts"),
         _when("consumed_at"),
         _when("created_at", nullable=False),
+        sa.Column("ip", sa.String(64), nullable=True),
     )
     op.create_index("ix_two_step_codes_user_created", "two_step_codes",
                     ["user_id", "created_at"])

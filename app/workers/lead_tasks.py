@@ -221,7 +221,16 @@ def source_leads_impl(session: Session, batch_id: uuid.UUID, source: LeadSource 
     _set_stage(session, batch, BatchStage.SOURCING)
     source = source or _get_source(batch)
 
-    raw_leads = source.search(batch.icp_criteria_json or {}, batch.requested_leads)
+    # A source that can continue (Apollo) starts where the last search of the
+    # same criteria stopped, instead of reading its first page every day and
+    # finding only duplicates (app/services/lead_search_cursor.py).
+    from app.services import lead_search_cursor  # noqa: PLC0415
+
+    cursor = None
+    if lead_search_cursor.can_continue(source):
+        raw_leads, cursor = lead_search_cursor.search(session, batch, source)
+    else:
+        raw_leads = source.search(batch.icp_criteria_json or {}, batch.requested_leads)
 
     # Plan limit (max_leads_per_strategy), enforced HERE as well as at the API:
     # the API caps the request, but two batches for one strategy can run, and
@@ -282,6 +291,17 @@ def source_leads_impl(session: Session, batch_id: uuid.UUID, source: LeadSource 
               "plan_limit": skipped_plan_limit}
     if guard_owner is not None:
         counts["excluded"] = skipped_excluded
+    if cursor is not None:
+        # Written only now, with every lead inserted: a stage that died
+        # part-way leaves none, and the next search covers the same records.
+        lead_search_cursor.record(session, batch, cursor)
+        counts["search_start"] = cursor["start"]
+        counts["search_next"] = cursor["next"]
+        counts["search_exhausted"] = cursor["exhausted"]
+        if cursor["exhausted"]:
+            logger.info("batch %s: the provider has no more people for these criteria "
+                        "after record %d; the next search starts again at the first",
+                        batch_id, cursor["next"])
     logger.info("batch %s sourced: %s", batch_id, counts)
     return counts
 
@@ -1047,7 +1067,12 @@ def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
     summary = {status.value: 0 for status in LeadStatus}
     for s in rows:
         summary[s.value] += 1
-    batch.summary_json = {"counts": summary, "total": len(rows)}
+    from app.services import lead_search_cursor  # noqa: PLC0415
+
+    # The search position the source stage stored is kept: the next search
+    # of the same criteria reads it from here.
+    batch.summary_json = {**lead_search_cursor.carried(batch),
+                          "counts": summary, "total": len(rows)}
     batch.stage = BatchStage.FINALIZED
     session.commit()
     logger.info("batch %s finalized: %s", batch_id, batch.summary_json)
@@ -1115,11 +1140,70 @@ def _retries_exhausted(task) -> bool:
     return isinstance(retries, int) and isinstance(max_retries, int) and retries >= max_retries
 
 
+#: Seconds between a failed stage attempt and its retry (docs/features/
+#: stuck-lead-search.md derives the stalled window's headroom from it).
+STAGE_RETRY_COUNTDOWN_SECONDS = 30
+
+#: What a stage task returns for a batch a person cleared (see _stage_may_run).
+SKIPPED_CLEARED = "cleared"
+
+
+def _heartbeat_now() -> datetime:
+    """The wall clock of a batch heartbeat (tests pin this)."""
+    return datetime.now(timezone.utc)
+
+
+def _stage_may_run(session: Session, batch_id: uuid.UUID) -> bool:
+    """The first thing every stage task does, in ONE statement: write the
+    batch's heartbeat -- unless a person cleared the batch
+    (lead_search_recovery.clear_stalled), and then write nothing and answer
+    False.
+
+    WHY THE REFUSAL. Every stage impl begins with an unconditional
+    `_set_stage`, so a stage task still waiting in the queue when its batch
+    was cleared would put the batch back in flight and pay providers beside
+    the new search the clear allowed. A DELIBERATE revival is unaffected:
+    lead_batch_resume and lead_recovery both rewrite the stage and clear the
+    error before they publish a chain, so their batch is no longer "cleared".
+
+    WHY THE HEARTBEAT. Only find-emails and verify wrote one as they worked.
+    Source, enrich and qualify wrote the row once, so across their retries a
+    LIVE batch went silent and read as stalled (pipeline_run.stalled_after).
+    A stage that has STARTED now always shows it; the arithmetic is in
+    docs/features/stuck-lead-search.md.
+
+    One conditional UPDATE, so a clear and a stage start cannot both win: the
+    clear's own UPDATE requires `updated_at` older than its cutoff."""
+    from sqlalchemy import and_, not_, update  # noqa: PLC0415
+
+    from app.services import lead_search_recovery  # noqa: PLC0415
+
+    cleared = and_(
+        LeadBatch.stage == BatchStage.FAILED,
+        func.coalesce(LeadBatch.error, "").like(lead_search_recovery.CLEARED_PREFIX + "%"))
+    written = session.execute(
+        update(LeadBatch).where(LeadBatch.id == batch_id, not_(cleared))
+        .values(updated_at=_heartbeat_now())
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    session.commit()
+    session.expire_all()        # the UPDATE went round any row already loaded
+    if written:
+        return True
+    # No row written: the batch is gone (the impl reports that as it always
+    # did) or it was cleared.
+    batch = session.get(LeadBatch, batch_id)
+    return batch is None or not lead_search_recovery.was_cleared(batch)
+
+
 def _run_stage(impl, batch_id: str, task) -> dict | int:
     from app.services import spend_guard  # noqa: PLC0415  (F07)
 
     session = SessionLocal()
     try:
+        if not _stage_may_run(session, uuid.UUID(batch_id)):
+            logger.info("lead stage skipped for batch %s: the search was cleared", batch_id)
+            return {"skipped": SKIPPED_CLEARED}
         # F07 Spend Guard: every paid provider call in a stage is checked and
         # metered; a batch the monthly cap stopped runs no further stage.
         with spend_guard.batch_scope(session, uuid.UUID(batch_id)) as guard:
@@ -1139,6 +1223,9 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
         exhausted = _retries_exhausted(task)
         if batch is not None:
             batch.error = f"{type(exc).__name__}: {exc}"
+            # Heartbeat, written explicitly: the same error twice changes no
+            # column, so `onupdate` alone would leave a retrying batch silent.
+            batch.updated_at = _heartbeat_now()
             if exhausted:
                 # Nothing will run this chain again. A non-terminal stage
                 # would make auto_discover_leads_impl skip the strategy for
@@ -1148,7 +1235,7 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
         logger.exception("lead stage failed for batch %s — %s", batch_id,
                          "retries exhausted, batch FAILED" if exhausted
                          else "will retry/resume")
-        raise task.retry(exc=exc, countdown=30)
+        raise task.retry(exc=exc, countdown=STAGE_RETRY_COUNTDOWN_SECONDS)
     finally:
         session.close()
 

@@ -1,19 +1,27 @@
 # 2-step verification
 
-**Routes** `app/api/two_step.py`, the `login` handler in `app/api/auth.py`, one block in
-`app/api/admin.py`, step-up checks in `app/api/api_keys.py` and `app/api/oauth.py` ·
+**Routes** `app/api/two_step.py`, the `login` and `change_password` handlers in
+`app/api/auth.py`, one block in `app/api/admin.py`, step-up checks in `app/api/api_keys.py`,
+`app/api/oauth.py` and `app/api/workspaces.py` ·
 **Service** `app/services/two_step.py`; refresh enforcement in
 `app/services/auth_sessions.py`; actions and labels in `app/services/security_audit.py`;
 key rotation in `app/core/crypto.py` · **Schema** migration `0123_two_step_verification`
 (five new tables) · **Screens** `frontend/src/components/settings/TwoStepSection.tsx`
 (Settings, Security tab), `frontend/src/components/auth/TwoStepSignIn.tsx` (sign-in page),
 `frontend/src/components/settings/TwoStepCodeFields.tsx` (API keys card, connector consent
-page) · **Client** `frontend/src/lib/api/twoStep.ts` · **Tests** `tests/test_two_step.py`,
-`tests/test_two_step_migration.py`, `frontend/src/tests/twoStep.test.tsx`,
-`frontend/src/tests/twoStepApi.test.ts` · **Help** `docs/help-center/23-account-security.md`
+page, Team page, Profile page) · **Client** `frontend/src/lib/api/twoStep.ts` · **Tests**
+`tests/test_two_step.py`, `tests/test_two_step_hardening.py` (the security review's findings
+and the mutants it left alive), `tests/test_two_step_migration.py`,
+`frontend/src/tests/twoStep.test.tsx`, `frontend/src/tests/twoStepApi.test.ts`,
+`frontend/src/tests/teamStepUp.test.tsx` · **Help** `docs/help-center/23-account-security.md`
 
 **Status: built on an unmerged branch on 2026-12-04. Not deployed. Not exercised against
 PostgreSQL, a real authenticator app, a real mailbox or a real phone (see "Unverified").**
+
+**Security review, 2026-12-04: the first build FAILED an independent review** (one High, five
+Medium, six Low findings, and ten protections whose removal no test noticed). This document
+describes the feature as it is after those findings were fixed; the section "Security review"
+near the end lists each finding and what changed. The fixed build has not been reviewed again.
 
 ## Why
 
@@ -29,24 +37,31 @@ guessed). With 2-step verification on, the password alone no longer creates a se
 What it stops:
 
 - signing in with a stolen password and nothing else;
-- turning a stolen password into a standing credential: creating an API key or approving a
-  connected assistant needs a current code too;
+- **a stolen password plus a device that was already signed in**: switching 2-step on ends
+  every other sign-in of the account, and once it is on, nothing about it can be changed
+  with the password alone -- adding a method, changing the default one, new recovery codes,
+  removing a method and turning it off all need a current second factor;
+- turning a stolen password into a standing credential or standing access: creating an API
+  key, approving a connected assistant, inviting someone to the workspace, changing a
+  member's role and changing the password each need a current code too;
 - guessing codes: five wrong codes end a sign-in attempt, ten within fifteen minutes pause
-  the second step for the account for fifteen minutes, and both are database rows, so they
-  hold when the Redis rate limiter is down (it fails open, ERRORS.md ERR-D5).
+  the second step for fifteen minutes, and every such count is a database row updated by a
+  conditional `UPDATE` **before** the code is looked at, so it holds when the Redis rate
+  limiter is down (it fails open, ERRORS.md ERR-D5) and when two requests race.
 
 What it does **not** protect, stated here, in the help article and on the enable screen:
 
 | Not protected | Why |
 |---|---|
-| **API keys that already exist** (`lpk_…`) | A key authenticates on its own and never meets the sign-in page. Existing keys keep working when 2-step is switched on. Revoke them to end them. |
-| **Connected assistants that already exist** (Claude / ChatGPT connector sessions) | Same: a connector session renews through the OAuth token endpoint, not the sign-in page. Existing connections keep working. Disconnect them to end them. |
-| **Devices already signed in** when 2-step is switched on | A product choice (below): they stay signed in. "Sign out everywhere else" ends them. |
-| **An access token already issued** | Access tokens are stateless and live `JWT_ACCESS_TTL_SECONDS` (900 s by default). Signing a device out, an admin reset, or switching 2-step on cannot recall one; it stops when it expires, up to 15 minutes later. |
-| **A stolen session** (malware on the device, a copied refresh token) | 2-step verification is checked at sign-in, not on every request. |
+| **API keys that already exist** (`lpk_…`) | A key authenticates on its own and never meets the sign-in page. Existing keys keep working when 2-step is switched on and are **not revoked** (a product choice, below); the enable screen says so and links to the key list. Revoke them to end them. While 2-step is on a key cannot mint another key, invite, change a role or change the password. |
+| **A connected assistant approved after 2-step is on** | Approving it needs a code once. After that its session renews through the OAuth token endpoint without one, until it is disconnected. (Connector sessions that existed **before** 2-step was switched on are ended at that moment, with every other sign-in.) |
+| **An access token already issued** | Access tokens are stateless and live `JWT_ACCESS_TTL_SECONDS` (900 s by default). Switching 2-step on, signing a device out or an admin reset cannot recall one: a web or app access token that was already issued keeps working until it expires, up to 15 minutes later. It cannot be renewed, and it cannot change 2-step, mint a key, invite or change the password (all need a factor). It **can** do everything else the account can do for those minutes. A connector's access token is checked against its session on every call and stops at once. |
+| **A stolen session** (malware on the device, a copied refresh token of a sign-in that passed the second step) | 2-step verification is checked at sign-in and on the listed step-ups, not on every request. |
+| **Settings that are not stepped up** | Webhook targets, share links, sending mailboxes, device registration for push, send pre-authorisation and everything else a signed-in session may do. See "Step-up" for the list and why each is as it is. |
 | **SMS codes against SIM swap** | A phone number can be moved to another SIM without the phone. SMS is the weakest method and costs money per message. |
 | **Email codes against a compromised mailbox** | Whoever reads the mailbox reads the code, and can reset the password with the same mailbox. Email as a second factor is only as strong as that mailbox. |
-| **An attacker who knows the password locking the owner out for 15 minutes at a time** | Ten wrong codes pause the second step for the whole account, the owner included. The pause is time-boxed and repeats only while the attacker keeps going. |
+| **An attacker who knows the password locking the owner out of signing in for 15 minutes at a time** | Ten wrong codes **at sign-in** pause the sign-in second step for the account, the owner included. Reaching it needs the password. The pause is time-boxed, repeats only while the attacker keeps going, and the owner is emailed after the third wrong code. A stolen session or API key **cannot** cause it: wrong codes on step-ups are counted separately and an API key never gets to guess. |
+| **An attacker who knows the password spending the hourly allowance of emailed codes** | Bounded, not prevented: see "Code rules" (per-address reserve, account ceiling). An attacker using many network addresses can still reach the ceiling; the owner then uses an authenticator app or a recovery code, or waits. |
 | **The administrator** | An admin can reset a user's 2-step verification. That is the recovery path, and it is also a way in for anyone who controls an admin account. It is audited and the user is emailed. |
 
 ## Data (migration `0123_two_step_verification`)
@@ -57,11 +72,11 @@ exactly as before.
 
 | Table | Holds |
 |---|---|
-| `two_step_settings` | One row per account that started or finished enrolling. `secret_encrypted` (the authenticator secret, Fernet ciphertext), `pending_secret_encrypted` + `pending_secret_at` (a secret shown and not yet confirmed), `totp_last_step` (replay), `totp_enabled_at` / `email_enabled_at` / `sms_enabled_at`, `preferred_method`, and the lockout: `failed_attempts`, `failed_window_started_at`, `locked_until`. **No row, or no `*_enabled_at`, means 2-step is off.** |
+| `two_step_settings` | One row per account that started or finished enrolling. `secret_encrypted` (the authenticator secret, Fernet ciphertext), `pending_secret_encrypted` + `pending_secret_at` (a secret shown and not yet confirmed), `totp_last_step` (replay), `totp_enabled_at` / `email_enabled_at` / `sms_enabled_at`, `preferred_method`, the **sign-in** lockout (`failed_attempts`, `failed_window_started_at`, `locked_until`), the separate **step-up** lockout (`step_up_failed_attempts`, `step_up_window_started_at`, `step_up_locked_until`) and `failure_notice_sent_at` (when the account was last emailed about wrong codes). **No row, or no `*_enabled_at`, means 2-step is off.** |
 | `two_step_recovery_codes` | `code_hash` (SHA-256 of the account id and the code), `used_at`. |
-| `two_step_codes` | Emailed / texted codes: `purpose` (`login`, `enroll`, `action`), `method`, `binding`, `code_hash` (HMAC-SHA-256 keyed by the signing secret), `expires_at`, `attempts`, `consumed_at`. |
+| `two_step_codes` | Emailed / texted codes: `purpose` (`login`, `enroll`, `action`), `method`, `binding`, `code_hash` (HMAC-SHA-256 keyed by the signing secret), `expires_at`, `attempts`, `consumed_at`, and `ip` (the network address a **sign-in** code was asked from; only counted, never shown; null for codes asked for while signed in). |
 | `two_step_challenges` | A verified password waiting for the second step: `persistent` ("keep me signed in"), `attempts`, `sends`, `consumed_at`, `expires_at`. Not a session. |
-| `two_step_session_grants` | Which sign-ins (`auth_sessions.family_id`) may renew themselves while 2-step is on, and why (`second_step` or `pre_existing`). |
+| `two_step_session_grants` | Which sign-ins (`auth_sessions.family_id`) may renew themselves while 2-step is on, and why: `second_step` (it passed the second step) or `enrolled_here` (it is the one sign-in that switched 2-step on). |
 
 **Why not reuse `phone_verification_codes`.** That table has no purpose column, and
 `phone_verification._latest` treats the newest row per account as *the* code. A sign-in code
@@ -93,9 +108,28 @@ refused with 403 `two_step_api_key_refused`, and `/auth` is a personal prefix, s
 workspace header changes nothing. Each handler spends a rate-limit slot inside the handler
 (M-22).
 
-Starting any method needs the **account password**, re-entered (`400
-two_step_password_incorrect`; 400, not 401, so the web client does not try to refresh). The
-confirming call needs the code that the password-checked start produced, inside ten minutes.
+**Only the very first enrolment is password-only.** Starting a method needs the **account
+password**, re-entered (`400 two_step_password_incorrect`; 400, not 401, so the web client
+does not try to refresh). **Once any method is on**, starting another one also needs a valid
+**existing** second factor or a recovery code, sent as `two_step_code` (and optionally
+`two_step_method`) in the same request: 403 `two_step_required` without it, 400
+`two_step_code_invalid` for a wrong one, counted towards the step-up lock. The same proof
+(`two_step.step_up(..., must_be_enabled=True)`) guards every other change. Why: with the
+password alone, whoever knew it and held any live session -- one from before 2-step was
+switched on, or a stolen access token -- could enrol an authenticator of their own, sign in
+with it and turn 2-step off (security review H1).
+
+The confirming call needs the code that the proved start produced, inside ten minutes. An
+enrolment that was **started while 2-step was off** cannot be finished after it is on: when
+the first method is switched on, every other half-finished enrolment is discarded (the
+pending authenticator key is deleted, pending emailed and texted enrolment codes are
+expired).
+
+**A phone number verified after 2-step is on does not become a factor by itself.**
+`/onboarding/phone/send` and `/onboarding/phone/verify` need only a session, so SMS enrolment
+is behind the same proof as any other added method. (`/onboarding/phone/send` refuses an
+account whose phone is already verified, so the number an enabled SMS method sends to cannot
+be swapped through it.)
 
 - **Authenticator app.** `POST /auth/two-step/totp/start` returns, once, the base32 secret
   and an `otpauth://totp/Vectorae:<email>?secret=…&issuer=Vectorae` URI. The browser draws
@@ -116,20 +150,45 @@ confirming call needs the code that the password-checked start produced, inside 
 - **Recovery codes.** The first method switched on creates 10 single-use codes, returned
   once in that response. Only hashes are stored.
   `POST /auth/two-step/recovery-codes/regenerate` replaces the set.
-- **Changing it.** Regenerate, `POST /auth/two-step/methods/{method}/disable` and
-  `POST /auth/two-step/disable` each need the password **and** a valid second factor (any
-  method that is on, or a recovery code). Removing the last method turns 2-step off.
-  Turning it off deletes the settings row (the secret with it), every code, every recovery
-  code, every challenge and every grant.
-- `PUT /auth/two-step/preferred` picks the method the sign-in page offers first. It needs
-  only the session: it changes no credential.
+- **Changing it.** Regenerate, `POST /auth/two-step/methods/{method}/disable`,
+  `PUT /auth/two-step/preferred` and `POST /auth/two-step/disable` each need the password
+  **and** a valid second factor (any method that is on, or a recovery code). Removing the
+  last method turns 2-step off. Turning it off deletes the settings row (the secret with
+  it), every code, every recovery code, every challenge and every grant.
 - `GET /auth/two-step` returns the status: which methods are on, whether each can be used
-  here and why not, the masked destination, how many recovery codes are left. Never a
-  secret.
+  here and why not, the masked destination, how many recovery codes are left, and the two
+  locks (`locked_until` for step-ups on signed-in devices, `sign_in_locked_until` for the
+  sign-in second step). Never a secret.
 
-**Existing sign-ins are not revoked** when 2-step is switched on. They receive a
-`pre_existing` grant and keep working. The screen says so and points at "Sign out everywhere
-else", which is the existing `POST /auth/sessions/revoke-others`.
+### Switching it on ends every other sign-in
+
+*Project-manager decision, 2026-12-04, after security review M1. Founder-changeable: see
+"Choices a founder can change".*
+
+When the **first** method is switched on, every **other** refresh-token family of the account
+is revoked -- web, mobile and connector sessions -- with `revoked_reason = two_step_enabled`,
+and the one sign-in that switched it on is the only one given a grant (`enrolled_here`). A
+session that existed before never met the second step, so it must not go on renewing itself:
+before this fix it did, for ever, which is what made H1 reachable.
+
+- **Which sign-in is "this one"** is read exactly as `POST /auth/sessions/revoke-others`
+  reads it (`app/api/account_security.py` `current_family`): the refresh cookie beside
+  `X-Auth-Transport: cookie` (web), or `refresh_token` in the request body (native app, SDK).
+  It must be a live, non-connector session of this account.
+- **If it cannot be identified, nothing is guessed:** the start and the confirm both answer
+  409 `two_step_session_unknown`, before a key is shown or a code is sent or used. The
+  caller is neither signed out nor left with every session alive.
+- The answer of the first enable carries `other_sign_ins_ended` (a count). The enable screen
+  says, before the password is typed and again beside the recovery codes, that other devices
+  and connected apps were signed out and must sign in again, and that **API keys were not
+  signed out**, with a link to the API keys list. The notification email says the same.
+- **API keys are not revoked.** They are separate credentials (see the threat-model table).
+- A **pre-session refresh token** (no `jti`; see "Bypasses closed") names no session row to
+  revoke. The enable writes `auth.two_step_others_signed_out`, and
+  `auth_sessions.legacy_token_ended` refuses any pre-session token issued before the newest
+  such row -- including after 2-step is later turned off again.
+- An access token already held by another device lives out its lifetime (threat-model table).
+- Adding a second method signs nobody out.
 
 ## Sign-in
 
@@ -143,8 +202,21 @@ else", which is the existing `POST /auth/sessions/revoke-others`.
   record. The answer is 200
   `{"two_factor_required": true, "challenge": "<token>", "methods": [...], "preferred": "…"}`.
 - **Wrong password:** the same 401 `invalid email or password`, byte for byte, for an
-  account with 2-step, one without, and an address with no account. Whether 2-step is on
-  is only learnt with the right password.
+  account with 2-step, one without, a suspended one and an address with no account. Whether
+  2-step is on, and whether the account is suspended, is only learnt with the right password.
+- **The same work on every refused path** (security review M3). An address with no account,
+  or with no password yet, is checked against a dummy PBKDF2 hash computed once at import
+  with the real algorithm and iteration count (`auth.verify_login_password`), so the
+  response time no longer says which addresses have accounts. The failed-sign-in record is
+  written on both paths too (`account_security.note_failed_sign_in`): for an unknown address
+  it is one coalesced row per window that names no account and keeps no email address, IP or
+  device. Asserted by counting calls, not by timing.
+- **Suspended or erased account** (security review M2): refused **after** the password is
+  verified, with the 403 `account suspended` (or the erased account's 401) that
+  `/auth/refresh` gives the same account (`auth_sessions._live_user`). No session row, no
+  tokens, no challenge, no emailed or texted code, no `auth.signed_in` record. An account
+  suspended between the password and the code gets the same 403 from `/auth/login/2fa` and
+  `/auth/login/2fa/send`.
 
 The **challenge** is an HS256 token with `typ = "two_step_challenge"`, the account id, the
 moment the password was verified (`iat`) and a `jti` naming a `two_step_challenges` row.
@@ -160,9 +232,12 @@ a `second_step` grant for it, writes the existing `auth.signed_in` record and
 `auth.two_step_passed` with the method used, and answers what `/auth/login` answers.
 
 `POST /auth/login/2fa/send` (`challenge`, `method` = `email` | `sms`) sends a code bound to
-that challenge.
+that challenge. A code asked for on one challenge does not expire the code sent for
+another: anyone who knows the password can start a challenge, and before this fix that
+cancelled the code the owner was typing.
 
-Refusals on both are 400 / 409 / 429 / 502 with `detail.error`, never 401.
+Refusals on both are 400 / 409 / 429 / 502 with `detail.error`, never 401 -- except the
+suspended account's plain 403 `account suspended`.
 
 ### Code rules
 
@@ -174,26 +249,66 @@ Refusals on both are 400 / 409 / 429 / 502 with `detail.error`, never 401.
 | Emailed / texted code life | 10 minutes, single use, only the newest for a purpose | `CODE_TTL_SECONDS` |
 | Comparison | `hmac.compare_digest`; every authenticator step is computed and compared, with no early exit | `_matching_step`, `_sent_code_accept` |
 | Wrong codes per sign-in attempt | 5, then the challenge is dead | `CHALLENGE_MAX_ATTEMPTS` |
-| Wrong guesses per sent code | 5 | `CODE_MAX_ATTEMPTS` |
-| Account lockout | 10 wrong codes inside 15 minutes pause the second step for 15 minutes (429 `two_step_locked`, `retry_after`). Time-boxed; a right code is refused during the pause | `LOCK_THRESHOLD`, `LOCK_WINDOW_SECONDS`, `LOCK_SECONDS` |
-| Resend cool-down | 60 seconds per purpose and method | `RESEND_COOLDOWN_SECONDS` |
+| Guesses per sent code | 5 | `CODE_MAX_ATTEMPTS` |
+| Sign-in lock | 10 wrong codes **at sign-in** inside 15 minutes pause the sign-in second step for 15 minutes (429 `two_step_locked`, `retry_after`). Time-boxed; a right code is refused during the pause. Counted on `failed_attempts` / `locked_until` | `LOCK_THRESHOLD`, `LOCK_WINDOW_SECONDS`, `LOCK_SECONDS` |
+| Step-up lock | The same three numbers, counted **separately** on `step_up_failed_attempts` / `step_up_locked_until`, for wrong codes on a step-up or an enrolment confirm made with a signed-in session. It pauses step-ups; it never pauses sign-in, and the sign-in lock never pauses step-ups | `lock_scope`, `_LOCK_COLUMNS` |
+| Failure notice | When the wrong codes in the current window reach 3, the account is emailed once per hour, fixed wording, no code | `FAILURE_NOTICE_THRESHOLD`, `FAILURE_NOTICE_WINDOW_SECONDS` |
+| Resend cool-down | 60 seconds per purpose, method and binding (a sign-in code's binding is its challenge) | `RESEND_COOLDOWN_SECONDS` |
 | Codes sent per sign-in attempt | 5 | `CHALLENGE_MAX_SENDS` |
 | Codes sent per account per hour | 10, email and SMS together | `SENDS_PER_HOUR` |
+| Reserve for sign-in codes | Past the 10, a **sign-in** code asked for from a network address that has had fewer than 2 sign-in codes this hour is still sent, up to 20 codes an hour for the account in all. Codes asked for while signed in cannot use the reserve | `SENDS_RESERVED_PER_ADDRESS`, `SENDS_PER_HOUR_CEILING` |
 | Recovery code | single use (`used_at`, claimed in one `UPDATE`) | `_recovery_accept` |
 
-The lockout and every cap above are database rows or counters updated in SQL. The Redis
+**Every limit is counted before the code is looked at, atomically** (security review L1). The
+first build read a count, compared it, verified the code and then incremented -- so two
+requests that read the same row could both guess. Now each guess is reserved by one
+conditional `UPDATE … SET n = n + 1 WHERE n < limit` (`_reserve_attempt` for the two locks,
+and the same shape for a challenge's attempts, a sent code's attempts and a challenge's
+sends); a request whose `UPDATE` matches no row gets no guess. A reserved guess that turns
+out not to be one (the code had expired, the account was locked) is given back. This is
+atomic on SQLite and PostgreSQL alike; `SELECT … FOR UPDATE` was not used because SQLite
+ignores it, so the offline suite could not have tested it.
+
+**Which lock counts what.** Sign-in (`/auth/login/2fa`) is the only thing that counts on the
+sign-in lock, and it needs the password. Everything done with a signed-in session -- API-key
+creation, connector consent, invitations, role changes, a password change, every change to
+2-step, an enrolment confirm -- counts on the step-up lock. There is one step-up counter per
+**account**, not per session: an access token names no session (it carries `sub`, `typ`,
+`iat`, `exp` only), so a per-session counter cannot be keyed. Consequence: a stolen session
+can pause the account's step-ups for 15 minutes at a time. It cannot pause sign-in.
+A personal API key never reaches either counter: with 2-step on it is refused **before**
+`step_up` on key creation, invitations, role changes and a password change.
+
+**The reserve, and what it does not do.** Someone who knows the password can start sign-in
+challenges and ask for codes. Without the reserve, ten such requests from one place left the
+owner with no emailed code for an hour (security review L3). With it, one network address
+can spend at most the shared ten plus its own two; the owner, asking from another address,
+still gets a code. **Residual:** the address is `request.client.host` as the proxy reports
+it, and an attacker with eight or more addresses can reach the ceiling of 20, after which
+nobody gets an emailed or texted code until the hour moves on. The authenticator app and
+recovery codes are not affected by any send cap.
+
+The locks and every cap above are database rows or counters updated in SQL. The Redis
 limiter is an extra first line: `two_step_login` and `two_step_send` per network address,
-`two_step_enrol` / `two_step_change` / `two_step_read` per person.
+`two_step_enrol` / `two_step_change` / `two_step_read` per person, `admin_two_step_reset`
+per administrator.
 
 ## Bypasses closed (each has a test in `tests/test_two_step.py`, class `TestBypasses`)
 
 - **Legacy refresh tokens** (no `jti`, still exchanged while
   `AUTH_ACCEPT_LEGACY_REFRESH_TOKENS` is on) are refused for an account with 2-step on: such
-  a token names no sign-in, so nothing can show it passed the second step.
+  a token names no sign-in, so nothing can show it passed the second step. One issued before
+  2-step was switched on (or before an admin reset, or before "sign out everywhere else")
+  stays refused afterwards as well (`auth_sessions.legacy_token_ended`).
 - **`POST /auth/refresh`** works, for an account with 2-step on, only for a sign-in that has
-  a grant: one created by `/auth/login/2fa`, or one that existed when 2-step was switched
-  on. A session created any other way cannot renew. The grant is a row, not a timestamp
-  comparison, so it does not depend on two clocks agreeing.
+  a grant: one created by `/auth/login/2fa`, or the one that switched 2-step on. A session
+  created any other way cannot renew. The grant is a row, not a timestamp comparison, so it
+  does not depend on two clocks agreeing, and it counts only for the account it was given to.
+- **The rotation grace window** (two tabs refreshing at once: the late one gets an access
+  token and no refresh token for 30 seconds) no longer outlives the sign-in. Once any session
+  of the family has been ended for a reason other than rotation -- a logout, "sign out
+  everywhere else", 2-step switched on, a reuse detection -- the late copy gets 401
+  (`auth_sessions.family_ended`).
 - **Sign-up** issues tokens as before: a new account has nothing enabled.
 - **Password reset** leaves 2-step on. The reset signs out every session; the next sign-in
   needs the second step. A reset is not a way to turn 2-step off.
@@ -207,19 +322,53 @@ verified" marker on the session. An access token names no session, so a marker w
 new claim or a lookup on every request, and it would turn one stolen access token into a
 window for minting standing credentials.
 
-- `POST /me/api-keys` takes optional `two_step_code` and `two_step_method` (`totp`, `email`,
-  `sms`, `recovery`; default: the preferred method). 2-step on and no code: 403
-  `two_step_required` with `methods` and `preferred`. Wrong code: 400
-  `two_step_code_invalid`.
-- `POST /oauth/requests/{id}/decision` takes the same two fields, required to **approve**.
-  Declining needs none.
-- `POST /auth/two-step/code/send` (`method` = `email` | `sms`) sends the code for a step-up.
-- Each passed or failed step-up is audited with which action it was for.
+Every route below takes optional `two_step_code` and `two_step_method` (`totp`, `email`,
+`sms`, `recovery`; default: the preferred method). With 2-step on and no code: 403
+`two_step_required` with `methods` and `preferred`. Wrong code: 400 `two_step_code_invalid`,
+counted on the step-up lock. With 2-step off the fields are ignored and nothing changes.
+`POST /auth/two-step/code/send` (`method` = `email` | `sms`) sends the code for a step-up.
+Each passed or failed step-up is audited with which action it was for.
 
-**Existing API keys and existing connector sessions keep working.** They are separate
-credentials. Switching 2-step on does not revoke them and does not put a code in front of
-them. An existing API key cannot create another key while 2-step is on (it has no code),
-and it cannot read or change the 2-step settings.
+**Routes that create a standing credential or grant standing access -- with a step-up:**
+
+| Route | What it grants | Notes |
+|---|---|---|
+| `POST /me/api-keys` | a key that acts as the account and never meets the sign-in page | An API key is refused (403 `two_step_api_key_refused`) **before** `step_up`: a key must not mint keys, and must not get to guess codes |
+| `POST /oauth/requests/{id}/decision` (approve) | a connector session that renews by itself | Declining needs no code |
+| `POST /workspaces/current/invitations` | another account gets standing access to this workspace's data | The **inviter's** 2-step. API key refused first |
+| `PATCH /workspaces/current/members/{user_id}` | raises (or changes) what a member may do | The **changer's** 2-step. API key refused first |
+| `POST /auth/change-password` | whoever sets the password owns the account | The current password alone was enough before. API key refused first. The sealed password-**reset** test is about the emailed-link route, which is unchanged |
+| `POST /admin/users/{id}/two-step/reset` | removes someone's second factor | The **administrator's own** code when the administrator has 2-step on; rate limited per administrator inside the handler |
+| `POST /auth/two-step/{totp,email,sms}/start` once 2-step is on, `PUT /auth/two-step/preferred`, `…/recovery-codes/regenerate`, `…/methods/{m}/disable`, `…/disable` | the second factor itself | Password **and** factor |
+
+**Routes that grant something lasting and have NO step-up, and why.** These were enumerated
+for security review M4/L4. None of them is in a file this change owned; each is listed with
+what a signed-in attacker gets from it, so the gap is on the record rather than implied away.
+
+| Route | What it grants | Why no step-up here |
+|---|---|---|
+| `POST /auth/password-reset/confirm` | a new password | Unauthenticated by design: possession of the mailbox is the proof. It leaves 2-step **on**, so the reset alone signs nobody in |
+| `POST /workspaces/invitations/accept` | the **accepting** account joins a workspace | It gives the caller access to someone else's data, not the reverse; the inviter's step-up is the gate |
+| `DELETE …/members/{id}`, `DELETE …/invitations/{id}`, `DELETE /me/api-keys/{id}`, `DELETE /auth/sessions/{id}`, `POST /auth/sessions/revoke-others`, connector disconnect | removes access | Reducing access is never stepped up: it must stay easy for the owner to do in a hurry |
+| `POST /me/data-export`, `DELETE /me` | a one-off copy of the data / deletion | Password re-entered; not a standing credential. **Not** stepped up: an attacker with the password and a live session can export once. Open |
+| `POST /webhooks/targets`, `POST /webhooks/outbound/register` | events about the account's leads and replies are POSTed to a URL of the caller's choosing, with a signing secret, until removed | **Open gap.** This is standing data egress. Not changed here (`app/api/webhook_targets.py` is outside this change) |
+| `POST /share-links` | anyone with the link reads what it shares until it is revoked | **Open gap**, same reason (`app/api/share_links.py`) |
+| `POST /smtp-accounts`, `PATCH /smtp-accounts/{id}` (password set) | Vectorae sends the account's outreach through a mailbox the caller names | Gives Vectorae a credential, not the caller one; but it does let an attacker route the account's mail through their mailbox. **Open** (`app/api/smtp_accounts.py`) |
+| `POST /devices/register` | push notifications about the account go to the caller's device | **Open** (`app/api/devices.py`) |
+| `POST /send-approval/pre-authorize` | standing approval for sends | A send-compliance control with its own rules; **open** as a 2-step question |
+| Provider OAuth connects (`/integrations/*/auth-url` + callback) | Vectorae gets access to the caller's Gmail, CRM or calendar | The grant runs towards Vectorae and is proved at the provider. Open only in the sense that an attacker could connect **their** mailbox |
+| `PATCH /workspaces/current`, `PUT /workspaces/current/branding` (custom domain, white label) | changes how the workspace presents itself | Owner-only; no credential or access is created |
+| `POST /oauth/register` | an OAuth client record | Anonymous by RFC 7591; it grants nothing until a signed-in person approves it, which is stepped up |
+
+There is **no change-email route**: `PATCH /auth/me` writes the name, postal address and time
+zone only. If one is added it must be stepped up -- the email address is the email factor's
+destination and the password-reset destination.
+
+**Existing API keys keep working; existing connector sessions do not.** Switching 2-step on
+does not revoke an API key and does not put a code in front of one. An existing API key
+cannot create another key, invite, change a role or change the password while 2-step is on,
+and it cannot read or change the 2-step settings. Connector sessions that existed when 2-step
+was switched on are ended with every other sign-in; approving one again needs a code.
 
 ## Recovery
 
@@ -229,25 +378,35 @@ and it cannot read or change the 2-step settings.
   refused there already) turns 2-step off for that user, revokes every session of that
   account (connector sessions included), emails the account, and writes
   `auth.two_step_admin_reset` with the administrator as `user_id` and the account as
-  `owner_user_id`, so it appears in the account's Recent activity. 404 for an unknown user,
-  409 `two_step_not_enabled` when there is nothing to reset. There is no admin screen for
+  `owner_user_id`, so it appears in the account's Recent activity -- shown there as "By a
+  Vectorae administrator", never with the administrator's name, address or device
+  (`docs/features/account-security-view.md`). 404 for an unknown user, 409
+  `two_step_not_enabled` when there is nothing to reset. It is rate limited per administrator
+  inside the handler (`admin_two_step_reset`, `RATE_LIMIT_AUTH`), and an administrator who
+  has 2-step on must send their **own** current code (`two_step_code` in the body; 403
+  `two_step_required` without it): a stolen administrator session must not be able to strip
+  second factors. An administrator without 2-step is not asked. There is no admin screen for
   it yet: an operator calls the route.
 - **Notices.** The account is emailed, with fixed wording and no code, when 2-step is
-  switched on or off, a method is added or removed, recovery codes are regenerated, or an
-  administrator resets it. A failed notice is logged and does not undo the change.
+  switched on (the email says every other device and connected app was signed out and that
+  API keys were not changed) or off, a method is added or removed, recovery codes are
+  regenerated, an administrator resets it, or wrong codes add up (three in the current
+  window, at most one such email an hour; the sign-in wording says someone has the
+  password). A failed notice is logged and does not undo the change or alter the answer.
 
 ## Audit (`security_audit_events`, shown in Recent activity)
 
 | Action | When | Shown details |
 |---|---|---|
 | `auth.two_step_method_enabled` / `…_method_disabled` | a method switched on / removed | `method` |
+| `auth.two_step_others_signed_out` | the first method was switched on and every other sign-in was ended | `sign_ins_ended` |
 | `auth.two_step_disabled` | turned off by the person | `methods` |
 | `auth.two_step_passed` | second step accepted at sign-in | `method` |
 | `auth.two_step_challenge_failed` | wrong code at sign-in | `method`, `attempts_left` |
 | `auth.two_step_recovery_code_used` | a recovery code was accepted | `remaining` |
 | `auth.two_step_recovery_regenerated` | new recovery codes | none |
 | `auth.two_step_admin_reset` | an administrator reset it | `methods`, `sessions_revoked` |
-| `auth.two_step_step_up_passed` / `…_failed` | a code for a sensitive action | `action`, `method` |
+| `auth.two_step_step_up_passed` / `…_failed` | a code for a sensitive action | `action` (`api_key_create`, `connector_consent`, `workspace_invite`, `workspace_role_change`, `password_change`, `admin_two_step_reset`, `method_add`, `preferred_change`, `recovery_codes_regenerate`, `method_remove`, `disable`), `method` |
 
 No row carries a code, a secret, a recovery code or a phone number.
 
@@ -271,15 +430,23 @@ No row carries a code, a secret, a recovery code or a phone number.
   cannot be used, "Set up" (password, then QR code and manual key, or a sent code),
   recovery codes shown once with Copy, Download and an "I saved these codes" tick before
   Done, "Create new recovery codes", "Remove", "Make default", "Turn off". The paragraph
-  under the heading states that existing devices stay signed in and that API keys and
-  connected apps are separate credentials.
+  under the heading states that switching it on signs out every other device and connected
+  app, and that API keys are not signed out, with a link to the API keys list
+  (Settings › Integrations). The first "Set up" form repeats it before the password is
+  typed; the recovery-codes step says how many were signed out. Once a method is on, "Set
+  up" for another and "Make default" ask for the password and a current code. The status
+  line names which of the two locks is running.
 - **Sign-in page**: when the server asks for the second step, a code form with a method
   switcher, "Send code" with the cool-down on the button, "Use a recovery code", and the
   server's sentence for a wrong code, a lockout (with the wait) and an expired sign-in
   (back to the password step). One component serves the web app and the Android build;
   the transport (cookie or body) is chosen in `frontend/src/lib/api/client.ts`.
-- **API keys card** and **connector consent page**: when the server answers
-  `two_step_required`, the same code fields appear.
+- **API keys card**, **connector consent page**, **Team › Members** (invite, role change)
+  and **Profile › Change password**: when the server answers `two_step_required`, the same
+  code fields appear and the server's own sentence is shown; an account without 2-step sees
+  nothing new.
+- **Sign-in page**: a suspended account is told so in a sentence, at the password step or,
+  if it was suspended in between, on return from the code step.
 - Inputs are labelled, use `autocomplete="one-time-code"`, errors use `role="alert"`.
   Nothing secret is written to `localStorage` or `sessionStorage`; state is dropped on
   `SESSION_ENDED_EVENT` (M-105).
@@ -291,17 +458,23 @@ Each is one constant in `app/services/two_step.py` unless stated.
 | Choice made | Alternative |
 |---|---|
 | Opt-in per account; nobody is required to use it | Require it for admins, or for everyone (needs an enrolment-on-next-sign-in flow that does not exist) |
-| Existing sign-ins survive switching it on | Revoke the others on enable |
-| Existing API keys and connectors survive | Revoke them on enable, or require a code to keep them |
+| Switching it on ends every other sign-in, connectors included (project-manager decision 2026-12-04, security review M1) | Keep them: that was the first build, and it left every earlier session renewable for ever |
+| The enabling request must identify its own sign-in, or it is refused | Sign the caller out too, or keep every session (both were rejected: the first surprises the owner, the second is M1) |
+| Existing API keys survive switching it on | Revoke them on enable, or require a code to keep them |
+| Adding a method needs an existing factor | Password only (that was H1) |
+| Sign-in lock and step-up lock are separate, one step-up counter per account | One shared lock (that was M5); a per-session step-up counter (needs a session id in the access token) |
+| Step-up on invitations, role changes, password change and admin reset | Add webhook targets, share links, sending mailboxes, device registration and data export (listed under "Step-up" as open) |
+| The owner is emailed after 3 wrong codes, at most once an hour | Other numbers; no email |
+| Per-address reserve of 2 sign-in codes, ceiling 20 an hour | Other numbers; no reserve (that was L3) |
 | Password on *start* of enrolment; the confirming call is bound to that start for 10 minutes | Password on both calls |
 | Step-up is a code in the request | A "verified in the last N minutes" marker |
 | Email and SMS are full second factors | Offer them only as backup to an authenticator app |
 | Email method refused when the mail transport is `console` | Allow it in development |
 | 10 recovery codes of about 79 bits | Another count or length |
-| Lockout 10 wrong codes / 15 min → 15 min pause | Other numbers; or no account-wide pause (removes the 15-minute lock-out an attacker with the password can cause) |
+| Lock 10 wrong codes / 15 min → 15 min pause, for each of the two locks | Other numbers; or no sign-in pause (removes the 15-minute lock-out an attacker with the password can cause) |
 | 10 sent codes per account per hour | A lower SMS-only cap, since each SMS costs money |
 | Admin reset revokes connector sessions too | Web sessions only |
-| An admin can reset any user, admins included, with no second admin | Two-person rule |
+| An admin can reset any user, admins included, with no second admin; an admin with 2-step must give their own code | Two-person rule; require 2-step of every administrator |
 
 ## Limitations
 
@@ -321,8 +494,22 @@ Each is one constant in `app/services/two_step.py` unless stated.
   ask for the second factor.
 - **Housekeeping is opportunistic.** Expired challenges are deleted when the account next
   starts one, old code rows when it next asks for a code. There is no sweep job.
-- **Timing.** `/auth/login` does one more read for an account with the right password. The
-  wrong-password path is unchanged.
+- **Timing.** `/auth/login` does one more read for an account with the right password. On the
+  refused path both sides now run one PBKDF2 and one bookkeeping write (security review M3);
+  that makes them the same shape, not identical to the microsecond -- the two writes touch
+  different rows, and no wall-clock measurement has been made against a deployed API.
+- **Rows for unknown addresses.** Failed sign-ins to addresses with no account now leave one
+  `auth.sign_in_failed` row per fifteen-minute window (count only, no address of any kind,
+  no account). Nothing prunes them; under a sustained attack that is at most 96 rows a day.
+- **Step-up lock is per account.** A stolen session can pause the account's step-ups
+  (see "Code rules").
+- **Legacy-token cut-off reads the audit log.** `auth_sessions.legacy_token_ended` compares
+  a pre-session token's `iat` with the newest `auth.other_sessions_revoked`,
+  `auth.two_step_others_signed_out` or `auth.two_step_admin_reset` row for the account. If
+  audit rows are ever pruned sooner than `JWT_REFRESH_TTL_SECONDS`, a pruned row stops
+  cutting off tokens. No pruning job exists today.
+- **Other articles.** Help article 24 (workspaces) does not yet say that inviting or changing
+  a role asks for a code; article 23 does.
 - **`ARCHITECTURE.md` §8** hard-codes a count of public operations; it was corrected to the
   generated inventory's count on 2026-12-04 and will drift again (M-64).
 
@@ -330,8 +517,11 @@ Each is one constant in `app/services/two_step.py` unless stated.
 
 - **PostgreSQL.** The offline suite is SQLite. The atomic claims are plain `UPDATE … WHERE`
   statements and the migration uses no dialect-specific DDL, but neither has been run on
-  PostgreSQL, and concurrency (two requests with the same code at once) has not been
-  exercised on any database.
+  PostgreSQL. Concurrency is **simulated** in `tests/test_two_step_hardening.py`
+  (`TestL1LimitsAreAtomic` changes the row between one request's read and its write); two
+  real connections racing have not been exercised on any database.
+- **A second review.** The fixes below were made in response to the review and have not been
+  reviewed again.
 - **A real authenticator app.** The code generator is tested against the RFC 6238
   Appendix B SHA-1 vectors. No QR code from this build has been scanned with a phone.
 - **Real delivery.** No code has been sent through Resend, SMTP or Twilio; tests use the
@@ -340,3 +530,39 @@ Each is one constant in `app/services/two_step.py` unless stated.
 - **Legal / policy text.** `docs/PRIVACY_POLICY.md` was not changed. Whether using the
   verified phone number and the account email for sign-in codes needs a line there is a
   founder + lawyer question.
+
+## Security review (2026-12-04) and what changed
+
+An independent review of the first build failed it. Each finding has a regression test in
+`tests/test_two_step_hardening.py` (class named after the finding) that was run against the
+first build and failed, and each protection has been removed in turn to confirm its test
+fails (mutation by removal).
+
+| Id | Finding | Fix |
+|---|---|---|
+| H1 | Password + any live session could enrol a new factor on an account that already had 2-step on, then sign in with it and turn 2-step off | Adding a method, changing the default and regenerating recovery codes need the password **and** an existing factor; an enrolment started while 2-step was off is discarded when the first method goes on; SMS enrolment is behind the same proof, so a phone verified afterwards is not a factor |
+| M1 | Sessions that existed before 2-step was switched on renewed for ever (`pre_existing` grants) | Switching it on ends every other sign-in; only the enabling one is granted; refused when that one cannot be identified |
+| M2 | A suspended account received tokens, challenges and emailed codes | Refused after the password check in `/auth/login`, and in `_load_challenge` for both second-step routes |
+| M3 | An unknown address answered ~40 times faster than a wrong password | Dummy PBKDF2 hash on the no-account path; the same bookkeeping write on both |
+| M4 / L4 | No step-up on workspace invitations (or role changes, or a password change) | Step-up added on all three; every other standing-access route enumerated above |
+| M5 | An API key, or a stolen session, could lock the owner out of sign-in by guessing codes on a step-up | API keys refused before `step_up`; separate sign-in and step-up locks |
+| L1 | Attempt limits were read-then-increment | One conditional `UPDATE` reserves each guess before the code is looked at |
+| L2 | Nobody was told about repeated wrong codes | Email after three, at most once an hour |
+| L3 | A password holder could expire the owner's in-flight code and spend the hourly send cap | Expiry scoped to the same challenge; per-address reserve under an account ceiling |
+| L5 | Admin reset had no limit and no second factor | Rate limit inside the handler; the administrator's own code when they have 2-step on |
+| L6 | The lockfile diff looked larger than one package | Checked, not edited: `git diff origin/master -- frontend/package-lock.json` is 37 added lines and none removed. Ten are `qrcode.react` 4.2.0 (the dependency line and its lock entry); 27 are a `"dev": true` flag added to entries that already existed. No version, resolved URL or integrity value of an existing package changed |
+| S1 | Admin actions on a customer's account showed as "By a member of your workspace" | The activity item carries `actor`; see `docs/features/account-security-view.md` |
+| S2 | A refresh inside the 30-second rotation grace window returned an access token after the family was revoked | Refused once any session of the family was ended for a reason other than rotation |
+| S3 | "Sign out everywhere else" did not end a pre-session refresh token | Cut off by the audit row the revocation writes |
+
+Mutants the review left alive, each now killed by a test in `TestSurvivingMutants`: the
+`typ` check on a challenge; the challenge row ↔ account binding; `totp_last_step` at
+enrolment confirm; the five-guess cap on a sent code; the per-challenge send cap; the code ↔
+challenge binding; the pending-secret lifetime; the lock during enrolment confirm; the grant
+↔ account binding; the erased-account check on a challenge. Two of them are protected twice
+(the sent-code cap by a read and by the conditional `UPDATE`; the code ↔ challenge binding
+by the lookup and by the HMAC). The outer layer hides the inner one from every request, so
+the inner layers are pinned by a direct test
+(`test_4_and_6_each_layer_of_the_two_double_protections_holds_alone`) and the outer ones by
+requests. The per-challenge send cap cannot bind at the shipped cool-down (a challenge
+expires before its sixth send); its test removes the cool-down.

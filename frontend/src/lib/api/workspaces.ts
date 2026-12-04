@@ -66,15 +66,30 @@ export const updateWorkspace = (body: { name?: string; approval_required?: boole
   Promise<CurrentWorkspace> => api("/workspaces/current", { method: "PATCH", body });
 
 export const listMembers = (): Promise<Member[]> => api("/workspaces/current/members");
-export const changeRole = (userId: string, role: Role): Promise<Member[]> =>
-  api(`/workspaces/current/members/${userId}`, { method: "PATCH", body: { role } });
+/** The fresh second factor an account with 2-step verification on must
+ *  present to give someone access to the workspace or change what they may
+ *  do (403 `two_step_required` without it). Sent once, never kept. */
+export interface StepUpCode {
+  method: string;
+  code: string;
+}
+
+const withStepUp = (twoStep?: StepUpCode) =>
+  twoStep ? { two_step_method: twoStep.method, two_step_code: twoStep.code } : {};
+
+export const changeRole = (userId: string, role: Role, twoStep?: StepUpCode): Promise<Member[]> =>
+  api(`/workspaces/current/members/${userId}`, {
+    method: "PATCH", body: { role, ...withStepUp(twoStep) },
+  });
 export const removeMember = (userId: string): Promise<void> =>
   api(`/workspaces/current/members/${userId}`, { method: "DELETE" });
 
 export const listInvitations = (): Promise<Invitation[]> => api("/workspaces/current/invitations");
-export const invite = (email: string, role: Role):
+export const invite = (email: string, role: Role, twoStep?: StepUpCode):
   Promise<Invitation & { link: string }> =>
-  api("/workspaces/current/invitations", { method: "POST", body: { email, role } });
+  api("/workspaces/current/invitations", {
+    method: "POST", body: { email, role, ...withStepUp(twoStep) },
+  });
 export const revokeInvitation = (id: string): Promise<void> =>
   api(`/workspaces/current/invitations/${id}`, { method: "DELETE" });
 export const acceptInvitation = (token: string):

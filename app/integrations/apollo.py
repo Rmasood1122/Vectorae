@@ -14,6 +14,7 @@ callers). tests/test_apollo.py pins each point.
 
 import logging
 import math
+from dataclasses import dataclass, field
 
 from app.config import settings
 from app.integrations.base import (
@@ -38,6 +39,24 @@ _LOCKED_EMAIL_MARKERS = ("email_not_unlocked", "not_unlocked")
 # people-api-search: at most 100 per page and 500 pages (50,000 records).
 _SEARCH_PER_PAGE_MAX = 100
 _SEARCH_PAGES_MAX = 500
+
+
+@dataclass
+class SearchSlice:
+    """One continued search (ApolloAdapter.search_from): the people read, and
+    where the next search of the same criteria should start."""
+
+    leads: list[RawLead] = field(default_factory=list)
+    #: Records of the result list consumed before this search began.
+    start_offset: int = 0
+    #: Records consumed once it ended: where the next search starts.
+    next_offset: int = 0
+    #: The result list has no more records after `next_offset` (or Apollo's
+    #: page ceiling was reached). The next search starts again at 0.
+    exhausted: bool = False
+    #: The industries were sent as keywords (the fallback query). A different
+    #: query has a different result list, so the next search must use it too.
+    industries_as_keywords: bool = False
 
 
 def icp_to_apollo_params(icp_criteria: dict, *, industries_as_keywords: bool = False) -> dict:
@@ -143,6 +162,74 @@ class ApolloAdapter(BaseHttpAdapter, LeadSource):
                 break
             page += 1
         return leads[:max_leads]
+
+    # ------------------------------------------------------------------
+    # Continued search (docs/features/run-pipeline.md, "The daily search
+    # continues where the last one stopped")
+    # ------------------------------------------------------------------
+
+    def search_from(self, icp_criteria: dict, max_leads: int, *, offset: int = 0,
+                    industries_as_keywords: bool = False) -> SearchSlice:
+        """People search that STARTS at record `offset` of the result list
+        instead of at its first page.
+
+        `search` always reads page 1, so the daily job got the same people
+        every day and every one was skipped as a duplicate. The caller
+        (lead_search_cursor) remembers `next_offset` and passes it back.
+
+        The page size is FIXED here (never shrunk for the last request, as
+        `_search` does): a page number only means the same records when the
+        page size is the same. A page read part-way is read again next time
+        and its first records skipped; within the cache's lifetime that page
+        comes from the cache, which is the same list.
+
+        With `offset == 0` the keyword fallback of `search` applies. Past 0
+        an empty answer means the list is exhausted, never "try keywords"."""
+        max_leads = min(max_leads, settings.leads_max_per_run)
+        offset = max(int(offset or 0), 0)
+        params = icp_to_apollo_params(icp_criteria,
+                                      industries_as_keywords=industries_as_keywords)
+        found = self._search_from(params, max_leads, offset)
+        found.industries_as_keywords = industries_as_keywords
+        if (not found.leads and offset == 0 and not industries_as_keywords
+                and icp_criteria.get("industries")):
+            logger.info("apollo search: no match on exact industries %s; "
+                        "retrying them as keywords", icp_criteria["industries"])
+            found = self._search_from(
+                icp_to_apollo_params(icp_criteria, industries_as_keywords=True),
+                max_leads, 0)
+            found.industries_as_keywords = True
+        return found
+
+    def _search_from(self, base_params: dict, max_leads: int, offset: int) -> SearchSlice:
+        per_page = max(min(settings.apollo_page_size, _SEARCH_PER_PAGE_MAX), 1)
+        found = SearchSlice(start_offset=offset, next_offset=offset)
+        while len(found.leads) < max_leads:
+            page = found.next_offset // per_page + 1
+            if page > _SEARCH_PAGES_MAX:
+                found.exhausted = True      # Apollo serves no page past the ceiling
+                break
+            skip = found.next_offset % per_page
+            data = self.call(
+                "POST",
+                "/mixed_people/api_search",
+                params={**base_params, "page": page, "per_page": per_page},
+                cache_ttl=settings.cache_ttl_search_seconds,
+                cost_units=per_page,
+            )
+            people = data.get("people") or []
+            fresh = people[skip:]
+            taken = fresh[:max_leads - len(found.leads)]
+            found.leads.extend(self._to_raw_lead(p) for p in taken)
+            found.next_offset += len(taken)
+            total_pages = math.ceil(int(data.get("total_entries") or 0) / per_page)
+            last_page = len(people) < per_page or page >= total_pages
+            if len(taken) == len(fresh) and last_page:
+                found.exhausted = True      # every record of the last page was read
+                break
+            if not taken:
+                break                       # defensive: never spin on an empty page
+        return found
 
     def enrich(self, lead: RawLead) -> EnrichedLead:
         """Enrich one person. Cached in Redis for

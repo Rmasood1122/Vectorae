@@ -79,6 +79,17 @@ SENDING_NOW_STATEMENT_CEILING = 8
 DISPATCHED = (MessageStatus.SENT, MessageStatus.BOUNCED)
 
 # Sending-now states.
+#: `campaigns[].blocked`: the campaign's queued mail is email and the account
+#: has NO usable email sender (no active SMTP mailbox and no working Gmail),
+#: so the next sending round can only hold it again. The state stays what the
+#: facts say (`queued`: the round WILL pick the messages up); this says why
+#: nothing will leave. The send path's own answer to the same situation is
+#: the deferral `deferred_no_sender`.
+BLOCKED_NO_SENDER = "no_sender"
+#: send_diagnostics' codes that mean "no email sender at all".
+_NO_SENDER_CODES = frozenset({"gmail_not_connected", "smtp_mailboxes_inactive",
+                              "gmail_token_invalid"})
+
 PAUSED = "paused"
 SENDING = "sending"
 WAITING = "waiting_for_approval"
@@ -515,16 +526,18 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
                    Message.origin == reply_copilot.ORIGIN))
         .group_by(Lead.strategy_id, Message.channel)
     ).all():
-        row = waiting.setdefault(sid, {"due": 0, "queued": 0, "waiting": 0, "next": None})
+        row = waiting.setdefault(sid, {"due": 0, "queued": 0, "waiting": 0, "next": None,
+                                       "queued_email": 0})
         channel = getattr(channel, "value", channel)
         soon, soon_auto, parked = int(soon or 0), int(soon_auto or 0), int(parked or 0)
         row["due"] += int(due or 0)
         row["waiting"] += parked
+        queued_here = soon - soon_auto if channel in held_channels else soon
         if channel in held_channels:
             row["waiting"] += soon_auto
-            row["queued"] += soon - soon_auto
-        else:
-            row["queued"] += soon
+        row["queued"] += queued_here
+        if channel == "email":
+            row["queued_email"] += queued_here
         first = _aware(first)
         if first is not None and (row["next"] is None or first < row["next"]):
             row["next"] = first
@@ -544,9 +557,22 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
     ).all():
         sent[sid] = (_aware(last), int(today_count or 0), int(recent or 0))
 
+    # ---- can the account send email at all? -------------------------------
+    # Asked only when some campaign has email queued (most polls skip it), and
+    # once for the account, never per campaign: send_diagnostics' own answer,
+    # the one the Sending diagnosis panel and Autopilot's launch read.
+    sender_missing = None
+    if any(row["queued_email"] > 0 for row in waiting.values()):
+        from app.services import send_diagnostics  # noqa: PLC0415
+
+        sender_missing = next(
+            (reason for reason in send_diagnostics.channel_readiness(db, uid, "email")
+             if reason.get("code") in _NO_SENDER_CODES), None)
+
     campaigns = []
     for strategy in strategies:
-        queue = waiting.get(strategy.id, {"due": 0, "queued": 0, "waiting": 0, "next": None})
+        queue = waiting.get(strategy.id, {"due": 0, "queued": 0, "waiting": 0, "next": None,
+                                          "queued_email": 0})
         last, today_count, recent = sent.get(strategy.id, (None, 0, 0))
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             state = PAUSED
@@ -560,10 +586,16 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
             state = SCHEDULED
         else:
             state = IDLE
+        # Every queued message of the campaign is an email and nothing can
+        # send email: the round will try them and hold every one.
+        blocked = (BLOCKED_NO_SENDER
+                   if (sender_missing is not None and state == QUEUED
+                       and queue["queued_email"] == queue["queued"]) else None)
         campaigns.append({
             "strategy_id": str(strategy.id),
             "name": strategy.name,
             "state": state,
+            "blocked": blocked,
             "campaign_state": strategy.campaign_state,
             "last_sent_at": _iso(last),
             "sent_today": today_count,
@@ -583,6 +615,10 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
         "next_sweep_at": _iso(sweep_at),
         "last_sent_lookback_days": LAST_SENT_LOOKBACK_DAYS,
         "approval": approval,
+        # Why no email can leave, in send_diagnostics' own words
+        # ({code, title, fix, link, ...}); None when a sender exists or no
+        # email is queued (then it was not asked).
+        "sender_missing": sender_missing,
         "total": total,
         "limit": CAMPAIGN_LIMIT,
         "campaigns": campaigns[:CAMPAIGN_LIMIT],

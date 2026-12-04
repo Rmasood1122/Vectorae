@@ -167,19 +167,46 @@ and login-rejected mailboxes; that is a founder decision and has not been taken.
 
 ### Account export and erasure
 
-Unchanged. Erasing an account deletes every `custom_smtp_accounts` row of that user,
-removed ones included (`app/services/account_erasure.py`, `user_id`), and
-`removed_by_user_id` is `ON DELETE SET NULL`, which the erasure scrubs with the other
-SET NULL references to the erased user. The export never included this table.
+**Erasure** is unchanged in effect: erasing an account deletes every `custom_smtp_accounts`
+row of that user, removed ones included, and `removed_by_user_id` is `ON DELETE SET NULL`,
+which the erasure scrubs with the other SET NULL references to the erased user. The table is
+now listed in `account_erasure.DELETED` instead of `EXCLUDED_USER_TABLES`, because it is
+exported.
+
+**In the account export.** The export did not include this table. It sat in
+`account_export.EXCLUDED` with the note "exported via the gmail_accounts path as
+'connected_email_accounts'", a name that existed nowhere else, so a customer's mailboxes were
+in no export. `custom_smtp_accounts` is now in the ownership map (`user_id`): each mailbox's
+address, display name, host, port, login name, TLS flag, daily limit, on / off state,
+`removed_at` and `removed_by_user_id` for a removed one, and its created and updated dates.
+`smtp_password_ciphertext` is in `REDACTED_COLUMNS`: exported as `[redacted]`, or `null` once
+the mailbox was removed and the credential erased. Tests:
+`tests/test_account_export_mailboxes.py`; the sealed `tests/test_account_export.py` and
+`tests/test_account_erasure.py` pass unedited.
+
+### Key rotation
+
+`crypto.rotate_all_secrets` (`POST /admin/rotate-encryption-key`) re-encrypted
+`integration_tokens` and the 2-step secrets only. SMTP passwords, Gmail and Microsoft 365
+token sets, webhook signing secrets and encrypted tool settings stayed under the old key, so
+removing `ENCRYPTION_KEY_PREVIOUS` as `SECURITY.md` instructs made every mailbox
+undecryptable. Every such column is now listed in `crypto.ENCRYPTED_COLUMNS` and rotated:
+NULLs are skipped, a value that already decrypts under the new key alone is left as it is
+(so a second run changes nothing), a value no key can read is counted `failed` and left
+untouched, and the result carries a count per column. `tests/test_key_rotation.py` has one
+test per column (encrypted under an old key, readable under the new key alone afterwards)
+and one that scans the models and fails when a `*_ciphertext` / `*_encrypted` /
+`encrypted_*` column is not registered. No rotation was run.
 
 ### Limits of the removal
 
-- **Two diagnostic reads still count removed mailboxes**:
+- **The two diagnostic reads no longer count removed mailboxes.**
   `send_diagnostics.smtp_mailbox_counts` (the "switched off" figure) and
   `doctor_pipeline_health._smtp_pool_findings` ("All N connected mailbox(es) are
-  deactivated or paused") select the table without the `removed_at` filter. They show a
-  count, never an address. `doctor_fixes._fix_smtp_pool` goes through `list_accounts` and
-  is already correct.
+  deactivated or paused") now filter on `removed_at IS NULL`. Before, an account that
+  removed its only SMTP mailbox and sends from Gmail was told "No connected mailbox can send
+  right now", and one with no Gmail was told to switch a removed mailbox back on.
+  `doctor_fixes._fix_smtp_pool` goes through `list_accounts` and was already correct.
 - **The username is kept.** It is often the address itself and is not a secret, but it is
   login material; say so if it should be erased too.
 - **A message already claimed by the mailbox** when it is removed fails its send as

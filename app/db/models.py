@@ -7197,6 +7197,24 @@ class TwoStepSettings(TimestampMixin, Base):
     locked_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The SAME three counters for step-ups made while signed in (API key,
+    # connector, settings changes, enrolment confirm). Kept apart from the
+    # sign-in counters above so a stolen session or API key that guesses
+    # codes can pause step-ups but can never lock the owner out of SIGNING IN.
+    step_up_failed_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    step_up_window_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    step_up_locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the account was last emailed about repeated wrong codes (once per
+    # two_step.FAILURE_NOTICE_WINDOW_SECONDS).
+    failure_notice_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class TwoStepRecoveryCode(Base):
@@ -7252,6 +7270,10 @@ class TwoStepCode(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The network address a SIGN-IN code was asked from (null for codes asked
+    # for while signed in). Only counted, never shown: it is what lets one
+    # address exhaust its own share of the hourly cap and not the owner's.
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class TwoStepChallenge(Base):
@@ -7288,9 +7310,10 @@ class TwoStepChallenge(Base):
 
 class TwoStepSessionGrant(Base):
     """Which sign-ins (auth_sessions families) may renew themselves while
-    2-step is on: one that passed the second step, or one that already
-    existed when 2-step was switched on. A family with no row here cannot be
-    refreshed (app/services/auth_sessions.py rotate)."""
+    2-step is on: one that passed the second step, or the ONE sign-in that
+    switched 2-step on (every other sign-in is ended at that moment). A
+    family with no row here cannot be refreshed
+    (app/services/auth_sessions.py rotate)."""
 
     __tablename__ = "two_step_session_grants"
     __table_args__ = (
@@ -7302,7 +7325,7 @@ class TwoStepSessionGrant(Base):
         ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
-    # second_step | pre_existing
+    # second_step | enrolled_here
     reason: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

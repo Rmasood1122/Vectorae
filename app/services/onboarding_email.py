@@ -60,6 +60,7 @@ __all__ = [
     "catch_up",
     "CATCH_UP_WINDOW",
     "CATCH_UP_LIMIT",
+    "CATCH_UP_SCAN_FACTOR",
     "ineligibility",
     "REASON_NOT_VERIFIED",
     "REASON_SUSPENDED",
@@ -94,6 +95,9 @@ CATCH_UP_WINDOW = timedelta(days=7)
 # Most accounts one sweep will try. The sweep is hourly, so a larger backlog
 # clears over the following hours instead of going out as one burst.
 CATCH_UP_LIMIT = 50
+#: Candidates read per run, as a multiple of the cap on sends: what bounds a
+#: run in which addresses keep failing (catch_up).
+CATCH_UP_SCAN_FACTOR = 4
 
 # (label, in-app path). The paths are the onboarding checklist's own
 # (app/api/onboarding.py STEP_ACTIONS), so a link here is never a dead route.
@@ -228,9 +232,10 @@ def _release(db: Session, user_id: uuid.UUID) -> None:
 def send_once(db: Session, user_id) -> str:
     """Send the onboarding email to this account if it has never had it.
 
-    Returns SENT, ALREADY_SENT, NOT_ELIGIBLE or NO_SUCH_USER. Raises
-    EmailSendError when the transport fails -- after releasing the claim, so
-    the caller (a Celery task with retries) can try again.
+    Returns SENT, ALREADY_SENT, NOT_ELIGIBLE or NO_SUCH_USER. Re-raises
+    whatever building or sending the email raised (EmailSendError from the
+    transport) -- after releasing the claim, so the caller (a Celery task
+    with retries, or the next catch-up) can try again.
     """
     uid = user_id if isinstance(user_id, uuid.UUID) else uuid.UUID(str(user_id))
     user = db.get(User, uid)
@@ -246,11 +251,15 @@ def send_once(db: Session, user_id) -> str:
         db.refresh(user)
         return ALREADY_SENT if user.onboarding_email_sent_at is not None else NOT_ELIGIBLE
 
-    db.refresh(user)
-    subject, html, text = render(user, steps_for(db, user))
+    # Everything between the claim and the hand-over is inside the `try`:
+    # building the email can fail too (a steps lookup, a template), and a
+    # claim kept with nothing sent means the account never gets the email.
     try:
+        db.refresh(user)
+        subject, html, text = render(user, steps_for(db, user))
         send_email(to=user.email, subject=subject, html=html, text=text)
     except Exception:
+        db.rollback()               # a failed lookup must not block the release
         _release(db, uid)
         logger.error("onboarding email FAILED for user %s; claim released", uid)
         raise
@@ -283,12 +292,20 @@ def catch_up(db: Session, *, now: datetime | None = None,
     Every send goes through send_once(), so the once-only claim holds against
     the normal task, a second sweep and the admin button. One account's
     failure is counted and does not stop the others; send_once has already
-    released that account's claim, so the next sweep tries it again. At most
-    `limit` accounts are tried per run, the longest-verified first.
+    released that account's claim, so the next sweep tries it again.
+
+    At most `limit` emails are SENT per run, the longest-verified first. The
+    cap used to be on accounts TRIED, so `limit` addresses that fail every
+    time (a dead mailbox, a refused domain) filled every run for the whole
+    window and no newer sign-up was ever reached. Now up to
+    `limit * CATCH_UP_SCAN_FACTOR` candidates are read and the run stops once
+    `limit` have been sent, so failures cost tries, not other people's email.
+    `candidates` counts the accounts tried; `more` says some were left.
 
     Log lines carry user ids and counts only, never an address.
     """
     cutoff = (now or _now()) - CATCH_UP_WINDOW
+    scan = max(limit, 0) * CATCH_UP_SCAN_FACTOR
     ids = db.execute(
         select(User.id)
         .where(User.onboarding_email_sent_at.is_(None),
@@ -297,13 +314,17 @@ def catch_up(db: Session, *, now: datetime | None = None,
                User.password_hash.is_not(None),
                User.email_verified_at >= cutoff)
         .order_by(User.email_verified_at.asc(), User.id.asc())
-        .limit(limit + 1)
+        .limit(scan + 1)
     ).scalars().all()
-    more, ids = len(ids) > limit, ids[:limit]
+    more, ids = len(ids) > scan, ids[:scan]
 
-    counts = {"candidates": len(ids), SENT: 0, ALREADY_SENT: 0, NOT_ELIGIBLE: 0,
+    counts = {"candidates": 0, SENT: 0, ALREADY_SENT: 0, NOT_ELIGIBLE: 0,
               "failed": 0, "limit": limit, "more": more}
     for uid in ids:
+        if counts[SENT] >= limit:
+            counts["more"] = more = True        # the cap on SENDS; the rest wait
+            break
+        counts["candidates"] += 1
         try:
             outcome = send_once(db, uid)
         except Exception as exc:  # noqa: BLE001 -- one account must not stop the rest

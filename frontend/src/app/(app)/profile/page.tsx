@@ -24,6 +24,8 @@ import {
   validatePasswordChange,
 } from "@/lib/profile";
 import { PlanCard } from "@/components/billing/PlanCard";
+import { needsTwoStepCode } from "@/lib/api/twoStep";
+import { TwoStepStepUp, type TwoStepCodeValue } from "@/components/settings/TwoStepCodeFields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -37,6 +39,9 @@ export default function ProfilePage() {
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
   const [pwError, setPwError] = useState<string | null>(null);
+  // 2-step verification: set once the server says a current code is needed
+  // to change the password. The code is held here only until it is sent.
+  const [pwStepUp, setPwStepUp] = useState<TwoStepCodeValue | null>(null);
   const [exportPw, setExportPw] = useState("");
   const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [deletePw, setDeletePw] = useState("");
@@ -85,7 +90,8 @@ export default function ProfilePage() {
   });
 
   const pwMut = useMutation({
-    mutationFn: () => changePassword(cur, next),
+    mutationFn: () => changePassword(
+      cur, next, pwStepUp && pwStepUp.code.trim() ? pwStepUp : undefined),
     // The server ended every session, including this one.
     onSuccess: () => {
       clearSession();
@@ -93,7 +99,11 @@ export default function ProfilePage() {
       // A full load, so nothing in memory outlives the session.
       hardNavigate("/login");
     },
-    onError: (e) => setPwError(passwordErrorMessage(e)),
+    onError: (e) => {
+      if (needsTwoStepCode(e) && pwStepUp === null) setPwStepUp({ method: "totp", code: "" });
+      else if (pwStepUp !== null) setPwStepUp({ method: pwStepUp.method, code: "" });
+      setPwError(passwordErrorMessage(e));
+    },
   });
 
   const exportMut = useMutation({
@@ -211,8 +221,11 @@ export default function ProfilePage() {
             Changing your password signs you out on every device and revokes your
             personal API keys.
           </p>
+          {pwStepUp !== null && (
+            <TwoStepStepUp value={pwStepUp} onChange={setPwStepUp} disabled={pwMut.isPending} />
+          )}
           {pwError && <p role="alert" className="text-sm text-red-600">{pwError}</p>}
-          <Button disabled={pwMut.isPending}
+          <Button disabled={pwMut.isPending || (pwStepUp !== null && !pwStepUp.code.trim())}
                   onClick={() => {
                     const problem = validatePasswordChange(cur, next, again);
                     if (problem) { setPwError(problem); return; }

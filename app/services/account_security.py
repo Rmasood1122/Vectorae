@@ -52,6 +52,8 @@ ENDED_LABELS: dict[str, str] = {
     auth_sessions.USER_REVOKED_OTHERS: "Signed out by \"Sign out everywhere else\"",
     auth_sessions.REUSE_DETECTED: "Ended for safety: its sign-in token was used twice",
     auth_sessions.CONNECTOR_REVOKED: "Disconnected",
+    "two_step_enabled": "Signed out when 2-step verification was switched on",
+    "two_step_admin_reset": "Signed out by an administrator's 2-step verification reset",
     "password_changed": "Signed out by a password change",
     "password_reset": "Signed out by a password reset",
     EXPIRED: "Expired",
@@ -246,10 +248,67 @@ def end_other_sign_ins(db: Session, person: User, keep_family_id: uuid.UUID, *,
 # --------------------------------------------------------------------------
 
 
-def _activity_item(event: SecurityAuditEvent, person_id: uuid.UUID) -> dict:
+ACTOR_YOU = "you"
+ACTOR_MEMBER = "member"
+ACTOR_ADMIN = "admin"
+ACTOR_SYSTEM = "system"
+
+
+def _actor_kind(event: SecurityAuditEvent, person_id: uuid.UUID,
+                admins: set[uuid.UUID], members: set[uuid.UUID]) -> str:
+    """WHO did this, as far as the person may be told: you | member | admin |
+    system. Decided from what the actor IS, never assumed:
+
+      * no actor on the row            -> system (a scheduled job, a webhook);
+      * the person themselves          -> you;
+      * a member of the person's own
+        workspace                      -> member -- unless the action is one
+                                          only the admin panel can perform;
+      * a Vectorae administrator       -> admin;
+      * anyone else (a former member
+        whose membership is gone)      -> member: the only other way an
+                                          account's data is acted on.
+
+    Only the kind is returned. The administrator's identity, address and
+    device are never shown to the customer."""
+    actor = event.user_id
+    if actor is None:
+        return ACTOR_SYSTEM
+    if actor == person_id:
+        return ACTOR_YOU
+    admin_action = (event.action.startswith("admin.")
+                    or event.action == security_audit.AUTH_TWO_STEP_ADMIN_RESET)
+    if actor in admins and (admin_action or actor not in members):
+        return ACTOR_ADMIN
+    return ACTOR_MEMBER
+
+
+def _actor_sets(db: Session, person_id: uuid.UUID,
+                events: list[SecurityAuditEvent]) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """(administrators, members of the person's own workspaces) among the
+    other people who appear as actors on these events. Two queries per page."""
+    from app.db.models import Workspace, WorkspaceMember  # noqa: PLC0415
+
+    others = {e.user_id for e in events if e.user_id is not None and e.user_id != person_id}
+    if not others:
+        return set(), set()
+    admins = set(db.execute(select(User.id).where(
+        User.id.in_(others), User.is_admin.is_(True))).scalars().all())
+    members = set(db.execute(
+        select(WorkspaceMember.user_id)
+        .join(Workspace, Workspace.id == WorkspaceMember.workspace_id)
+        .where(Workspace.owner_user_id == person_id,
+               WorkspaceMember.user_id.in_(others))).scalars().all())
+    return admins, members
+
+
+def _activity_item(event: SecurityAuditEvent, person_id: uuid.UUID,
+                   admins: set[uuid.UUID] | None = None,
+                   members: set[uuid.UUID] | None = None) -> dict:
     # by_you: the person signed in and did it. Otherwise it happened TO their
-    # data -- a workspace member acting on the owner's records -- and the
-    # owner is told that it happened, not the member's address or device.
+    # data -- a workspace member acting on the owner's records, or a Vectorae
+    # administrator -- and the owner is told that it happened and what KIND
+    # of actor it was (`actor`), never that actor's address or device.
     by_you = event.user_id == person_id
     agent = event.user_agent if by_you else None
     return {
@@ -258,6 +317,7 @@ def _activity_item(event: SecurityAuditEvent, person_id: uuid.UUID) -> dict:
         "label": security_audit.label_for(event.action),
         "at": _iso(event.created_at),
         "by_you": by_you,
+        "actor": _actor_kind(event, person_id, admins or set(), members or set()),
         "ip": (event.ip or None) if by_you else None,
         "device": device_label(agent) if by_you else None,
         "details": security_audit.safe_details(event.action, event.details_json),
@@ -280,7 +340,8 @@ def list_activity(db: Session, person_id: uuid.UUID, *, limit: int,
         select(SecurityAuditEvent).where(mine)
         .order_by(SecurityAuditEvent.created_at.desc(), SecurityAuditEvent.id)
         .limit(limit).offset(offset)).scalars().all()
-    return [_activity_item(row, person_id) for row in rows], total
+    admins, members = _actor_sets(db, person_id, list(rows))
+    return [_activity_item(row, person_id, admins, members) for row in rows], total
 
 
 # --------------------------------------------------------------------------
@@ -304,17 +365,30 @@ def note_sign_in(db: Session, user: User, request: Request | None,
         logger.warning("security audit: could not record a sign-in (%s)", type(exc).__name__)
 
 
-def note_failed_sign_in(db: Session, user: User, request: Request | None,
+def note_failed_sign_in(db: Session, user: User | None, request: Request | None,
                         now: datetime | None = None) -> None:
-    """Record a wrong password against an EXISTING account, coalesced (see
-    FAILED_SIGN_IN_ROWS_PER_WINDOW). Never raises, and stores nothing of what
-    was typed. The caller answers the same 401 whether or not this ran."""
+    """Record a failed sign-in, coalesced (see FAILED_SIGN_IN_ROWS_PER_WINDOW).
+    Never raises, and stores nothing of what was typed -- not the password,
+    and for an unknown address not the address either.
+
+    `user` is the account for a wrong password, or None for an address with
+    no account. BOTH do the same work -- one read, one insert or update, one
+    commit -- so the sign-in route's response time does not depend on whether
+    the address has an account. The rows for unknown addresses name no
+    account (user_id and owner_user_id are null), so they appear in nobody's
+    activity, and they hold no address of any kind -- not the email typed, not
+    the caller's IP or device: one count per window, nothing personal."""
     try:
+        if user is None:
+            request = None      # nothing about the caller is kept
         now = now or _now()
         since = now - timedelta(seconds=FAILED_SIGN_IN_WINDOW_SECONDS)
+        user_id = user.id if user is not None else None
+        whose = (SecurityAuditEvent.user_id == user_id if user_id is not None
+                 else SecurityAuditEvent.user_id.is_(None))
         recent = db.execute(
             select(SecurityAuditEvent).where(
-                SecurityAuditEvent.user_id == user.id,
+                whose,
                 SecurityAuditEvent.action == security_audit.AUTH_SIGN_IN_FAILED,
                 SecurityAuditEvent.created_at >= since)
             .order_by(SecurityAuditEvent.created_at.desc())
@@ -326,8 +400,8 @@ def note_failed_sign_in(db: Session, user: User, request: Request | None,
         if row is None:
             event = security_audit.record(
                 db, action=security_audit.AUTH_SIGN_IN_FAILED, request=request,
-                user_id=user.id, target_type="user", target_id=user.id,
-                details={"attempts": 1})
+                user_id=user_id, target_type="user" if user_id is not None else None,
+                target_id=user_id, details={"attempts": 1})
             event.created_at = now
         else:
             details = dict(row.details_json or {})

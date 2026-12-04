@@ -9,7 +9,9 @@ import { isPhoneDeferred } from "@/lib/identity";
 import { postLoginDestination } from "@/lib/post-login";
 import { takeConsentReturn, withConsentReturn } from "@/lib/oauthConsent";
 import { takeReturnTo, withReturnTo } from "@/lib/returnTo";
-import { TwoStepRequiredError, type TwoStepChallenge } from "@/lib/api/twoStep";
+import {
+  ACCOUNT_SUSPENDED_MESSAGE, TwoStepRequiredError, isAccountSuspended, type TwoStepChallenge,
+} from "@/lib/api/twoStep";
 import type { UserOut } from "@/lib/api/types";
 import { TwoStepSignIn } from "@/components/auth/TwoStepSignIn";
 import { Button } from "@/components/ui/button";
@@ -110,7 +112,8 @@ export default function LoginPage() {
         setBusy(false);
         return;
       }
-      setError(err instanceof ApiError ? err.detail : "Could not sign in");
+      setError(isAccountSuspended(err) ? ACCOUNT_SUSPENDED_MESSAGE
+        : err instanceof ApiError ? err.detail : "Could not sign in");
       setBusy(false);
     }
   }

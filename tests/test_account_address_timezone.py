@@ -255,6 +255,76 @@ class TestHostileAddressText:
         assert "<i>" not in html
         assert "&lt;i&gt;Main&lt;/i&gt; &amp; Co" in html
 
+    # ---- a bare domain is a link too -------------------------------------
+    # Mail clients turn "evil.com" into a link with no scheme and no "www.",
+    # so the footer of every email could carry one. NEGATIVE CONTROLS FIRST:
+    # ordinary address text is full of full stops and must stay accepted.
+
+    @pytest.mark.parametrize("field,text", [
+        ("line1", "12 Main St."),
+        ("line1", "400 Fifth Ave."),
+        ("line1", "P.O. Box 1432"),
+        ("line1", "P.O.Box 1432"),
+        ("line1", "No. 5 Harbour Road"),
+        ("line1", "No.5 Harbour Road"),
+        ("line2", "Bldg. 2"),
+        ("line2", "Bldg.2, Fl.3"),
+        ("line2", "Apt. 4B"),
+        ("line2", "Ste. 300 c/o Acme Co., Ltd."),
+        ("line1", "1600 Pennsylvania Ave. N.W."),
+        ("city", "St. Louis"),
+        ("city", "St.Louis"),
+        ("city", "Ft.Worth"),
+        ("city", "Washington, D.C."),
+        ("region", "D.C."),
+        ("line2", "U.S.A."),
+        ("line2", "Attn. U.S. Mail Room"),
+        ("line1", "Km. 12.5 Old Coast Hwy."),
+        ("line1", "Flat 3, 2nd Fl., 7 Mt. Pleasant Rd."),
+    ])
+    def test_ordinary_address_text_with_full_stops_is_accepted(self, field, text):
+        profile = _profile()
+        cleaned = profile.clean_address({**ADDRESS, field: text})
+        assert cleaned[field] == text
+        assert text in profile.format_line(cleaned)
+
+    @pytest.mark.parametrize("text", [
+        "evil.com",
+        "Suite 5 evil.com",
+        "EVIL.COM",
+        "evil.com.",
+        "(evil.io)",
+        "see bit.ly/abc",
+        "sub.evil.co.uk",
+        "pay@evil.com",
+        "evil.com:8080",
+        "login.evil.dev/reset?x=1",
+        "xn--80ak6aa92e.com",
+        "\u00e9vil.com",
+        "evil.app",
+        "evil.de",
+    ])
+    def test_a_bare_domain_is_refused_in_and_out(self, text):
+        profile = _profile()
+        with pytest.raises(profile.ProfileError) as refused:
+            profile.clean_address({**ADDRESS, "line2": text})
+        # The message says what to do and never echoes the value.
+        assert "web address" in str(refused.value)
+        assert "evil" not in str(refused.value).lower()
+        # On the way OUT too: a row written around the form is not printed.
+        assert profile.format_line({**ADDRESS, "line2": text}) is None
+
+    def test_a_stored_domain_falls_back_to_the_deployment_footer(
+            self, db_session, owner, enrolled, fake_channel):
+        for field, value in {**ADDRESS, "line2": "evil.com"}.items():
+            setattr(owner, f"address_{field}", value)
+        db_session.commit()
+
+        sent = _send(db_session, enrolled, fake_channel)
+
+        assert "evil.com" not in sent.body
+        assert "evil.com" not in sent.metadata["html_body"]
+
     def test_lengths_are_capped(self):
         profile = _profile()
         with pytest.raises(profile.ProfileError):
@@ -264,8 +334,201 @@ class TestHostileAddressText:
 
 
 # --------------------------------------------------------------------------
+# 2b. Every email render path prints it, and none leaks it to the next email
+# --------------------------------------------------------------------------
+
+
+class TestEveryRenderPathPrintsTheAddress:
+    """`build_compliant_email` is called from FOUR render functions in
+    app/workers/outreach_tasks.py. The sequence-step path is covered above
+    through a real send; these call the other three directly, with the copy
+    each one is handed stubbed, so what is asserted is the footer each call
+    site builds. A call site that loses its `footer_address` block prints the
+    deployment line and fails here."""
+
+    @pytest.fixture()
+    def parts(self, db_session, with_address, enrolled, verified_strategy, monkeypatch):
+        from app.services import claim_verification
+
+        # The words are not under test: the claim check hands them back as is.
+        monkeypatch.setattr(claim_verification, "enforce",
+                            lambda session, **kwargs: dict(kwargs["fields"]))
+        message = _first_pending(db_session, enrolled)
+        lead = db_session.get(m.Lead, message.lead_id)
+        return verified_strategy, lead, message
+
+    def _assert_account_footer(self, sent, message):
+        footer = _footer(sent.body)
+        assert footer.splitlines()[0] == ACCOUNT_LINE
+        assert settings.sender_identity not in sent.body
+        assert "/unsubscribe/" in footer
+        assert message.body == sent.body, "the stored body is the one that leaves"
+        assert set(sent.headers) >= {"List-Unsubscribe", "List-Unsubscribe-Post"}
+
+    def test_the_reply_copilot_path(self, db_session, parts, monkeypatch):
+        from app.services import reply_copilot
+        from app.workers import outreach_tasks
+
+        strategy, lead, message = parts
+        monkeypatch.setattr(reply_copilot, "approved_copy",
+                            lambda session, msg: ("Re: your question", "Happy to help.", "t1"))
+        monkeypatch.setattr(reply_copilot, "thread_headers", lambda session, msg: {})
+
+        sent = outreach_tasks._render_reply_copilot_outbound(db_session, strategy, lead,
+                                                             message)
+
+        self._assert_account_footer(sent, message)
+        assert sent.body.startswith("Happy to help.")
+
+    def test_the_saved_opener_path(self, db_session, parts):
+        from app.workers import outreach_tasks
+
+        strategy, lead, message = parts
+
+        sent = outreach_tasks._render_saved_opener_outbound(
+            db_session, strategy, lead, message, ("Hello again", "It has been a while."))
+
+        self._assert_account_footer(sent, message)
+
+    def test_the_win_back_path(self, db_session, parts, monkeypatch):
+        from app.services import local_business
+        from app.workers import outreach_tasks
+
+        strategy, lead, message = parts
+        monkeypatch.setattr(local_business, "render_customer_email",
+                            lambda session, strat, ld, template: ("We miss you",
+                                                                  "Come back soon."))
+
+        sent = outreach_tasks._render_customer_email_outbound(db_session, strategy, lead,
+                                                              message)
+
+        self._assert_account_footer(sent, message)
+
+    @pytest.mark.parametrize("render", ["reply_copilot", "saved_opener", "win_back"])
+    def test_a_clients_address_wins_on_each_path_too(
+            self, db_session, parts, client_row, monkeypatch, render):
+        from app.services import local_business, reply_copilot
+        from app.workers import outreach_tasks
+
+        cw.update(db_session, client_row, {"postal_address": CLIENT_ADDRESS})
+        strategy, lead, message = parts
+        monkeypatch.setattr(reply_copilot, "approved_copy",
+                            lambda session, msg: ("Re: hello", "Body.", None))
+        monkeypatch.setattr(reply_copilot, "thread_headers", lambda session, msg: {})
+        monkeypatch.setattr(local_business, "render_customer_email",
+                            lambda session, strat, ld, template: ("Hello", "Body."))
+        calls = {
+            "reply_copilot": lambda: outreach_tasks._render_reply_copilot_outbound(
+                db_session, strategy, lead, message),
+            "saved_opener": lambda: outreach_tasks._render_saved_opener_outbound(
+                db_session, strategy, lead, message, ("Hello", "Body.")),
+            "win_back": lambda: outreach_tasks._render_customer_email_outbound(
+                db_session, strategy, lead, message),
+        }
+
+        sent = calls[render]()
+
+        assert _footer(sent.body).splitlines()[0] == CLIENT_LINE
+        assert ACCOUNT_LINE not in sent.body
+
+    def test_there_are_exactly_four_call_sites_and_each_sets_the_address(self):
+        """A fifth render path must be added to this class."""
+        source = Path(engine.__file__).parents[1].joinpath(
+            "workers", "outreach_tasks.py").read_text()
+        builds = [i for i, line in enumerate(source.splitlines())
+                  if "engine.build_compliant_email(" in line]
+        assert len(builds) == 4
+        lines = source.splitlines()
+        for index in builds:
+            assert "account_profile.footer_address(session, strategy)" in lines[index - 1]
+
+
+class TestTheAddressNeverLeaksToTheNextEmail:
+    """The postal line is carried in a context variable for the length of ONE
+    build. If the build raises, the NEXT email built in the same worker must
+    print its own address -- here, the deployment line -- not the last one."""
+
+    def _build(self, lead):
+        _subject, body, _headers, _token = engine.build_compliant_email(lead, "Hi", "Hello.")
+        return _footer(body).splitlines()[0]
+
+    def test_an_error_inside_the_block_resets_it(self, db_session, with_address, enrolled,
+                                                 verified_strategy):
+        profile = _profile()
+        lead = db_session.get(m.Lead, _first_pending(db_session, enrolled).lead_id)
+
+        with pytest.raises(RuntimeError, match="render failed"):
+            with profile.footer_address(db_session, verified_strategy):
+                assert profile.footer_line() == ACCOUNT_LINE
+                raise RuntimeError("render failed")
+
+        assert profile.footer_line() == settings.sender_identity
+        assert self._build(lead) == settings.sender_identity
+        assert ACCOUNT_LINE not in engine.build_compliant_email(lead, "Hi", "Hello.")[1]
+
+    def test_a_render_path_that_raises_does_not_leak_into_the_next_email(
+            self, db_session, with_address, enrolled, verified_strategy, monkeypatch):
+        """Through a real call site: build_compliant_email itself raises."""
+        from app.services import claim_verification
+        from app.workers import outreach_tasks
+
+        monkeypatch.setattr(claim_verification, "enforce",
+                            lambda session, **kwargs: dict(kwargs["fields"]))
+        message = _first_pending(db_session, enrolled)
+        lead = db_session.get(m.Lead, message.lead_id)
+        real_build = engine.build_compliant_email
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("build failed")
+
+        monkeypatch.setattr(engine, "build_compliant_email", boom)
+        with pytest.raises(RuntimeError, match="build failed"):
+            outreach_tasks._render_saved_opener_outbound(
+                db_session, verified_strategy, lead, message, ("Hello", "Body."))
+        monkeypatch.setattr(engine, "build_compliant_email", real_build)
+
+        assert self._build(lead) == settings.sender_identity
+
+    def test_a_nested_block_restores_the_outer_address(self, db_session, with_address,
+                                                       enrolled, verified_strategy):
+        profile = _profile()
+        with profile.footer_address(db_session, verified_strategy):
+            with profile.footer_address(db_session, None):
+                assert profile.footer_line() == settings.sender_identity
+            assert profile.footer_line() == ACCOUNT_LINE
+        assert profile.footer_line() == settings.sender_identity
+
+
+# --------------------------------------------------------------------------
 # 3. Validation
 # --------------------------------------------------------------------------
+
+
+class TestAddressProblem:
+    """`address_problem` is how a caller with its own error type refuses an
+    address without building its error from exception text
+    (tests/test_gaps_sweep_2.py scans for that)."""
+
+    def test_a_good_address_is_cleaned_with_no_problem(self):
+        profile = _profile()
+        cleaned, problem = profile.address_problem(dict(ADDRESS))
+        assert problem is None and cleaned == profile.clean_address(ADDRESS)
+
+    def test_none_clears_and_is_not_a_problem(self):
+        assert _profile().address_problem(None) == (None, None)
+
+    def test_a_bad_address_gives_the_sentence_and_never_raises(self):
+        profile = _profile()
+        cleaned, problem = profile.address_problem({**ADDRESS, "line1": "<b>1 Main</b>"})
+        assert cleaned is None
+        assert problem == "Address line 1 cannot contain < or >."
+        assert profile.address_problem("not a dict") == (None, "Enter your postal address.")
+
+    def test_the_client_route_shows_that_sentence(self, client):
+        created = client.post("/clients", json={
+            "name": "Acme", "postal_address": {**ADDRESS, "line2": "evil.com"}})
+        assert created.status_code in (400, 422), created.text
+        assert "web address" in created.text and "evil" not in created.text.lower()
 
 
 class TestValidation:

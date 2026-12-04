@@ -13,7 +13,9 @@ vi.mock("@/lib/api/analyticsOverview", async (original) => ({
 import {
   getSendingNow, SENDING_NOW_REFRESH_MS, type SendingCampaign, type SendingNow,
 } from "@/lib/api/analyticsOverview";
-import { SendingNowPanel } from "@/components/analytics/overview/SendingNowPanel";
+import {
+  NO_SENDER, SENDING_STATES, SendingNowPanel,
+} from "@/components/analytics/overview/SendingNowPanel";
 
 function row(over: Partial<SendingCampaign>): SendingCampaign {
   return {
@@ -68,6 +70,66 @@ describe("SendingNowPanel", () => {
     expect(within(rowFor("Delta")).getByText("Scheduled")).toBeInTheDocument();
     expect(within(rowFor("Echo")).getByText("Paused")).toBeInTheDocument();
     expect(within(rowFor("Foxtrot")).getByText("Idle")).toBeInTheDocument();
+  });
+
+  it("does not promise that queued mail will be sent", () => {
+    // The round TRIES queued messages; the send path can still hold each one.
+    const help = SENDING_STATES.queued.help;
+    expect(help).toMatch(/next sending round will try them/);
+    expect(help).toMatch(/daily limit/);
+    expect(help).toMatch(/send window/);
+    expect(help).toMatch(/missing sender/);
+    expect(help).not.toMatch(/go out in the next/);
+  });
+
+  it("says Sending means a message left within the last round", () => {
+    expect(SENDING_STATES.sending.help).toMatch(/left within the last sending round/);
+    expect(SENDING_STATES.sending.help).toMatch(/does not mean one is leaving this second/);
+  });
+
+  it("carries the tooltip on the badge itself", async () => {
+    vi.mocked(getSendingNow).mockResolvedValue(report([
+      row({ name: "Bravo", state: "queued", due_now: 4, queued_next_sweep: 4 }),
+    ]));
+    renderPanel();
+    await screen.findByRole("rowheader", { name: "Bravo" });
+    expect(within(rowFor("Bravo")).getByText("Queued").closest("[title]"))
+      .toHaveAttribute("title", SENDING_STATES.queued.help);
+  });
+
+  it("names a campaign whose queued mail has no sender, in the server's words", async () => {
+    vi.mocked(getSendingNow).mockResolvedValue(report(
+      [row({ name: "Bravo", state: "queued", blocked: "no_sender", due_now: 4,
+             queued_next_sweep: 4 }),
+       row({ strategy_id: "s2", name: "Golf", state: "queued", due_now: 1,
+             queued_next_sweep: 1 })],
+      { sender_missing: {
+          code: "gmail_not_connected",
+          title: "Gmail is not connected and there is no custom SMTP mailbox, so nothing can send email.",
+          fix: "Add a custom SMTP mailbox, or connect the Gmail account Vectorae should send from.",
+          link: "/settings?tab=integrations" } }));
+    renderPanel();
+    await screen.findByRole("rowheader", { name: "Bravo" });
+    const badge = within(rowFor("Bravo")).getByText("No sender");
+    expect(badge.closest("[title]")).toHaveAttribute("title", NO_SENDER.help);
+    expect(within(rowFor("Bravo")).queryByText("Queued")).not.toBeInTheDocument();
+    // A campaign the server did not mark stays Queued.
+    expect(within(rowFor("Golf")).getByText("Queued")).toBeInTheDocument();
+    const note = screen.getByTestId("sender-missing");
+    expect(note).toHaveTextContent("nothing can send email");
+    expect(note).toHaveTextContent("Add a custom SMTP mailbox");
+    expect(within(note).getByRole("link", { name: /open mailbox settings/i }))
+      .toHaveAttribute("href", "/settings?tab=integrations");
+  });
+
+  it("shows no sender notice when the server sent none", async () => {
+    vi.mocked(getSendingNow).mockResolvedValue(report([
+      row({ name: "Bravo", state: "queued", due_now: 4, queued_next_sweep: 4 }),
+    ]));
+    renderPanel();
+    await screen.findByRole("rowheader", { name: "Bravo" });
+    expect(screen.queryByTestId("sender-missing")).not.toBeInTheDocument();
+    expect(screen.queryByText("No sender")).not.toBeInTheDocument();
   });
 
   it("shows last sent, sent today, due now and next send in the account's zone", async () => {

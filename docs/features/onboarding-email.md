@@ -54,14 +54,31 @@ suspended, have a password, have a NULL `onboarding_email_sent_at`, **and whose
   verified before it has a NULL marker. Without the window the first sweep would email every
   long-standing customer. Accounts that migration 0015 marked verified have no
   `email_verified_at` and are never matched.
-- **Cap.** At most 50 accounts are tried per run (`CATCH_UP_LIMIT`), longest-verified first.
-  A larger backlog clears over the following hours; the log line says `more=True` when it was
-  cut off.
+- **Cap.** At most 50 emails are **sent** per run (`CATCH_UP_LIMIT`), longest-verified
+  first. The cap used to be on accounts *tried*, so 50 addresses that fail every time (a dead
+  mailbox, a refused domain) were the 50 oldest in every run and no newer sign-up was reached
+  for the whole 7-day window. Now up to `CATCH_UP_LIMIT x CATCH_UP_SCAN_FACTOR` (200)
+  candidates are read and the run stops once 50 have been sent; `candidates` in the result is
+  the number tried. A larger backlog clears over the following hours; the log line says
+  `more=True` when some were left.
 - **Failures.** One account's failure is counted and does not stop the rest; its claim has
-  been released, so the next hourly run tries it again. The task itself has no retries.
+  been released, so the next hourly run tries it again. The task itself has no retries. A
+  run in which every address fails makes at most 200 attempts.
+- **A claim is never kept with nothing sent.** `send_once` takes the once-only claim and then
+  builds and sends the email. Building it (`steps_for`, `render`) used to sit outside the
+  `try`, so an exception there left `onboarding_email_sent_at` set for ever and the account
+  never got the email. Everything after the claim is now inside it: any failure releases the
+  claim and is re-raised.
 - **Logs.** `onboarding_email_catch_up_complete candidates= sent= already_sent=
   not_eligible= failed= limit= more=` and `onboarding_email_catch_up_failed user_id=
   error_type=`. User ids and counts only, never an address and never the provider's text.
+  The mail gateway's own line (`app/services/email_sender.py`) used to carry `to=<address>
+  subject=<subject>` at INFO on every send; it now reads `email sent provider= recipient=
+  message_id=`, where `recipient` is a keyed reference (`email_sender.recipient_ref`: twelve
+  hex characters of an HMAC of the address under the deployment's signing key), the same for
+  the same address and not reversible to it. The subject and the body are never logged
+  outside the `console` transport, which exists to show a developer the mail and is refused
+  when `APP_ENV` is production, at start-up (`production_guard`) and again at send time.
 
 ### Admin actions (Admin > Users)
 

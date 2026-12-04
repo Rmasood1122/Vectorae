@@ -246,3 +246,71 @@ def test_read_scope_is_refused(world, db_session):
     text = error_text_safe(result)
     # The MCP step-up error or a scope refusal both use "scope" or "write"
     assert "scope" in text.lower() or "write" in text.lower() or "permission" in text.lower()
+
+
+# --- one search at a time (docs/features/stuck-lead-search.md, "Find leads") --
+# The tool created its batch with neither the in-flight check nor the strategy
+# row lock, so it could start a paid chain beside a running one (M-46). It now
+# shares the Find-leads route's rule, pipeline_run.refuse_if_search_running
+# (M-93). The clock and each compared timestamp are pinned (M-69).
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from app.services import pipeline_run  # noqa: E402
+
+_NOW = datetime(2026, 12, 2, 10, 17, tzinfo=timezone.utc)
+
+
+def _in_flight_batch(db, strategy, touched) -> m.LeadBatch:
+    batch = m.LeadBatch(strategy_id=strategy.id, requested_leads=50,
+                        stage=m.BatchStage.ENRICHING, source_provider="dataset",
+                        created_at=touched, updated_at=touched)
+    db.add(batch)
+    db.commit()
+    return batch
+
+
+def test_a_running_search_refuses_a_second_one(world, db_session, monkeypatch):
+    monkeypatch.setattr(pipeline_run, "_now", lambda: _NOW)
+    _make_verified(db_session, world.mine.strategy)
+    _in_flight_batch(db_session, world.mine.strategy, _NOW - timedelta(minutes=1))
+
+    with _mock_sourcing_path() as forecast, \
+            patch("app.workers.lead_tasks.start_lead_chain") as chain, \
+            patch("app.services.icp_extraction.extract_icp_criteria") as icp:
+        result = call_tool(world.me, "source_dataset_leads",
+                           {"strategy_id": str(world.mine.strategy.id)}, scope=WRITE)
+
+    assert result.is_error
+    assert "already running" in error_text_safe(result)
+    assert not chain.called and not icp.called and not forecast.called
+    assert db_session.query(m.LeadBatch).count() == 1
+
+
+def test_a_stalled_search_refuses_and_points_at_the_clear(world, db_session, monkeypatch):
+    monkeypatch.setattr(pipeline_run, "_now", lambda: _NOW)
+    _make_verified(db_session, world.mine.strategy)
+    stale = _NOW - pipeline_run.stalled_after() - timedelta(minutes=1)
+    _in_flight_batch(db_session, world.mine.strategy, stale)
+
+    with _mock_sourcing_path(), patch("app.workers.lead_tasks.start_lead_chain") as chain:
+        result = call_tool(world.me, "source_dataset_leads",
+                           {"strategy_id": str(world.mine.strategy.id)}, scope=WRITE)
+
+    assert result.is_error
+    text = error_text_safe(result)
+    assert "stopped and never finished" in text and "Clear stuck search" in text
+    assert not chain.called and db_session.query(m.LeadBatch).count() == 1
+
+
+def test_another_accounts_running_search_does_not_block_mine(world, db_session,
+                                                             monkeypatch):
+    monkeypatch.setattr(pipeline_run, "_now", lambda: _NOW)
+    _make_verified(db_session, world.mine.strategy)
+    _in_flight_batch(db_session, world.theirs.strategy, _NOW - timedelta(minutes=1))
+
+    with _mock_sourcing_path():
+        result = call_tool(world.me, "source_dataset_leads",
+                           {"strategy_id": str(world.mine.strategy.id)}, scope=WRITE)
+
+    assert not result.is_error

@@ -130,11 +130,16 @@ describe("Settings > Security > 2-step verification", () => {
     expect(within(section).getByRole("button", { name: /set up email code/i })).toBeEnabled();
     expect(within(section).getByRole("button", { name: /set up text message code/i })).toBeDisabled();
     expect(within(section).getByText(/text-message codes are not set up/i)).toBeInTheDocument();
-    // What it does not cover is said on the screen, before anything is switched on.
-    expect(within(section).getByText(/does not sign out the devices that are already signed in/i))
+    // What switching it on does is said on the screen before anything is
+    // switched on. Security review M1 reversed the old sentence ("does not
+    // sign out the devices that are already signed in"): it now signs out
+    // every other device and connected app, and API keys are NOT signed out.
+    expect(within(section).getByText(/signs out every other device and connected app/i))
       .toBeInTheDocument();
-    expect(within(section).getByText(/API keys and connected apps are separate credentials/i))
+    expect(within(section).getByText(/API keys are separate credentials and\s+are not signed out/i))
       .toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: /review your api keys/i }))
+      .toHaveAttribute("href", "/settings?tab=integrations");
   });
 
   it("switches the authenticator app on: password, QR code and key, code, recovery codes once", async () => {
@@ -142,9 +147,13 @@ describe("Settings > Security > 2-step verification", () => {
     api.startTotp.mockResolvedValue({
       secret: SECRET, otpauth_uri: URI, issuer: "Vectorae", account: "a@example.com",
       digits: 6, period_seconds: 30, expires_in_seconds: 600 });
-    api.confirmTotp.mockResolvedValue({ status: "enabled", method: "totp", recovery_codes: CODES });
+    api.confirmTotp.mockResolvedValue({ status: "enabled", method: "totp", recovery_codes: CODES,
+                                        other_sign_ins_ended: 3 });
     wrap(<TwoStepVerification />);
     await user.click(await screen.findByRole("button", { name: /set up authenticator app/i }));
+    // Said BEFORE the password is typed, too.
+    expect(screen.getByRole("form", { name: /set up authenticator app/i }))
+      .toHaveTextContent(/signs out every other device and connected app/i);
     await user.type(screen.getByLabelText(/confirm your password/i), PASSWORD);
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(api.startTotp).toHaveBeenCalledWith(PASSWORD);
@@ -160,6 +169,14 @@ describe("Settings > Security > 2-step verification", () => {
     expect(api.confirmTotp).toHaveBeenCalledWith("123456");
 
     const list = await screen.findByRole("list", { name: "Recovery codes" });
+    // M1: the person is told what happened to the other devices, and that
+    // API keys were left alone, with a link to them.
+    const told = screen.getByRole("group", { name: /save your recovery codes/i });
+    expect(within(told).getByRole("status")).toHaveTextContent(
+      /3 other devices and connected apps were signed out and must sign in again/i);
+    expect(within(told).getByRole("status")).toHaveTextContent(/API keys were not signed out/i);
+    expect(within(told).getByRole("link", { name: /review your api keys/i }))
+      .toHaveAttribute("href", "/settings?tab=integrations");
     expect(within(list).getAllByRole("listitem")).toHaveLength(10);
     // The key is gone from the screen once the method is on.
     expect(screen.queryByLabelText("Authenticator key")).not.toBeInTheDocument();
@@ -215,12 +232,75 @@ describe("Settings > Security > 2-step verification", () => {
     api.confirmSentMethod.mockResolvedValue({ status: "enabled", method: "email" });
     wrap(<TwoStepVerification />);
     await user.click(await screen.findByRole("button", { name: /set up email code/i }));
+    // Security review H1: once 2-step is on, adding a method needs a current
+    // code as well as the password -- Continue stays disabled without one.
+    const form = screen.getByRole("form", { name: /set up email code/i });
+    expect(form).toHaveTextContent(/already on, so adding a method needs your password and a current code/i);
     await user.type(screen.getByLabelText(/confirm your password/i), PASSWORD);
-    await user.click(screen.getByRole("button", { name: "Continue" }));
+    const go = within(form).getByRole("button", { name: "Continue" });
+    expect(go).toBeDisabled();
+    await user.type(within(form).getByLabelText(/6-digit code from your authenticator app/i), "111222");
+    await user.click(go);
+    expect(api.startSentMethod).toHaveBeenCalledWith(
+      "email", PASSWORD, { method: "totp", code: "111222" });
     await user.type(await screen.findByLabelText("6-digit code"), "654321");
     await user.click(screen.getByRole("button", { name: "Switch on" }));
     expect(await screen.findByRole("status")).toHaveTextContent(/email code is now on/i);
     expect(screen.queryByRole("list", { name: "Recovery codes" })).not.toBeInTheDocument();
+  });
+
+  it("shows the server's refusal when adding a method is tried without a valid code", async () => {
+    const user = userEvent.setup();
+    api.getTwoStepStatus.mockResolvedValue(status({
+      enabled: true, preferred: "totp", recovery_codes_remaining: 10,
+      methods: { ...status().methods, totp: method({ enabled: true }) } }));
+    api.startSentMethod.mockRejectedValueOnce(new ApiError(
+      400, "That code is not right. Check it and try again.", "two_step_code_invalid"));
+    wrap(<TwoStepVerification />);
+    await user.click(await screen.findByRole("button", { name: /set up email code/i }));
+    const form = screen.getByRole("form", { name: /set up email code/i });
+    await user.type(screen.getByLabelText(/confirm your password/i), PASSWORD);
+    await user.type(within(form).getByLabelText(/6-digit code from your authenticator app/i), "000000");
+    await user.click(within(form).getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That code is not right.");
+    expect(api.confirmSentMethod).not.toHaveBeenCalled();
+  });
+
+  it("changing the default method asks for the password and a current code", async () => {
+    const user = userEvent.setup();
+    api.getTwoStepStatus.mockResolvedValue(ON);
+    api.setPreferredMethod.mockResolvedValue({ preferred: "email" });
+    wrap(<TwoStepVerification />);
+    await user.click(await screen.findByRole("button", { name: /make email code the default/i }));
+    expect(api.setPreferredMethod).not.toHaveBeenCalled();
+    const form = screen.getByRole("form", { name: /make email code the default/i });
+    await user.type(within(form).getByLabelText("Password"), PASSWORD);
+    await user.type(within(form).getByLabelText(/6-digit code from your authenticator app/i), "111222");
+    await user.click(within(form).getByRole("button", { name: "Confirm" }));
+    expect(api.setPreferredMethod).toHaveBeenCalledWith(
+      "email", { password: PASSWORD, method: "totp", code: "111222" });
+    expect(await screen.findByRole("status")).toHaveTextContent(/email code is now offered first/i);
+  });
+
+  it("says which of the two locks is running, and that the other is not affected", async () => {
+    const later = new Date(Date.now() + 10 * 60_000).toISOString();
+    api.getTwoStepStatus.mockResolvedValue({ ...ON, locked_until: later,
+                                            sign_in_locked_until: null });
+    const first = wrap(<TwoStepVerification />);
+    expect(await screen.findByText(/changes that need a\s+code are paused until/i)).toBeInTheDocument();
+    expect(screen.getByText(/signing in is not affected/i)).toBeInTheDocument();
+    first.unmount();
+    api.getTwoStepStatus.mockResolvedValue({ ...ON, locked_until: null,
+                                            sign_in_locked_until: later });
+    wrap(<TwoStepVerification />);
+    expect(await screen.findByText(/signing in with a\s+code is paused until/i)).toBeInTheDocument();
+    expect(screen.getByText(/change your password/i)).toBeInTheDocument();
+  });
+
+  it("says so when no other device was signed in", async () => {
+    const { signedOutSentence } = await import("@/components/settings/TwoStepSection");
+    expect(signedOutSentence(0)).toMatch(/nothing else was signed out/i);
+    expect(signedOutSentence(1)).toMatch(/^1 other device or connected app was signed out/);
   });
 
   it("announces the server's sentence for a wrong password or code and switches nothing on", async () => {
@@ -485,6 +565,28 @@ describe("the sign-in page", () => {
     await user.type(await screen.findByLabelText(/6-digit code/i), "123456");
     await user.click(screen.getByRole("button", { name: /verify and sign in/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/expired or was already used/i);
+    expect(screen.getByLabelText(/^password/i)).toHaveValue("");
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  // Security review M2: a suspended account is refused at sign-in itself
+  // (after the password), with the API's fixed 403 "account suspended".
+  it("tells a suspended account so in a sentence, at the password step", async () => {
+    login.mockRejectedValueOnce(new ApiError(403, "account suspended"));
+    await enterPassword();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /this account is suspended, so it cannot be signed in to/i);
+    expect(screen.queryByRole("heading", { name: "2-step verification" })).not.toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the password step when the account is suspended before the code", async () => {
+    login.mockRejectedValueOnce(new twoStep.TwoStepRequiredError(challenge));
+    api.completeTwoStepLogin.mockRejectedValueOnce(new ApiError(403, "account suspended"));
+    const user = await enterPassword();
+    await user.type(await screen.findByLabelText(/6-digit code/i), "123456");
+    await user.click(screen.getByRole("button", { name: /verify and sign in/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/this account is suspended/i);
     expect(screen.getByLabelText(/^password/i)).toHaveValue("");
     expect(replace).not.toHaveBeenCalled();
   });

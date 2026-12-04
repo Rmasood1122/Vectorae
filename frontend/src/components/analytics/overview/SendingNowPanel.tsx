@@ -10,7 +10,7 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, CircleDashed, Hourglass, PauseCircle, Send, ShieldQuestion } from "lucide-react";
+import { CalendarClock, CircleDashed, Hourglass, MailX, PauseCircle, Send, ShieldQuestion } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import {
@@ -26,9 +26,13 @@ type Tone = "success" | "primary" | "warning" | "accent" | "default";
 
 export const SENDING_STATES: Record<SendingState, { label: string; tone: Tone; icon: LucideIcon; help: string }> = {
   sending: { label: "Sending", tone: "success", icon: Send,
-             help: "A message left within the last sending round." },
+             help: "A message of this campaign left within the last sending round. "
+               + "It does not mean one is leaving this second." },
+  // "Queued" is not a promise: the round TRIES the messages, and the send
+  // path can still hold each one (docs/features/analytics-overview.md §3).
   queued: { label: "Queued", tone: "primary", icon: Hourglass,
-            help: "Messages are due and go out in the next sending round." },
+            help: "Messages are due. The next sending round will try them; a mailbox's "
+              + "daily limit, the send window or a missing sender can still hold them." },
   waiting_for_approval: { label: "Waiting for approval", tone: "warning", icon: ShieldQuestion,
                           help: "Messages are due and held until today's sending is approved." },
   scheduled: { label: "Scheduled", tone: "accent", icon: CalendarClock,
@@ -38,8 +42,16 @@ export const SENDING_STATES: Record<SendingState, { label: string; tone: Tone; i
   idle: { label: "Idle", tone: "default", icon: CircleDashed, help: "Nothing is scheduled." },
 };
 
-function StateBadge({ state }: { state: SendingState }) {
-  const meta = SENDING_STATES[state] ?? SENDING_STATES.idle;
+/** Shown instead of the state when the server says the campaign's queued
+ *  mail cannot leave at all (`blocked: "no_sender"`). */
+export const NO_SENDER = {
+  label: "No sender", tone: "warning" as Tone, icon: MailX,
+  help: "Messages are due, but this account has no mailbox that can send email, so the "
+    + "next sending round will hold them again. Connect a mailbox to send them.",
+};
+
+function StateBadge({ state, blocked }: { state: SendingState; blocked?: string | null }) {
+  const meta = blocked === "no_sender" ? NO_SENDER : SENDING_STATES[state] ?? SENDING_STATES.idle;
   const Icon = meta.icon;
   return (
     <Badge tone={meta.tone} title={meta.help} className="gap-1">
@@ -53,7 +65,7 @@ function Row({ campaign, name, data }: { campaign: SendingCampaign; name: string
   return (
     <tr className="border-b border-border/40">
       <th scope="row" className="py-2 pr-3 text-left font-medium">{name}</th>
-      <td className="py-2 pr-3"><StateBadge state={campaign.state} /></td>
+      <td className="py-2 pr-3"><StateBadge state={campaign.state} blocked={campaign.blocked} /></td>
       <td className="py-2 pr-3">
         {campaign.last_sent_at
           ? formatInstant(campaign.last_sent_at, data.timezone)
@@ -119,6 +131,19 @@ export function SendingNowPanel() {
                 <Link href="/send-approval" className="font-medium text-[rgb(var(--primary))] underline">
                   Approve today&apos;s sending
                 </Link>
+              </p>
+            )}
+            {data.sender_missing && (
+              <p role="note" data-testid="sender-missing"
+                 className="mb-3 rounded border border-border bg-muted/40 p-2 text-xs">
+                <span className="font-medium">{data.sender_missing.title}</span>{" "}
+                {data.sender_missing.fix}{" "}
+                {data.sender_missing.link && (
+                  <Link href={data.sender_missing.link}
+                        className="font-medium text-[rgb(var(--primary))] underline">
+                    Open mailbox settings
+                  </Link>
+                )}
               </p>
             )}
             <div className="overflow-x-auto">

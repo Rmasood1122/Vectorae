@@ -290,6 +290,117 @@ class TestWhatTheSendPathWouldSkip:
         assert _row(_now(db_session, owner), s)["state"] == "queued"
 
 
+class TestNoSender:
+    """Queued does not mean "will be sent": the round TRIES the messages. An
+    account with no usable email sender is the case where every one is held
+    again (the send path's `deferred_no_sender`), so it is said out loud
+    instead of promised (docs/features/analytics-overview.md section 3)."""
+
+    def _gmail(self, db, user):
+        from app.services import crypto
+
+        db.add(m.GmailAccount(user_id=user.id, email_address="sender@leadpilot.dev",
+                              token_ciphertext=crypto.encrypt_json({"refresh_token": "rt"}),
+                              token_expires_at=NOW + timedelta(hours=1), scopes="send read"))
+        db.commit()
+
+    def _smtp(self, db, user, **fields):
+        from app.core.crypto import encrypt
+
+        values = {"user_id": user.id, "email_address": "desk@mail.example.com",
+                  "smtp_host": "smtp.example.com", "smtp_port": 587,
+                  "smtp_username": "desk@mail.example.com",
+                  "smtp_password_ciphertext": encrypt("not-a-real-password"),
+                  "daily_limit": 25, "is_active": True}
+        values.update(fields)
+        db.add(m.CustomSmtpAccount(**values))
+        db.commit()
+
+    def test_due_email_with_no_sender_is_queued_and_blocked(self, db_session, owner):
+        s = _campaign(db_session, owner, "Outbound")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1), n=2)
+
+        body = _now(db_session, owner)
+
+        row = _row(body, s)
+        # The state is the fact (the round will pick them up); `blocked` is
+        # why none will leave.
+        assert row["state"] == "queued" and row["queued_next_sweep"] == 2
+        assert row["blocked"] == analytics_overview.BLOCKED_NO_SENDER == "no_sender"
+        missing = body["sender_missing"]
+        assert missing["code"] == "gmail_not_connected"
+        assert missing["title"] == ("Gmail is not connected and there is no custom SMTP "
+                                    "mailbox, so nothing can send email.")
+        assert "Add a custom SMTP mailbox" in missing["fix"]
+        assert missing["link"]
+
+    def test_a_connected_gmail_is_a_sender(self, db_session, owner):
+        s = _campaign(db_session, owner, "Outbound")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1))
+        self._gmail(db_session, owner)
+
+        body = _now(db_session, owner)
+
+        assert _row(body, s)["state"] == "queued" and _row(body, s)["blocked"] is None
+        assert body["sender_missing"] is None
+
+    def test_an_active_smtp_mailbox_is_a_sender(self, db_session, owner):
+        s = _campaign(db_session, owner, "Outbound")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1))
+        self._smtp(db_session, owner)
+
+        body = _now(db_session, owner)
+
+        assert _row(body, s)["blocked"] is None and body["sender_missing"] is None
+
+    def test_only_switched_off_mailboxes_are_no_sender(self, db_session, owner):
+        s = _campaign(db_session, owner, "Outbound")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1))
+        self._smtp(db_session, owner, is_active=False)
+
+        body = _now(db_session, owner)
+
+        assert _row(body, s)["blocked"] == "no_sender"
+        assert body["sender_missing"]["code"] == "smtp_mailboxes_inactive"
+
+    def test_another_accounts_sender_does_not_count_for_mine(self, db_session, owner,
+                                                             other):
+        s = _campaign(db_session, owner, "Outbound")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1))
+        self._gmail(db_session, other)
+        self._smtp(db_session, other)
+
+        assert _row(_now(db_session, owner), s)["blocked"] == "no_sender"
+
+    def test_a_campaign_with_nothing_queued_is_not_blocked(self, db_session, owner):
+        idle = _campaign(db_session, owner, "Idle")
+        later = _campaign(db_session, owner, "Later")
+        _queued(db_session, later, when=NOW + timedelta(days=2))
+
+        body = _now(db_session, owner)
+
+        assert _row(body, idle)["blocked"] is None and _row(body, later)["blocked"] is None
+        assert body["sender_missing"] is None, "not asked when no email is queued"
+
+    def test_a_non_email_queue_is_not_blocked_by_a_missing_email_sender(
+            self, db_session, owner):
+        s = _campaign(db_session, owner, "Outbound")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1),
+                channel=m.ChannelType.LINKEDIN)
+
+        row = _row(_now(db_session, owner), s)
+
+        assert row["state"] == "queued" and row["blocked"] is None
+
+    def test_a_paused_campaign_is_paused_not_blocked(self, db_session, owner):
+        s = _campaign(db_session, owner, "Outbound", state="paused_manual")
+        _queued(db_session, s, when=NOW - timedelta(minutes=1))
+
+        row = _row(_now(db_session, owner), s)
+
+        assert row["state"] == "paused" and row["blocked"] is None
+
+
 class TestCounts:
     def test_sent_today_is_the_accounts_local_day(self, db_session, owner):
         """12:10 in Chicago. Local midnight was 06:00 UTC: a send at 05:59 UTC

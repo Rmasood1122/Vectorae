@@ -2851,3 +2851,18 @@ def _hold_signoff_placeholder(session: Session, strategy: Strategy, lead: Lead,
            extra={"placeholders": exc.placeholders[:20]})
     session.commit()
     return "held_copy_signoff_placeholder"
+
+
+def first_touches_per_sweep() -> int | None:
+    """How many first-touch messages ONE account gets out in ONE full sweep,
+    or None when sends are not staggered (stagger 0: nothing is held).
+
+    The same arithmetic as the loop in dispatch_due_messages_impl, for a sweep
+    that starts on its mark: message k (from 0) is enqueued while
+    `k * stagger <= window`, and the window of a sweep that starts on time is
+    the sweep interval less a minute (_stagger_window_seconds). A sweep that
+    starts a few seconds late fits one fewer, so callers say "about"."""
+    stagger = max(settings.send_stagger_seconds, 0)
+    if not stagger:
+        return None
+    return max(settings.beat_sweep_minutes * 60 - 60, 0) // stagger + 1

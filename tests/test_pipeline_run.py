@@ -1149,6 +1149,16 @@ class TestEveryEnrolmentReasonHasASentence:
         assert "auto enroll ended" not in body["summary"]
         assert "end date" in body["summary"]
 
+    def test_no_enrolment_sentence_sends_the_owner_to_an_administrator(self):
+        """The owner usually IS the administrator: every sentence must name
+        something they can do themselves."""
+        for reason in sorted(pipeline_run._ENROLLMENT_TEXT):
+            text = pipeline_run._enrollment_text({"enrolled": 0, "reason": reason})
+            assert "administrator" not in text.lower(), reason
+        failed = pipeline_run._enrollment_text({"enrolled": 0, "reason": standing.RUN_ERROR})
+        assert "Run the pipeline again" in failed
+        assert "Doctor" in failed and "Enroll leads" in failed
+
     def test_an_unknown_reason_still_never_breaks_the_summary(self):
         text = pipeline_run._enrollment_text({"enrolled": 0, "reason": "something_new"})
         assert text == "Nobody was enrolled (something new)."
@@ -1175,6 +1185,58 @@ class TestStaggeredFirstMessages:
         assert result["messages_held_for_next_sweep"] == 2
         assert "1 due message(s) handed to sending" in result["summary"]
         assert "2 more" in result["summary"] and "next" in result["summary"]
+
+    def test_a_large_backlog_is_not_promised_for_the_next_round(self, monkeypatch):
+        """396 held (the founder's Run Pipeline result) is 14 rounds at the
+        defaults, not "within about 30 minutes"."""
+        monkeypatch.setattr(settings, "beat_sweep_minutes", 30)
+        monkeypatch.setattr(settings, "send_stagger_seconds", 60)
+
+        text = pipeline_run.held_messages_text(396)
+
+        assert text.startswith("396 more first message(s) are due")
+        assert "About 30 first message(s) per account go out in each sending round" in text
+        assert "(every 30 minutes)" in text
+        assert "about 14 more rounds (roughly 7 hours)" in text
+        assert "if sending stays approved" in text and "daily limits" in text
+        assert "within about" not in text and "next sending sweep" not in text
+
+    @pytest.mark.parametrize("held,sweep,stagger,expected", [
+        (30, 30, 60, "should go out in the next round (in about 30 minutes)"),
+        (31, 30, 60, "about 2 more rounds (roughly 60 minutes)"),
+        (396, 30, 120, "About 15 first message(s)"),      # 1740 // 120 + 1
+        (396, 30, 120, "about 27 more rounds (roughly 14 hours)"),
+        (100, 5, 60, "About 5 first message(s)"),         # 240 // 60 + 1
+        (5000, 30, 60, "about 167 more rounds (roughly 3 days)"),
+    ])
+    def test_the_estimate_follows_the_settings(self, monkeypatch, held, sweep, stagger,
+                                               expected):
+        monkeypatch.setattr(settings, "beat_sweep_minutes", sweep)
+        monkeypatch.setattr(settings, "send_stagger_seconds", stagger)
+
+        assert expected in pipeline_run.held_messages_text(held)
+
+    def test_stagger_off_divides_by_nothing_and_promises_nothing(self, monkeypatch):
+        monkeypatch.setattr(settings, "send_stagger_seconds", 0)
+
+        text = pipeline_run.held_messages_text(396)
+
+        assert "tried again at the next sending round" in text and "rounds (" not in text
+
+    def test_the_per_round_figure_is_the_dispatchs_own(self, monkeypatch):
+        """Counted by running the dispatch loop's rule on a sweep that starts
+        on its mark, not by trusting the formula."""
+        from app.workers import outreach_tasks
+
+        for sweep, stagger in ((30, 60), (30, 45), (15, 60), (5, 60), (30, 600), (60, 7)):
+            monkeypatch.setattr(settings, "beat_sweep_minutes", sweep)
+            monkeypatch.setattr(settings, "send_stagger_seconds", stagger)
+            on_the_mark = datetime(2026, 12, 2, 10, 4, 0, tzinfo=timezone.utc)
+            window = outreach_tasks._stagger_window_seconds(on_the_mark)
+            fits = 0
+            while fits * stagger <= window:
+                fits += 1
+            assert outreach_tasks.first_touches_per_sweep() == fits, (sweep, stagger)
 
     def test_nothing_held_says_nothing_about_spacing(
             self, db_session, test_user, verified_strategy, with_icp, email_sequence,

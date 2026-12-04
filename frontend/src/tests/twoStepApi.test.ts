@@ -194,7 +194,18 @@ describe("enrolment and settings calls", () => {
       [() => confirmSentMethod("sms", CODE), "POST", "/auth/two-step/sms/confirm",
         { code: CODE }],
       [() => sendActionCode("email"), "POST", "/auth/two-step/code/send", { method: "email" }],
-      [() => setPreferredMethod("sms"), "PUT", "/auth/two-step/preferred", { method: "sms" }],
+      // Security review H1: the default method is a 2-step setting like the
+      // rest, so it carries the password and a current code.
+      [() => setPreferredMethod("sms", proof), "PUT", "/auth/two-step/preferred",
+        { method: "sms", password: "pw-for-test-only", two_step_method: "totp",
+          two_step_code: CODE }],
+      // Security review H1: adding a method once 2-step is on sends a factor.
+      [() => startTotp("pw-for-test-only", { method: "email", code: CODE }), "POST",
+        "/auth/two-step/totp/start",
+        { password: "pw-for-test-only", two_step_method: "email", two_step_code: CODE }],
+      [() => startSentMethod("sms", "pw-for-test-only", { method: "recovery", code: RECOVERY }),
+        "POST", "/auth/two-step/sms/start",
+        { password: "pw-for-test-only", two_step_method: "recovery", two_step_code: RECOVERY }],
       [() => regenerateRecoveryCodes(proof), "POST",
         "/auth/two-step/recovery-codes/regenerate", proof],
       [() => removeTwoStepMethod("email", proof), "POST",
@@ -221,6 +232,41 @@ describe("enrolment and settings calls", () => {
     expect((await confirmTotp(CODE)).recovery_codes).toEqual([RECOVERY]);
     expect(storedText()).not.toContain(SECRET);
     expect(storedText()).not.toContain(RECOVERY);
+  });
+
+  // Security review M1: switching 2-step on signs out every OTHER sign-in,
+  // so the server must be told which one is asking.
+  it("the web app names its sign-in with the refresh cookie, not the body", async () => {
+    await startTotp("pw-for-test-only");
+    const start = call();
+    expect(start.body).toEqual({ password: "pw-for-test-only" });
+    expect(start.init.credentials).toBe("include");
+    expect((start.init.headers as Record<string, string>)["X-Auth-Transport"]).toBe("cookie");
+    await confirmTotp(CODE);
+    expect(call().init.credentials).toBe("include");
+  });
+
+  it("the native app names its sign-in in the body of every enrolment call", async () => {
+    platform.native = true;
+    const { setSession, clearSession: clearStored } = await import("@/lib/auth-session");
+    await setSession({ accessToken: "access-for-test", refreshToken: "refresh-for-test" });
+    try {
+      const cases: [() => Promise<unknown>, Record<string, unknown>][] = [
+        [() => startTotp("pw-for-test-only"),
+          { password: "pw-for-test-only", refresh_token: "refresh-for-test" }],
+        [() => confirmTotp(CODE), { code: CODE, refresh_token: "refresh-for-test" }],
+        [() => startSentMethod("email", "pw-for-test-only"),
+          { password: "pw-for-test-only", refresh_token: "refresh-for-test" }],
+        [() => confirmSentMethod("email", CODE), { code: CODE, refresh_token: "refresh-for-test" }],
+      ];
+      for (const [run, body] of cases) {
+        await run();
+        expect(call().body).toEqual(body);
+        expect(call().init.credentials).toBeUndefined();
+      }
+    } finally {
+      await clearStored();
+    }
   });
 });
 

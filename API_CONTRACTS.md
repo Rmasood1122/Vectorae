@@ -40,8 +40,8 @@ versioned on PyPI), personal-API-key integrations (Zapier/Make), and the MCP con
 
 | Scheme | How to send | Issued by | Notes |
 |---|---|---|---|
-| Session JWT (HS256) | `Authorization: Bearer <access>` | `POST /auth/login` (`email`, `password` 8–200 chars, `remember_me`); for an account with 2-step verification on, `POST /auth/login/2fa` (see below) | Refresh with `POST /auth/refresh`; revoke with `POST /auth/logout`. Suspended users are refused at `get_current_user`. |
-| Personal API key | `X-API-Key: <key>` or `Authorization: Bearer <key>` | `/me/api-keys` (creating one needs `two_step_code` when the account has 2-step verification on: 403 `two_step_required`) | Refused on every admin route (`app/api/deps.py:25-26`), on the account-security routes (`/auth/sessions*`, `/auth/activity`: 403 `security_api_key_refused`) and on `/auth/two-step*` (403 `two_step_api_key_refused`). A key never meets the second step: it is a separate credential. |
+| Session JWT (HS256) | `Authorization: Bearer <access>` | `POST /auth/login` (`email`, `password` 8–200 chars, `remember_me`); for an account with 2-step verification on, `POST /auth/login/2fa` (see below) | Refresh with `POST /auth/refresh`; revoke with `POST /auth/logout`. Suspended users are refused at `get_current_user`, at `/auth/refresh` and, since 2026-12-04, at `POST /auth/login` itself once the password is right (403 `account suspended`; a wrong password is still the same 401). |
+| Personal API key | `X-API-Key: <key>` or `Authorization: Bearer <key>` | `/me/api-keys` (creating one needs `two_step_code` when the account has 2-step verification on: 403 `two_step_required`) | Refused on every admin route (`app/api/deps.py:25-26`), on the account-security routes (`/auth/sessions*`, `/auth/activity`: 403 `security_api_key_refused`) and on `/auth/two-step*` (403 `two_step_api_key_refused`). A key never meets the second step: it is a separate credential. While the account has 2-step verification on, a key is also refused (403 `two_step_api_key_refused`) on `POST /me/api-keys`, `POST /workspaces/current/invitations`, `PATCH /workspaces/current/members/{user_id}` and `POST /auth/change-password`. |
 | OAuth 2.1 (connector) | Bearer access token from `/oauth/token` | `/oauth/register` (dynamic client registration), `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`; metadata at `/.well-known/oauth-authorization-server` | Acts on the signed-in user's own data only (CONN-WORKSPACE); write tools need scopes and step-up (`insufficient_scope`). |
 | Webhook signature | provider header (see §6) | provider | No user session. |
 | Capability token | token in path or query | the app (unsubscribe, opt-in, share, tracking, SSE ticket, booking slug) | Possession is the authorization; tokens must be unguessable and scoped to one object. |
@@ -57,8 +57,23 @@ without it, cookie or body transport included. `POST /auth/login/2fa/send` (`cha
 `method` = `email` | `sms`) sends a code. A wrong password is the same 401 for every account.
 An account without 2-step verification is answered as before, byte for byte. Refusals on these
 two routes are 400 / 409 / 429 / 502 with `detail.error` = `two_step_*` (ERRORS.md §3), never
-401. Approving a connector (`POST /oauth/requests/{id}/decision`) takes the same optional
+401 -- except a suspended account's plain 403 `account suspended`. Approving a connector
+(`POST /oauth/requests/{id}/decision`), inviting a workspace member
+(`POST /workspaces/current/invitations`), changing a member's role
+(`PATCH /workspaces/current/members/{user_id}`), changing the password
+(`POST /auth/change-password`) and the admin 2-step reset
+(`POST /admin/users/{id}/two-step/reset`, the administrator's own code) take the same optional
 `two_step_code` / `two_step_method` as API-key creation.
+
+**Enrolment contract.** Only the **first** method is switched on with the password alone.
+Once any method is on, `POST /auth/two-step/{totp,email,sms}/start` and
+`PUT /auth/two-step/preferred` also need `two_step_code` (a current code from a method that
+is on, or a recovery code): 403 `two_step_required` without it. Switching the first method on
+**ends every other sign-in of the account** (web, mobile and connector sessions; API keys are
+not revoked), so the start and confirm calls must say which sign-in they come from -- the
+refresh cookie beside `X-Auth-Transport: cookie`, or `refresh_token` in the body -- and
+answer 409 `two_step_session_unknown` when they do not. The confirm answer of a first
+enrolment carries `recovery_codes` (once) and `other_sign_ins_ended`.
 
 Authorization levels detected per operation: `user`, `admin` (`require_admin`),
 `admin+viewer` (`require_growth_viewer`: admin **and** on `GROWTH_DASHBOARD_VIEWERS`).
@@ -140,6 +155,10 @@ it keeps working for every account that did not opt in and breaks for one that d
 |---|---|---|---|---|
 | `POST /auth/login` | 2026-12-04 (unmerged branch) | 200 `{two_factor_required, challenge, methods, preferred}` with no tokens, only for an account with 2-step verification on (§3) | web app and the Android (Capacitor) build, which share `frontend/src/lib/api/twoStep.ts` | any SDK, CLI or script that signs in with a password: it must call `POST /auth/login/2fa`, or use an API key |
 | `POST /me/api-keys`, `POST /oauth/requests/{id}/decision` | 2026-12-04 (unmerged branch) | 403 `two_step_required` without `two_step_code`, only for an account with 2-step verification on | web app | scripts that create API keys with a session token |
+| `POST /workspaces/current/invitations`, `PATCH /workspaces/current/members/{user_id}`, `POST /auth/change-password` | 2026-12-04 (unmerged branch) | the same 403 `two_step_required` without `two_step_code`, only when the person doing it has 2-step verification on; 403 `two_step_api_key_refused` for an API key in that case | web app (Team page, Profile page) | scripts that invite members or change a password with a session token |
+| `POST /auth/login` | 2026-12-04 (unmerged branch) | 403 `account suspended` for a suspended account with the right password (it used to answer 200 with tokens that every other route then refused) | web app, which shows a sentence | any client that treated a 200 from login as "the account is usable" |
+| `POST /auth/two-step/{method}/start`, `…/confirm`, `PUT /auth/two-step/preferred` | 2026-12-04 (unmerged branch, never released in the earlier shape) | see "Enrolment contract" (§3): a factor to add or change once 2-step is on; `refresh_token` in the body for a client without the cookie; 409 `two_step_session_unknown` | web app and the Android build | none known: these routes have no other client |
+| `GET /auth/activity` | 2026-12-04 (unmerged branch) | each item gains `actor` (`you` / `member` / `admin` / `system`); additive | web app | none needed |
 
 **Deprecated operations.** Removal dates are recorded in `MEMORY.md`; this table is the index.
 

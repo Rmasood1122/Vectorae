@@ -9,6 +9,13 @@
  *  ONCE, and lets the person regenerate them, remove a method or turn 2-step
  *  off -- each of those behind the password and a current second factor.
  *
+ *  ONLY THE FIRST METHOD IS PASSWORD-ONLY. Once 2-step verification is on,
+ *  adding a method and changing the default one also need a current code:
+ *  otherwise whoever knows the password and has a signed-in device could add
+ *  an authenticator of their own. And switching the first method on SIGNS OUT
+ *  every other device and connected app -- said on the screen before and
+ *  after, with the fact that API keys are not signed out.
+ *
  *  SECRETS. The authenticator key, the recovery codes, the password and every
  *  code live in this component's state only. They are never written to
  *  localStorage or sessionStorage and never logged, and they are dropped when
@@ -17,6 +24,7 @@
  *  the otpauth URI: the key is sent to no other service. */
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -64,14 +72,18 @@ const METHOD_HELP: Record<TwoStepMethod, string> = {
 type ProofAction =
   | { kind: "regenerate" }
   | { kind: "remove"; method: TwoStepMethod }
+  | { kind: "default"; method: TwoStepMethod }
   | { kind: "off" };
+
+/** Where the API keys are listed (Settings > Integrations). */
+const API_KEYS_HREF = "/settings?tab=integrations";
 
 type Flow =
   | { step: "idle" }
   | { step: "password"; method: TwoStepMethod }
   | { step: "totp"; enrolment: TotpEnrolment }
   | { step: "sent"; method: "email" | "sms"; sent: CodeSent }
-  | { step: "recovery"; codes: string[] }
+  | { step: "recovery"; codes: string[]; signedOut: number | null }
   | { step: "proof"; action: ProofAction };
 
 const IDLE: Flow = { step: "idle" };
@@ -79,11 +91,31 @@ const IDLE: Flow = { step: "idle" };
 function proofTitle(action: ProofAction): string {
   if (action.kind === "regenerate") return "Create new recovery codes";
   if (action.kind === "off") return "Turn off 2-step verification";
+  if (action.kind === "default") {
+    return `Make ${METHOD_LABEL[action.method].toLowerCase()} the default`;
+  }
   return `Remove ${METHOD_LABEL[action.method].toLowerCase()}`;
 }
 
 /** The recovery codes, shown once: copy, download, confirm, then gone. */
-export function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+/** What switching 2-step verification on did to the other sign-ins. */
+export function signedOutSentence(count: number): string {
+  if (count <= 0) {
+    return "No other device or connected app was signed in, so nothing else was signed out.";
+  }
+  const what = count === 1 ? "1 other device or connected app was" : `${count} other devices and connected apps were`;
+  return `${what} signed out and must sign in again with a code.`;
+}
+
+export function RecoveryCodes({
+  codes, onDone, signedOut = null,
+}: {
+  codes: string[];
+  onDone: () => void;
+  /** How many other sign-ins switching 2-step on ended; null when this set
+   *  of codes is a regenerated one (nobody was signed out). */
+  signedOut?: number | null;
+}) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const text = codes.join("\n");
@@ -114,6 +146,16 @@ export function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () =
       <h3 id="two-step-recovery-heading" className="text-sm font-semibold">
         Save your recovery codes
       </h3>
+      {signedOut !== null && (
+        <p role="status" className="rounded border border-border bg-muted p-2 text-xs">
+          2-step verification is on. {signedOutSentence(signedOut)} API keys were not signed
+          out: they are separate credentials.{" "}
+          <Link href={API_KEYS_HREF} className="underline underline-offset-2">
+            Review your API keys
+          </Link>{" "}
+          and revoke any you do not recognise.
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
         These {codes.length} codes are shown once and cannot be shown again. Each one signs you in
         a single time if you lose your phone or cannot receive a code. Keep them somewhere safe
@@ -191,6 +233,7 @@ export function TwoStepVerification() {
     setNotice(null);
     setPassword("");
     setCode("");
+    setProof({ method: data?.preferred ?? enabledMethods[0] ?? "recovery", code: "" });
     setFlow({ step: "password", method });
   }
 
@@ -206,22 +249,33 @@ export function TwoStepVerification() {
     setPassword("");
     setCode("");
     refresh();
+    setProof({ method: proof.method, code: "" });
     if (result.recovery_codes && result.recovery_codes.length > 0) {
-      setFlow({ step: "recovery", codes: result.recovery_codes });
+      setFlow({ step: "recovery", codes: result.recovery_codes,
+                signedOut: result.other_sign_ins_ended ?? 0 });
     } else {
       setFlow(IDLE);
       setNotice(`${METHOD_LABEL[result.method]} is now on.`);
     }
   }
 
+  // Adding a method to an account that already has 2-step on needs a current
+  // code as well as the password; the very first method needs the password only.
+  const adding = Boolean(data?.enabled);
+
   const submitPassword = (method: TwoStepMethod) => run(async () => {
+    const factor = adding ? { method: proof.method, code: proof.code } : undefined;
     if (method === "totp") {
-      const enrolment = await startTotp(password);
+      const enrolment = factor ? await startTotp(password, factor) : await startTotp(password);
       setPassword("");
+      setProof({ method: proof.method, code: "" });
       setFlow({ step: "totp", enrolment });
     } else {
-      const sent = await startSentMethod(method, password);
+      const sent = factor
+        ? await startSentMethod(method, password, factor)
+        : await startSentMethod(method, password);
       setPassword("");
+      setProof({ method: proof.method, code: "" });
       setFlow({ step: "sent", method, sent });
     }
   }, "Could not start setting this up.");
@@ -238,7 +292,14 @@ export function TwoStepVerification() {
       setPassword("");
       setProof({ method: proof.method, code: "" });
       refresh();
-      setFlow({ step: "recovery", codes: recovery_codes });
+      setFlow({ step: "recovery", codes: recovery_codes, signedOut: null });
+      return;
+    }
+    if (action.kind === "default") {
+      await setPreferredMethod(action.method, body);
+      reset();
+      refresh();
+      setNotice(`${METHOD_LABEL[action.method]} is now offered first when you sign in.`);
       return;
     }
     const result = action.kind === "off"
@@ -249,12 +310,6 @@ export function TwoStepVerification() {
       ? "That method was removed. 2-step verification is still on."
       : "2-step verification is off. Signing in now needs only your password.");
   }, "Could not make that change.");
-
-  const makeDefault = (method: TwoStepMethod) => run(async () => {
-    await setPreferredMethod(method);
-    refresh();
-    setNotice(`${METHOD_LABEL[method]} is now offered first when you sign in.`);
-  }, "Could not change the default method.");
 
   return (
     <section aria-labelledby="security-two-step-heading">
@@ -268,10 +323,14 @@ export function TwoStepVerification() {
           </CardTitle>
           <p className="text-xs text-muted-foreground">
             With 2-step verification on, signing in needs your password and a code. You can switch
-            on any of the methods below, and use whichever you like each time. Turning it on does
-            not sign out the devices that are already signed in: use &quot;Sign out everywhere
-            else&quot; above if you want that. API keys and connected apps are separate
-            credentials; they keep working without a code, so revoke them if you want them gone.
+            on any of the methods below, and use whichever you like each time. Switching it on
+            signs out every other device and connected app: only this device stays signed in, and
+            the others have to sign in again with a code. API keys are separate credentials and
+            are not signed out; they keep working without a code, so{" "}
+            <Link href={API_KEYS_HREF} className="underline underline-offset-2">
+              review your API keys
+            </Link>{" "}
+            and revoke any you do not want.
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -287,8 +346,17 @@ export function TwoStepVerification() {
               <>
                 {data.locked_until && (
                   <p role="status" className="text-xs text-destructive">
-                    Too many wrong codes were entered. Codes are paused for this account until{" "}
-                    {new Date(data.locked_until).toLocaleTimeString()}.
+                    Too many wrong codes were entered on a signed-in device. Changes that need a
+                    code are paused until {new Date(data.locked_until).toLocaleTimeString()}.
+                    Signing in is not affected.
+                  </p>
+                )}
+                {data.sign_in_locked_until && (
+                  <p role="status" className="text-xs text-destructive">
+                    Someone entered your password and then too many wrong codes. Signing in with a
+                    code is paused until{" "}
+                    {new Date(data.sign_in_locked_until).toLocaleTimeString()}. If that was not
+                    you, change your password.
                   </p>
                 )}
                 <ul aria-label="2-step verification methods" className="divide-y divide-border text-sm">
@@ -314,7 +382,7 @@ export function TwoStepVerification() {
                           {item.enabled && data.preferred !== method && (
                             <Button size="sm" variant="outline" disabled={busy}
                                     aria-label={`Make ${METHOD_LABEL[method].toLowerCase()} the default`}
-                                    onClick={() => void makeDefault(method)}>
+                                    onClick={() => beginProof({ kind: "default", method })}>
                               Make default
                             </Button>
                           )}
@@ -362,13 +430,23 @@ export function TwoStepVerification() {
                   aria-label={`Set up ${METHOD_LABEL[flow.method].toLowerCase()}`}
                   onSubmit={(e) => { e.preventDefault(); void submitPassword(flow.method); }}>
               <h3 className="text-sm font-semibold">Set up {METHOD_LABEL[flow.method].toLowerCase()}</h3>
+              <p className="text-xs text-muted-foreground">
+                {adding
+                  ? "2-step verification is already on, so adding a method needs your password and a current code (or a recovery code)."
+                  : "Switching this on signs out every other device and connected app. They will need your password and a code to sign in again. API keys are not signed out."}
+              </p>
               <div className="space-y-1">
                 <Label htmlFor="two-step-password">Confirm your password</Label>
                 <Input id="two-step-password" type="password" autoComplete="current-password"
                        required value={password} onChange={(e) => setPassword(e.target.value)} />
               </div>
+              {adding && (
+                <TwoStepCodeFields methods={enabledMethods} value={proof} onChange={setProof}
+                                   disabled={busy} />
+              )}
               <div className="flex gap-2">
-                <Button type="submit" size="sm" disabled={busy || !password}>
+                <Button type="submit" size="sm"
+                        disabled={busy || !password || (adding && !proof.code.trim())}>
                   {busy ? "Checking…" : "Continue"}
                 </Button>
                 <Button type="button" size="sm" variant="outline" onClick={reset}>Cancel</Button>
@@ -432,7 +510,7 @@ export function TwoStepVerification() {
           )}
 
           {flow.step === "recovery" && (
-            <RecoveryCodes codes={flow.codes} onDone={() => {
+            <RecoveryCodes codes={flow.codes} signedOut={flow.signedOut} onDone={() => {
               reset();
               setNotice("2-step verification is on. You will be asked for a code the next time you sign in.");
             }} />
@@ -448,7 +526,9 @@ export function TwoStepVerification() {
                   ? "The codes you saved before will stop working."
                   : flow.action.kind === "off"
                     ? "Your authenticator key, saved codes and recovery codes are deleted. Signing in will need only your password."
-                    : "If this is your only method, 2-step verification is turned off."}
+                    : flow.action.kind === "default"
+                      ? "This method will be offered first when you sign in."
+                      : "If this is your only method, 2-step verification is turned off."}
                 {" "}Enter your password and a current code (or a recovery code).
               </p>
               <div className="space-y-1">

@@ -38,13 +38,22 @@ cannot interleave with a batch start. The write itself is conditional
 the cutoff`), so a chain that reported progress between the read and the
 write is left alone, and a second clear finds nothing to do.
 
-KNOWN LIMIT (also in the spec). A stage task that is still waiting in the
-queue for a cleared batch -- a worker that was down longer than the window --
-will run when the worker returns: every stage begins by writing its own stage
-on the batch (lead_tasks._set_stage) and does not look at FAILED first. The
-window is the same one lead_batch_resume and lead_recovery already trust
-before re-running a chain, and the spend guard still caps the result, but it
-is why nothing here clears on a timer.
+A LATE STAGE TASK DOES NOTHING. A stage task still waiting in the queue for a
+cleared batch -- a worker that was down longer than the window -- used to run
+when the worker returned and bring the batch back to life beside the new
+search. `lead_tasks._stage_may_run` now refuses a batch for which
+`was_cleared` is true before any provider is called. A deliberate revival
+(lead_batch_resume, lead_recovery) rewrites the stage and clears the error
+first, so it still runs.
+
+KNOWN LIMIT (also in the spec). A stage that has STARTED writes a heartbeat;
+a stage WAITING IN THE QUEUE writes nothing, and nothing here can see the
+queue. So with the worker down or backlogged for longer than the window, a
+live search reads as stalled, and clearing it ends that search: its leads
+stay, the new search pays for sourcing again. Not safe to use while the
+worker is down. The preview says so (`caution`) whenever the batch last
+moved more recently than the broker would still redeliver its task
+(`queue_window`); it is why nothing here clears on a timer.
 
 DRY RUN (the default). Returns exactly the report applying returns -- the
 same keys and values but `dry_run` -- and writes nothing.
@@ -57,12 +66,13 @@ TENANCY (R-C4). The caller passes a strategy it has ALREADY ownership-checked
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.logging import get_logger
 from app.db.models import BatchStage, Lead, LeadBatch, LeadStatus, Strategy, User
 
@@ -78,6 +88,18 @@ CLEARED_PREFIX = "stalled lead search cleared"
 # ---- the rate limit of the route and of the Doctor's fix --------------------
 RATE_SCOPE = "lead_search_clear"
 RATE_SETTING = "RATE_LIMIT_AI_ACTION"
+#: Previews have a bucket of their own, and a generous one: a preview writes
+#: nothing and starts nothing, and it must never use up the slots of the
+#: apply it exists to inform.
+PREVIEW_RATE_SCOPE = "lead_search_clear_preview"
+PREVIEW_RATE_SETTING = "RATE_LIMIT_CRM_WRITE"
+
+
+def rate_bucket(dry_run: bool) -> tuple[str, str]:
+    """(scope, setting name) of the rate limit for a preview or an apply."""
+    if dry_run:
+        return PREVIEW_RATE_SCOPE, PREVIEW_RATE_SETTING
+    return RATE_SCOPE, RATE_SETTING
 
 # ---- next-step vocabulary: stable strings, callers match on them -----------
 STEP_LEAD_RECOVERY = "lead_recovery"
@@ -103,6 +125,36 @@ def _aware(value: datetime | None) -> datetime | None:
 
 def _stamp(value: datetime) -> str:
     return f"{value:%Y-%m-%d %H:%M} UTC"
+
+
+def queue_window() -> timedelta:
+    """How long a stage task can still be sitting in the queue, as far as
+    anything here can know: the broker's redelivery (visibility) timeout that
+    app/workers/celery_app.py configures. Not a probe of the queue -- there
+    is none -- only the bound on what an unseen queue could still hold."""
+    return timedelta(seconds=settings.pipeline_task_timeout_seconds + 600)
+
+
+def _span(delta: timedelta) -> str:
+    minutes = max(int(delta.total_seconds() // 60), 1)
+    if minutes < 120:
+        return f"{minutes} minute" + ("" if minutes == 1 else "s")
+    return f"{minutes // 60} hours"
+
+
+def queue_caution(last_moved: datetime, now: datetime) -> str | None:
+    """The sentence a preview carries for a stalled batch that moved recently
+    enough for its next step to be merely waiting in the queue; None for one
+    silent longer than `queue_window()`."""
+    silent = now - last_moved
+    if silent >= queue_window():
+        return None
+    return (f"This search last moved {_span(silent)} ago. If the background worker is "
+            "stopped or behind, its next step may only be waiting its turn, and that "
+            "cannot be seen from here. Clearing ends this search for good (a step that "
+            "arrives later does nothing) and the new search pays for finding leads again. "
+            f"If the worker may be down, wait until the search has been silent for "
+            f"{_span(queue_window())} before clearing it.")
 
 
 def _plural(count: int, noun: str = "lead") -> str:
@@ -159,7 +211,7 @@ def _next_steps(by_status: dict[str, int], stranded: int) -> list[dict]:
 
 
 def _describe(db: Session, strategy: Strategy, batch: LeadBatch,
-              last_moved: datetime) -> dict:
+              last_moved: datetime, now: datetime) -> dict:
     """One stalled batch, as the report carries it. Reads only."""
     rows = db.execute(
         select(Lead.status, func.count(Lead.id))
@@ -186,6 +238,7 @@ def _describe(db: Session, strategy: Strategy, batch: LeadBatch,
         "leads_total": total,
         "leads_by_status": by_status,
         "next_steps": _next_steps(by_status, stranded),
+        "caution": queue_caution(last_moved, now),
         "summary": (f"The lead search that started on "
                     f"{_stamp(started or last_moved)} stopped at the "
                     f"{stage.replace('_', ' ')} stage and has not moved since "
@@ -268,7 +321,7 @@ def clear_stalled(db: Session, strategy: Strategy, *, now: datetime | None = Non
         if last_moved is None:
             skipped.append(_running(batch))
             continue
-        entry = _describe(db, strategy, batch, last_moved)
+        entry = _describe(db, strategy, batch, last_moved, now)
         if not dry_run:
             # Conditional on the row STILL being what was read: non-terminal
             # and not moved since the cutoff. A chain that came back to life

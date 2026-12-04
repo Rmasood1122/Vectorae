@@ -444,15 +444,42 @@ class TestRoute:
         assert _audit_rows(db_session) == []
 
     def test_it_is_rate_limited(self, client, db_session, verified_strategy, monkeypatch):
+        """Requirement change (docs/features/stuck-lead-search.md, "The
+        route"): this test used to spend the apply's two slots on PREVIEWS and
+        expect the apply to be refused. A preview must never block the apply
+        it informs, so previews are now counted in their own bucket; the
+        apply is limited exactly as before, by applies."""
         monkeypatch.setattr(settings, "RATE_LIMIT_AI_ACTION", 2)
-        _batch(db_session, verified_strategy, m.BatchStage.SOURCING, touched=STALE)
 
-        assert _post(client, verified_strategy).status_code == 200
-        assert _post(client, verified_strategy).status_code == 200
+        assert _post(client, verified_strategy, dry_run=False).status_code == 409
+        assert _post(client, verified_strategy, dry_run=False).status_code == 409
         r = _post(client, verified_strategy, dry_run=False)
 
         assert r.status_code == 429, r.text
         assert r.json()["detail"]["error"] == "rate_limit_exceeded"
+
+    def test_previews_never_use_up_the_applys_slots(self, client, db_session,
+                                                    verified_strategy, monkeypatch):
+        monkeypatch.setattr(settings, "RATE_LIMIT_AI_ACTION", 2)
+        dead = _batch(db_session, verified_strategy, m.BatchStage.SOURCING, touched=STALE)
+
+        for _ in range(5):
+            assert _post(client, verified_strategy).status_code == 200
+        r = _post(client, verified_strategy, dry_run=False)
+
+        assert r.status_code == 200, r.text
+        assert _batch_state(db_session, dead)[0] is m.BatchStage.FAILED
+
+    def test_previews_have_a_limit_of_their_own(self, client, db_session,
+                                                verified_strategy, monkeypatch):
+        monkeypatch.setattr(settings, lead_search_recovery.PREVIEW_RATE_SETTING, 2)
+
+        assert _post(client, verified_strategy).status_code == 200
+        assert _post(client, verified_strategy).status_code == 200
+        r = _post(client, verified_strategy)
+
+        assert r.status_code == 429, r.text
+        assert lead_search_recovery.PREVIEW_RATE_SETTING != lead_search_recovery.RATE_SETTING
 
     def test_the_route_is_in_the_rate_limit_ordering_guard(self):
         from tests.test_rate_limit_ordering import RATE_LIMITED_ROUTES

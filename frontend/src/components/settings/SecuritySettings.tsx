@@ -23,7 +23,9 @@ import { MonitorSmartphone, ShieldCheck } from "lucide-react";
 import { clearSession } from "@/lib/api/client";
 import {
   ACTIVITY_PAGE_SIZE,
+  ACTOR_LABEL,
   SIGN_INS_PAGE_SIZE,
+  activityActor,
   activityDetailText,
   lifetimeWords,
   listActivity,
@@ -39,6 +41,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { AsyncState } from "@/components/ui/skeleton";
 import { TwoStepVerification } from "@/components/settings/TwoStepSection";
+// Lazy: recharts loads as its own chunk the first time this tab renders, not
+// with the rest of Settings. signIns.ts itself imports no chart code.
+import {
+  LazySignInsByDeviceDonut,
+  LazySignInsPerDayChart,
+} from "@/components/analytics/signInCharts.lazy";
+import { signInsByDevice, signInsPerDay } from "@/components/analytics/signIns";
 
 export const SIGN_INS_KEY = "account-security-sign-ins";
 export const ACTIVITY_KEY = "account-security-activity";
@@ -92,6 +101,48 @@ function Pager({
         Next
       </Button>
     </nav>
+  );
+}
+
+function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+/** Two charts built from the sign-ins ALREADY LISTED above -- the page that
+ *  is loaded, with the same "show ended" filter -- and nothing else. They are
+ *  one page of a longer list whenever `total` is larger, and both the caption
+ *  here and each chart say so: a page is never shown as a total (M-97). */
+export function SignInCharts({
+  items, total, endedShown,
+}: { items: SignIn[]; total: number; endedShown: boolean }) {
+  if (items.length === 0) return null;
+  const zone = browserTimeZone();
+  const partial = { shown: items.length, total };
+  const which = endedShown ? "sign-ins" : "active sign-ins";
+  const scope = total > items.length
+    ? `the ${items.length} ${which} listed above, out of ${total}. They are not a full history`
+    : `the ${items.length} ${which} listed above`;
+  return (
+    <div className="space-y-3" role="group" aria-label="Sign-in charts">
+      <p className="text-xs text-muted-foreground">
+        These charts count only {scope}.
+        {endedShown ? "" : " Tick \"Show ended sign-ins\" to include the ones that are over."}
+        {" "}A sign-in is counted on the day it was first seen.
+      </p>
+      <div className="grid gap-3 md:grid-cols-2">
+        <LazySignInsPerDayChart
+          days={signInsPerDay(items.map((item) => item.first_seen_at), zone)}
+          timezone={zone} partial={partial} />
+        <LazySignInsByDeviceDonut
+          devices={signInsByDevice(items.map((item) =>
+            item.kind === "connector" ? (item.connector_name || "Connected assistant") : item.device))}
+          partial={partial} />
+      </div>
+    </div>
   );
 }
 
@@ -178,9 +229,10 @@ export function SignedInDevices() {
           </CardTitle>
           <p className="text-xs text-muted-foreground">
             Each sign-in to your account, newest first. The address is the network (IP) address
-            the sign-in came from; no city or country is looked up. The device name is read from
-            what the browser reports about itself. A device you sign out can keep working for up
-            to {lag}, until its current access expires; it cannot renew it.
+            the sign-in came from; no city or country is looked up. The address is the one
+            reported by the network path and can be inaccurate or forged. The device name is read
+            from what the browser reports about itself. A device you sign out can keep working
+            for up to {lag}, until its current access expires; it cannot renew it.
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -242,6 +294,9 @@ export function SignedInDevices() {
               <Pager label="Sign-in" offset={data.offset} limit={data.limit} total={data.total}
                      shown={data.items.length} onChange={setOffset} />
             )}
+            {data && (
+              <SignInCharts items={data.items} total={data.total} endedShown={showEnded} />
+            )}
           </AsyncState>
         </CardContent>
       </Card>
@@ -290,7 +345,11 @@ export function RecentActivity() {
           </CardTitle>
           <p className="text-xs text-muted-foreground">
             Security events on your account, newest first: sign-ins, failed sign-ins, password
-            changes, API keys, connected assistants, exports and deletions.
+            changes, API keys, connected assistants, exports and deletions. For something you did,
+            the address shown is the one reported by the network path and can be inaccurate or
+            forged. For something done by someone else, you are told who it was in general terms
+            (a member of your workspace, or a Vectorae administrator) and not their address or
+            device.
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -300,6 +359,7 @@ export function RecentActivity() {
             <ul aria-label="Security events" className="divide-y divide-border text-sm">
               {data?.items.map((item) => {
                 const extra = activityDetailText(item);
+                const actor = activityActor(item);
                 return (
                   <li key={item.id} className="space-y-0.5 py-2">
                     <p className="font-medium">
@@ -308,9 +368,9 @@ export function RecentActivity() {
                     </p>
                     <p className="text-xs text-muted-foreground">
                       {when(item.at)}
-                      {item.by_you
+                      {actor === "you"
                         ? ` · Address ${item.ip ?? "not recorded"} · ${item.device ?? "Unknown device"}`
-                        : " · By a member of your workspace"}
+                        : ` · ${ACTOR_LABEL[actor]}`}
                     </p>
                   </li>
                 );
