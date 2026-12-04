@@ -304,6 +304,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/integrations/tools/signalforge/test` | admin | `app.api.tool_integrations` | `signalforge_test` |
 | POST | `/integrations/{provider}/test` | user | `app.api.ui_support` | `test_integration` |
 | GET | `/launch/lawful-basis` | user | `app.api.sequences` | `launch_lawful_basis` |
+| GET | `/launch/standing-lawful-basis` | user | `app.api.sequences` | `standing_lawful_basis` |
 | GET | `/leads` | user | `app.api.leads` | `list_all_leads` |
 | DELETE | `/leads/{lead_id}` | user | `app.api.leads` | `gdpr_delete_lead` |
 | GET | `/leads/{lead_id}` | user | `app.api.leads` | `get_lead` |
@@ -486,6 +487,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/send-reviews/{review_id}/reject` | user | `app.api.send_reviews` | `reject_send_review` |
 | DELETE | `/sequences/{sequence_id}` | user | `app.api.sequences` | `delete_sequence` |
 | GET | `/sequences/{sequence_id}` | user | `app.api.sequences` | `get_sequence` |
+| PATCH | `/sequences/{sequence_id}` | user | `app.api.sequences` | `update_sequence` |
 | POST | `/sequences/{sequence_id}/approve` | user | `app.api.sequences` | `approve_sequence` |
 | GET | `/sequences/{sequence_id}/completion` | user | `app.api.sequences` | `sequence_completion_metrics` |
 | POST | `/sequences/{sequence_id}/enroll` | user | `app.api.sequences` | `enroll` |

@@ -1,43 +1,88 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 
-/** Minimal accessible modal (native <dialog>) + confirm helper. */
+/** Minimal accessible modal (native <dialog>) + confirm helper.
+ *
+ *  `showModal()` gives the dialog role, makes the rest of the page inert,
+ *  closes on Escape and moves focus in. On top of that:
+ *    - the dialog is named by its visible title (aria-labelledby);
+ *    - focus goes back to whatever opened it when it closes or unmounts;
+ *    - `locked` keeps it open while a request is in flight. Escape fires a
+ *      cancellable `cancel` event, which is refused; and because a browser
+ *      may close a dialog on a repeated Escape WITHOUT a cancellable event,
+ *      a `close` that arrives while locked re-opens it at once -- otherwise
+ *      the element is closed while the owner's state still says open, and
+ *      the answer to the request lands in a dialog nobody can see. */
 export function Modal({
   open,
   onClose,
   title,
   children,
   className,
+  locked = false,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
   className?: string;
+  /** While true the dialog cannot be dismissed (Escape, ✕). */
+  locked?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const opener = useRef<Element | null>(null);
+  const titleId = useId();
+
+  const restoreFocus = () => {
+    const from = opener.current;
+    opener.current = null;
+    if (from instanceof HTMLElement && from.isConnected) from.focus();
+  };
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
+    if (open && !el.open) {
+      opener.current = document.activeElement;
+      el.showModal();
+      // The browser focuses the first control; where it did not, the dialog
+      // itself takes focus so the keyboard is inside it.
+      if (!el.contains(document.activeElement)) el.focus();
+    }
     if (!open && el.open) el.close();
   }, [open]);
+
+  // Unmounted while open (most callers render it conditionally): the
+  // browser's own focus return does not happen for a removed element.
+  useEffect(() => restoreFocus, []);
+
   return (
     <dialog
       ref={ref}
-      onClose={onClose}
-      aria-label={title}
+      tabIndex={-1}
+      onCancel={(e) => { if (locked) e.preventDefault(); }}
+      onClose={() => {
+        const el = ref.current;
+        if (locked && open && el && !el.open) {
+          el.showModal();
+          return;
+        }
+        restoreFocus();
+        onClose();
+      }}
+      aria-modal="true"
+      aria-labelledby={titleId}
       className={cn(
         "w-full max-w-lg rounded-lg border border-border bg-card p-0 text-card-foreground backdrop:bg-black/50",
         className,
       )}
     >
       <div className="flex items-center justify-between border-b border-border p-4">
-        <h2 className="font-semibold">{title}</h2>
-        <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close">
+        <h2 id={titleId} className="font-semibold">{title}</h2>
+        <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close" disabled={locked}>
           ✕
         </Button>
       </div>

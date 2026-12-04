@@ -7,7 +7,7 @@ New MCP tools have been added to allow cross-workspace operations from a single 
 ## New Tools
 
 ### 1. `run_outbound_in_workspace`
-**Sends outreach mails in any workspace**
+**Runs the pipeline for one strategy in any workspace** (write tool: needs `leadpilot:write`)
 
 ```
 Parameters:
@@ -15,8 +15,9 @@ Parameters:
 - workspace_id (required): Target workspace ID from list_workplaces
 
 Returns:
-- Messages dispatched now
-- Pipeline triggered confirmation
+- The same result as run_outbound (docs/features/run-pipeline.md): ok, summary,
+  nothing_happened, sourcing, enrollment, autopilot, messages_dispatched_now
+- workspace_id
 ```
 
 **Use Case**: Trigger a campaign from email's workspace without switching accounts.

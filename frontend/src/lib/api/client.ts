@@ -27,6 +27,7 @@ import {
 } from "../auth-session";
 import { isNative } from "../platform";
 import { WORKSPACE_HEADER, getActiveWorkspace, setActiveWorkspace } from "../workspace";
+import { SESSION_ENDED_EVENT } from "../sessionEvents";
 
 /** PERSISTENT SIGN-IN
  *
@@ -60,11 +61,18 @@ export class ApiError extends Error {
   /** The machine-readable `detail.error` of a structured refusal
    *  (e.g. "daily_ai_limit_reached"); undefined for a plain string detail. */
   code?: string;
-  constructor(status: number, detail: string, code?: string) {
+  /** Seconds until the same request may be sent again: the `retry_after` of
+   *  a 429 `rate_limit_exceeded` body (app/core/rate_limiting.py). Read from
+   *  the body, not the Retry-After header -- a cross-origin response only
+   *  exposes that header when CORS lists it. Undefined when the server did
+   *  not say. */
+  retryAfter?: number;
+  constructor(status: number, detail: string, code?: string, retryAfter?: number) {
     super(detail);
     this.status = status;
     this.detail = detail;
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -146,12 +154,37 @@ export function saveSession(tokens: {
   scheduleProactiveRefresh(tokens.expires_in);
 }
 
+export { SESSION_ENDED_EVENT };
+
+let sessionEpochCounter = 0;
+
+/** A number that changes every time the session ends or is replaced. Work
+ *  that spans several requests (the Run Pipeline loop) reads it at the start
+ *  and stops when it has changed, so it can never carry on with the next
+ *  account's token. */
+export function sessionEpoch(): number {
+  return sessionEpochCounter;
+}
+
+/** Drop everything that belongs to the account that was signed in, short of
+ *  the tokens themselves: the selected workspace (a preference of THAT
+ *  account; the next one must start in its own personal workspace) and, via
+ *  the event, every in-memory cache. */
+export function announceSessionEnded(): void {
+  sessionEpochCounter += 1;
+  setActiveWorkspace(null);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+  }
+}
+
 export function clearSession() {
   if (proactiveRefreshTimer) {
     clearTimeout(proactiveRefreshTimer);
     proactiveRefreshTimer = null;
   }
   void clearAuthSession();
+  announceSessionEnded();
 }
 
 /** Synchronous: is there an access token in THIS tab right now? A returning
@@ -182,6 +215,7 @@ export async function restoreSession(): Promise<boolean> {
 export async function normalizeError(resp: Response): Promise<ApiError> {
   let detail = `${resp.status} ${resp.statusText}`;
   let code: string | undefined;
+  let retryAfter: number | undefined;
   try {
     const data = await resp.json();
     if (typeof data.detail === "string") detail = data.detail;
@@ -201,11 +235,31 @@ export async function normalizeError(resp: Response): Promise<ApiError> {
       // Structured refusals: 402 plan_limit_exceeded, 429 daily_ai_limit_reached.
       detail = data.detail.message;
       if (typeof data.detail.error === "string") code = data.detail.error;
+    } else if (
+      data.detail &&
+      typeof data.detail === "object" &&
+      typeof data.detail.error === "string"
+    ) {
+      // A structured refusal with NO message: the request rate limiter's 429
+      // is {error: "rate_limit_exceeded", retry_after, limit, window}. The
+      // code is kept so callers can tell it from any other 429; the detail
+      // stays the status line, because there is no sentence to show.
+      code = data.detail.error;
+    }
+    if (
+      data.detail &&
+      typeof data.detail === "object" &&
+      !Array.isArray(data.detail) &&
+      typeof data.detail.retry_after === "number" &&
+      Number.isFinite(data.detail.retry_after) &&
+      data.detail.retry_after > 0
+    ) {
+      retryAfter = data.detail.retry_after;
     }
   } catch {
     /* non-JSON body — keep the status line */
   }
-  return new ApiError(resp.status, detail, code);
+  return new ApiError(resp.status, detail, code, retryAfter);
 }
 
 let refreshInflight: Promise<boolean> | null = null;

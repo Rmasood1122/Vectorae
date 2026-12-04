@@ -1,9 +1,11 @@
 """Sequence endpoints — create, enroll, inspect (M3)."""
 
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -34,7 +36,7 @@ from app.db.models import (
     WhatsAppTemplate,
     WhatsAppTemplateStatus,
 )
-from app.services import sequence_admin
+from app.services import rbac, sequence_admin, standing_enrollment
 from app.services import sequence_engine as engine
 from app.services.whatsapp_templates import TemplateError, _validate_variable_descriptions
 
@@ -138,10 +140,70 @@ class StepIn(BaseModel):
         "request")
 
 
+#: A booking link's host: dot-separated labels of letters, digits and hyphens,
+#: ending in an alphabetic label ("calendly.com", "book.example.co.uk") or an
+#: internationalised one in its ASCII form ("xn--p1ai").
+_BOOKING_HOST = re.compile(r"(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)", re.I)
+_PUNYCODE = "xn--"
+
+
+def _punycode_labels_decode(host: str) -> bool:
+    """Every "xn--" label of `host` is real punycode for a non-ASCII name.
+    A browser's URL parser refuses a host with one that is not."""
+    for label in host.lower().split("."):
+        if not label.startswith(_PUNYCODE):
+            continue
+        try:
+            decoded = label[len(_PUNYCODE):].encode("ascii").decode("punycode")
+            # The round trip through the standard library's IDNA codec also
+            # refuses a name made of characters no host name may contain.
+            if not decoded or decoded.isascii() or decoded.encode("idna") != label.encode():
+                return False
+        except (UnicodeError, ValueError):
+            return False
+    return True
+BOOKING_URL_INVALID = ("booking_url must be a full web address starting with http:// or "
+                       "https://, for example https://calendly.com/you/intro")
+
+
+def booking_url_or_none(value: str | None) -> str | None:
+    """`value` trimmed when it is a web address with a host; None for a blank.
+    Raises ValueError otherwise.
+
+    The email renderer keeps only links that match the sequence's booking_url
+    (message_personalization.strip_foreign_links), so a stored value that is
+    not a link silently leaves every email without one. No looser than the
+    web form's own check (parseBookingUrl, CreateSequenceModal.tsx): http or
+    https, no whitespace, a host with a dot, a usable port. Deliberately a
+    little stricter on the host (no bare IP address, no percent sign), so
+    nothing this accepts is something the form's URL parser refuses."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    if any(ch.isspace() or not ch.isprintable() for ch in text):
+        raise ValueError(BOOKING_URL_INVALID)
+    if not re.match(r"https?://", text, re.I):
+        raise ValueError(BOOKING_URL_INVALID)
+    try:
+        parts = urlsplit(text)
+        host, _port = parts.hostname or "", parts.port     # .port raises on a bad one
+    except ValueError:
+        raise ValueError(BOOKING_URL_INVALID) from None
+    if not _BOOKING_HOST.fullmatch(host) or not _punycode_labels_decode(host):
+        raise ValueError(BOOKING_URL_INVALID)
+    return text
+
+
 class SequenceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     channel: ChannelType = ChannelType.EMAIL
     booking_url: str | None = Field(default=None, max_length=500)
+
+    @field_validator("booking_url")
+    @classmethod
+    def _booking_url_is_a_web_address(cls, value: str | None) -> str | None:
+        return booking_url_or_none(value)
+
     steps: list[StepIn] = Field(min_length=1, max_length=SEQUENCE_STEP_CAP)
     # Local business mode, Part B: "customers" = a win-back sequence for the
     # business's own opted-in customers (flag customer_winback_enabled).
@@ -155,6 +217,42 @@ class SequenceCreate(BaseModel):
         description="Optional: run this campaign for N days, then stop it "
                     "automatically (no more enrollment or sends). Omitted = "
                     "no limit. Can also be set on first enroll if left unset here.")
+    # --- Standing sequence (docs/features/standing-sequence.md) ------------
+    auto_enroll: bool = Field(
+        default=False,
+        description="Enroll this strategy's verified leads that are in no sequence "
+                    "into this sequence automatically, a capped number per run, "
+                    "until auto_enroll_days have passed. Email sequences only; "
+                    "refused while Autopilot is on. Needs the two confirmation "
+                    "fields below. One per strategy.")
+    auto_enroll_days: int | None = Field(
+        default=None, ge=1, le=standing_enrollment.MAX_DAYS,
+        description="How many days automatic enrolment runs from now (default 30). "
+                    "It bounds ENROLMENT only: people already enrolled keep "
+                    "receiving their remaining steps after it.")
+    # LEGAL GUARD (app/services/standing_enrollment.py): confirmed once here
+    # and STORED, instead of on every enroll call. Optional in the schema so
+    # a missing one gets the guard's own 422, not a bare "field required".
+    auto_enroll_confirmed: bool | None = Field(
+        default=None, description="Must be true when auto_enroll is true: you confirm a "
+        "lawful basis to contact the leads it will enroll (text at GET "
+        "/launch/standing-lawful-basis)")
+    auto_enroll_text_version: str | None = Field(
+        default=None, max_length=60,
+        description="The version of the confirmation text you were shown")
+
+
+class SequencePatch(BaseModel):
+    """A PARTIAL sequence update: every field optional, nothing defaulted
+    (the StepPatch rule -- a creation model here would be a PUT). Only
+    `auto_enroll` and its duration are changeable today; the two confirmation
+    fields are read when it is being switched ON or its end date changed."""
+
+    auto_enroll: bool | None = None
+    auto_enroll_days: int | None = Field(default=None, ge=1,
+                                         le=standing_enrollment.MAX_DAYS)
+    auto_enroll_confirmed: bool | None = None
+    auto_enroll_text_version: str | None = Field(default=None, max_length=60)
 
 
 class StepOut(StepIn):
@@ -230,6 +328,19 @@ class SequenceOut(BaseModel):
     steps: list[StepOut]
     audience: str = "prospects"
     campaign_ends_at: datetime | None = None
+    auto_enroll: bool = False
+    auto_enroll_confirmed_at: datetime | None = None
+    auto_enroll_text_version: str | None = None
+    # After this nobody NEW is enrolled; the sequence itself is not stopped.
+    auto_enroll_ends_at: datetime | None = None
+    # The last automatic enrolment run: when, why it enrolled nobody (null =
+    # it enrolled), and how many it enrolled.
+    auto_enroll_last_run_at: datetime | None = None
+    auto_enroll_last_reason: str | None = None
+    auto_enroll_last_enrolled: int | None = None
+    # Eligible leads the pacing caps left for the next run (null = the last
+    # run was refused before pacing).
+    auto_enroll_last_held_back: int | None = None
 
 
 class EnrollRequest(BaseModel):
@@ -305,14 +416,73 @@ def launch_lawful_basis(current_user: User = Depends(get_current_user)) -> dict:
     return launch_consent.text()
 
 
+@router.get("/launch/standing-lawful-basis")
+def standing_lawful_basis(current_user: User = Depends(get_current_user)) -> dict:
+    """The confirmation text a person must accept to switch automatic
+    enrolment on for a sequence (`auto_enroll`)."""
+    return standing_enrollment.lawful_basis()
+
+
+STANDING_FORBIDDEN = ("Switching on automatic enrolment needs the account owner or a "
+                      "workspace manager, signed in (not a personal API key): it launches "
+                      "outreach without a separate approval.")
+
+
+def _require_standing_actor(request: Request) -> None:
+    """Who may switch auto-enrol ON: the Autopilot opt-in rule. An SDR's
+    launch needs a manager's approval and a standing sequence would enrol
+    without one; an API key cannot confirm a lawful basis."""
+    if (getattr(request.state, "auth_via", None) == "api_key"
+            or not rbac.at_least(_role(request), "manager")):
+        raise HTTPException(status_code=403, detail={
+            "error": "standing_enrollment_forbidden", "message": STANDING_FORBIDDEN})
+
+
+def _standing_http_error(exc: standing_enrollment.StandingEnrollmentError) -> HTTPException:
+    if isinstance(exc, standing_enrollment.ConfirmationRequired):
+        return HTTPException(status_code=422, detail={
+            "error": "standing_confirmation_required", "message": str(exc)})
+    if isinstance(exc, standing_enrollment.StandingSequenceExists):
+        return HTTPException(status_code=409, detail={
+            "error": "standing_sequence_exists", "message": str(exc),
+            "sequence_id": str(exc.sequence_id)})
+    if isinstance(exc, standing_enrollment.EmailOnly):
+        return HTTPException(status_code=409, detail={
+            "error": "standing_email_only", "message": str(exc)})
+    if isinstance(exc, standing_enrollment.AutopilotIsOn):
+        return HTTPException(status_code=409, detail={
+            "error": "standing_autopilot_on", "message": str(exc)})
+    if isinstance(exc, standing_enrollment.DurationInvalid):
+        return HTTPException(status_code=422, detail={
+            "error": "standing_duration_invalid", "message": str(exc)})
+    return HTTPException(status_code=409, detail={
+        "error": "standing_sequence_unavailable", "message": str(exc)})
+
+
 @router.post("/strategies/{strategy_id}/sequences", response_model=SequenceOut, status_code=201)
 def create_sequence(
     strategy_id: uuid.UUID,
     body: SequenceCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Sequence:
     strategy = _owned_strategy(db, strategy_id, current_user)
+    if body.auto_enroll_days is not None and not body.auto_enroll:
+        raise _standing_http_error(standing_enrollment.DurationInvalid(
+            "auto_enroll_days needs auto_enroll: true"))
+    if body.auto_enroll:
+        # Refused BEFORE anything is created (the Autopilot opt-in order).
+        _require_standing_actor(request)
+        try:
+            standing_enrollment.check_switch_on(
+                db, strategy_id=strategy.id, channel=body.channel, audience=body.audience,
+                confirmed=body.auto_enroll_confirmed,
+                text_version=body.auto_enroll_text_version,
+                step_channels=[s.channel for s in body.steps],
+                days=body.auto_enroll_days)
+        except standing_enrollment.StandingEnrollmentError as exc:
+            raise _standing_http_error(exc) from None
     # The per-step shape rules live in sequence_admin, so a step appended
     # later (append_steps) is held to exactly what one created here is.
     try:
@@ -381,6 +551,18 @@ def create_sequence(
                             followup_enabled=s.followup_enabled,
                             followup_delay_hours=s.followup_delay_hours,
                             linkedin_action=s.linkedin_action))
+    if body.auto_enroll:
+        # One commit for the sequence, its confirmation and both audit rows.
+        try:
+            standing_enrollment.set_auto_enroll(
+                db, sequence, enabled=True, confirmed=body.auto_enroll_confirmed,
+                text_version=body.auto_enroll_text_version, days=body.auto_enroll_days,
+                actor_id=_actor(request, current_user).id, owner_id=current_user.id,
+                request=request)
+        except standing_enrollment.StandingEnrollmentError as exc:
+            db.rollback()
+            raise _standing_http_error(exc) from None
+        return sequence
     db.commit()
     db.refresh(sequence)
     return sequence
@@ -712,6 +894,55 @@ def list_approvals(
         "note": s.approval_note,
         "lead_statuses": (s.approval_payload_json or {}).get("lead_statuses", []),
     } for s, name in rows]
+
+
+@router.patch("/sequences/{sequence_id}", response_model=SequenceOut)
+def update_sequence(
+    sequence_id: uuid.UUID,
+    body: SequencePatch,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Sequence:
+    """Partially update a sequence. Only the fields you send change.
+
+    `auto_enroll: true` switches automatic enrolment ON for
+    `auto_enroll_days` (default 30) and needs `auto_enroll_confirmed: true` +
+    the current `auto_enroll_text_version` (422
+    `standing_confirmation_required`). Refused with 409 for a second standing
+    sequence (`standing_sequence_exists`), a sequence or step that is not
+    email (`standing_email_only`) and a strategy with Autopilot on
+    (`standing_autopilot_on`). Sending `auto_enroll_days` for a sequence that
+    is already on changes its end date -- counted from now -- and needs the
+    confirmation again. `false` switches it off and needs no confirmation: it
+    stops NEW enrolments only. Nothing is enrolled by this call
+    (docs/features/standing-sequence.md).
+    """
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    provided = body.model_dump(exclude_unset=True)
+    wanted = provided.get("auto_enroll")
+    days = provided.get("auto_enroll_days")
+    if wanted is None and days is not None:
+        if not sequence.auto_enroll:
+            raise _standing_http_error(standing_enrollment.DurationInvalid(
+                "auto_enroll_days needs auto_enroll: true (automatic enrolment "
+                "is off for this sequence)"))
+        wanted = True                       # a new end date is a new confirmation
+    if wanted is None or (wanted is False and not sequence.auto_enroll):
+        return sequence                     # nothing asked for, or already off
+    if wanted:
+        _require_standing_actor(request)
+    try:
+        return standing_enrollment.set_auto_enroll(
+            db, sequence, enabled=wanted,
+            confirmed=provided.get("auto_enroll_confirmed"),
+            text_version=provided.get("auto_enroll_text_version"),
+            days=days if wanted else None,
+            actor_id=_actor(request, current_user).id, owner_id=current_user.id,
+            request=request)
+    except standing_enrollment.StandingEnrollmentError as exc:
+        db.rollback()
+        raise _standing_http_error(exc) from None
 
 
 @router.get("/sequences/{sequence_id}", response_model=None)

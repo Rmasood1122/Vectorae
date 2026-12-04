@@ -1,4 +1,5 @@
-import { api, saveSession, clearSession, usesCookieTransport, ApiError } from "./client";
+import { api, saveSession, clearSession, announceSessionEnded, usesCookieTransport,
+         ApiError } from "./client";
 import { getRefreshToken } from "../auth-session";
 import { resetAuthStore } from "../stores/authStore";
 import type { TokenBundle, UserOut } from "./types";
@@ -25,6 +26,9 @@ export async function signup(
     body: source ? { email, password, source } : { email, password },
     auth: false,
   });
+  // A new account in this tab: nothing of whoever was signed in before may
+  // survive into it (cached rows, the selected workspace, a running loop).
+  announceSessionEnded();
   saveSession(bundle);
   return bundle;
 }
@@ -36,6 +40,8 @@ export async function login(email: string, password: string, rememberMe = true):
     body: { email, password, remember_me: rememberMe },
     auth: false,
   });
+  // Signing in replaces whoever was signed in on this tab (see signup).
+  announceSessionEnded();
   saveSession(bundle);
   return bundle.user;
 }

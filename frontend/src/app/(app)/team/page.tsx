@@ -5,6 +5,7 @@
  *  enforced by the API; the UI only hides what the role cannot do. */
 
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Trash2 } from "lucide-react";
 import {
@@ -26,6 +27,18 @@ import { SequenceReviewPanel } from "@/components/campaigns/SequenceReviewPanel"
 
 const selectClass = "rounded border border-border bg-card px-2 py-1 text-sm";
 
+/** Tabs a link may open with /team?tab=<name> (the Needs approval tab links to
+ *  `approvals`). The two owner-only tabs are honoured for an owner only. */
+const TEAM_TABS = ["members", "approvals", "settings", "branding"] as const;
+type TeamTab = (typeof TEAM_TABS)[number];
+const OWNER_ONLY_TABS: readonly TeamTab[] = ["settings", "branding"];
+
+function initialTab(requested: string | null, role: Role | undefined): TeamTab {
+  const tab = TEAM_TABS.find((t) => t === requested);
+  if (!tab || (OWNER_ONLY_TABS.includes(tab) && role !== "owner")) return "members";
+  return tab;
+}
+
 function useFail() {
   const toast = useToast();
   return (e: unknown) => toast((e as Error).message, "error");
@@ -37,6 +50,7 @@ export default function TeamPage() {
     queryFn: getCurrentWorkspace,
   });
   const role = ws?.role;
+  const requestedTab = useSearchParams().get("tab");
 
   return (
     <div className="space-y-4">
@@ -50,7 +64,7 @@ export default function TeamPage() {
       </div>
       <AsyncState isLoading={isLoading} error={error}>
         {ws && role && (
-          <Tabs defaultValue="members">
+          <Tabs defaultValue={initialTab(requestedTab, role)}>
             <TabsList>
               <TabsTrigger value="members">Members</TabsTrigger>
               <TabsTrigger value="approvals">Approvals</TabsTrigger>

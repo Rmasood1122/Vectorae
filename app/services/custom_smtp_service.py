@@ -94,6 +94,13 @@ def get_account_or_404(
     return account
 
 
+def set_password(session: Session, account: CustomSmtpAccount, smtp_password: str) -> None:
+    """Replace the stored password (plaintext in, encrypted exactly as
+    add_account does). Changes nothing else: `is_active` is the caller's call."""
+    account.smtp_password_ciphertext = encrypt_str(smtp_password)
+    session.flush()
+
+
 def list_accounts(session: Session, user_id: uuid.UUID, *,
                   include_inactive: bool = False) -> List[CustomSmtpAccount]:
     """The user's ACTIVE mailboxes -- the send path picks from this list, so

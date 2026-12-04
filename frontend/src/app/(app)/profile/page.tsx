@@ -3,10 +3,10 @@
 /** Profile: display name, plan (with the online Cancel plan button), password,
  *  download your data and delete the account (GDPR Art. 15/20 and 17). */
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { changePassword, deleteMyAccount, exportMyData, getMe, saveName } from "@/lib/api/profile";
 import { clearSession } from "@/lib/api/client";
+import { hardNavigate } from "@/lib/hardNavigate";
 import { resetAuthStore } from "@/lib/stores/authStore";
 import {
   DELETE_ACCOUNT_COPY, DELETE_CONFIRMATION, accountExportFilename, canDeleteAccount,
@@ -19,7 +19,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 
 export default function ProfilePage() {
-  const router = useRouter();
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: getMe });
   const [name, setName] = useState("");
@@ -52,7 +51,8 @@ export default function ProfilePage() {
     onSuccess: () => {
       clearSession();
       resetAuthStore();
-      router.replace("/login");
+      // A full load, so nothing in memory outlives the session.
+      hardNavigate("/login");
     },
     onError: (e) => setPwError(passwordErrorMessage(e)),
   });
@@ -80,7 +80,8 @@ export default function ProfilePage() {
       clearSession();
       resetAuthStore();
       qc.clear();
-      router.replace("/login");
+      // A full load, so nothing in memory outlives the session.
+      hardNavigate("/login");
     },
     onError: (e) => setDeleteError(deleteAccountErrorMessage(e)),
   });

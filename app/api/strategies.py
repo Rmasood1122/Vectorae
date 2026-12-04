@@ -33,6 +33,7 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
+from app.services import pipeline_run
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
@@ -498,57 +499,31 @@ def run_outbound(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Manually trigger the full outbound pipeline for a verified, active strategy.
+    """Run the pipeline for ONE verified, active strategy (the Pipeline page's
+    "Run Pipeline" button) and report what each step really did.
 
-    Idempotent and safe to call at any time:
-      1. Queues an autopilot advance (async): sources new leads if the pool is
-         low, enriches pending leads via Apollo/Hunter, and enrolls verified
-         leads into active sequences.
-      2. Dispatches any messages that are already due right now (sync, fast).
+    All of it is `pipeline_run.run` (docs/features/run-pipeline.md), which the
+    `run_outbound` connector tools call too:
+      1. starts ONE lead-sourcing batch unless one is already in flight or it
+         is refused (Autopilot enabled, plan lead room, spend cap, no search
+         criteria on record); a batch that looks stuck is reported as such;
+      2. enrols verified, not-yet-enrolled leads into the strategy's standing
+         sequence, if it has one;
+      3. nudges Autopilot and says whether anything was queued;
+      4. dispatches THIS strategy's due messages -- no other account's.
 
-    Returns a summary with how many messages were dispatched immediately and
-    confirms the advance was queued.
+    Not idempotent in cost: a call can start paid sourcing, so it is rate
+    limited per account per strategy. 404 for a strategy that is not yours,
+    409 for one that is not verified or whose campaign is paused. The body
+    carries `ok`, `summary`, `nothing_happened` and one field per step.
     """
+    enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
+                       pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
     strategy = _owned_strategy(db, strategy_id, current_user)
-    if strategy.status is not StrategyStatus.VERIFIED:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"strategy status is '{strategy.status.value}' — "
-                "run-outbound requires a verified strategy"
-            ),
-        )
-    from app.services.sequence_engine import CAMPAIGN_ACTIVE  # noqa: PLC0415
-
-    if strategy.campaign_state != CAMPAIGN_ACTIVE:
-        raise HTTPException(
-            status_code=409,
-            detail="campaign is paused — resume it before running the pipeline",
-        )
-
-    # 1. Trigger autopilot advance asynchronously.
-    from app.workers import autopilot_tasks  # noqa: PLC0415
-
-    autopilot_tasks.enqueue_advance(db, strategy.id)
-
-    # 2. Dispatch messages that are due right now (synchronous, typically fast).
-    from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
-
-    dispatched = dispatch_due_messages_impl(db)
-
-    logger.info(
-        "run-outbound: strategy %s triggered by user %s; dispatched %d messages",
-        strategy_id, current_user.id, len(dispatched),
-    )
-    return {
-        "strategy_id": str(strategy_id),
-        "advance_queued": True,
-        "messages_dispatched_now": len(dispatched),
-        "note": (
-            "Autopilot advance queued — lead enrichment and enrollment run "
-            "asynchronously. Due messages dispatched synchronously."
-        ),
-    }
+    refused = pipeline_run.refusal(strategy, "run-outbound")
+    if refused:
+        raise HTTPException(status_code=409, detail=refused)
+    return pipeline_run.run(db, strategy, current_user)
 
 
 class BulkDeleteLeadsIn(BaseModel):

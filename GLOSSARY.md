@@ -1,6 +1,6 @@
 # GLOSSARY.md — one canonical meaning per term
 
-Owner: co-founders. Last verified: 2026-11-30. Add a term in the same PR that introduces it.
+Owner: co-founders. Last verified: 2026-11-30 (three Domain rows — Daily send approval, Standing sequence, Run Pipeline — verified 2026-12-03 against branch commit `54df2bba`). Add a term in the same PR that introduces it.
 The customer-facing glossary `plugins/leadpilot/skills/leadpilot-outbound/references/glossary.md`
 (mirrored in `.claude/skills/leadpilot-outbound/`) is a subset; where it disagrees, fix it to match this file.
 Enum values below are copied from `app/db/models.py`; the code wins if they drift.
@@ -30,9 +30,11 @@ Enum values below are copied from `app/db/models.py`; the code wins if they drif
 | Sequence | Ordered outreach steps across channels; leads are enrolled into it. | cadence | `sequences`, `sequence_steps`, `sequence_enrollments` |
 | Message | One outreach step to one lead. Status: `MessageStatus`. | email (it may be WhatsApp/phone) | `messages` |
 | Channel | `ChannelType`: email, WhatsApp, LinkedIn (assisted only), phone. | — | `app/db/models.py:136` |
-| Daily send approval | The owner approves automatic sending once per UTC day per channel; messages wait until then. | consent (that is the recipient's) | `daily_send_approvals` |
+| Daily send approval | The owner approves automatic sending once per calendar day per channel; messages wait until then. The day is counted in the account's timezone, which is the owner's earliest active calendar-availability row, and UTC when there is none (GAP-OUT-12). | consent (that is the recipient's) | `daily_send_approvals`, `app/services/daily_send_approval.py` (account_timezone) |
 | Monthly pre-auth | Email-only pre-authorization of a month of sends (Option C). | auto-approve | `send_approval_pre_auth`, migration 0114 |
 | Autopilot | Opt-in per strategy: after research, enroll qualified leads and send at the best time (DECISIONS AUTOPILOT). | auto mode | `app/services/autopilot.py` |
+| Standing sequence | A sequence with `auto_enroll` on: the strategy's `verified` leads that are in no sequence are enrolled into it without a per-batch click, paced, until `auto_enroll_ends_at`. Email only, one per strategy, never beside Autopilot; switching it on stores a lawful-basis confirmation. "Auto-enrol" is the switch's name in the web app, not a second concept. | auto-enrol sequence, evergreen sequence; Autopilot (that also sources and writes the sequence) | `app/services/standing_enrollment.py`, `docs/features/standing-sequence.md` |
+| Run Pipeline | The manual trigger for one strategy: start a lead search unless one is in flight or refused, enrol into the standing sequence, nudge Autopilot, hand over that strategy's due messages. It does not force a send. The Campaigns page calls it "Run pipeline now"; the connector tools are `run_outbound` and `run_outbound_in_workspace`. | Send now; "pipeline" for the research pipeline (`app/pipeline/`), which this does not run | `app/services/pipeline_run.py`, `POST /strategies/{id}/run-outbound`, `docs/features/run-pipeline.md` |
 | Claim check | Pre-send check of a message's factual claims against evidence; verdicts `verified`, `stripped`, `rewritten`. | fact check | `app/agents/claim_check.py`, `claim_verification_log` |
 | Suppression | A recipient who must never be contacted again (unsubscribe, bounce, complaint, manual). | blacklist | `suppression_list`, code `SUPPRESSED` |
 | Consent event | A recorded opt-in or withdrawal; withdrawal applies across channels. | — | `consent_events` |

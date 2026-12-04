@@ -79,9 +79,9 @@ conversation, and state exactly what will happen first:
   passes daily send approval and every compliance check).
 - `update_icp` replaces the lead-search criteria for the next pipeline run.
   Confirm the new criteria. No leads are sourced or messages sent immediately.
-- `run_outbound` queues an autopilot advance and dispatches any messages that
-  are due now. Confirm which strategy and that the campaign is active. This
-  can result in messages being sent immediately.
+- `run_outbound` / `run_outbound_in_workspace` can start one paid lead search, enrol
+  new verified leads and send that strategy's due messages. Confirm the strategy.
+  Report its `summary`; if `nothing_happened` is true, say why, not "done".
 - `update_spend_cap` changes the monthly AI spend ceiling. Confirm the new
   amount in USD.
 

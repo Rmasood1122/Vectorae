@@ -6,10 +6,12 @@ import { CheckCircle2, Loader2, Mail, Plus, Trash2, XCircle, Zap } from "lucide-
 import {
   createSmtpAccount,
   deleteSmtpAccount,
+  groupMailboxes,
   listSmtpAccounts,
   patchSmtpAccount,
   testSmtpAccount,
   type CreateSmtpAccountPayload,
+  type InactiveMailbox,
   type SmtpAccount,
 } from "@/lib/api/smtpAccounts";
 import { AsyncState } from "@/components/ui/skeleton";
@@ -201,7 +203,9 @@ function AccountRow({ account }: { account: SmtpAccount }) {
     mutationFn: () => deleteSmtpAccount(account.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
-      toast("Account removed", "success");
+      // A removal only switches the mailbox off (soft delete), and the card
+      // now lists switched-off mailboxes, so say where it went.
+      toast("Mailbox switched off. It is now listed under Not sending.", "success");
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -278,15 +282,178 @@ function AccountRow({ account }: { account: SmtpAccount }) {
   );
 }
 
+/** Why a mailbox is off is not recorded anywhere (one boolean covers a
+ *  rejected login, a pause and a removal), so this says exactly that. */
+const OFF_EXPLANATION =
+  "This mailbox is switched off. Vectorae switches a mailbox off when its login is " +
+  "rejected, when it is paused, or when it is removed — it cannot tell which.";
+
+/** True per the send path: Gmail is used only when the user has no active
+ *  custom mailbox (app/workers/outreach_tasks.py _account_for_strategy). */
+const NONE_ACTIVE =
+  "No custom SMTP mailbox can send. Email will go from your connected Gmail if you have one.";
+
+type RowNote = { tone: "ok" | "error"; text: string };
+
+/** The login test, as a sentence: null when the server accepted the login. */
+async function loginProblem(id: string): Promise<string | null> {
+  try {
+    const r = await testSmtpAccount(id);
+    return r.ok ? null : (r.detail ?? "The login test failed.");
+  } catch (e) {
+    return (e as Error).message || "The login test failed.";
+  }
+}
+
+function InactiveRow({ row }: { row: InactiveMailbox }) {
+  const { account, duplicate, blockedByActive } = row;
+  const address = account.email_address;
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<"test" | "switch" | "password" | null>(null);
+  const [note, setNote] = useState<RowNote | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [password, setPassword] = useState("");
+
+  async function testLogin() {
+    setBusy("test");
+    setNote(null);
+    const problem = await loginProblem(account.id);
+    setNote(problem === null
+      ? { tone: "ok", text: "Login accepted. This mailbox is still switched off." }
+      : { tone: "error", text: problem });
+    setBusy(null);
+  }
+
+  async function switchOn() {
+    setBusy("switch");
+    setNote(null);
+    const problem = await loginProblem(account.id);
+    if (problem !== null) {
+      setNote({ tone: "error", text: `Not switched on: ${problem}` });
+      setBusy(null);
+      return;
+    }
+    try {
+      await patchSmtpAccount(account.id, { is_active: true });
+      await qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
+    } catch (e) {
+      setNote({ tone: "error", text: `Not switched on: ${(e as Error).message}` });
+    }
+    setBusy(null);
+  }
+
+  async function savePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!password) return;
+    setBusy("password");
+    setNote(null);
+    try {
+      await patchSmtpAccount(account.id, { smtp_password: password });
+      setPassword("");
+      setEditing(false);
+      setNote({
+        tone: "ok",
+        text: "Password saved. It has not been tested yet, and the mailbox is still switched off.",
+      });
+    } catch (err) {
+      setNote({ tone: "error", text: `Password not saved: ${(err as Error).message}` });
+    }
+    setBusy(null);
+  }
+
+  return (
+    <li className="space-y-2 rounded border border-border bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Mail className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+          <p className="truncate text-sm font-medium">{address}</p>
+          {duplicate && (
+            <span className="rounded border border-border px-1.5 py-0.5 text-xs text-[rgb(var(--warning))]">
+              Duplicate
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== null}
+            onClick={testLogin}
+            aria-label={`Test login for ${address}`}
+          >
+            {busy === "test"
+              ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              : <Zap className="h-3.5 w-3.5" aria-hidden />}
+            <span className="ml-1">{busy === "test" ? "Testing…" : "Test login"}</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== null}
+            onClick={() => { setEditing((v) => !v); setPassword(""); }}
+            aria-expanded={editing}
+            aria-label={`Re-enter password for ${address}`}
+          >
+            Re-enter password
+          </Button>
+          {!blockedByActive && (
+            <Button
+              size="sm"
+              disabled={busy !== null}
+              onClick={switchOn}
+              aria-label={`Switch ${address} back on`}
+            >
+              {busy === "switch" && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden />}
+              {busy === "switch" ? "Testing login…" : "Switch back on"}
+            </Button>
+          )}
+        </div>
+      </div>
+      {blockedByActive && (
+        <p className="text-xs text-muted-foreground">
+          Another mailbox is already sending from this address, so this one cannot be switched
+          on: two active entries for one mailbox would double its daily send limit.
+        </p>
+      )}
+      {editing && (
+        <form onSubmit={savePassword} className="flex flex-wrap items-end gap-2">
+          <div className="space-y-1">
+            <Label htmlFor={`smtp-password-${account.id}`}>New password for {address}</Label>
+            <Input
+              id={`smtp-password-${account.id}`}
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+          <Button type="submit" size="sm" disabled={!password || busy !== null}>
+            Save password
+          </Button>
+        </form>
+      )}
+      <p
+        role="status"
+        className={`text-xs ${note?.tone === "error" ? "text-[rgb(var(--destructive))]" : "text-muted-foreground"}`}
+      >
+        {note?.text}
+      </p>
+    </li>
+  );
+}
+
 export function SmtpAccountsCard() {
   const [adding, setAdding] = useState(false);
   const { data: accounts, isLoading, error } = useQuery({
     queryKey: ["smtp-accounts"],
-    queryFn: listSmtpAccounts,
+    queryFn: () => listSmtpAccounts({ includeInactive: true }),
   });
 
-  const count = accounts?.length ?? 0;
-  const totalSendsPerDay = accounts?.reduce((sum, a) => sum + (a.is_active ? a.daily_limit : 0), 0) ?? 0;
+  const { active, inactive } = groupMailboxes(accounts ?? []);
+  // The server's limit counts ACTIVE mailboxes only (custom_smtp_service.add_account).
+  const count = active.length;
+  const total = count + inactive.length;
+  const totalSendsPerDay = active.reduce((sum, a) => sum + a.daily_limit, 0);
 
   return (
     <Card>
@@ -295,9 +462,10 @@ export function SmtpAccountsCard() {
           <CardTitle className="text-sm">Custom email accounts</CardTitle>
           <p className="text-xs text-muted-foreground">
             Connect up to {MAX} SMTP accounts. Vectorae round-robins sends across them automatically.
-            {count > 0 && (
+            {total > 0 && (
               <span className="ml-1 font-medium text-foreground">
-                {count}/{MAX} connected · {totalSendsPerDay} sends/day capacity
+                {count}/{MAX} sending · {totalSendsPerDay} sends/day capacity
+                {inactive.length > 0 && ` · ${inactive.length} not sending`}
               </span>
             )}
           </p>
@@ -314,12 +482,31 @@ export function SmtpAccountsCard() {
         <AsyncState
           isLoading={isLoading}
           error={error}
-          empty={!adding && count === 0}
+          empty={!adding && total === 0}
           emptyLabel="No email accounts connected. Add one to start sending."
         >
+          {count === 0 && inactive.length > 0 && (
+            <p
+              role="alert"
+              className="rounded border border-[rgb(var(--warning))]/40 p-3 text-sm font-medium"
+            >
+              {NONE_ACTIVE}
+            </p>
+          )}
           <div className="space-y-2">
-            {accounts?.map((a) => <AccountRow key={a.id} account={a} />)}
+            {active.map((a) => <AccountRow key={a.id} account={a} />)}
           </div>
+          {inactive.length > 0 && (
+            <section aria-labelledby="smtp-not-sending" className="space-y-2 pt-2">
+              <h3 id="smtp-not-sending" className="text-sm font-medium">
+                Not sending ({inactive.length})
+              </h3>
+              <p className="text-xs text-muted-foreground">{OFF_EXPLANATION}</p>
+              <ul className="space-y-2">
+                {inactive.map((row) => <InactiveRow key={row.account.id} row={row} />)}
+              </ul>
+            </section>
+          )}
         </AsyncState>
         {count >= MAX && !adding && (
           <p className="text-xs text-muted-foreground">

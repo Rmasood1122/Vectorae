@@ -1,8 +1,9 @@
 """Refuse to send generated copy that is not an email, that lies about an
-attachment, or that claims work on the prospect we have not done.
+attachment, that claims work on the prospect we have not done, or that is
+signed with a placeholder instead of a sender.
 
-THREE CHECKS, TWO REMEDIES
---------------------------
+FOUR CHECKS, TWO REMEDIES
+-------------------------
 ``check``            the copy is an operator note or a refusal, not an email.
                      Terminal: the message is FAILED and never retried.
 ``check_attachment`` the copy tells the recipient a file is attached. Held,
@@ -11,6 +12,10 @@ THREE CHECKS, TWO REMEDIES
 ``check_research``   the copy claims we already ran, pulled or hold a search,
                      audit or screenshot OF THIS PROSPECT. Held, for the same
                      reason as the attachment claim and with the same remedy.
+``check_signoff``    the copy is signed with a placeholder ("[Your Name]") or a
+                     literal template default. Held: the cause is a missing
+                     sender name on record, or a brief that carries the
+                     placeholder, and fixing either makes the next render clean.
 
 WHY THIS EXISTS
 ---------------
@@ -382,3 +387,135 @@ def check_research(subject: str | None, body: str | None) -> None:
     claims = research_claims(subject, body)
     if claims:
         raise GeneratedCopyClaimsResearch(claims)
+
+
+# ---------------------------------------------------------------------------
+# FOURTH CHECK: copy signed with a placeholder instead of a sender.
+#
+# WHY. The copy prompt said "write in first-person as that individual" and
+# carried no sender at all, so the model signed with whatever the brief held
+# or made a person up. app/services/sender_identity.py now supplies the name,
+# company and product as facts with a sign-off rule -- and a rule in a prompt
+# is advisory (see the third check: the brief that forbade a claim in those
+# exact words was broken by the next render). This is the deterministic half.
+#
+# WHAT IT DOES NOT DO, deliberately. It cannot tell a WRONG name or a wrong
+# company from a right one: "Best, Dana" is a correct sign-off or an invented
+# person depending on facts this module does not have, and guessing would
+# hold real mail. It knows three things, each of which is never legitimate in
+# an email a person sends:
+#   1. a placeholder TOKEN anywhere in the subject or body -- a bracketed
+#      field name from a fixed vocabulary: "[Your Name]", "{{first_name}}",
+#      "<company>";
+#   2. ANY bracketed word in the SIGN-OFF itself ("[Insert signature]") --
+#      the one broad rule, confined to the last lines, where what a person
+#      writes is a name, a role and a company;
+#   3. a sign-off LINE that is, whole, one of SIGNOFF_DENYLIST: the literal
+#      defaults a template leaks ("Your Name").
+#
+# THE PRECISION PROBLEM. Square brackets and angle brackets are ordinary in
+# this product's copy: "NFPA 25 [2023 edition]", "jobs under <2 hours", a
+# booking link in <...>, "Dana <dana@example.com>". So rule 1 needs a field
+# NAME inside the brackets, rule 2 admits letters and spaces only (no digit,
+# dot, slash, colon or @) and looks at the sign-off alone, and rule 3 matches
+# a whole line, so "send me your name and I'll check the listing" is sendable.
+#
+# HELD, NOT FAILED, like the attachment and research claims: the cause is a
+# missing name on record or a brief that carries a placeholder, and fixing
+# either makes the next render clean.
+
+#: The opening and closing bracket pairs a template field is written in.
+_OPEN = r"(?:\{\{|\[|\{|<)"
+_CLOSE = r"(?:\}\}|\]|\}|>)"
+#: Field names a template uses for a person or a company. A bracketed word
+#: outside this list ("[sic]", "[2023 edition]", "[PDF]") is not a token.
+_FIELD = (r"(?:(?:first|last|full|sender|company|business|recipient|lead|contact|user)"
+          r"[ _-]?names?|names?|company|companies|business|organi[sz]ation|"
+          r"(?:job[ _-]?)?titles?|position|role|signature|sender|"
+          r"phone(?:[ _-]?number)?|e-?mail(?:[ _-]?address)?|website|address)")
+#: "[Your Name]", "{{ sender_name }}", "<company>", "[Insert your title here]".
+_PLACEHOLDER_TOKEN = re.compile(
+    rf"{_OPEN}\s*(?:insert[ _-]|add[ _-]|enter[ _-])?(?:(?:your|my|our|the|sender'?s?)[ _-])?"
+    rf"{_FIELD}(?:[ _-]here)?\s*{_CLOSE}", re.I)
+#: Any bracketed run of letters and spaces. Used on the sign-off lines ONLY.
+_SIGNOFF_BRACKETED = re.compile(rf"{_OPEN}\s*[A-Za-z][A-Za-z '_-]{{0,40}}\s*{_CLOSE}")
+
+#: Literal template defaults. Matched against a WHOLE sign-off line, lower
+#: case, with surrounding punctuation removed -- never as a substring. Add an
+#: entry only with a negative control in tests/test_signoff_guard.py.
+SIGNOFF_DENYLIST: frozenset[str] = frozenset({
+    "your name", "your full name", "your name here", "your first name",
+    "your company", "your company name", "your business name",
+    "your title", "your job title", "your position", "your role",
+    "your signature", "your phone number", "your email", "your email address",
+    "sender name", "sender's name", "the sender", "company name",
+    "first name last name", "firstname lastname", "name surname",
+})
+
+#: How many of the body's last non-empty lines are "the sign-off". Five: a
+#: closing word, a name, a role and a company, plus the one-line regional
+#: notice sequence_engine.build_compliant_email may add under them.
+SIGNOFF_LINES = 5
+
+#: Marks a held row, like ATTACHMENT_ERROR_PREFIX and for the same reason.
+SIGNOFF_ERROR_PREFIX = "copy_signoff_placeholder: "
+
+#: A day, as for the other two holds: the same inputs render the same
+#: sign-off, so retrying sooner only spends model budget before anyone has
+#: added a display name or edited the brief.
+SIGNOFF_RETRY = timedelta(hours=24)
+
+
+class GeneratedCopySignoffPlaceholder(Exception):
+    """The copy is signed with a placeholder ("[Your Name]"), not a sender.
+
+    ``outreach_tasks`` catches this and HOLDS the message, exactly as it does
+    for an attachment or research claim.
+    """
+
+    def __init__(self, placeholders: list[str]) -> None:
+        super().__init__(", ".join(placeholders))
+        self.placeholders = placeholders
+
+
+def _signoff_lines(body: str | None) -> list[str]:
+    """The last SIGNOFF_LINES non-empty lines of the copy itself. Everything
+    from the compliance footer's delimiter (a line that is exactly "--") on is
+    ours, not the model's, and is not read."""
+    lines: list[str] = []
+    for line in (body or "").splitlines():
+        if line.strip() == "--":
+            break
+        if line.strip():
+            lines.append(line.strip())
+    return lines[-SIGNOFF_LINES:]
+
+
+def signoff_placeholders(subject: str | None, body: str | None) -> list[str]:
+    """Every placeholder the copy is signed (or addressed) with, lower case,
+    in the order found. [] when clean."""
+    found: list[str] = []
+
+    def _add(text: str) -> None:
+        phrase = " ".join(text.split()).lower()
+        if phrase and phrase not in found:
+            found.append(phrase)
+
+    for match in _PLACEHOLDER_TOKEN.finditer(f"{subject or ''}\n{body or ''}"):
+        _add(match.group(0))
+    for line in _signoff_lines(body):
+        for match in _SIGNOFF_BRACKETED.finditer(line):
+            _add(match.group(0))
+        whole = " ".join(line.split()).strip(" ,.;:!-|*_").lower()
+        if whole in SIGNOFF_DENYLIST:
+            _add(whole)
+    return found
+
+
+def check_signoff(subject: str | None, body: str | None) -> None:
+    """Raise ``GeneratedCopySignoffPlaceholder`` when the copy is signed with
+    a placeholder. Held rather than failed -- see this module's fourth-check
+    comment for what it deliberately does not try to detect."""
+    placeholders = signoff_placeholders(subject, body)
+    if placeholders:
+        raise GeneratedCopySignoffPlaceholder(placeholders)

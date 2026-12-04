@@ -399,6 +399,138 @@ class TestTimezoneFallback:
         assert "deployment default (UTC)" in reason["title"]
 
 
+def _smtp(db, user_id, name="one", **kwargs):
+    from app.core.crypto import encrypt
+
+    address = f"{name}@mail.example.com"
+    account = m.CustomSmtpAccount(
+        user_id=user_id, email_address=address, smtp_port=587, smtp_username=address,
+        **{"smtp_password_ciphertext": encrypt("not-a-real-password"),
+           "smtp_host": "smtp.example.com", "daily_limit": 25, "is_active": True,
+           **kwargs})
+    db.add(account)
+    db.commit()
+    return account
+
+
+def _email_codes(db, user_id):
+    return [r["code"] for r in diag.channel_readiness(db, user_id, "email")]
+
+
+def _revoke_gmail(db, gmail_account, message):
+    """What the send path leaves behind when Google refuses the grant."""
+    message.sender_ref = str(gmail_account.id)
+    message.status = m.MessageStatus.FAILED
+    message.error = "HTTPStatusError: oauth2.googleapis.com/token (invalid_grant)"
+    db.commit()
+
+
+class TestEmailReadinessFollowsTheSendPath:
+    """Email is ready when the send path can pick a sender: an ACTIVE custom
+    SMTP mailbox FIRST, Gmail only when there is none (`_account_for_strategy`,
+    founder decision 2026-11-24). The panel used to read GmailAccount alone, so
+    an account sending through thirty SMTP mailboxes was told "Gmail is not
+    connected" -- and Autopilot, which launches on this same function, waited
+    for a Gmail it did not need."""
+
+    def _enroll(self, db, sequence):
+        from app.services import sequence_engine as engine
+
+        engine.enroll_leads(db, sequence, now=NOW)
+
+    def test_an_active_smtp_mailbox_is_enough_without_gmail(
+            self, db_session, fake_claude, email_sequence, verified_leads,
+            verified_strategy, test_user, wired):
+        _smtp(db_session, test_user.id)
+        self._enroll(db_session, email_sequence)
+        assert _email_codes(db_session, test_user.id) == []
+        out = diag.diagnose(db_session, verified_strategy, now=NOW)
+        assert out["sending"] is True
+        assert not [r for r in out["channels"][0]["reasons"] if r["blocking"]]
+        assert wired.send_message_impl(db_session, _first(db_session).id, now=NOW) == "sent"
+
+    def test_no_sender_at_all_names_both_ways_to_fix_it(
+            self, db_session, fake_claude, email_sequence, verified_leads,
+            verified_strategy, test_user, wired):
+        self._enroll(db_session, email_sequence)
+        assert _email_codes(db_session, test_user.id) == ["gmail_not_connected"]
+        reason = _reason(diag.diagnose(db_session, verified_strategy, now=NOW),
+                         "gmail_not_connected")
+        assert reason["blocking"] and reason["link"] == "/settings?tab=integrations"
+        text = f"{reason['title']} {reason['fix']}"
+        assert "SMTP" in text and "Gmail" in text
+        # The send path agrees: nothing can send, and it says so on the row.
+        assert wired.send_message_impl(db_session, _first(db_session).id,
+                                       now=NOW) == "deferred_no_sender"
+
+    def test_smtp_mailboxes_all_switched_off_and_no_gmail(
+            self, db_session, fake_claude, email_sequence, verified_leads,
+            verified_strategy, test_user, wired):
+        _smtp(db_session, test_user.id, name="one", is_active=False)
+        _smtp(db_session, test_user.id, name="two", is_active=False)
+        self._enroll(db_session, email_sequence)
+        assert _email_codes(db_session, test_user.id) == ["smtp_mailboxes_inactive"]
+        reason = _reason(diag.diagnose(db_session, verified_strategy, now=NOW),
+                         "smtp_mailboxes_inactive")
+        assert reason["blocking"] and reason["link"] == "/settings?tab=integrations"
+        assert reason["count"] == 2
+        assert "switched off" in reason["title"]
+        assert wired.send_message_impl(db_session, _first(db_session).id,
+                                       now=NOW) == "deferred_no_sender"
+
+    def test_switched_off_smtp_with_a_working_gmail_is_ready(
+            self, db_session, enrolled, verified_strategy, gmail_account, wired):
+        """An inactive mailbox does not displace Gmail (the send path's rule)."""
+        _smtp(db_session, gmail_account.user_id, is_active=False)
+        assert _email_codes(db_session, gmail_account.user_id) == []
+        assert wired.send_message_impl(db_session, _first(db_session).id, now=NOW) == "sent"
+
+    def test_switched_off_smtp_with_a_revoked_gmail_is_the_gmail_problem(
+            self, db_session, enrolled, verified_strategy, gmail_account):
+        _smtp(db_session, gmail_account.user_id, is_active=False)
+        _revoke_gmail(db_session, gmail_account, _first(db_session))
+        assert _email_codes(db_session, gmail_account.user_id) == ["gmail_token_invalid"]
+
+    def test_a_revoked_gmail_does_not_matter_while_smtp_is_active(
+            self, db_session, enrolled, verified_strategy, gmail_account, wired):
+        """The exact production shape: a Gmail row with a dead refresh token
+        beside connected SMTP mailboxes. Gmail is not the sender, so its token
+        is not this account's problem."""
+        _smtp(db_session, gmail_account.user_id)
+        _revoke_gmail(db_session, gmail_account, _first(db_session))
+        assert _email_codes(db_session, gmail_account.user_id) == []
+        assert wired.send_message_impl(db_session, _first(db_session).id, now=NOW) == "sent"
+
+    def test_a_paused_gmail_is_not_reported_while_smtp_is_the_sender(
+            self, db_session, enrolled, verified_strategy, gmail_account, wired):
+        db_session.add(m.MailboxHealth(user_id=gmail_account.user_id,
+                                       mailbox_ref=str(gmail_account.id), channel="email",
+                                       state="paused", reason="bounce rate 9%"))
+        db_session.commit()
+        _smtp(db_session, gmail_account.user_id)
+        out = diag.diagnose(db_session, verified_strategy, now=NOW)
+        assert "mailbox_paused" not in _codes(out) and out["sending"] is True
+        assert wired.send_message_impl(db_session, _first(db_session).id, now=NOW) == "sent"
+
+    def test_another_accounts_mailbox_does_not_make_this_one_ready(
+            self, db_session, test_user):
+        """R-C4: readiness is the owner's own mailboxes only."""
+        other = m.User(email="other@leadpilot.dev", email_verified=True)
+        db_session.add(other)
+        db_session.commit()
+        _smtp(db_session, other.id)
+        assert _email_codes(db_session, test_user.id) == ["gmail_not_connected"]
+
+    def test_autopilot_reads_the_same_check(self):
+        """app/services/autopilot.py launches a channel on channel_readiness,
+        so the fix reaches Autopilot without a second copy of the rule."""
+        import inspect
+
+        from app.services import autopilot
+
+        assert "send_diagnostics.channel_readiness(" in inspect.getsource(autopilot)
+
+
 class TestEveryCodeIsPinned:
     def test_codes_the_module_can_emit_are_all_tested_here(self):
         """A reason added to send_diagnostics without a pinned test here fails."""

@@ -399,7 +399,8 @@ result.
 | `not_launched` | no enrollment on the channel | Launch card / Autopilot |
 | `no_verified_leads` | VERIFIED leads not enrolled + none enrolled | Find leads |
 | `channel_not_in_plan` | `plans.check_send_channel` | `/pricing` |
-| `gmail_not_connected` | Gmail account of the owner (`_account_for_strategy`) | `/settings?tab=integrations` |
+| `gmail_not_connected` | the owner has NO email sender: no active custom SMTP mailbox and no Gmail account, the order `_account_for_strategy` picks in (the code predates SMTP and is kept; it does not fire while an SMTP mailbox is active) | `/settings?tab=integrations` |
+| `smtp_mailboxes_inactive` | the owner's custom SMTP mailboxes are all switched off and there is no Gmail account | `/settings?tab=integrations` |
 | `linkedin_not_configured`, `linkedin_no_account` | `linkedin_outreach.client_for` / `active_accounts` | `/settings?tab=integrations` |
 | `whatsapp_not_configured`, `whatsapp_no_template`, `whatsapp_no_optins` | Meta credentials, APPROVED template with opt-out, opt-ins | Templates tab |
 | `send_approval_missing` | `daily_send_approval._channel_hold` (the gate itself) + count of held messages | `/send-approval` |

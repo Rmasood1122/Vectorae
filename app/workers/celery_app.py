@@ -576,6 +576,13 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.sequence_tasks.end_expired_campaigns",
         "schedule": _hourly(),
     },
+    # Standing sequence (docs/features/standing-sequence.md): hourly, in the
+    # same burst. Enrols verified leads into every switched-on standing
+    # sequence, so it does not wait for a batch to finalize or a button.
+    "standing-enrollment-sweep": {
+        "task": "app.workers.sequence_tasks.standing_enrollment_sweep",
+        "schedule": _hourly(),
+    },
     # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for
     # every active strategy (app/workers/lead_tasks.py defines the number; do
     # not restate it here -- M-64).
