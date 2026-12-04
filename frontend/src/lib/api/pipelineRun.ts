@@ -21,8 +21,13 @@ export interface PipelineRunResult {
    *  queued and no message was dispatched. */
   nothing_happened: boolean;
   nothing_happened_reason: string | null;
-  /** "started" | "in_flight" | "refused" | "error" */
+  /** "started" | "in_flight" | "refused" | "error" | "skipped" (verified
+   *  leads first, and some were waiting) */
   sourcing: string;
+  /** Echo of the option; absent on an older server. */
+  verified_leads_first?: boolean;
+  /** Verified leads waiting when the option was on; null when it was off. */
+  verified_waiting?: number | null;
   /** Why no search started, or what went wrong with one that did: e.g.
    *  "batch_in_flight", "autopilot_sources", "plan_lead_room", "no_icp",
    *  "owner_not_found", "publish_failed", "forecast_not_linked", "error", or
@@ -67,8 +72,26 @@ export interface PipelineRunResult {
 
 /** One call, never retried here: the route allows 5 an hour per strategy and
  *  a call can start paid lead sourcing. */
-export function runPipeline(strategyId: string): Promise<PipelineRunResult> {
-  return api(`/strategies/${strategyId}/run-outbound`, { method: "POST" });
+export function runPipeline(
+  strategyId: string,
+  opts?: { verifiedLeadsFirst?: boolean },
+): Promise<PipelineRunResult> {
+  return api(`/strategies/${strategyId}/run-outbound`, opts
+    ? { method: "POST", body: { verified_leads_first: !!opts.verifiedLeadsFirst } }
+    : { method: "POST" });
+}
+
+/** GET /strategies/{id}/run-outbound/preview: verified leads no sequence has
+ *  enrolled yet (the ones "verified leads first" contacts before searching). */
+export interface PipelineRunPreview {
+  strategy_id: string;
+  verified_waiting: number;
+  /** Whether a standing sequence would enrol them during the run. */
+  standing_sequence: boolean;
+}
+
+export function getPipelineRunPreview(strategyId: string): Promise<PipelineRunPreview> {
+  return api(`/strategies/${strategyId}/run-outbound/preview`);
 }
 
 /** One lead search that stopped, as POST
@@ -199,6 +222,9 @@ export function strategyDisplayName(strategy: Pick<StrategyOut, "id" | "product_
  *  is treated like any other refusal and the server's sentence is shown. */
 function sourcingProblem(result: PipelineRunResult): string | undefined {
   if (result.sourcing === "started") return undefined;
+  // Skipped on purpose for waiting verified leads: not a problem when the run
+  // did something; when it did nothing, the summary already says why.
+  if (result.sourcing === "skipped") return undefined;
   const stalled = !!result.sourcing_stalled_since;
   if (result.sourcing === "in_flight" && !stalled) return undefined;
   if (typeof result.sourcing_message === "string" && result.sourcing_message.trim()) {

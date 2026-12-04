@@ -86,6 +86,11 @@ AUTOPILOT_SOURCES = "autopilot_sources"
 PUBLISH_FAILED = "publish_failed"
 FORECAST_NOT_LINKED = "forecast_not_linked"
 
+#: `sourcing` when the caller asked for verified leads first and some are
+#: waiting: no search was attempted, on purpose (not a refusal).
+SKIPPED = "skipped"
+VERIFIED_WAITING = "verified_leads_waiting"
+
 _SOURCING_TEXT = {
     BATCH_IN_FLIGHT: "A lead search for this strategy is already running.",
     AUTOPILOT_SOURCES: ("Autopilot does the lead search for this strategy, so Run Pipeline "
@@ -436,6 +441,24 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
     return _sourcing(STARTED, batch_id=batch_id, requested=requested)
 
 
+def verified_waiting(db: Session, strategy: Strategy) -> int:
+    """Verified leads of `strategy` that no sequence of it has enrolled and
+    that enrolment could reach (standing_enrollment.unenrolled_verified_leads)."""
+    from app.services import standing_enrollment  # noqa: PLC0415
+
+    return len(standing_enrollment.unenrolled_verified_leads(db, strategy))
+
+
+def _skip_for_waiting(waiting: int, has_standing: bool) -> dict:
+    """The sourcing answer when verified leads are waiting to be contacted."""
+    text = (f"{waiting} verified lead(s) in this strategy have not been contacted yet, so "
+            "no new lead search was started (verified leads first).")
+    if not has_standing:
+        text += (" Automatic enrolment is off for this strategy: enrol them with Enroll "
+                 "leads on the sequence, or switch automatic enrolment on.")
+    return _sourcing(SKIPPED, VERIFIED_WAITING, message=text)
+
+
 def _due_count(db: Session, strategy_id, now: datetime) -> int:
     """This strategy's SCHEDULED messages due at `now` -- the rows dispatch
     selects (same scope: outreach_tasks._strategy_scope). Read before the
@@ -573,14 +596,20 @@ def _enrollment_text(outcome: dict | None) -> str | None:
 
 
 def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = None,
-        enqueue=None) -> dict:
+        enqueue=None, verified_leads_first: bool = False) -> dict:
     """Run the pipeline for ONE strategy and report every step.
 
     `strategy` is already ownership-checked and has passed `refusal`; `user`
     is who pressed the button (logged by id only). `now` is the ONE instant
     the whole run is judged at -- `_now()` when not given -- and is handed to
     the stalled-batch report, enrolment and dispatch alike; `enqueue` is the
-    dispatch seam tests use. Never raises for a refused step."""
+    dispatch seam tests use. Never raises for a refused step.
+
+    `verified_leads_first`: when the strategy still has verified leads no
+    sequence has enrolled (`verified_waiting`), no lead search is started --
+    sourcing answers `skipped` / `verified_leads_waiting` -- and the run goes
+    on to enrol (standing sequence only) and dispatch. With none waiting,
+    sourcing runs as usual."""
     from app.services import standing_enrollment  # noqa: PLC0415
     from app.workers import autopilot_tasks  # noqa: PLC0415
     from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
@@ -592,10 +621,23 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     # 1. Sourcing -------------------------------------------------------------
     # `_step`'s fallback is for a failure BEFORE any batch row exists; one
     # after it is answered by `_source` itself, with what is true of the row.
-    result: dict = {"strategy_id": str(strategy_id)}
-    result.update(_step(db, "sourcing", strategy, errors,
-                        lambda: _source(db, strategy, errors, now),
-                        _sourcing(STEP_ERROR, STEP_ERROR)))
+    result: dict = {"strategy_id": str(strategy_id),
+                    "verified_leads_first": verified_leads_first, "verified_waiting": None}
+    waiting = 0
+    if verified_leads_first:
+        # A failed count is reported and sourcing goes ahead as if none waited:
+        # the option holds off a search, it never blocks the rest of the run.
+        waiting = _step(db, "verified_waiting", strategy, errors,
+                        lambda: verified_waiting(db, strategy), 0)
+        result["verified_waiting"] = waiting
+    if waiting:
+        result.update(_skip_for_waiting(waiting, bool(_step(
+            db, "enrollment", strategy, errors,
+            lambda: standing_enrollment.has_standing_sequence(db, strategy_id), False))))
+    else:
+        result.update(_step(db, "sourcing", strategy, errors,
+                            lambda: _source(db, strategy, errors, now),
+                            _sourcing(STEP_ERROR, STEP_ERROR)))
 
     # 2. Enrolment into the standing sequence ---------------------------------
     # Two steps under one name, so a run that RAISES still reports that the
@@ -654,7 +696,9 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     if result["sourcing_message"] and (result["sourcing"] != STARTED
                                        or result["sourcing_reason"]):
         why.append(result["sourcing_message"])
-    if not enrolled and "enrollment" not in errors:
+    # A skip for waiting leads already says automatic enrolment is off.
+    if (not enrolled and "enrollment" not in errors
+            and not (result["sourcing"] == SKIPPED and enrollment is None)):
         why.append(_enrollment_text(enrollment))
     if held_messages:
         why.append(held_messages_text(held_messages))
@@ -671,7 +715,7 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
                              + (" " + notes if notes else ""))
     logger.info(
         "pipeline_run strategy=%s user=%s sourcing=%s reason=%s enrolled=%s autopilot=%s "
-        "dispatched=%s errors=%s", strategy_id, getattr(user, "id", None),
+        "dispatched=%s verified_waiting=%s errors=%s", strategy_id, getattr(user, "id", None),
         result["sourcing"], result["sourcing_reason"], enrolled, result["autopilot"],
-        len(dispatched), ",".join(errors) or None)
+        len(dispatched), result["verified_waiting"], ",".join(errors) or None)
     return result
