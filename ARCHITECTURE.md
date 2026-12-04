@@ -6,6 +6,9 @@ a Celery queue, a router group, a trust boundary, or an external provider.
 Partly re-verified 2026-12-03 against branch commit `54df2bba` (not yet on `master`): the §5
 enrollment node, the §6 Outreach row and three §9 rows (standing-sequence sweep, daily lead
 search without criteria, no sending account). Nothing else was re-read on that date.
+§8 items 8 and 9 (logs, encryption and link-token keys) re-verified 2026-12-04 against branch
+commit `51f4b96` (not yet on `master`).
+Re-verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`): three §6 rows (Identity, Prospects, Outreach), §8 item 7 and the §9 rows for the onboarding-email catch-up and the stalled lead search. Counts in §3 are as of 2026-11-30; the live operation count is `python3 scripts/agent/api_inventory.py --check`.
 `docs/architecture.md` is the older narrative; where it names files that no longer
 exist (`app/api/campaigns.py`, `app/services/pipeline_service.py`,
 `strategy_service.py`, `lead_service.py`, `playbook.py`), this file wins.
@@ -114,11 +117,11 @@ flowchart TD
 
 | Aggregate | Tables (selection) | Notes |
 |---|---|---|
-| Identity | `users`, `auth_sessions`, `api_keys`, `workspaces`, `workspace_members`, `oauth_clients`, `oauth_authorization_codes` | Workspace principal = owner; admin rights belong to the signed-in actor. |
+| Identity | `users`, `auth_sessions`, `api_keys`, `workspaces`, `workspace_members`, `client_workspaces`, `oauth_clients`, `oauth_authorization_codes`, `two_step_settings`, `two_step_recovery_codes`, `two_step_codes`, `two_step_challenges`, `two_step_session_grants` | Workspace principal = owner; admin rights belong to the signed-in actor. Migration `0121_account_address_timezone` adds six nullable `address_*` columns to `users` and `client_workspaces` and `users.timezone` (IANA name), no backfill; the email footer's postal line is the client's, else the account's, else `settings.sender_identity` (`app/services/account_profile.py` (postal_line_for_strategy)). Migration `0123_two_step_verification` adds the five `two_step_*` tables, each `user_id → users.id ON DELETE CASCADE`; no row means 2-step verification is off (`docs/features/two-step-verification.md`). |
 | Offer | `products`, `past_clients`, `voice_profiles` | |
 | Research | `strategies`, `research_steps`, `strategy_versions`, `strategy_model_outputs` | Status: pending → researching → verifying → verified / needs_human_review / failed / budget_exhausted. |
-| Prospects | `leads`, `lead_batches`, `lead_signals`, `enrichment_attempts`, `business_datasets`, `business_records` | |
-| Outreach | `sequences`, `sequence_steps`, `sequence_enrollments`, `messages`, `daily_send_approvals`, `send_approval_pre_auth` | A standing sequence is a `sequences` row with `auto_enroll` on: the switch, the stored lawful-basis confirmation, `auto_enroll_ends_at` and the last run's outcome are columns added by migration `0120_sequence_auto_enroll` (`docs/features/standing-sequence.md`). At most one per strategy, checked in `app/services/standing_enrollment.py` (check_switch_on), not by a constraint. |
+| Prospects | `leads`, `lead_batches`, `lead_signals`, `enrichment_attempts`, `business_datasets`, `business_records` | `lead_batches.updated_at` is the batch's heartbeat: every stage task writes it first (`app/workers/lead_tasks.py` (_stage_may_run)). `lead_batches.summary_json` carries `search_cursor`, where a continuable provider search stopped (`app/services/lead_search_cursor.py`); a writer of `summary_json` must keep that key. No schema change for either. |
+| Outreach | `sequences`, `sequence_steps`, `sequence_enrollments`, `messages`, `daily_send_approvals`, `send_approval_pre_auth` | A standing sequence is a `sequences` row with `auto_enroll` on: the switch, the stored lawful-basis confirmation, `auto_enroll_ends_at` and the last run's outcome are columns added by migration `0120_sequence_auto_enroll` (`docs/features/standing-sequence.md`). At most one per strategy, checked in `app/services/standing_enrollment.py` (check_switch_on), not by a constraint. Custom SMTP mailboxes are `custom_smtp_accounts`: migration `0122_smtp_account_removal` adds `removed_at` and `removed_by_user_id` and makes `smtp_password_ciphertext` nullable; a removed row keeps its id, because history names a mailbox as `messages.sender_ref = "smtp:<id>"`, and has no password (`app/services/custom_smtp_service.py` (remove_account)). |
 | Compliance | `suppression_list`, `consent_events`, `whatsapp_optins`, `linkedin_consents`, `compliance_rules`, `compliance_audit_log` | Guard tests sealed in `evals/compliance_testset.yaml`. |
 | Learning | `outcomes`, `playbook_scores`, `attribution_entries`, `subject_line_patterns` | F-DB-01: `playbook_scores` owner column history in FINDINGS_REGISTER. |
 | Money | `billing_subscriptions`, `campaign_costs`, `api_usage`, `spend_caps`, `credit_transaction_log` | Per-plan daily AI cap (DECISIONS P0-5-CAPS). |
@@ -148,7 +151,7 @@ flowchart TD
 
 1. **Internet → API.** Every operation not behind `get_current_user` is listed in
    `API_CONTRACTS.md` §8 (generated). 11 are signature-verified webhooks, 12 carry a
-   capability token, 5 are OAuth endpoints, 23 are public.
+   capability token, 5 are OAuth endpoints, 26 are public.
 2. **User → another user's rows.** Tenant isolation is by owner filter in services, not
    by the database. Cross-tenant bugs have shipped from ad-hoc lookups
    (`app/services/notifications.py:326` (owner_of_strategy) names both incidents; CLAUDE.md).
@@ -159,6 +162,44 @@ flowchart TD
    (DECISIONS CONN-WORKSPACE); write tools need scopes and step-up.
 6. **Outbound fetches.** `app/services/safe_fetch.py` is the SSRF boundary for
    user-supplied URLs.
+7. **Password → session.** For an account with 2-step verification on, a correct password
+   yields only a challenge; `POST /auth/login/2fa` creates the session and
+   `auth_sessions.rotate` renews only a sign-in that passed it, or the one sign-in that
+   switched 2-step on -- every other sign-in is ended at that moment
+   (`app/services/two_step.py`). API keys and connector sessions are separate credentials
+   and do not cross this boundary; creating either needs a fresh code, as do adding a 2-step
+   method, inviting a workspace member, changing a role and changing the password
+   (`docs/features/two-step-verification.md`). **Not behind a code:** webhook targets, share
+   links, sending mailboxes, device registration, send pre-authorisation, data export and
+   account deletion (GAP-SEC-06). A suspended account is refused at `POST /auth/login` once
+   the password is right, with the 403 that `/auth/refresh` gives (`app/api/auth.py` (login)
+   calls `auth_sessions._live_user`).
+8. **Process → logs.** The account-email gateway logs a keyed reference to the recipient,
+   never the address, subject or body (`app/services/email_sender.py` (recipient_ref)); the
+   `console` transport, which prints the whole message, is refused when `APP_ENV` is
+   production (`app/core/production_guard.py`). `tests/test_no_mail_in_logs.py` fails on any
+   logger call in `app/` whose arguments are named like an address, subject, body, name or
+   phone. Exception text and tracebacks are cleaned for every
+   log line, not per call site: importing `app/core/logging.py` installs a log-record factory
+   (RedactedLogRecord) and wraps structlog's last processor, replacing anything shaped like
+   an email address with `[email]` (`docs/features/log-redaction.md`,
+   `tests/test_log_redaction.py`). `configure_logging` is not called at start-up; structlog
+   uses its default console renderer. Not covered: phone numbers, names and bodies;
+   `print()` and uncaught tracebacks in the API process; the hosting platform's own request
+   log; stored `task_errors` rows (GAP-SEC-01).
+9. **Encryption key → ciphertext that has left the system.** Rotation re-encrypts every
+   column in `app/core/crypto.py` (ENCRYPTED_COLUMNS), read with `ENCRYPTION_KEY` then
+   `ENCRYPTION_KEY_PREVIOUS`. Tokens inside links that were delivered (unsubscribe, WhatsApp
+   opt-in, video page, OAuth state) cannot be re-encrypted, so they are link tokens: minted
+   under `LINK_TOKEN_KEY` when it is set, else `ENCRYPTION_KEY`, and verified under
+   `LINK_TOKEN_KEY`, `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS` and every key in
+   `LINK_TOKEN_KEYS_RETIRED` (`app/core/crypto.py` (_link_verify_fernets)); OAuth state is
+   the exception and is never accepted under a retired key (`allow_retired=False`). After a rotation
+   the old key is moved to `LINK_TOKEN_KEYS_RETIRED`, never deleted; a deleted one cannot be
+   detected at start-up (`SECURITY.md`, `docs/features/key-rotation.md`, GAP-SEC-04). All
+   four settings must hold the same values on the API and the worker, which nothing checks
+   (GAP-SEC-09). The open pixel and tracked links are a separate HMAC under `SECRET_KEY`
+   with no previous-key list (`app/services/open_tracking.py` (_key), GAP-SEC-08).
 
 ## 9. Failure modes
 
@@ -174,6 +215,9 @@ flowchart TD
 | Standing-sequence sweep overlaps another enrolment run (beat entry `standing-enrollment-sweep`, hourly; the finalize hook and Run Pipeline call the same service) | the later run returns `run_in_progress`; `standing_enrollment_sweep_complete` log line carries `in_progress` and `failed` counts | none: the run holding the lock does the work, the next hourly sweep picks up the rest | PostgreSQL advisory lock per strategy on its own connection (`app/services/standing_enrollment.py` `_run_lock`); unique `(sequence_id, lead_id)` as backstop; `standing_run_started` / `standing_run_finished` audit rows show a run that died in between |
 | Daily lead search has no criteria on record for a strategy (beat entry `auto-lead-discovery`, task `leadpilot.leads.auto_discover`) | worker log `auto_discover_leads no_icp strategy=<id>`; the task's return gains `no_icp: N` only when N > 0 | that strategy gets no new leads from the daily job; nobody is notified | `app/workers/lead_tasks.py` (start_discovery_batch) raises `NoSearchCriteria` rather than start an unfiltered provider search; pressing Find leads once, or Autopilot's cached criteria, puts criteria on record (`app/services/pipeline_run.py` (known_icp)) |
 | No sending account for a due email (no active custom SMTP mailbox and no Gmail) | `messages.error` starts `no sending account: `; send task returns `deferred_no_sender`; readiness reason `smtp_mailboxes_inactive` or `gmail_not_connected` from `app/services/send_diagnostics.py` | the message stays `scheduled` and is retried after `NO_SENDER_RETRY` (one hour); nothing is rendered or failed | `app/workers/outreach_tasks.py` (_defer_no_sender); a person connects or re-enables a mailbox (`docs/features/inactive-mailboxes.md`). Nothing re-enables one automatically (M-71) |
+| Onboarding email not sent at verification (broker down when `GET /auth/verify` queued it, worker down, or the task's 3 retries used up) (beat entry `onboarding-email-catch-up`, hourly, queue `notifications`) | `users.onboarding_email_sent_at` stays NULL; worker log `onboarding_email_catch_up_complete candidates=N sent=N failed=N more=…` and `onboarding_email_catch_up_failed user_id=<id>` (ids only) | the new customer has the verification email and nothing after it | `app/services/onboarding_email.py` (catch_up) sends it through the same once-only claim, to accounts verified in the last 7 days, at most `CATCH_UP_LIMIT` per run. **Not covered:** an account verified more than 7 days ago with a NULL marker is never swept (deliberate: no backfill ran, so that is every older account) — an admin sends it from Admin > Users (`docs/features/onboarding-email.md`) |
+| A lead search stops without reaching a terminal stage (worker killed mid-task, M-38) | Run Pipeline answers `sourcing: in_flight` with `sourcing_stalled_since` and `sourcing_action: "clear_stalled"`; Find leads answers 409 `lead_search_in_flight`; Doctor finding `lead_search_stuck` | the daily job and Run Pipeline start no new search for that strategy while the batch is listed (`app/workers/lead_tasks.py` (batch_in_flight)) | every stage task begins with a heartbeat `UPDATE` on `lead_batches.updated_at` (`app/workers/lead_tasks.py` (_stage_may_run)), so a batch silent for longer than `pipeline_run.stalled_after()` (twice the task hard limit) reads as stalled; the owner clears it with `POST /strategies/{strategy_id}/leads/search/clear-stalled` (preview first), which marks it `FAILED`; a stage task delivered after the clear is refused by the same `UPDATE` and returns `{"skipped": "cleared"}`. **Not covered:** a stage waiting in the queue behind a stopped worker also reads as stalled, and nothing clears a batch on a timer (`docs/features/stuck-lead-search.md`) |
+| Daily Apollo search returns people the strategy already has | source stage result carries `search_start`, `search_next`, `search_exhausted` | before 2026-12-04 the daily job re-read page 1 and added almost nothing (GAP-LV-21) | the search continues from `summary_json["search_cursor"]` of the newest earlier batch with the same provider and criteria (`app/services/lead_search_cursor.py` (start)); an exhausted list restarts at the first record |
 | Second Alembic head | `quick_gate.sh` migrations step, `verify-backend-postgres` | deploy breaks at boot | gate |
 | Dependency drift image vs CI | `tests/test_dependency_pins.py` | image fails at import (structlog, psycopg incidents) | pins mirrored in `pyproject.toml` and `requirements.txt` |
 

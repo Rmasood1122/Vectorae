@@ -23,15 +23,16 @@ class InvalidState(ValueError):
 
 
 def make(user_id, purpose: str, *, ttl: int = TTL_SECONDS) -> str:
-    return crypto.encrypt_json({"u": str(user_id), "p": purpose, "n": uuid.uuid4().hex,
-                                "e": int(time.time()) + ttl})
+    return crypto.encrypt_link_json({"u": str(user_id), "p": purpose, "n": uuid.uuid4().hex,
+                                     "e": int(time.time()) + ttl})
 
 
 def parse(state: str | None, purpose: str) -> uuid.UUID:
     if not state:
         raise InvalidState("missing state")
     try:
-        data = crypto.decrypt_json(state)
+        # Never under a retired link key: a state is never in delivered mail.
+        data = crypto.decrypt_link_json(state, allow_retired=False)
     except Exception as exc:
         raise InvalidState("invalid or tampered state") from exc
     if data.get("p") != purpose:

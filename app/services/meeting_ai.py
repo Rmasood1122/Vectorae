@@ -201,13 +201,14 @@ def _ground_action_items(items: list[dict], material: str) -> list[dict]:
     for item in items:
         found = grounding.problems(item["text"], material)
         if found:
-            logger.warning("meeting summary: dropped action item %r: %s",
-                           item["text"][:80], "; ".join(found))
+            # Not the item, not the reasons: both quote the meeting (R-S5).
+            logger.warning("meeting summary: dropped an action item (%d grounding "
+                           "problem(s))", len(found))
             continue
         if (item["due"] and grounding.unsupported_numbers(item["due"], material)
                 and not _weekday_stated(item["due"], material)):
-            logger.warning("meeting summary: cleared due date %s on %r: not in the "
-                           "transcript or notes", item["due"], item["text"][:80])
+            logger.warning("meeting summary: cleared an action item's due date: not "
+                           "in the transcript or notes")
             item = {**item, "due": None}
         kept.append(item)
     return kept

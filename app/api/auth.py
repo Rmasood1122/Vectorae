@@ -3,7 +3,9 @@
 POST /auth/signup   — create account (or claim a pre-auth row with no
                       password yet), returns access+refresh tokens AND sends
                       a verification email (Feature 1)
-POST /auth/login    — email+password -> tokens
+POST /auth/login    — email+password -> tokens; for an account with 2-step
+                      verification on, a challenge instead (then
+                      POST /auth/login/2fa, app/api/two_step.py)
 POST /auth/refresh  — refresh token -> new token pair (rotating; see below)
 POST /auth/logout   — revoke the refresh token's session and clear its cookie
 GET  /auth/me       — the authenticated user
@@ -67,6 +69,8 @@ from app.core.rate_limiting import (
 )
 from app.db.base import get_db
 from app.db.models import User
+from app.services import account_profile
+from app.services import account_security
 from app.services import auth as auth_svc
 from app.services import auth_sessions
 from app.services import billing as billing_svc
@@ -74,7 +78,7 @@ from app.services import email_verification as verify_svc
 from app.services import identity as identity_svc
 from app.services import network_guard
 from app.services import security_audit
-from app.services.email_sender import EmailSendError
+from app.services.email_sender import EmailSendError, recipient_ref
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +218,9 @@ def _user_out(user: User, db: Session) -> dict:
         # Product defect #5: false when the deployment does not require a
         # verified phone (switched off, or no SMS transport that can deliver).
         "phone_required": identity_svc.phone_verification_required(),
+        # Migration 0121: postal_address, timezone, default_timezone and
+        # profile_missing (what the profile page should still ask for).
+        **account_profile.profile_out(user),
     }
 
 
@@ -234,9 +241,12 @@ def _deliver_verification(db: Session, user: User) -> bool:
     try:
         verify_svc.send_link(user, raw)
     except EmailSendError as exc:
-        # Logged at error level with the address, because this is the failure
-        # mode that silently strands users and it must be greppable.
-        logger.error("verification email FAILED for %s: %s", user.email, exc)
+        # Logged at error level, greppable, because this is the failure mode
+        # that silently strands users -- by user id and the recipient
+        # reference the gateway logs, never the address (R-S5). The error's
+        # text is address-free by construction (email_sender.EmailSendError).
+        logger.error("verification email FAILED user_id=%s recipient=%s: %s",
+                     user.id, recipient_ref(user.email), exc)
         return False
     return True
 
@@ -447,12 +457,41 @@ def login(request: Request, response: Response, body: LoginIn,
     network_guard.enforce_clean_network(db, request, "login", email=email)
 
     user = db.execute(select(User).where(User.email == email)).scalars().first()
-    if user is None or not auth_svc.verify_password(body.password,
-                                                    user.password_hash):
-        # one message for both cases: no account enumeration
+    # ONE PBKDF2 on every path: an address with no account (or no password
+    # yet) is checked against a dummy hash, so the response time does not say
+    # which addresses have accounts (auth_svc.verify_login_password).
+    stored = user.password_hash if user is not None else None
+    if not auth_svc.verify_login_password(body.password, stored):
+        # One message for both cases, and the SAME bookkeeping for both: a
+        # wrong password for a real account goes in its security log, one for
+        # an unknown address in a row that names no account (both coalesced,
+        # neither ever raises). Skipping it for unknown addresses would put a
+        # database write on one side only -- a timing difference again.
+        account_security.note_failed_sign_in(db, user, request)
         raise HTTPException(status_code=401, detail="invalid email or password")
+    # AFTER the password, so a wrong password gets the identical 401 above
+    # and this is not an account-existence oracle: an erased or suspended
+    # account gets no session row, no tokens, no challenge, no emailed or
+    # texted code and no "signed in" record -- the answers /auth/refresh
+    # gives the same account (auth_sessions._live_user).
+    auth_sessions._live_user(db, user.id)
+    # 2-step verification (docs/features/two-step-verification.md): for an
+    # account that has it on, the password alone creates NO session and
+    # returns NO tokens -- only a short-lived challenge that POST
+    # /auth/login/2fa (app/api/two_step.py) turns into a session once the
+    # second factor is proved. An account without it is answered below
+    # exactly as before. Reached only after the password is right, so the
+    # 401 above cannot tell anyone whether 2-step is on.
+    from app.services import two_step  # noqa: PLC0415
+
+    challenge = two_step.start_challenge(db, user, persistent=body.remember_me)
+    if challenge is not None:
+        return challenge
     tokens = auth_sessions.issue_session_tokens(db, user, persistent=body.remember_me,
                                                 request=request)
+    # After the tokens are committed, and never raising: a sign-in does not
+    # fail because its audit record did.
+    account_security.note_sign_in(db, user, request, tokens.family_id)
     return {"user": _user_out(user, db), **_deliver(request, response, tokens)}
 
 
@@ -512,10 +551,28 @@ def me(user: User = Depends(auth_svc.get_current_user),
     return _user_out(user, db)
 
 
+class ProfileAddressIn(BaseModel):
+    # Loose on purpose: account_profile.clean_address holds the rules and
+    # answers with one sentence. max_length only bounds the request.
+    line1: str | None = Field(default=None, max_length=500)
+    line2: str | None = Field(default=None, max_length=500)
+    city: str | None = Field(default=None, max_length=500)
+    region: str | None = Field(default=None, max_length=500)
+    postal_code: str | None = Field(default=None, max_length=500)
+    country: str | None = Field(default=None, max_length=500)
+
+
 class ProfileIn(BaseModel):
     # Extra keys (plan, is_admin, email ...) are ignored by pydantic, so this
-    # endpoint can only ever write the display name.
+    # endpoint can only ever write the display name, the postal address and
+    # the time zone.
+    #
+    # A PARTIAL update (M-75): every field is optional and only the ones the
+    # caller SENT are written (model_fields_set). An explicit null clears the
+    # field; an address is one value and is replaced whole.
     full_name: str | None = Field(default=None, max_length=200)
+    postal_address: ProfileAddressIn | None = None
+    timezone: str | None = Field(default=None, max_length=200)
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -524,12 +581,33 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 @router.patch("/auth/me")
 def update_profile(body: ProfileIn, user: User = Depends(auth_svc.get_current_user),
                    db: Session = Depends(get_db)) -> dict:
-    name = (body.full_name or "").strip()
-    if _CONTROL.search(name):
-        raise HTTPException(status_code=422, detail="Name contains invalid characters.")
-    if len(name) > 120:
-        raise HTTPException(status_code=422, detail="Name must be 120 characters or fewer.")
-    user.full_name = name or None
+    sent = body.model_fields_set
+    # Validate everything first: a refusal of one field writes none of them.
+    changes: dict = {}
+    if "full_name" in sent:
+        name = (body.full_name or "").strip()
+        if _CONTROL.search(name):
+            raise HTTPException(status_code=422, detail="Name contains invalid characters.")
+        if len(name) > 120:
+            raise HTTPException(status_code=422, detail="Name must be 120 characters or fewer.")
+        changes["full_name"] = name or None
+    try:
+        if "postal_address" in sent:
+            changes["postal_address"] = (
+                None if body.postal_address is None
+                else account_profile.clean_address(body.postal_address.model_dump()))
+        if "timezone" in sent:
+            changes["timezone"] = (None if body.timezone is None
+                                   else account_profile.clean_timezone(body.timezone))
+    except account_profile.ProfileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    if "full_name" in changes:
+        user.full_name = changes["full_name"]
+    if "postal_address" in changes:
+        account_profile.set_address(user, changes["postal_address"])
+    if "timezone" in changes:
+        user.timezone = changes["timezone"]
     db.commit()
     return _user_out(user, db)
 
@@ -537,6 +615,11 @@ def update_profile(body: ProfileIn, user: User = Depends(auth_svc.get_current_us
 class ChangePasswordIn(BaseModel):
     current_password: str = Field(min_length=1, max_length=256)
     new_password: str = Field(min_length=8, max_length=256)
+    # 2-step verification step-up: required when the account has 2-step on
+    # (403 `two_step_required` without it), ignored otherwise. No length
+    # constraint on purpose -- a 422 would echo the code back (M-101).
+    two_step_code: str | None = None
+    two_step_method: str | None = None
 
 
 @router.post("/auth/change-password")
@@ -556,6 +639,23 @@ def change_password(request: Request, body: ChangePasswordIn,
     if body.new_password == body.current_password:
         raise HTTPException(status_code=400,
                             detail="New password must be different from the current one.")
+    # With 2-step on, the current password alone must not be enough to take
+    # the account over: whoever holds it and a live session could otherwise
+    # set a password the owner does not know. (A RESET from the emailed link
+    # is a different route and leaves 2-step on.)
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.services import two_step  # noqa: PLC0415
+
+    if getattr(request.state, "auth_via", None) == "api_key" and two_step.is_enabled(db, user.id):
+        raise HTTPException(status_code=403, detail={
+            "error": two_step.API_KEY_REFUSED,
+            "message": "Sign in to Vectorae to change the password: an API key cannot "
+                       "pass 2-step verification."})
+    try:
+        two_step.step_up(db, user, body.two_step_method, body.two_step_code,
+                         action="password_change", request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
     user.password_hash = auth_svc.hash_password(body.new_password)
     signed_out = _sign_out_everywhere(db, user, "password_changed")
     security_audit.record(db, action=security_audit.AUTH_PASSWORD_CHANGED, request=request,
@@ -619,9 +719,12 @@ def _send_reset_link(email: str, raw: str) -> None:
     try:
         password_reset.send_link(email, raw)
     except EmailSendError as exc:
-        logger.error("password reset email FAILED for %s: %s", email, exc)
-    except Exception:  # a background task must not crash the worker
-        logger.exception("password reset email FAILED for %s", email)
+        logger.error("password reset email FAILED recipient=%s: %s",
+                     recipient_ref(email), exc)
+    except Exception as exc:  # a background task must not crash the worker
+        # No traceback: an unexpected exception's text is not ours to vouch for.
+        logger.error("password reset email FAILED recipient=%s: %s",
+                     recipient_ref(email), type(exc).__name__)
 
 
 @router.post("/auth/password-reset/request")

@@ -22,7 +22,8 @@ WHAT `run` DOES, FOR ONE STRATEGY
      providers twice (M-46), so the strategy row is locked from the in-flight
      check to the insert, and a strategy whose Autopilot is enabled is left
      to Autopilot, which sources its own batch. An in-flight batch that has
-     not moved for a while is reported as looking stuck, never failed here.
+     not moved for a while is reported as stopped, with the action that
+     clears it (`sourcing_action`); it is never failed by the click itself.
   2. Enrolment. If the strategy has a standing sequence, enrol its verified,
      not-yet-enrolled leads (standing_enrollment.enroll_new_leads); its
      result is reported unchanged.
@@ -103,6 +104,13 @@ _SOURCING_TEXT = {
     OWNER_NOT_FOUND: "The account that owns this strategy was not found.",
 }
 
+#: `sourcing_action`: what the person can do about the sourcing answer, as a
+#: stable string a client can put a button on. One value today: the search
+#: listed as running stopped and can be cleared
+#: (POST /strategies/{id}/leads/search/clear-stalled,
+#: app/services/lead_search_recovery.py). None when there is nothing to press.
+ACTION_CLEAR_STALLED = "clear_stalled"
+
 #: Page size of the newest-first walk over a strategy's batches for criteria.
 #: NOT a limit on how far back the walk goes (see known_icp).
 _ICP_PAGE = 50
@@ -126,14 +134,108 @@ def stalled_after() -> timedelta:
     It is the recovery services' own heartbeat window (lead_batch_resume and
     lead_recovery: twice the hard step limit), reused on purpose: a batch
     older than this is exactly one the recovery routes stop treating as
-    running, so "it looks stuck, recover it" is said when recovery will act.
+    running, so "it stopped, clear it" is said when the clear will act.
     This is only a report. It is NOT a fourth "is this batch running?" rule
     (M-46 lists three and says not to merge them): `batch_in_flight` alone
     still decides whether a new batch may start, and nothing here fails or
-    resets a batch."""
+    resets a batch. The one thing that does clear a stalled batch,
+    lead_search_recovery.clear_stalled, asks `stalled_since` below, so what
+    the click calls stuck and what the clear will act on are the same rows."""
     from app.services import lead_batch_resume  # noqa: PLC0415
 
     return lead_batch_resume._active_window()
+
+
+def stalled_since(updated_at: datetime | None, created_at: datetime | None,
+                  now: datetime) -> datetime | None:
+    """When an in-flight batch last moved, if that is longer ago than
+    `stalled_after()`; None for one that moved inside the window (it may be
+    running) or has no timestamp at all. The ONE test of "stalled", shared by
+    the click's report and by lead_search_recovery."""
+    last_moved = _aware(updated_at or created_at)
+    if last_moved is None or now - last_moved <= stalled_after():
+        return None
+    return last_moved
+
+
+def stalled_message(started: datetime | None, last_moved: datetime) -> str:
+    """The sentence for a search that stopped: what happened and the one thing
+    to do about it. The owner can do it themselves (`ACTION_CLEAR_STALLED`)."""
+    began = _aware(started) or last_moved
+    return (f"The lead search that started on {began:%Y-%m-%d} stopped and never finished "
+            f"(no progress since {last_moved:%Y-%m-%d %H:%M} UTC). Clear it to start a new "
+            "one. Clearing deletes no lead.")
+
+
+# --------------------------------------------------------------------------
+# "A search is already running": the one refusal every paid batch start shares
+# --------------------------------------------------------------------------
+
+#: The 409 `detail.error` of a batch start refused because one is in flight
+#: (the Find-leads route and the source_dataset_leads connector tool).
+SEARCH_IN_FLIGHT_ERROR = "lead_search_in_flight"
+
+SEARCH_RUNNING_TEXT = ("A lead search for this strategy is already running, so a second one "
+                       "was not started: two searches at once pay for the same leads twice. "
+                       "Wait for it to finish, then try again.")
+CLEAR_STALLED_HINT = ('Open this strategy\'s Stuck leads card and press "Clear stuck '
+                      'search", then try again.')
+
+
+class SearchInFlight(Exception):
+    """A lead batch of the strategy is in flight, so no new one may start.
+    `message` is the sentence for the person; `stalled_since` is set (and
+    `action` is ACTION_CLEAR_STALLED) when that batch stopped moving."""
+
+    def __init__(self, batch_id, *, message: str, stalled_since: datetime | None = None):
+        super().__init__(f"lead batch {batch_id} is in flight")
+        self.batch_id = batch_id
+        self.message = message
+        self.stalled_since = stalled_since
+        self.action = ACTION_CLEAR_STALLED if stalled_since is not None else None
+
+    def detail(self) -> dict:
+        """The 409 body, the same for every caller."""
+        return {"error": SEARCH_IN_FLIGHT_ERROR, "message": self.message,
+                "batch_id": str(self.batch_id), "action": self.action,
+                "stalled_since": (self.stalled_since.isoformat()
+                                  if self.stalled_since else None)}
+
+
+def refuse_if_search_running(db: Session, strategy: Strategy, *, lock: bool = False,
+                             now: datetime | None = None) -> None:
+    """Raise SearchInFlight when `lead_tasks.batch_in_flight` finds a batch of
+    this (already ownership-checked) strategy; otherwise return.
+
+    `lock=True` first takes the strategy row lock the daily job, Run Pipeline
+    and the clear take (standing_enrollment.lock_strategy). Call it that way
+    IMMEDIATELY before adding the new batch row and commit straight after:
+    the lock lives until that commit, so two callers cannot both read "none"
+    and both pay the providers (M-46). `lock=False` is the cheap early
+    refusal, before any model call or forecast is paid for.
+
+    The rule lives here, not in a route, so the REST route and the connector
+    tool cannot drift apart (M-93)."""
+    from app.services import standing_enrollment  # noqa: PLC0415
+    from app.workers import lead_tasks  # noqa: PLC0415
+
+    if lock:
+        standing_enrollment.lock_strategy(db, strategy.id)
+    running = lead_tasks.batch_in_flight(db, strategy.id)
+    if running is None:
+        return
+    now = _aware(now) if now is not None else _now()
+    row = db.execute(
+        select(LeadBatch.updated_at, LeadBatch.created_at)
+        .where(LeadBatch.id == running, LeadBatch.strategy_id == strategy.id)
+    ).first()
+    last_moved = (stalled_since(row.updated_at, row.created_at, now)
+                  if row is not None else None)
+    if last_moved is None:
+        raise SearchInFlight(running, message=SEARCH_RUNNING_TEXT)
+    raise SearchInFlight(
+        running, stalled_since=last_moved,
+        message=f"{stalled_message(row.created_at, last_moved)} {CLEAR_STALLED_HINT}")
 
 
 def rate_identity(user_id, strategy_id) -> str:
@@ -206,33 +308,34 @@ def known_icp(db: Session, strategy_id: uuid.UUID) -> dict | None:
 
 def _sourcing(status: str, reason: str | None = None, *, message: str | None = None,
               batch_id=None, requested: int | None = None,
-              stalled_since: datetime | None = None) -> dict:
+              stalled_since: datetime | None = None, action: str | None = None) -> dict:
     return {"sourcing": status, "sourcing_reason": reason,
             "sourcing_message": message or _SOURCING_TEXT.get(reason or ""),
             "sourcing_batch_id": str(batch_id) if batch_id is not None else None,
             "sourcing_requested_leads": requested,
-            "sourcing_stalled_since": stalled_since.isoformat() if stalled_since else None}
+            "sourcing_stalled_since": stalled_since.isoformat() if stalled_since else None,
+            "sourcing_action": action}
 
 
 def _in_flight(db: Session, strategy: Strategy, batch_id, now: datetime) -> dict:
     """The answer for a strategy with a batch running -- and, when that batch
-    has not moved for longer than `stalled_after()`, the truth that it looks
-    stuck and where to recover it. The batch is not touched: it may be
-    mid-run (M-46), and failing it here would let a second one double-spend."""
+    has not moved for longer than `stalled_after()`, the truth that it stopped
+    and the action that clears it (`sourcing_action`). The batch is not
+    touched by the click: it may be mid-run (M-46), and failing it here would
+    let a second one double-spend. Clearing is a person's decision, made on
+    its own route with a preview first (lead_search_recovery)."""
     row = db.execute(
         select(LeadBatch.updated_at, LeadBatch.created_at)
         .where(LeadBatch.id == batch_id, LeadBatch.strategy_id == strategy.id)
     ).first()
-    last_moved = _aware((row.updated_at or row.created_at) if row is not None else None)
-    if last_moved is None or now - last_moved <= stalled_after():
+    last_moved = (stalled_since(row.updated_at, row.created_at, now)
+                  if row is not None else None)
+    if last_moved is None:
         return _sourcing(IN_FLIGHT, BATCH_IN_FLIGHT, batch_id=batch_id)
     return _sourcing(
         IN_FLIGHT, BATCH_IN_FLIGHT, batch_id=batch_id, stalled_since=last_moved,
-        message=("A lead search for this strategy is listed as running but has not moved "
-                 f"since {last_moved:%Y-%m-%d %H:%M} UTC, so it looks stuck. No new search "
-                 "starts while it is listed. To recover it, open the strategy's page and "
-                 "use the Stuck leads card (Resume verification); if that has nothing to "
-                 "resume, ask your administrator to clear the stuck search."))
+        action=ACTION_CLEAR_STALLED,
+        message=stalled_message(row.created_at, last_moved))
 
 
 def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime) -> dict:
@@ -348,6 +451,48 @@ def _due_count(db: Session, strategy_id, now: datetime) -> int:
     ).scalar_one() or 0)
 
 
+def _duration(minutes: int) -> str:
+    if minutes < 90:
+        return f"{minutes} minutes"
+    hours = minutes / 60
+    if hours < 48:
+        return f"{hours:.0f} hours" if hours >= 10 else f"{hours:.1f}".rstrip("0").rstrip(
+            ".") + " hours"
+    return f"{hours / 24:.0f} days"
+
+
+def held_messages_text(held: int) -> str:
+    """The sentence for first messages the dispatch left for a later round.
+
+    An ESTIMATE from the held count and what one account gets out per round
+    (outreach_tasks.first_touches_per_sweep -- the dispatch's own arithmetic),
+    with its conditions said out loud. It used to promise "the rest follow at
+    the next sending sweep (within about 30 minutes)", which is false for any
+    backlog larger than one round: 396 held at the defaults is about 14
+    rounds, seven hours."""
+    from app.config import settings  # noqa: PLC0415
+    from app.workers import outreach_tasks  # noqa: PLC0415
+
+    lead_in = (f"{held} more first message(s) are due and were not handed over yet: first "
+               "messages are spaced out rather than sent at once.")
+    conditions = ("if sending stays approved and the mailboxes are within their daily "
+                  "limits.")
+    every = settings.beat_sweep_minutes
+    per_round = outreach_tasks.first_touches_per_sweep()
+    if not per_round:
+        # Stagger off: nothing is held by spacing, so say only what is known.
+        return f"{lead_in} They are tried again at the next sending round (every {every} " \
+               f"minutes), {conditions}"
+    rounds = -(-held // per_round)
+    pace = (f"About {per_round} first message(s) per account go out in each sending round "
+            f"(every {every} minutes)")
+    if rounds <= 1:
+        return (f"{lead_in} {pace}, so these should go out in the next round (in about "
+                f"{every} minutes), {conditions}")
+    return (f"{lead_in} {pace}, so these need about {rounds} more rounds (roughly "
+            f"{_duration(rounds * every)}), {conditions}")
+
+
 # --------------------------------------------------------------------------
 # The run
 # --------------------------------------------------------------------------
@@ -403,7 +548,9 @@ _ENROLLMENT_TEXT = {
                         "so this click enrolled nobody itself; that run is enrolling the "
                         "waiting leads."),
     "run_error": ("The enrolment run failed part-way and enrolled nobody. Run the pipeline "
-                  "again; if it keeps failing, ask your administrator to check the logs."),
+                  "again. If it fails again, open the Doctor page to see what is blocking "
+                  "this strategy, or enrol the waiting leads yourself with Enroll leads on "
+                  "the sequence."),
 }
 
 
@@ -510,12 +657,7 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     if not enrolled and "enrollment" not in errors:
         why.append(_enrollment_text(enrollment))
     if held_messages:
-        from app.config import settings  # noqa: PLC0415
-
-        why.append(f"{held_messages} more first message(s) are due and were not handed over "
-                   "yet: first messages are spaced out rather than sent at once, so the "
-                   "rest follow at the next sending sweep (within about "
-                   f"{settings.beat_sweep_minutes} minutes).")
+        why.append(held_messages_text(held_messages))
     result["nothing_happened"] = nothing
     result["nothing_happened_reason"] = " ".join(w for w in why if w) if nothing else None
     failed = ("Failed: " + ", ".join(errors) + ". ") if errors else ""

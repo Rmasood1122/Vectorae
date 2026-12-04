@@ -107,6 +107,10 @@ def authorize(request: Request, db: Session = Depends(get_db)):
 
 class DecisionIn(BaseModel):
     approve: bool
+    # 2-step verification step-up: required to APPROVE when the account has
+    # 2-step on (docs/features/two-step-verification.md). Refusing needs none.
+    two_step_code: str | None = None
+    two_step_method: str | None = None
 
 
 @router.get("/oauth/requests/{request_id}")
@@ -127,6 +131,17 @@ def consent_decision(request_id: str, body: DecisionIn, request: Request,
                      current_user: User = Depends(get_current_user)) -> JSONResponse:
     _require_enabled()
     person = _person(request, current_user)
+    if body.approve:
+        # A connector session is a standing credential that never meets the
+        # sign-in page again, so granting one needs a fresh second factor.
+        from app.api.two_step import to_http  # noqa: PLC0415
+        from app.services import two_step  # noqa: PLC0415
+
+        try:
+            two_step.step_up(db, person, body.two_step_method, body.two_step_code,
+                             action="connector_consent", request=request)
+        except two_step.TwoStepError as exc:
+            raise to_http(exc) from None
     try:
         target = oauth_server.decide(db, request_id, person, approve=body.approve,
                                      request=request)

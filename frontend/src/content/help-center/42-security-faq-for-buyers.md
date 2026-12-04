@@ -9,6 +9,7 @@ sources:
   - app/services/auth.py
   - app/services/auth_sessions.py
   - app/api/auth.py
+  - app/services/two_step.py
   - app/config.py
   - app/core/crypto.py
   - app/services/api_keys.py
@@ -18,6 +19,13 @@ sources:
   - app/api/audit.py
   - app/services/security_audit.py
   - app/services/account_export.py
+  - app/services/custom_smtp_service.py
+  - app/api/account_data.py
+  - app/api/webhook_targets.py
+  - app/api/share_links.py
+  - app/api/smtp_accounts.py
+  - docs/features/two-step-verification.md
+  - docs/features/inactive-mailboxes.md
   - render.yaml
   - docs/program/DECISIONS.md
   - frontend/src/app/(app)/settings/page.tsx
@@ -40,11 +48,11 @@ Sign-in uses signed tokens (JWT, HS256). A short-lived access token is used for 
 
 **Personal API keys.** Vectorae keeps only a SHA-256 fingerprint of each key, plus its first few characters so you can recognise it in the list. The full key is shown once when it is created and cannot be shown again, because Vectorae does not have it.
 
-**Connections to other services.** Access tokens for connected services (for example Gmail, WhatsApp, Calendly, and Apollo or Hunter keys) are encrypted before they are written to the database, using Fernet symmetric encryption with a key that is set on the server and never stored in the code. The encryption key can be rotated: during a rotation the previous key is used only to read old values, and can be removed afterwards.
+**Connections to other services.** Access tokens for connected services (for example Gmail, WhatsApp, Calendly, and Apollo or Hunter keys) and the passwords of custom email accounts are encrypted before they are written to the database, using Fernet symmetric encryption with a key that is set on the server and never stored in the code. The encryption key can be rotated: during a rotation the previous key is used only to read old values. Afterwards it is not deleted: it is kept in a separate list that is used only to check unsubscribe, opt-in and video links in email already delivered, and it no longer decrypts anything stored in the database.
 
 **Webhook signing secrets** are stored encrypted the same way. A secret starts with `whsec_` and is shown once, when you create the webhook.
 
-Your data export leaves all of these out on purpose: it contains no password hash, no key fingerprints, no encrypted tokens and no webhook secrets.
+Your data export leaves all of these out on purpose: it contains no password hash, no key fingerprints, no encrypted tokens and no webhook secrets. It does list your custom email accounts (address, mail server, login name, daily limit and whether each is on, off or removed), with the stored password removed. Removing a custom email account erases its stored password from Vectorae.
 
 ## How can my endpoint check that a webhook really came from Vectorae?
 
@@ -81,7 +89,7 @@ There are two records.
 
 **The activity audit trail** covers outreach: every send, open, click, reply and booked meeting for a lead. Each record holds ids, the sequence step, the variant and the reply classification, never an email address, a name or message text, so it can be handed to a third party and survives a GDPR erasure. Records are hash-chained: each one carries a SHA-256 hash of its content and of the record before it, so editing, deleting or inserting a record breaks the chain at that point. The application refuses edits and deletes, and in PostgreSQL a database trigger refuses them even for direct SQL. In **Settings**, **Deliverability** tab, the **Activity audit trail** card has **Verify chain**, **Signed JSON** and **PDF report**. The JSON report is signed with Ed25519; the matching public key is published by the API, and anyone holding a report can check it offline or through the API without an account.
 
-**The security log** records account-level actions: sign-outs, password changes and resets, detected reuse of a session token, data exports and refused export attempts, deleted strategies, imports and deletions of uploaded networks, account deletion, and similar events. There is no screen for it in the app; it is included in your account data export.
+**The security log** records account-level actions: sign-ins and failed sign-ins (a wrong password), sign-outs, password changes and resets, detected reuse of a session token, API keys created or revoked, custom email accounts added or removed, 2-step verification events (a method switched on or removed, codes accepted or refused, recovery codes used or replaced, an administrator turning it off), data exports and refused export attempts, deleted strategies, imports and deletions of uploaded networks, account deletion, and similar events. Each person can read their own entries under **Settings › Security**, and the log is included in your account data export.
 
 Neither record logs every field edit (for example a changed lead title), so there is no full per-field change history.
 
@@ -96,8 +104,8 @@ The founders' design decision is that one deployment serves one customer organis
 Be aware of these before you buy:
 
 - **No security certification.** Vectorae does not claim SOC 2, ISO 27001 or any other certification.
-- **No two-factor sign-in**, and no single sign-on.
-- **No list of active sessions.** Changing or resetting the password signs out everywhere and revokes API keys.
+- **No single sign-on, and 2-step verification is optional.** Each person can switch on 2-step verification (authenticator app, email code or text message code) in **Settings › Security**, but an administrator cannot require it for everyone. Switching it on signs out that person's other devices and connected assistants. It protects password sign-in and a short list of actions (changing a 2-step setting, creating an API key, approving a connected assistant, inviting a workspace member, changing a member's role, changing the password). API keys keep working without a code, and so does an assistant approved afterwards, once it has been approved with a code. Other lasting changes are not asked for a code on a signed-in device: adding a webhook, creating a share link, adding a sending mailbox, registering a phone for push notifications, pre-authorizing sending, connecting Slack or a CRM, and creating a client workspace or its sending domain. A data export and an account deletion ask for the password only.
+- **No location for a sign-in.** **Settings › Security** lists each person's signed-in devices with the network address and lets them sign one out, but shows no city or country, and a signed-out browser keeps working until its short-lived access token expires.
 - **No per-field change history**, as described above.
 - **DNS-rebinding window** on webhooks and Quickstart, as described above.
 - **Separation not yet proven on PostgreSQL**, as described above.

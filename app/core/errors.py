@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import ComplianceError, ResourceNotFoundError, ForbiddenError
-from app.core.logging import get_logger, get_request_id
+from app.core.logging import get_logger, get_request_id, redact
 
 logger = get_logger("core.errors")
 
@@ -40,7 +40,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         logger.warning(
             "compliance_error",
             compliance_code=exc.compliance_code,
-            message=str(exc),
+            message=redact(str(exc)),
             path=str(request.url.path),
             request_id=request_id,
         )
@@ -66,11 +66,15 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
             content={"error": "forbidden", "message": str(exc), "request_id": request_id},
         )
 
-    # Truly unhandled — log full traceback, return minimal safe response
-    tb = traceback.format_exc()
+    # Truly unhandled — log full traceback, return minimal safe response.
+    # An exception quotes what it choked on (PostgreSQL: "Key (email)=(...)
+    # already exists."), so its text and the traceback's last line can carry
+    # an address. The logging pipeline cleans every rendered line; cleaning
+    # here as well keeps the event clean before it is rendered.
+    tb = redact(traceback.format_exc())
     logger.error(
         "unhandled_exception",
-        error=str(exc),
+        error=redact(str(exc)),
         error_type=type(exc).__name__,
         path=str(request.url.path),
         method=request.method,
@@ -95,7 +99,7 @@ async def validation_exception_handler(request: Request, exc: Exception) -> JSON
     if isinstance(exc, RequestValidationError):
         logger.warning(
             "validation_error",
-            errors=exc.errors(),
+            errors=redact(exc.errors()),
             path=str(request.url.path),
             request_id=request_id,
         )
@@ -125,7 +129,7 @@ def public_detail(exc: BaseException, generic: str, *, event: str, **context: An
     """
     from app.core.exceptions import ClientHunterError  # noqa: PLC0415
 
-    logger.warning(event, error=str(exc), error_type=type(exc).__name__, **context)
+    logger.warning(event, error=redact(str(exc)), error_type=type(exc).__name__, **context)
     if isinstance(exc, ClientHunterError) and getattr(exc, "user_safe", False):
         return str(exc)
     return generic

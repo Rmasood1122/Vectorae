@@ -132,6 +132,16 @@ services:
         sync: false
       - key: ENCRYPTION_KEY
         sync: false
+      # Key rotation (SECURITY.md). Set the SAME value on the API and the
+      # worker. ENCRYPTION_KEY_PREVIOUS: the old key, during a rotation only.
+      # LINK_TOKEN_KEYS_RETIRED: old keys kept so unsubscribe links in mail
+      # already delivered keep working -- never delete one.
+      - key: ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      - key: LINK_TOKEN_KEYS_RETIRED
+        sync: false
+      - key: LINK_TOKEN_KEY
+        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
       # Help AI v2 (Voyage). Empty: help-center index text-only, retrieval BM25.
@@ -246,6 +256,16 @@ services:
       - key: SECRET_KEY
         sync: false
       - key: ENCRYPTION_KEY
+        sync: false
+      # Key rotation (SECURITY.md). Set the SAME value on the API and the
+      # worker. ENCRYPTION_KEY_PREVIOUS: the old key, during a rotation only.
+      # LINK_TOKEN_KEYS_RETIRED: old keys kept so unsubscribe links in mail
+      # already delivered keep working -- never delete one.
+      - key: ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      - key: LINK_TOKEN_KEYS_RETIRED
+        sync: false
+      - key: LINK_TOKEN_KEY
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false

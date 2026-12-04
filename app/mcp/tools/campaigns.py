@@ -383,6 +383,14 @@ def register(server) -> None:
                     f"strategy status is '{strategy.status.value}' — "
                     "source_dataset_leads requires a verified strategy"
                 )
+            # One search at a time (M-46), the Find-leads route's own rule
+            # (M-93): refused before anything is metered or paid for, and
+            # again under the strategy row lock just before the batch row.
+            from app.services import pipeline_run  # noqa: PLC0415
+            try:
+                pipeline_run.refuse_if_search_running(call.db, strategy)
+            except pipeline_run.SearchInFlight as running:
+                raise HTTPException(status_code=409, detail=running.detail()) from None
             _metered_ai(call, "leads_source")
             from app.workers import lead_tasks  # noqa: PLC0415
             room = lead_tasks.strategy_lead_room(call.db, strategy.id)
@@ -427,6 +435,11 @@ def register(server) -> None:
                 message = detail.get("message") if isinstance(detail, dict) else str(detail)
                 raise ToolError(message or "spend cap reached") from None
             from app.db.models import LeadBatch  # noqa: PLC0415
+            try:
+                pipeline_run.refuse_if_search_running(call.db, strategy, lock=True)
+            except pipeline_run.SearchInFlight as running:
+                call.db.rollback()          # do not hold the row lock past the answer
+                raise HTTPException(status_code=409, detail=running.detail()) from None
             batch = LeadBatch(
                 strategy_id=strategy.id,
                 requested_leads=requested,

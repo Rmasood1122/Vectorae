@@ -1,3 +1,4 @@
+import type { PostalAddress } from "./postalAddress";
 /** Part 1 Feature 11 — per-client agency workspaces, shaped for the UI.
  *  Pure; tested in src/tests/clients.test.ts. */
 
@@ -20,6 +21,10 @@ export interface ClientWorkspace {
   strategy_count: number;
   archived_at: string | null;
   created_at: string | null;
+  /** Migration 0121. `postal_line` is the one line the email footer prints
+   *  for this client's campaigns; null means the agency's address is used. */
+  postal_address?: PostalAddress | null;
+  postal_line?: string | null;
 }
 
 export interface ClientReport {

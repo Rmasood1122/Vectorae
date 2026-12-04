@@ -37,6 +37,7 @@ import { MailboxHealthCard } from "@/components/settings/MailboxHealthCard";
 import { AuditTrailCard } from "@/components/settings/AuditTrailCard";
 import { GuardrailsCard } from "@/components/settings/GuardrailsCard";
 import { ShareLinksCard } from "@/components/settings/ShareLinksCard";
+import { SecuritySettings } from "@/components/settings/SecuritySettings";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/lib/stores/authStore";
 import {
@@ -607,6 +608,8 @@ export default function SettingsPage() {
       )}
       {/* Feature A6: client-facing ROI dashboard links. */}
       {tab === "sharing" && <ShareLinksCard />}
+      {/* Where the account is signed in + recent security activity. */}
+      {tab === "security" && <SecuritySettings />}
       {tab === "suppression" && <SuppressionViewer />}
     </div>
   );

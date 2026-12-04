@@ -1,10 +1,20 @@
 "use client";
 
-/** Profile: display name, plan (with the online Cancel plan button), password,
- *  download your data and delete the account (GDPR Art. 15/20 and 17). */
+/** Profile: display name, postal address and time zone, plan (with the online
+ *  Cancel plan button), password, download your data and delete the account
+ *  (GDPR Art. 15/20 and 17). */
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { changePassword, deleteMyAccount, exportMyData, getMe, saveName } from "@/lib/api/profile";
+import {
+  changePassword, deleteMyAccount, exportMyData, getMe, saveName, saveProfile,
+} from "@/lib/api/profile";
+import { ApiError } from "@/lib/api/client";
+import { identityApi } from "@/lib/api/identity";
+import {
+  MISSING_ADDRESS_NOTICE, PROFILE_MISSING_ADDRESS, addressBody, addressProblem, draftFrom,
+} from "@/lib/postalAddress";
+import { DEFAULT_TIMEZONE } from "@/lib/timezones";
+import { AddressFields, TimezoneField } from "@/components/profile/AddressTimezoneFields";
 import { clearSession } from "@/lib/api/client";
 import { hardNavigate } from "@/lib/hardNavigate";
 import { resetAuthStore } from "@/lib/stores/authStore";
@@ -14,6 +24,8 @@ import {
   validatePasswordChange,
 } from "@/lib/profile";
 import { PlanCard } from "@/components/billing/PlanCard";
+import { needsTwoStepCode } from "@/lib/api/twoStep";
+import { TwoStepStepUp, type TwoStepCodeValue } from "@/components/settings/TwoStepCodeFields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -27,13 +39,45 @@ export default function ProfilePage() {
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
   const [pwError, setPwError] = useState<string | null>(null);
+  // 2-step verification: set once the server says a current code is needed
+  // to change the password. The code is held here only until it is sent.
+  const [pwStepUp, setPwStepUp] = useState<TwoStepCodeValue | null>(null);
   const [exportPw, setExportPw] = useState("");
   const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [deletePw, setDeletePw] = useState("");
   const [deleteTyped, setDeleteTyped] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [address, setAddress] = useState(() => draftFrom(null));
+  const [zone, setZone] = useState(DEFAULT_TIMEZONE);
+  const [addressMsg, setAddressMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const countries = useQuery({
+    queryKey: ["countries"], queryFn: identityApi.countries, staleTime: Infinity,
+  });
 
   useEffect(() => { if (me.data) setName(me.data.full_name ?? ""); }, [me.data]);
+  useEffect(() => {
+    if (!me.data) return;
+    setAddress(draftFrom(me.data.postal_address));
+    // An account with no zone on file is offered Eastern time, not its
+    // browser's: nothing is stored until it presses Save.
+    setZone(me.data.timezone ?? me.data.default_timezone ?? DEFAULT_TIMEZONE);
+  }, [me.data]);
+
+  const addressMut = useMutation({
+    mutationFn: () => saveProfile({ postal_address: addressBody(address), timezone: zone }),
+    onSuccess: (u) => {
+      resetAuthStore();
+      qc.setQueryData(["me"], u);
+      setAddressMsg({ ok: true, text: "Saved." });
+    },
+    // The server's own sentence ("State / province is required ..."), when
+    // it sent one.
+    onError: (e) => setAddressMsg({
+      ok: false,
+      text: e instanceof ApiError && e.status === 422 && e.detail
+        ? e.detail : "Could not save. Try again.",
+    }),
+  });
 
   const saveMut = useMutation({
     mutationFn: saveName,
@@ -46,7 +90,8 @@ export default function ProfilePage() {
   });
 
   const pwMut = useMutation({
-    mutationFn: () => changePassword(cur, next),
+    mutationFn: () => changePassword(
+      cur, next, pwStepUp && pwStepUp.code.trim() ? pwStepUp : undefined),
     // The server ended every session, including this one.
     onSuccess: () => {
       clearSession();
@@ -54,7 +99,11 @@ export default function ProfilePage() {
       // A full load, so nothing in memory outlives the session.
       hardNavigate("/login");
     },
-    onError: (e) => setPwError(passwordErrorMessage(e)),
+    onError: (e) => {
+      if (needsTwoStepCode(e) && pwStepUp === null) setPwStepUp({ method: "totp", code: "" });
+      else if (pwStepUp !== null) setPwStepUp({ method: pwStepUp.method, code: "" });
+      setPwError(passwordErrorMessage(e));
+    },
   });
 
   const exportMut = useMutation({
@@ -120,6 +169,34 @@ export default function ProfilePage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader><CardTitle>Postal address and time zone</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          {(me.data.profile_missing ?? []).includes(PROFILE_MISSING_ADDRESS) && (
+            <p role="status" className="rounded border border-border bg-muted p-3 text-sm">
+              {MISSING_ADDRESS_NOTICE}
+            </p>
+          )}
+          <AddressFields idPrefix="profile" draft={address}
+                         onChange={(next) => { setAddress(next); setAddressMsg(null); }}
+                         countries={countries.data?.countries ?? []} />
+          <TimezoneField idPrefix="profile" value={zone}
+                         onChange={(next) => { setZone(next); setAddressMsg(null); }} />
+          {addressMsg && (
+            <p role={addressMsg.ok ? "status" : "alert"}
+               className={`text-sm ${addressMsg.ok ? "" : "text-red-600"}`}>{addressMsg.text}</p>
+          )}
+          <Button disabled={addressMut.isPending}
+                  onClick={() => {
+                    const problem = addressProblem(address);
+                    if (problem) { setAddressMsg({ ok: false, text: problem }); return; }
+                    addressMut.mutate();
+                  }}>
+            Save address and time zone
+          </Button>
+        </CardContent>
+      </Card>
+
       <PlanCard plan={me.data.plan} />
 
       <Card>
@@ -144,8 +221,11 @@ export default function ProfilePage() {
             Changing your password signs you out on every device and revokes your
             personal API keys.
           </p>
+          {pwStepUp !== null && (
+            <TwoStepStepUp value={pwStepUp} onChange={setPwStepUp} disabled={pwMut.isPending} />
+          )}
           {pwError && <p role="alert" className="text-sm text-red-600">{pwError}</p>}
-          <Button disabled={pwMut.isPending}
+          <Button disabled={pwMut.isPending || (pwStepUp !== null && !pwStepUp.code.trim())}
                   onClick={() => {
                     const problem = validatePasswordChange(cur, next, again);
                     if (problem) { setPwError(problem); return; }

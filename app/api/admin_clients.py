@@ -93,7 +93,7 @@ def issue_invoice(client_id: uuid.UUID, body: InvoiceIn,
         raise HTTPException(status_code=422, detail=str(exc)) from None
     logger.info("admin.client_invoice_issued", client_id=str(client.id),
                 invoice_id=str(invoice.id), period=body.period,
-                amount_cents=invoice.amount_cents, by=admin.email)
+                amount_cents=invoice.amount_cents, by=str(admin.id))
     return svc.invoice_out(invoice)
 
 
@@ -106,7 +106,7 @@ def mark_invoice_paid(client_id: uuid.UUID, invoice_id: uuid.UUID, body: PaidIn,
         svc.mark_paid(db, invoice, admin, paid_at=body.paid_at, note=body.note)
     except svc.AdminClientError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    logger.info("admin.client_invoice_paid", invoice_id=str(invoice.id), by=admin.email)
+    logger.info("admin.client_invoice_paid", invoice_id=str(invoice.id), by=str(admin.id))
     return svc.invoice_out(invoice)
 
 
@@ -119,5 +119,5 @@ def void_invoice(client_id: uuid.UUID, invoice_id: uuid.UUID, body: VoidIn,
         svc.void_invoice(db, invoice, admin, note=body.note)
     except svc.AdminClientError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    logger.info("admin.client_invoice_voided", invoice_id=str(invoice.id), by=admin.email)
+    logger.info("admin.client_invoice_voided", invoice_id=str(invoice.id), by=str(admin.id))
     return svc.invoice_out(invoice)

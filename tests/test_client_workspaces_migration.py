@@ -18,6 +18,13 @@ MIGRATION = "0063_client_workspaces.py"
 TABLE = "client_workspaces"
 SECOND = "client_sending_domains"
 _PREREQ = ["users", "workspaces", "products", "strategies"]
+#: Later migrations that change client_workspaces, oldest first (the M-56
+#: pattern, tests/test_business_dataset_migration.py). The model is the sum of
+#: the chain, not of 0063 alone, so test_table_matches_the_model replays these
+#: after it. 0121 adds the client's postal address
+#: (docs/features/account-address-timezone.md); what 0063 itself must create
+#: is asserted exactly as before.
+FOLLOW_UPS = ("0121_account_address_timezone.py",)
 
 
 def _load(name):
@@ -47,6 +54,15 @@ def _build_prereqs(engine):
                for col in getattr(constraint, "columns", [])):
             strategies.constraints.discard(constraint)
     strategies._columns.remove(strategies.c["client_workspace_id"])
+    # A follow-up migration may also add columns to a prerequisite table
+    # (0121 adds the same address columns to users): start those tables
+    # without them, or replaying the follow-up would add a column twice.
+    for name in FOLLOW_UPS:
+        for table_name, columns in getattr(_load(name), "TABLES", {}).items():
+            if table_name in _PREREQ:
+                table = meta.tables[table_name]
+                for column, _length in columns:
+                    table._columns.remove(table.c[column])
     meta.create_all(engine, tables=[meta.tables[t] for t in _PREREQ])
 
 
@@ -78,6 +94,8 @@ def from_migration(tmp_path):
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             _load(MIGRATION).upgrade()
+            for name in FOLLOW_UPS:
+                _load(name).upgrade()
     yield sa.inspect(engine)
     engine.dispose()
 

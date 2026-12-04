@@ -16,6 +16,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { needsTwoStepCode } from "@/lib/api/twoStep";
+import { TwoStepStepUp, type TwoStepCodeValue } from "@/components/settings/TwoStepCodeFields";
 
 function useCopy() {
   const toast = useToast();
@@ -221,10 +223,25 @@ export function ApiKeysCard() {
   const { data, isLoading, error } = useQuery({ queryKey: ["api-keys"], queryFn: listApiKeys });
   const fail = (e: unknown) => toast((e as Error).message, "error");
 
+  // 2-step verification: set once the server says a current code is needed
+  // to create a key. The code is held here only until the request is sent.
+  const [stepUp, setStepUp] = useState<TwoStepCodeValue | null>(null);
+
   const create = useMutation({
-    mutationFn: () => createApiKey(name),
-    onSuccess: (k) => { setCreated(k.key ?? null); qc.invalidateQueries({ queryKey: ["api-keys"] }); },
-    onError: fail,
+    mutationFn: () => createApiKey(name, stepUp && stepUp.code.trim() ? stepUp : undefined),
+    onSuccess: (k) => {
+      setCreated(k.key ?? null);
+      setStepUp(null);
+      qc.invalidateQueries({ queryKey: ["api-keys"] });
+    },
+    onError: (e) => {
+      if (needsTwoStepCode(e) && stepUp === null) {
+        setStepUp({ method: "totp", code: "" });
+        return;
+      }
+      if (stepUp !== null) setStepUp({ method: stepUp.method, code: "" });
+      fail(e);
+    },
   });
   const revoke = useMutation({
     mutationFn: revokeApiKey,
@@ -249,7 +266,15 @@ export function ApiKeysCard() {
             <Label htmlFor="key-name">Name</Label>
             <Input id="key-name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
-          <Button type="submit" size="sm" disabled={!name.trim() || create.isPending}>Create key</Button>
+          <Button type="submit" size="sm"
+                  disabled={!name.trim() || create.isPending || (stepUp !== null && !stepUp.code.trim())}>
+            Create key
+          </Button>
+          {stepUp !== null && (
+            <div className="basis-full">
+              <TwoStepStepUp value={stepUp} onChange={setStepUp} disabled={create.isPending} />
+            </div>
+          )}
         </form>
         <AsyncState isLoading={isLoading} error={error} empty={!data || data.length === 0}
                     emptyLabel="No API keys.">

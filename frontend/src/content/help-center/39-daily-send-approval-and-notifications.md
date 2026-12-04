@@ -6,6 +6,10 @@ last_verified: 2026-10-18
 owner: help-center
 sources:
   - app/services/daily_send_approval.py
+  - app/services/account_profile.py
+  - frontend/src/app/(app)/profile/page.tsx
+  - frontend/src/components/profile/AddressTimezoneFields.tsx
+  - docs/features/account-address-timezone.md
   - app/api/send_approval.py
   - app/workers/outreach_tasks.py
   - app/workers/network_tasks.py
@@ -47,6 +51,8 @@ Anything Vectorae cannot positively identify as a person's decision is treated a
 ## How do I give or refuse today's approval?
 
 Open the **Today's automatic sending** page. You reach it from the banner's **Review and decide** button, the link in the notification email, or by tapping the push notification; it has no entry in the main menu. The page shows the date, which time zone your day is counted in, and how many messages are queued today on each channel.
+
+Your day is counted in your account's time zone. That is the time zone you chose on **Profile** (in the **Postal address and time zone** card) or when you signed up. If your account has none, Vectorae uses the time zone of your earliest active calendar availability, and if you have not set that either, UTC. To change it, open **Profile**, choose a **Time zone** and press **Save address and time zone**.
 
 Tick the channels you approve and click **Approve selected channels for today**. Messages already waiting on those channels are released straight away and the page tells you how many. You can add another channel later the same day; earlier approvals stay. Or click **Decline for today**: nothing automatic is sent today, and you can still approve later the same day.
 

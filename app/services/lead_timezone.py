@@ -18,7 +18,8 @@ RESOLUTION (deterministic, no network, no model):
      A multi-zone country without a state stays unresolved;
   3. FALLBACKS, never written onto the lead: the strategy's target region
      (its ICP locations: the zone most of them resolve to), then the account's
-     timezone (its calendar availability), then the deployment default
+     timezone (its own `users.timezone`, else its calendar availability --
+     daily_send_approval.account_timezone), then the deployment default
      (`send_window_timezone`).
 
 WRITTEN at enrichment (lead_tasks.enrich_leads_impl -> record()) as
@@ -376,7 +377,8 @@ def _fallback(session, strategy_id) -> tuple[str, str]:
                 owner = notifications.owner_of_strategy(session, strategy)
                 if owner is not None:
                     tz, source = daily_send_approval.account_timezone(session, owner)
-                    if source == daily_send_approval.TZ_SOURCE_CALENDAR:
+                    if source in (daily_send_approval.TZ_SOURCE_ACCOUNT,
+                                  daily_send_approval.TZ_SOURCE_CALENDAR):
                         result = (tz, SOURCE_ACCOUNT)
         except Exception:  # noqa: BLE001 -- the default below is always safe
             result = None

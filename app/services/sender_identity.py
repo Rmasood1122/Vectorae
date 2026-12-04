@@ -129,14 +129,28 @@ def _mailbox_name(session: Session, user_id, account) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
-def _resolve(session: Session, strategy: Strategy, account=None) -> SenderIdentity:
+def owner_and_client(session: Session, strategy: Strategy
+                     ) -> tuple[Product | None, User | None, ClientWorkspace | None]:
+    """(product, owning account, client) behind `strategy` -- the ONE place
+    that walks Strategy -> Product -> User and Strategy.client_workspace_id ->
+    ClientWorkspace. Scoped to the strategy's own rows (R-C4); every part is
+    None when the chain is broken. Also used for the footer's postal address
+    (app/services/account_profile.py), so the name a message is signed with
+    and the address under it always come from the same account and client."""
     product = session.get(Product, strategy.product_id) if strategy is not None else None
     if product is None:
-        return SenderIdentity()
+        return None, None, None
     user = session.get(User, product.user_id)
     client = None
     if getattr(strategy, "client_workspace_id", None) is not None:
         client = session.get(ClientWorkspace, strategy.client_workspace_id)
+    return product, user, client
+
+
+def _resolve(session: Session, strategy: Strategy, account=None) -> SenderIdentity:
+    product, user, client = owner_and_client(session, strategy)
+    if product is None:
+        return SenderIdentity()
 
     name = _mailbox_name(session, product.user_id, account)
     source = MAILBOX if name else NONE

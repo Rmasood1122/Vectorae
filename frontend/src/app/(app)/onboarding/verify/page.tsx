@@ -2,8 +2,10 @@
 
 /** Identity & phone verification (Sections B + C).
  *
- *  Step 1 — where the person is, individual or company, and where the company
- *  is. Step 2 — an SMS code. The Shell sends post-0039 accounts here until both
+ *  Step 1 — where the person is, individual or company, where the company
+ *  is, the postal address the email footer prints and the account's time
+ *  zone (Eastern time preselected; docs/features/account-address-timezone.md).
+ *  Step 2 — an SMS code. The Shell sends post-0039 accounts here until both
  *  are done; the phone step can be put off for the session ("Do this later"),
  *  in which case starting outreach, buying a plan and creating share links
  *  still refuse with PHONE_NOT_VERIFIED. */
@@ -23,6 +25,9 @@ import {
   secondsUntil,
   stepFor,
 } from "@/lib/identity";
+import { addressBody, addressProblem, draftFrom } from "@/lib/postalAddress";
+import { DEFAULT_TIMEZONE } from "@/lib/timezones";
+import { AddressFields, TimezoneField } from "@/components/profile/AddressTimezoneFields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -96,6 +101,10 @@ function IdentityStep({
     initial.account_type === "company" ? "company" : "individual");
   const [companyName, setCompanyName] = useState(initial.company_name ?? "");
   const [companyCountry, setCompanyCountry] = useState(initial.company_country ?? "");
+  const [address, setAddress] = useState(() => draftFrom(null));
+  // Eastern time unless the person picks another. The browser's zone is only
+  // ever a suggestion (TimezoneField) — never applied without a click.
+  const [zone, setZone] = useState(DEFAULT_TIMEZONE);
 
   const submit = useMutation({
     mutationFn: () =>
@@ -104,11 +113,14 @@ function IdentityStep({
         account_type: kind,
         company_name: kind === "company" ? companyName || null : null,
         company_country: kind === "company" ? companyCountry || null : null,
+        postal_address: addressBody(address),
+        timezone: zone,
       }),
     onSuccess: onDone,
   });
 
-  const ready = personal && (kind === "individual" || companyCountry);
+  const problem = addressProblem(address);
+  const ready = personal && (kind === "individual" || companyCountry) && !problem && zone;
   const options = useMemo(
     () => countries.map((c) => <option key={c.code} value={c.code}>{c.name}</option>),
     [countries],
@@ -176,10 +188,17 @@ function IdentityStep({
             </>
           )}
 
+          <AddressFields idPrefix="identity" draft={address} onChange={setAddress}
+                         countries={countries} />
+          <TimezoneField idPrefix="identity" value={zone} onChange={setZone} />
+
           {submit.isError && (
             <p role="alert" className="text-sm text-destructive">
               {errorText(submit.error, "Could not save your answers")}
             </p>
+          )}
+          {problem && !submit.isError && (
+            <p className="text-xs text-muted-foreground">{problem}</p>
           )}
           <Button type="submit" className="w-full" disabled={!ready || submit.isPending}>
             {submit.isPending ? "Saving…" : "Continue"}

@@ -9,6 +9,11 @@ import { isPhoneDeferred } from "@/lib/identity";
 import { postLoginDestination } from "@/lib/post-login";
 import { takeConsentReturn, withConsentReturn } from "@/lib/oauthConsent";
 import { takeReturnTo, withReturnTo } from "@/lib/returnTo";
+import {
+  ACCOUNT_SUSPENDED_MESSAGE, TwoStepRequiredError, isAccountSuspended, type TwoStepChallenge,
+} from "@/lib/api/twoStep";
+import type { UserOut } from "@/lib/api/types";
+import { TwoStepSignIn } from "@/components/auth/TwoStepSignIn";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -22,6 +27,9 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 2-step verification: set when the password was right and the account
+  // needs a second step. Held in memory only; never stored.
+  const [challenge, setChallenge] = useState<TwoStepChallenge | null>(null);
   // True until we know there is no session to restore. The form is not shown
   // meanwhile, so a signed-in user never sees it flash before being sent on.
   const [checkingSession, setCheckingSession] = useState(true);
@@ -73,26 +81,39 @@ export default function LoginPage() {
     };
   }, [router]);
 
+  // Login SUCCEEDS for an unverified account on purpose -- otherwise there
+  // is no signed-in state from which to ask for a new link. The routing
+  // decision (verify email / verify identity / choose a plan / dashboard)
+  // is made from the response, which the server computes fresh. This is the
+  // ONE place the plan check runs (afterLogin); session restores skip it.
+  // A pending Claude / ChatGPT connection (lib/oauthConsent.ts) goes back
+  // to its consent page instead of the dashboard or pricing.
+  // A page the person was sent here from (lib/returnTo.ts) comes next,
+  // e.g. an /admin/growth link opened while signed out.
+  function signedIn(user: UserOut) {
+    router.replace(withReturnTo(withConsentReturn(
+      postLoginDestination(user, { phoneDeferred: isPhoneDeferred(), afterLogin: true }),
+      takeConsentReturn()), takeReturnTo()));
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const user = await login(email, password, rememberMe);
-      // Login SUCCEEDS for an unverified account on purpose -- otherwise there
-      // is no signed-in state from which to ask for a new link. The routing
-      // decision (verify email / verify identity / choose a plan / dashboard)
-      // is made from the response, which the server computes fresh. This is the
-      // ONE place the plan check runs (afterLogin); session restores skip it.
-      // A pending Claude / ChatGPT connection (lib/oauthConsent.ts) goes back
-      // to its consent page instead of the dashboard or pricing.
-      // A page the person was sent here from (lib/returnTo.ts) comes next,
-      // e.g. an /admin/growth link opened while signed out.
-      router.replace(withReturnTo(withConsentReturn(
-        postLoginDestination(user, { phoneDeferred: isPhoneDeferred(), afterLogin: true }),
-        takeConsentReturn()), takeReturnTo()));
+      signedIn(await login(email, password, rememberMe));
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not sign in");
+      if (err instanceof TwoStepRequiredError) {
+        // The password was right; the account has 2-step verification on.
+        // No session exists yet: the code step below finishes the sign-in.
+        setPassword("");
+        setNotice(null);
+        setChallenge(err.challenge);
+        setBusy(false);
+        return;
+      }
+      setError(isAccountSuspended(err) ? ACCOUNT_SUSPENDED_MESSAGE
+        : err instanceof ApiError ? err.detail : "Could not sign in");
       setBusy(false);
     }
   }
@@ -117,6 +138,13 @@ export default function LoginPage() {
           <CardTitle className="text-xl">Sign in</CardTitle>
         </CardHeader>
         <CardContent>
+          {challenge ? (
+            <TwoStepSignIn challenge={challenge} onSignedIn={signedIn}
+                           onRestart={(message) => {
+                             setChallenge(null);
+                             setError(message || null);
+                           }} />
+          ) : (
           <form onSubmit={submit} className="space-y-4">
             <div className="space-y-1">
               <Label htmlFor="email">Email</Label>
@@ -157,6 +185,7 @@ export default function LoginPage() {
               </Link>
             </p>
           </form>
+          )}
         </CardContent>
       </Card>
     </main>

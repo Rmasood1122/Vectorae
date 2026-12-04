@@ -37,8 +37,35 @@ from app.services import client_workspaces, rbac, workspaces
 router = APIRouter(tags=["clients"])
 
 
+class ClientAddressIn(BaseModel):
+    """The client's postal address (migration 0121). Loose on purpose: the
+    rules live in account_profile.clean_address, which answers with one
+    sentence; max_length only bounds the request."""
+
+    line1: str | None = Field(default=None, max_length=500)
+    line2: str | None = Field(default=None, max_length=500)
+    city: str | None = Field(default=None, max_length=500)
+    region: str | None = Field(default=None, max_length=500)
+    postal_code: str | None = Field(default=None, max_length=500)
+    country: str | None = Field(default=None, max_length=500)
+
+
+def _fields(body: BaseModel) -> dict:
+    """The body as the service takes it: None values dropped, as before --
+    except `postal_address`, where an explicit null means "clear it" and so
+    is kept whenever the caller sent the key."""
+    fields = body.model_dump(exclude_none=True, exclude={"postal_address"})
+    if "postal_address" in body.model_fields_set:
+        address = getattr(body, "postal_address")
+        fields["postal_address"] = address.model_dump() if address is not None else None
+    return fields
+
+
 class ClientIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    #: Printed in the footer of every email sent for this client's campaigns,
+    #: ahead of the agency account's own address.
+    postal_address: ClientAddressIn | None = None
     contact_name: str | None = Field(default=None, max_length=200)
     contact_email: str | None = Field(default=None, max_length=320)
     billing_email: str | None = Field(default=None, max_length=320)
@@ -52,6 +79,9 @@ class ClientIn(BaseModel):
 
 class ClientPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
+    #: Sent as an object: replaces the address whole. Sent as null: clears it
+    #: (the agency account's address is used again). Not sent: left alone.
+    postal_address: ClientAddressIn | None = None
     status: str | None = Field(default=None, pattern="^(active|paused|archived)$")
     contact_name: str | None = Field(default=None, max_length=200)
     contact_email: str | None = Field(default=None, max_length=320)
@@ -122,8 +152,7 @@ def create_client(body: ClientIn, request: Request, db: Session = Depends(get_db
     _require_manager(request, db, current_user)
     ctx = _context(request, db, current_user)
     try:
-        client = client_workspaces.create(db, ctx.workspace,
-                                          **body.model_dump(exclude_none=True))
+        client = client_workspaces.create(db, ctx.workspace, **_fields(body))
     except client_workspaces.ClientError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return client_workspaces.client_out(db, client)
@@ -145,8 +174,9 @@ def patch_client(client_id: uuid.UUID, body: ClientPatch, request: Request,
     _require_manager(request, db, current_user)
     client = _client(request, db, current_user, client_id)
     try:
-        client_workspaces.update(db, client, body.model_dump(exclude_none=True))
+        client_workspaces.update(db, client, _fields(body))
     except client_workspaces.ClientError as exc:
+        db.rollback()      # nothing half-applied (the name is set before the rest)
         raise HTTPException(status_code=422, detail=str(exc))
     return client_workspaces.client_out(db, client)
 

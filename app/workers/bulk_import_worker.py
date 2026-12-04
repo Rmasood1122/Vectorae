@@ -143,7 +143,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                     row.error_message = f"Duplicate email {email} in strategy"
                     db.add(row)
                     skipped_count += 1
-                    logger.info(f"Row {row.row_number}: Skipped duplicate email {email}")
+                    logger.info(f"Row {row.row_number}: Skipped duplicate email")
                     continue
 
                 # Create new lead
@@ -170,7 +170,7 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                 db.add(row)
                 created_count += 1
                 created_ids.append(lead.id)
-                logger.info(f"Row {row.row_number}: Created lead {email}")
+                logger.info(f"Row {row.row_number}: Created lead {lead.id}")
 
             except IntegrityError as e:
                 db.rollback()
@@ -180,7 +180,9 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                 db.add(row)
                 failed_count += 1
                 import_errors.append({"row": row.row_number, "error": error_msg})
-                logger.warning(f"Row {row.row_number}: {error_msg}")
+                # The database's own text can quote the row (R-S5): type only.
+                logger.warning(f"Row {row.row_number}: constraint violation "
+                               f"({type(e).__name__})")
 
             except ValueError as e:
                 error_msg = str(e)
@@ -189,7 +191,8 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                 db.add(row)
                 failed_count += 1
                 import_errors.append({"row": row.row_number, "error": error_msg})
-                logger.warning(f"Row {row.row_number}: Validation error: {error_msg}")
+                logger.warning(f"Row {row.row_number}: validation error "
+                               "(the reason is on the import row)")
 
             except Exception as e:
                 error_msg = f"Unexpected error: {str(e)[:100]}"
@@ -198,7 +201,8 @@ def process_bulk_import(self, job_id: str, db: Session | None = None) -> dict:
                 db.add(row)
                 failed_count += 1
                 import_errors.append({"row": row.row_number, "error": error_msg})
-                logger.error(f"Row {row.row_number}: {error_msg}")
+                logger.error(f"Row {row.row_number}: unexpected error "
+                             f"({type(e).__name__})")
 
         # Determine final job status
         all_failed = created_count == 0 and skipped_count == 0 and failed_count == len(rows) and len(rows) > 0

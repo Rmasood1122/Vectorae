@@ -84,21 +84,21 @@ class SettingsIn(BaseModel):
 @router.get("/overview")
 def overview(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db),
              viewer: User = Depends(require_growth_viewer)) -> dict:
-    logger.info("admin.sales_read", by=viewer.email, view="overview")
+    logger.info("admin.sales_read", by=str(viewer.id), view="overview")
     return svc.overview(db, days=days)
 
 
 @router.get("/customers")
 def customers(db: Session = Depends(get_db),
               viewer: User = Depends(require_growth_viewer)) -> dict:
-    logger.info("admin.sales_read", by=viewer.email, view="customers")
+    logger.info("admin.sales_read", by=str(viewer.id), view="customers")
     return {"items": svc.customer_list(db), "reasons": svc.REASONS}
 
 
 @router.get("/customers/{customer_id}")
 def customer(customer_id: uuid.UUID, db: Session = Depends(get_db),
              viewer: User = Depends(require_growth_viewer)) -> dict:
-    logger.info("admin.sales_read", by=viewer.email, view="customer", customer=str(customer_id))
+    logger.info("admin.sales_read", by=str(viewer.id), view="customer", customer=str(customer_id))
     try:
         return svc.customer_profile(db, customer_id)
     except svc.SalesError as exc:
@@ -112,7 +112,7 @@ def update_customer(customer_id: uuid.UUID, body: SalePatch, db: Session = Depen
         svc.update_sale(db, customer_id, body.model_dump(exclude_unset=True))
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="update_sale",
+    logger.info("admin.sales_write", by=str(viewer.id), action="update_sale",
                 customer=str(customer_id))
     return svc.customer_profile(db, customer_id)
 
@@ -126,7 +126,7 @@ def add_payment(customer_id: uuid.UUID, body: PaymentIn, db: Session = Depends(g
                                recorded_by=viewer)
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="manual_payment",
+    logger.info("admin.sales_write", by=str(viewer.id), action="manual_payment",
                 customer=str(customer_id), amount_cents=body.amount_cents)
     return svc.customer_profile(db, customer_id)
 
@@ -139,7 +139,7 @@ def remove_payment(customer_id: uuid.UUID, payment_id: uuid.UUID,
         svc.delete_manual_payment(db, customer_id, payment_id)
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="remove_payment",
+    logger.info("admin.sales_write", by=str(viewer.id), action="remove_payment",
                 customer=str(customer_id))
     return Response(status_code=204)
 
@@ -153,7 +153,7 @@ def add_payout(customer_id: uuid.UUID, body: PayoutIn, db: Session = Depends(get
                           reference=body.reference, recorded_by=viewer)
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="payout",
+    logger.info("admin.sales_write", by=str(viewer.id), action="payout",
                 customer=str(customer_id), role=body.role)
     return svc.customer_profile(db, customer_id)
 
@@ -165,14 +165,14 @@ def remove_payout(customer_id: uuid.UUID, payout_id: uuid.UUID, db: Session = De
         svc.delete_payout(db, customer_id, payout_id)
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="remove_payout",
+    logger.info("admin.sales_write", by=str(viewer.id), action="remove_payout",
                 customer=str(customer_id))
     return Response(status_code=204)
 
 
 @router.get("/reps")
 def reps(db: Session = Depends(get_db), viewer: User = Depends(require_growth_viewer)) -> dict:
-    logger.info("admin.sales_read", by=viewer.email, view="reps")
+    logger.info("admin.sales_read", by=str(viewer.id), view="reps")
     return {"items": svc.team(db)}
 
 
@@ -183,14 +183,14 @@ def add_rep(body: RepIn, db: Session = Depends(get_db),
         rep = svc.add_rep(db, body.model_dump())
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="add_rep", rep=str(rep.id))
+    logger.info("admin.sales_write", by=str(viewer.id), action="add_rep", rep=str(rep.id))
     return {"id": str(rep.id), "name": rep.name}
 
 
 @router.get("/reps/{rep_id}")
 def rep(rep_id: uuid.UUID, db: Session = Depends(get_db),
         viewer: User = Depends(require_growth_viewer)) -> dict:
-    logger.info("admin.sales_read", by=viewer.email, view="rep", rep=str(rep_id))
+    logger.info("admin.sales_read", by=str(viewer.id), view="rep", rep=str(rep_id))
     try:
         return svc.rep_profile(db, rep_id)
     except svc.SalesError as exc:
@@ -204,7 +204,7 @@ def update_rep(rep_id: uuid.UUID, body: RepPatch, db: Session = Depends(get_db),
         svc.update_rep(db, rep_id, body.model_dump(exclude_unset=True))
     except svc.SalesError as exc:
         raise _fail(exc) from exc
-    logger.info("admin.sales_write", by=viewer.email, action="update_rep", rep=str(rep_id))
+    logger.info("admin.sales_write", by=str(viewer.id), action="update_rep", rep=str(rep_id))
     return svc.rep_profile(db, rep_id)
 
 
@@ -230,6 +230,6 @@ def put_settings(body: SettingsIn, db: Session = Depends(get_db),
                             detail="No Vectorae account uses that email. Sign it up first.")
     system_settings.set(db, "sales_account_email", email, actor_user_id=viewer.id)
     db.commit()
-    logger.info("admin.sales_write", by=viewer.email, action="set_sales_account")
+    logger.info("admin.sales_write", by=str(viewer.id), action="set_sales_account")
     svc.sync(db)
     return {"sales_account_email": email, "found": True}

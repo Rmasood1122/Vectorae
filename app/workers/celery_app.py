@@ -12,6 +12,12 @@ Task modules are registered via `include` as they are built:
 from celery import Celery
 
 from app.config import settings
+# Imported for its effect: it installs log redaction (no email address in a
+# log line) for the worker and for beat. Neither imports a task module before
+# its first line is logged, and Celery's own handlers and its "raised
+# unexpected" tracebacks go through the record factory this sets
+# (docs/features/log-redaction.md).
+from app.core import logging as _log_redaction  # noqa: F401
 
 celery_app = Celery(
     "leadpilot",
@@ -581,6 +587,14 @@ celery_app.conf.beat_schedule = {
     # sequence, so it does not wait for a batch to finalize or a button.
     "standing-enrollment-sweep": {
         "task": "app.workers.sequence_tasks.standing_enrollment_sweep",
+        "schedule": _hourly(),
+    },
+    # Onboarding email catch-up (docs/features/onboarding-email.md): hourly, in
+    # the same burst. Sends the one-time onboarding email to recently verified
+    # accounts whose send from /auth/verify was lost (broker or worker down,
+    # retries used up). Once-only per account; capped per run.
+    "onboarding-email-catch-up": {
+        "task": "app.workers.notification_tasks.onboarding_email_catch_up",
         "schedule": _hourly(),
     },
     # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for

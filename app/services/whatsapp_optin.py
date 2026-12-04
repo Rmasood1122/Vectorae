@@ -273,11 +273,11 @@ def record_inbound_initiation(session: Session, lead: Lead,
 
 
 def make_optin_token(lead_id: uuid.UUID) -> str:
-    return crypto.encrypt_json({"lead_id": str(lead_id), "purpose": "whatsapp_optin"})
+    return crypto.encrypt_link_json({"lead_id": str(lead_id), "purpose": "whatsapp_optin"})
 
 
 def parse_optin_token(token: str) -> uuid.UUID:
-    data = crypto.decrypt_json(token)
+    data = crypto.decrypt_link_json(token)
     if data.get("purpose") != "whatsapp_optin":
         raise ValueError("not a whatsapp opt-in token")
     return uuid.UUID(data["lead_id"])

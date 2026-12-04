@@ -17,7 +17,7 @@ import datetime
 import traceback
 from typing import Any
 
-from app.core.logging import get_logger
+from app.core.logging import get_logger, redact
 
 logger = get_logger("workers.monitoring")
 
@@ -95,8 +95,10 @@ def _handle_task_failure(
         task_id=task_id,
         task_name=task_name,
         error_type=error_type,
-        error_message=error_message,
-        args_summary=args_summary,
+        # The LOG line is cleaned of addresses; the task_errors row below
+        # keeps the full text, as before.
+        error_message=redact(error_message),
+        args_summary=redact(args_summary),
     )
 
     # Write to task_errors table
@@ -119,7 +121,7 @@ def _handle_task_failure(
         finally:
             db.close()
     except Exception as write_err:
-        logger.error("monitoring.task_error_write_failed", error=str(write_err))
+        logger.error("monitoring.task_error_write_failed", error=redact(str(write_err)))
 
     # FCM notification for critical tasks
     if task_name in CRITICAL_TASK_NAMES:
@@ -140,7 +142,7 @@ def _send_admin_failure_notification(task_name: str, error_type: str, message: s
                 data={"event": "task_failure", "task_name": task_name, "error_type": error_type},
             ))
         except Exception as e:
-            logger.error("monitoring.fcm_admin_notify_failed", error=str(e))
+            logger.error("monitoring.fcm_admin_notify_failed", error=redact(str(e)))
 
     threading.Thread(target=_send, daemon=True).start()
 
@@ -224,7 +226,7 @@ def detect_stale_pipeline_steps() -> list[dict[str, Any]]:
                     stuck_minutes=timeout_minutes,
                 )
     except Exception as e:
-        logger.error("monitoring.stale_detection_failed", error=str(e))
+        logger.error("monitoring.stale_detection_failed", error=redact(str(e)))
         db.rollback()
     finally:
         db.close()
@@ -266,7 +268,7 @@ def get_celery_stats() -> dict[str, Any]:
             depth = redis.llen(queue_name)
             stats["queues"][queue_name] = {"depth": depth}
     except Exception as e:
-        logger.warning("monitoring.queue_depth_failed", error=str(e))
+        logger.warning("monitoring.queue_depth_failed", error=redact(str(e)))
 
     # Active workers via Celery inspect
     try:
@@ -280,6 +282,6 @@ def get_celery_stats() -> dict[str, Any]:
             stats["active_workers"] = 0
             stats["active_tasks"] = 0
     except Exception as e:
-        logger.warning("monitoring.celery_inspect_failed", error=str(e))
+        logger.warning("monitoring.celery_inspect_failed", error=redact(str(e)))
 
     return stats

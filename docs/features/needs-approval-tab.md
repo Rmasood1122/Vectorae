@@ -193,12 +193,14 @@ The same is true of copy-guard holds: a hold exists only after a render.
   once a later message to the same lead is scheduled or sent, the item goes; the message
   itself is still `failed` (or `needs_template`) and was never sent. The bound is on
   `messages.updated_at`, so anything that rewrites the row later restarts the 14 days.
-- **The mailbox item cannot tell a removed mailbox from a broken one.**
-  `DELETE /smtp-accounts/{id}` is a soft delete that sets `is_active` false
-  (`app/services/custom_smtp_service.py`, `remove_account`), which is also what a
-  rejected login does (MEMORY.md M-71); no column records which. So an account whose
-  owner removed every SMTP mailbox on purpose (to send from Gmail) sees the item for as
-  long as those rows exist, and its text says nothing needs doing in that case. Its link
+- **The mailbox item cannot tell a paused mailbox from a broken one.**
+  A pause sets `is_active` false, which is also what a rejected login does (MEMORY.md
+  M-71); no column records which. A mailbox the owner REMOVED is no longer counted: since
+  2026-12-04 a removal erases the password and stamps `removed_at`
+  (`app/services/custom_smtp_service.py`, `remove_account`;
+  `docs/features/inactive-mailboxes.md`), so an account that removed every SMTP mailbox
+  gets no item. Rows removed before that date carry no stamp and still count, and the
+  text says nothing needs doing if they were switched off on purpose. Its link
   does lead to the fix: the settings card reads `GET /smtp-accounts?include_inactive=true`
   and lists switched-off mailboxes under "Not sending", where one can be tested, given a
   new password and switched back on (`docs/features/inactive-mailboxes.md`). The item's

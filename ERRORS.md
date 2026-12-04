@@ -1,6 +1,6 @@
 # ERRORS.md — Vectorae error taxonomy
 
-Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`.
+Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`. The `two_step_*`, `lead_search_*`, `smtp_account_removed`, account-security and admin-email rows of §3 and §6 items 9-11 were verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`).
 The seven `standing_*` rows in §3 and §6 step 8 were verified 2026-12-03 against branch commit `54df2bba`.
 Enforced by `scripts/agent/check_agent_config.py` (run by `tests/test_agent_config.py`):
 every machine-readable `"error"` code and every `ComplianceError` code in `app/` must
@@ -17,10 +17,10 @@ have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist her
 | Unknown route | 404 | `{"detail": "Not Found"}` | none | — |
 
 Defects in the error layer (reported, not fixed here):
-- **ERR-D1** `app/core/errors.py:91` `validation_exception_handler` is defined but never
+- **ERR-D1** `app/core/errors.py` (validation_exception_handler) `validation_exception_handler` is defined but never
   registered in `app/main.py`; its docstring's `validation_error` shape is never sent.
 - **ERR-D2** The `StarletteHTTPException` branch of `global_exception_handler`
-  (`app/core/errors.py:32-37`) is dead: FastAPI's default handler answers first.
+  (`app/core/errors.py` (StarletteHTTPException)) is dead: FastAPI's default handler answers first.
 - **ERR-D3** ~96% of client errors carry no stable code (559 of 584 `HTTPException` raise sites are free text, 2026-11-30); clients must not parse `detail` text.
 - **ERR-D4** Compliance codes mix `UPPER_CASE` and `snake_case`; two raises send `unspecified`.
 - **ERR-D5** The rate limiter fails **open** when Redis errors (`app/core/rate_limiting.py:166`).
@@ -48,17 +48,20 @@ User message: what the UI may show. Log event: the structlog event to search for
 
 | Code | HTTP | Shape | Retry | User message source | Log event | Owner area | Raised at |
 |---|---|---|---|---|---|---|---|
-| `internal_server_error` | 500 | top-level | GET only | fixed: "Something went wrong" + `request_id` | `unhandled_exception` | backend | `app/core/errors.py:83` |
-| `not_found` | 404 | top-level | no | `message` (app-written) | none | backend | `app/core/errors.py:60` |
+| `internal_server_error` | 500 | top-level | GET only | fixed: "Something went wrong" + `request_id` | `unhandled_exception` | backend | `app/core/errors.py` (internal_server_error) |
+| `not_found` | 404 | top-level | no | `message` (app-written) | none | backend | `app/core/errors.py` (not_found) |
 | `strategy_not_found` | 404 | `detail={error,message}` | no | `message` | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
-| `forbidden` | 403 | top-level | no | `message` | none | backend | `app/core/errors.py:66` |
-| `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py:49` |
-| `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py:104` |
+| `forbidden` | 403 | top-level | no | `message` | none | backend | `app/core/errors.py` (forbidden) |
+| `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py` (compliance_error) |
+| `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py` (validation_error) |
 | `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
 | `lead_recovery_reason_not_recoverable` | 422 | `detail` (`error`, `message`) | no | `message` names the reason(s) | none | backend | `app/api/leads.py` (recover_dropped_leads) via `app/services/lead_recovery.py` |
 | `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py` (plan_limit_response) |
 | `monthly_spend_cap_reached` | 429 | `detail` (`forecast_usd`, `remaining_usd`, `cap_usd`, `message`) | no | `message` | spend guard | billing | `app/services/spend_guard.py:458` via `app/api/spend_guard.py:73`; `app/api/bounce_shield.py:118` |
-| `nothing_to_resume` | 409 | `detail` (`message`) | no | `message` | none | backend | `app/api/leads.py:172` (`POST /strategies/{id}/leads/verify/resume`) |
+| `nothing_to_resume` | 409 | `detail` (`message`) | no | `message` | none | backend | `app/api/leads.py` (nothing_to_resume) (`POST /strategies/{id}/leads/verify/resume`) |
+| `lead_search_still_running` | 409 | `detail={error,message}` | after the search finishes or stops making progress | `message` (a lead search of the strategy made progress inside the heartbeat window, so it was left alone; nothing was cleared) | `lead_search_clear` | backend | `app/api/leads.py` (lead_search_still_running) via `app/services/lead_search_recovery.py` (clear_stalled) |
+| `lead_search_in_flight` | 409 | `detail={error,message,batch_id,action,stalled_since}` | after the running search finishes; at once after a stalled one is cleared | `message` (a lead search of the strategy is already in flight, so a second one was not started; for a stalled one it says to use "Clear stuck search", and `action` is `clear_stalled`) | `leads_source` | backend | `app/services/pipeline_run.py` (lead_search_in_flight) via `app/api/leads.py` (_refuse_if_search_running) and `app/mcp/tools/campaigns.py` (source_dataset_leads) |
+| `no_stalled_lead_search` | 409 | `detail={error,message}` | no | `message` (no lead search of the strategy is in flight, so there is nothing to clear) | `lead_search_clear` | backend | `app/api/leads.py` (no_stalled_lead_search) |
 | `workspace_required` | 409 | `detail` | no | `message` | none | backend | `app/api/website_builder.py:213` |
 | `slug_conflict` | 409 | `detail` | no, pick another slug | `message` | none | backend | `app/api/website_builder.py:520` |
 | `guardrails_disabled` | 409 | `detail` | no | `message` | none | backend | `app/api/guardrails.py:75` |
@@ -78,7 +81,32 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `standing_email_only` | 409 | `detail={error,message}` | no | `message` (automatic enrolment is email only; the sequence or one of its steps uses another channel) | none | compliance | `app/api/sequences.py` (standing_email_only) via `app/services/standing_enrollment.py` (EmailOnly) |
 | `standing_autopilot_on` | 409 | `detail={error,message}` | no, turn Autopilot off first | `message` (Autopilot is on for the strategy and already enrols its leads) | none | backend | `app/api/sequences.py` (standing_autopilot_on) via `app/services/standing_enrollment.py` (AutopilotIsOn) |
 | `standing_duration_invalid` | 422 | `detail={error,message}` | no, send 1 to 365 days together with `auto_enroll: true` | `message` (`auto_enroll_days` must be between 1 and 365, or it was sent while automatic enrolment is off) | none | backend | `app/api/sequences.py` (standing_duration_invalid) via `app/services/standing_enrollment.py` (DurationInvalid) |
+| `smtp_account_removed` | 409 | `detail={error,message}` | no, add the mailbox again as a new one | `message` (the mailbox was removed and its stored password erased; it cannot be tested, given a password or switched back on) | none | backend | `app/services/custom_smtp_service.py` (smtp_account_removed) via `app/api/smtp_accounts.py` (removed_detail) |
 | `review_already_decided` | 409 | `detail={error,message}` | no | `message` (says whether it was approved or rejected) | none | backend | `app/services/send_review.py` (review_already_decided) |
+| `rotation_no_previous_key` | 409 | `detail={error,message}` | no, set `ENCRYPTION_KEY_PREVIOUS` to the old key on the API and the worker first | `message` (names variables, never a value); nothing was read or written | none | backend | `app/core/crypto.py` (rotation_no_previous_key) via `app/api/admin.py` (rotate_encryption_key) |
+| `rotation_previous_key_invalid` | 409 | `detail={error,message}` | no, paste the old key again | `message` (`ENCRYPTION_KEY_PREVIOUS` is set and is not a Fernet key; the value is not echoed) | none | backend | `app/core/crypto.py` (rotation_previous_key_invalid) via `app/api/admin.py` (rotate_encryption_key) |
+| `rotation_previous_key_is_current` | 409 | `detail={error,message}` | no, `ENCRYPTION_KEY` must hold the NEW key | `message` (both variables hold the same key, so there is nothing to rotate) | none | backend | `app/core/crypto.py` (rotation_previous_key_is_current) via `app/api/admin.py` (rotate_encryption_key) |
+| `session_not_found` | 404 | `detail={error,message}` | no | `message` (that sign-in is not on your account; another account's id answers the same) | none | backend | `app/api/account_security.py` (session_not_found) |
+| `current_session_unknown` | 409 | `detail={error,message}` | no, send the refresh cookie or name the session in the body | `message` (the request did not say which sign-in it came from, or that sign-in has ended, so nothing was signed out; `POST /auth/sessions/revoke-others` and `DELETE /auth/sessions/{family_id}`) | none | backend | `app/api/account_security.py` (current_session_unknown) |
+| `security_api_key_refused` | 403 | `detail={error,message}` | no | `message` (account security needs a signed-in person, not an API key) | none | backend | `app/api/account_security.py` (security_api_key_refused) |
+| `two_step_api_key_refused` | 403 | `detail={error,message}` | no | `message` (2-step verification is managed by the signed-in person, not an API key; with 2-step on, a key also cannot create a key, invite a member, change a role or change the password) | none | backend | `app/services/two_step.py` (two_step_api_key_refused) via `app/api/two_step.py` (to_http) |
+| `two_step_password_incorrect` | 400 | `detail={error,message}` | no, re-enter the password | fixed sentence; 400 not 401 so the web client does not try to refresh | none | backend | `app/services/two_step.py` (two_step_password_incorrect) via `app/api/two_step.py` (to_http) |
+| `two_step_required` | 403 | `detail={error,message}` | yes, with `two_step_code` (and `two_step_method`) | `message`; `methods` and `preferred` say which factors the account has | none | backend | `app/services/two_step.py` (two_step_required) via `app/api/two_step.py` (to_http) |
+| `two_step_code_invalid` | 400 | `detail={error,message}` | yes, with the right code | fixed sentence; `attempts_left` at sign-in. Never echoes what was typed | none | backend | `app/services/two_step.py` (two_step_code_invalid) via `app/api/two_step.py` (to_http) |
+| `two_step_code_expired` | 400 | `detail={error,message}` | no, ask for a new code | fixed sentence | none | backend | `app/services/two_step.py` (two_step_code_expired) via `app/api/two_step.py` (to_http) |
+| `two_step_locked` | 429 | `detail={error,message}` + `Retry-After` | after `retry_after` | fixed sentence; the lock is a database row and ends by itself. Sign-in and signed-in step-ups are locked separately | none | backend | `app/services/two_step.py` (two_step_locked) via `app/api/two_step.py` (to_http) |
+| `two_step_challenge_invalid` | 400 | `detail={error,message}` | no, sign in again with the password | fixed sentence (expired, used, five wrong codes, or not a challenge at all) | none | backend | `app/services/two_step.py` (two_step_challenge_invalid) via `app/api/two_step.py` (to_http) |
+| `two_step_resend_cooldown` | 429 | `detail={error,message}` + `Retry-After` | after `retry_after` | fixed sentence | none | backend | `app/services/two_step.py` (two_step_resend_cooldown) via `app/api/two_step.py` (to_http) |
+| `two_step_send_limit` | 429 | `detail={error,message}` + `Retry-After` | after `retry_after` | fixed sentence (codes per account per hour, with a small per-address reserve for sign-in codes, or per sign-in) | none | backend | `app/services/two_step.py` (two_step_send_limit) via `app/api/two_step.py` (to_http) |
+| `two_step_send_failed` | 502 | `detail={error,message}` | yes, or use another method | fixed sentence, no provider text | none | backend | `app/services/two_step.py` (two_step_send_failed) via `app/api/two_step.py` (to_http) |
+| `two_step_method_not_enabled` | 400 | `detail={error,message}` | no | fixed sentence | none | backend | `app/services/two_step.py` (two_step_method_not_enabled) via `app/api/two_step.py` (to_http) |
+| `two_step_already_enabled` | 409 | `detail={error,message}` | no, remove the method first | `message` | none | backend | `app/services/two_step.py` (two_step_already_enabled) via `app/api/two_step.py` (to_http) |
+| `two_step_not_started` | 409 | `detail={error,message}` | no, start the enrolment again | `message` | none | backend | `app/services/two_step.py` (two_step_not_started) via `app/api/two_step.py` (to_http) |
+| `two_step_not_enabled` | 409 | `detail={error,message}` | no | fixed sentence | none | backend | `app/services/two_step.py` (two_step_not_enabled) via `app/api/two_step.py` (to_http) |
+| `two_step_sms_not_configured` | 409 | `detail={error,message}` | no, until the deployment has an SMS transport | `message` (text-message codes are not set up; use another method) | none | backend | `app/services/two_step.py` (two_step_sms_not_configured) via `app/api/two_step.py` (to_http) |
+| `two_step_phone_not_verified` | 409 | `detail={error,message}` | no, verify a phone number first | `message` | none | backend | `app/services/two_step.py` (two_step_phone_not_verified) via `app/api/two_step.py` (to_http) |
+| `two_step_email_unavailable` | 409 | `detail={error,message}` | no | `message` (no mail transport that delivers, or the address is not verified) | none | backend | `app/services/two_step.py` (two_step_email_unavailable) via `app/api/two_step.py` (to_http) |
+| `two_step_session_unknown` | 409 | `detail={error,message}` | no, send the refresh cookie or `refresh_token` in the body, or sign in again | `message` (switching 2-step on signs out every other device, and the request did not say which sign-in it came from, so nothing was changed) | none | backend | `app/services/two_step.py` (two_step_session_unknown) via `app/api/two_step.py` (to_http) |
 | `invalid_strategy_id` | 400 | `detail={error}` | no | "Invalid strategy ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 | `invalid_sequence_id` | 400 | `detail={error}` | no | "Invalid sequence ID format" | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
 | `dataset_no_match` | 409 | `detail={error,message}` | no, update ICP | `message` | none | backend | `app/mcp/tools/campaigns.py` (source_dataset_leads) |
@@ -86,6 +114,10 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `finding_has_no_fix` | 422 | `detail={error,message}` | no | `message` (names the finding, says it is report-only by product decision) | none | backend | `app/api/doctor.py` (run_doctor_fix) |
 | `unknown_finding_code` | 404 | `detail={error,message}` | no | `message` | none | backend | `app/api/doctor.py` (run_doctor_fix) |
 | `strategy_id_required` | 422 | `detail={error,message}` | no | `message` | none | backend | `app/api/doctor.py` (run_doctor_fix) |
+| `onboarding_email_not_eligible` | 409 | `detail={error,reasons,message}` | no, until the account changes | `message` (names each reason: `email_not_verified`, `suspended`, `no_password`) | `admin.onboarding_email` | backend | `app/api/admin.py` (onboarding_email_not_eligible) via `app/services/onboarding_email.py` (ineligibility) |
+| `onboarding_email_send_failed` | 502 | `detail={error,message}` | yes, by pressing again; the account is not marked sent | fixed sentence, no provider text | `admin.onboarding_email` | backend | `app/api/admin.py` (onboarding_email_send_failed) |
+| `verification_email_not_applicable` | 409 | `detail={error,reasons,message}` | no | `message` (`already_verified` or `no_password`) | none | backend | `app/api/admin.py` (verification_email_not_applicable) |
+| `verification_email_send_failed` | 502 | `detail={error,message}` | yes, by pressing again | fixed sentence, no provider text | `admin.verification_email` | backend | `app/api/admin.py` (verification_email_send_failed) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
 (`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
@@ -135,3 +167,17 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
    `copy_claims_research: ` and `copy_signoff_placeholder: ` are copy-guard holds
    (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `daily_send_approval: ` waits for the owner
    (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.
+9. "No new leads" with a batch listed as running: read `lead_batches.error` and `updated_at`. An
+   `error` that starts `stalled lead search cleared` on a `FAILED` batch is a person's clear
+   (`app/services/lead_search_recovery.py` (CLEARED_PREFIX)), not a failure, and a stage task that
+   arrives later returns `{"skipped": "cleared"}`. 409 `lead_search_in_flight` with
+   `action: "clear_stalled"` names a batch silent for longer than `pipeline_run.stalled_after()`;
+   check `/health` reads `celery: ok` before clearing it (`docs/features/stuck-lead-search.md`).
+10. 429 `two_step_locked` is a database lock, not the Redis limiter: `two_step_settings.locked_until`
+   pauses the sign-in second step and `step_up_locked_until` pauses step-ups on signed-in devices,
+   separately, and each ends by itself (`app/services/two_step.py` (lock_scope)). A person locked
+   out with no working method uses a recovery code or `POST /admin/users/{id}/two-step/reset`.
+11. 409 `smtp_account_removed` is final for that mailbox id: the password was erased
+   (`app/services/custom_smtp_service.py` (remove_account)). Add the mailbox again as a new one.
+   A plain 403 `account suspended` from `POST /auth/login` means the password was right and the
+   account is suspended (`app/api/auth.py` (login)); it is free text, not a registered code.

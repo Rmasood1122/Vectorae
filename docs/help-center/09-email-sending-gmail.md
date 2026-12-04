@@ -13,6 +13,11 @@ sources:
   - app/services/sequence_engine.py
   - app/workers/outreach_tasks.py
   - app/services/custom_smtp_service.py
+  - app/services/account_profile.py
+  - app/api/smtp_accounts.py
+  - docs/features/inactive-mailboxes.md
+  - docs/features/account-address-timezone.md
+  - frontend/src/app/(app)/profile/page.tsx
   - frontend/src/components/settings/SmtpAccountsCard.tsx
   - app/workers/celery_app.py
   - app/services/reply_classification.py
@@ -37,7 +42,7 @@ sources:
 
 # Sending email through Gmail
 
-Vectorae sends outreach email from the Gmail account you connect, automatically, inside a send window and a daily limit that grows slowly while the account warms up. This article covers connecting and reconnecting Gmail, the daily caps, send windows, what is added to every email, and what happens when emails bounce.
+Vectorae sends outreach email from the custom email accounts you add or, when you have none that is active, from the Gmail account you connect. It sends automatically, inside a send window and a daily limit that grows slowly while the account warms up. This article covers connecting and reconnecting Gmail, the daily caps, send windows, what is added to every email, and what happens when emails bounce.
 
 If you have added custom email accounts (the **Custom email accounts** card in **Settings**), outreach email is sent from those first. Gmail is used only when you have no active custom email account. When every active custom email account has reached its daily limit, the email waits; it is not sent from Gmail instead.
 
@@ -89,7 +94,7 @@ An administrator can change the window for a workspace, a recipient region or a 
 
 ## What does Vectorae add to every email?
 
-- **A footer** with your sender identity (name and postal address) and the line "Don't want these emails? Unsubscribe instantly:" followed by a personal unsubscribe link. The sender identity is a deployment setting; a production deployment refuses to start while it is missing or still the placeholder address.
+- **A footer** with your sender identity (a postal address on one line) and the line "Don't want these emails? Unsubscribe instantly:" followed by a personal unsubscribe link. The address printed is the first of these that is on file: the address of the client the campaign is assigned to, then your account's own address (entered at sign-up or on **Profile**), then the deployment's default address. Add yours on **Profile**, in the **Postal address and time zone** card. A production deployment refuses to start while its default address is missing or still the placeholder address.
 - **One-click unsubscribe headers** (`List-Unsubscribe` and `List-Unsubscribe-Post`), which let email apps show their own unsubscribe button.
 - **A regional notice** for some regions: for leads in the EU or UK, a line about legitimate interest and the right to object; for leads in Canada, a line naming the sender and how to unsubscribe.
 - **An open-tracking pixel**, in an HTML copy of the email, unless open tracking is turned off or the lead is in the EU, EEA or UK. **Click tracking** is off by default.
@@ -116,6 +121,15 @@ To resume, go to **Campaigns**, open the **Overview** tab, and press **Resume** 
 ## Why is a message waiting instead of sending?
 
 Besides the window and the cap, some messages are held for a person to approve. By default Vectorae holds a message when the lead's last reply was an objection, when an open deal with the lead is past its close date, when the lead's job title contains founder or co-founder, owner, a C-level title (CEO, COO, CFO, CTO, CMO, CRO or "Chief …"), president, managing director, partner, VP or vice president, "head of", board member or chair, or when the written copy trips the tone and spam rules. Approved messages send as approved. If most of your prospects are owners or founders, expect many of their messages to wait for approval; an administrator can turn the job-title rule off. See the send-review queue article.
+
+## How do I remove a custom email account, or switch it back on?
+
+Go to **Settings**, open the **Integrations** tab and find the **Custom email accounts** card.
+
+- **Removing a mailbox.** Press the bin button on the mailbox and confirm. Removing erases the password Vectorae stored for that mailbox, and the mailbox cannot be switched back on. To use it again, add it again as a new account. Emails already sent from it stay in your reports. A removed mailbox is no longer listed on the card.
+- **Mailboxes that are switched off** are listed under **Not sending**. Vectorae switches a mailbox off when its login is rejected, and a mailbox you paused is listed there too; the card cannot tell you which of the two happened. Nothing switches a mailbox back on automatically.
+- Each mailbox under **Not sending** has three buttons. **Test login** checks the login and changes nothing. **Re-enter password** saves a new password; it does not test it and does not switch the mailbox on. **Switch back on** tests the login first and switches the mailbox on only when the test passes; otherwise you see "Not switched on:" followed by the reason.
+- When no custom mailbox is active and some are switched off, the card warns you that no custom mailbox can send, and that email will go from your connected Gmail if a Gmail account is connected.
 
 ## Has the Gmail integration been verified against Google's live service?
 

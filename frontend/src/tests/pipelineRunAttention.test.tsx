@@ -152,7 +152,14 @@ describe("a lead search that did not start is never a clean Done", () => {
     expect(r.queryByText("Done")).toBeNull();
     // The sourcing sentence on its own, not only inside the summary.
     expect(r.getByTestId("pipeline-run-sourcing")).toHaveTextContent(NO_CRITERIA);
-    expect(r.getByText(REFUSED_WITH_DISPATCH.summary as string)).toBeInTheDocument();
+    // Was `getByText(<the whole summary>)`, which pinned the sourcing sentence
+    // appearing a second time inside the summary. Requirement changed
+    // (docs/features/stuck-lead-search.md, founder's screenshot: the same
+    // paragraph twice in one row): the sentence is shown once, above, and the
+    // line below carries the rest of the server's summary.
+    expect(r.getByTestId("pipeline-run-text"))
+      .toHaveTextContent(`1 due message(s) handed to sending. ${NO_ENROL}`);
+    expect((r.getByTestId("pipeline-run-text").textContent ?? "")).not.toContain(NO_CRITERIA);
 
     await waitFor(() => expect(toast).toHaveBeenCalled());
     const [message, tone] = lastToast();

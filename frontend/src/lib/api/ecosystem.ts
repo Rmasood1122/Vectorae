@@ -122,8 +122,17 @@ export interface ApiKeyRow {
 }
 
 export const listApiKeys = (): Promise<ApiKeyRow[]> => api("/me/api-keys");
-export const createApiKey = (name: string): Promise<ApiKeyRow> =>
-  api("/me/api-keys", { method: "POST", body: { name } });
+/** `twoStep` is the fresh second factor an account with 2-step verification
+ *  on must present to create a key (403 `two_step_required` without it). */
+export const createApiKey = (
+  name: string, twoStep?: { method: string; code: string },
+): Promise<ApiKeyRow> =>
+  api("/me/api-keys", {
+    method: "POST",
+    body: twoStep
+      ? { name, two_step_method: twoStep.method, two_step_code: twoStep.code }
+      : { name },
+  });
 export const revokeApiKey = (id: string): Promise<void> =>
   api(`/me/api-keys/${id}`, { method: "DELETE" });
 

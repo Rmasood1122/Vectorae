@@ -126,6 +126,11 @@ KEPT: dict[str, str] = {
 # tests/test_account_erasure.py fails.
 DELETED: frozenset[str] = frozenset({
     "api_keys", "api_usage", "attribution_entries", "auth_sessions",
+    # 2-step verification (docs/features/two-step-verification.md): the
+    # encrypted authenticator secret, code and recovery-code hashes, pending
+    # sign-in challenges and the per-sign-in grants all go with the account.
+    "two_step_settings", "two_step_recovery_codes", "two_step_codes",
+    "two_step_challenges", "two_step_session_grants",
     # Connector consent records (docs/features/mcp-connector.md); the
     # sessions they started are auth_sessions rows, deleted above.
     "oauth_authorization_codes",
@@ -158,6 +163,10 @@ DELETED: frozenset[str] = frozenset({
     "enrichment_attempts", "external_crm_connections", "external_crm_links",
     "gmail_accounts", "guardrail_exclusions", "guardrail_library", "inbound_replies",
     "microsoft365_accounts",
+    # The account's SMTP mailboxes and their encrypted passwords. Deleted with
+    # the account, as before: this table moved here from EXCLUDED_USER_TABLES
+    # when account_export began exporting it.
+    "custom_smtp_accounts",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
     "linkedin_connection_matches", "linkedin_connections", "linkedin_imports",
     "linkedin_network_messages",
@@ -210,7 +219,6 @@ EXCLUDED_USER_TABLES: dict[str, str] = {
     "email_verification_tokens": "user_id",
     "phone_verification_codes": "user_id",
     "password_reset_tokens": "user_id",   # hashed reset links (docs/features/password-reset.md)
-    "custom_smtp_accounts": "user_id",    # user-owned SMTP credentials — deleted with the account
 }
 
 # KEEP_SCRUBBED: the columns cleared on kept security rows.

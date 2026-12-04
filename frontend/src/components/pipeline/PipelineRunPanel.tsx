@@ -7,9 +7,11 @@ import {
   type PipelineRunState,
   needsAttention,
   somethingHappened,
+  textBesideSourcing,
 } from "@/lib/api/pipelineRun";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ClearStalledSearch } from "@/components/pipeline/ClearStalledSearch";
 
 const TONE: Record<PipelineRunState, "success" | "warning" | "destructive" | "default"> = {
   done: "success",
@@ -22,29 +24,40 @@ const TONE: Record<PipelineRunState, "success" | "warning" | "destructive" | "de
 };
 
 /** One strategy's outcome: the state in words, then -- most important first
- *  -- the server's sentence about a lead search that did not start or looks
- *  stuck, a plain line for a known refusal, and the server's own summary or
- *  refusal text. Shared by the Pipeline page's panel and the Campaigns page's
- *  run button, so both word the same outcome the same way. */
+ *  -- the server's sentence about a lead search that did not start or
+ *  stopped, the control that clears a stopped one when the server named that
+ *  action, a plain line for a known refusal, and the rest of the server's
+ *  summary or its refusal text. The lead-search sentence is shown once: the
+ *  summary repeats it, so it is taken out of the line below. Shared by the
+ *  Pipeline page's panel and the Campaigns page's run button, so both word
+ *  the same outcome the same way. */
 export function PipelineRunOutcome({ row }: { row: PipelineRunRow }) {
+  const rest = textBesideSourcing(row);
   return (
     <div className="min-w-0 flex-1">
       <Badge tone={TONE[row.state]}>{PIPELINE_RUN_STATE_LABEL[row.state]}</Badge>
       {row.sourcingMessage && (
-        <p data-testid="pipeline-run-sourcing"
-           className="mt-1 break-words rounded border border-warning bg-card p-2 font-medium text-foreground">
+        <div data-testid="pipeline-run-sourcing"
+             className="mt-1 break-words rounded border border-warning bg-card p-2 font-medium text-foreground">
           <span className="block text-xs font-semibold uppercase tracking-wide text-warning">
             Lead search
           </span>
-          {row.sourcingMessage}
-        </p>
+          <p>{row.sourcingMessage}</p>
+          {row.action === "clear_stalled" && (
+            <ClearStalledSearch strategyId={row.strategyId} />
+          )}
+        </div>
       )}
       {row.hint && (
         <p data-testid="pipeline-run-hint" className="mt-1 break-words font-medium text-foreground">
           {row.hint}
         </p>
       )}
-      <p className="mt-1 break-words text-muted-foreground">{row.text}</p>
+      {rest && (
+        <p data-testid="pipeline-run-text" className="mt-1 break-words text-muted-foreground">
+          {rest}
+        </p>
+      )}
     </div>
   );
 }

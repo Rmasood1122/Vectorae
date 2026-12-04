@@ -1,6 +1,6 @@
 # Run Pipeline: one click, one strategy, the truth about what happened
 
-**Route** `POST /strategies/{strategy_id}/run-outbound` (the Pipeline page's "Run Pipeline" button) · **Connector tools** `run_outbound`, `run_outbound_in_workspace` · **Service** `app/services/pipeline_run.py` (`run`, `refusal`, `known_icp`, `rate_identity`, `stalled_after`) · **Workers** `app/workers/lead_tasks.py` (`batch_in_flight`, `start_discovery_batch`, `has_search_criteria`, `auto_discover_leads_impl`), `app/workers/outreach_tasks.py` (`dispatch_due_messages_impl(strategy_id=...)`, `_strategy_scope`) · **Tests** `tests/test_pipeline_run.py`, `tests/mcp/test_run_outbound_tools.py`, `tests/test_auto_discovery_deadlock.py` · **Rules** R-C4, R-C6, R-C7, R-L1, R-L6
+**Route** `POST /strategies/{strategy_id}/run-outbound` (the Pipeline page's "Run Pipeline" button) · **Connector tools** `run_outbound`, `run_outbound_in_workspace` · **Service** `app/services/pipeline_run.py` (`run`, `refusal`, `known_icp`, `rate_identity`, `stalled_after`, `stalled_since`, `stalled_message`) · **Workers** `app/workers/lead_tasks.py` (`batch_in_flight`, `start_discovery_batch`, `has_search_criteria`, `auto_discover_leads_impl`), `app/workers/outreach_tasks.py` (`dispatch_due_messages_impl(strategy_id=...)`, `_strategy_scope`) · **Tests** `tests/test_pipeline_run.py`, `tests/mcp/test_run_outbound_tools.py`, `tests/test_auto_discovery_deadlock.py` · **Rules** R-C4, R-C6, R-C7, R-L1, R-L6
 
 ## The requirement
 
@@ -36,7 +36,7 @@ Leads found by step 1 are not ready when the request returns. The chain runs on 
 | `sourcing` | `sourcing_reason` | When |
 |---|---|---|
 | `started` | `null` | A batch was created and its chain published. `sourcing_batch_id`, `sourcing_requested_leads`. |
-| `in_flight` | `batch_in_flight` | A batch of this strategy is still running. `sourcing_batch_id` is that batch. Nothing is started: a second batch pays the providers twice (M-46). When that batch looks stuck, `sourcing_stalled_since` is set (see "A batch that looks stuck"). |
+| `in_flight` | `batch_in_flight` | A batch of this strategy is still running. `sourcing_batch_id` is that batch. Nothing is started: a second batch pays the providers twice (M-46). When that batch stopped, `sourcing_stalled_since` and `sourcing_action: "clear_stalled"` are set (see "A batch that stopped"). |
 | `refused` | `autopilot_sources` | Autopilot is enabled for the strategy. Autopilot sources its own batch, so the button does not. |
 | `refused` | `plan_lead_room` | `lead_tasks.strategy_lead_room` is 0: the plan's `max_leads_per_strategy` is reached. |
 | `refused` | `no_icp` | No lead-search criteria are on record for the strategy. |
@@ -66,6 +66,26 @@ Now, for each active strategy, the daily job reads `known_icp` and chooses the s
 
 `start_discovery_batch` refuses empty criteria for every caller: it raises `NoSearchCriteria` and creates nothing. There is no default, so a new caller cannot start an unfiltered search by leaving the argument out.
 
+### The daily search continues where the last one stopped
+
+`ApolloAdapter.search` always read page 1 with the same filters (and that page is cached for a day), so from the second day the daily job read the same people again; every one was skipped as a duplicate before enrichment, and daily sourcing added almost nothing.
+
+A source that can continue (it has `search_from`; Apollo does) is now started at the record where the last search **of the same criteria for the same strategy** stopped (`app/services/lead_search_cursor.py`). No schema change: the position is kept in the batch's own `summary_json`, an existing JSON column, under `search_cursor`:
+
+```json
+{"provider": "apollo", "criteria": "<sha256 of the criteria>", "start": 50, "next": 100,
+ "exhausted": false, "as_keywords": false}
+```
+
+- **Where a search starts** is read from the newest *earlier* batch of the strategy with the same provider and the same criteria fingerprint, never from the batch itself. A retried source stage therefore reads the same records again (the same cached pages), not the ones after them.
+- **The cursor is written when the source stage has inserted its leads**, and the finalize stage keeps it when it writes the counts. A stage that died part-way wrote none, so the next search covers the same records and the dedupe skips what was inserted.
+- **The page size is fixed** in a continued search (`apollo_page_size`, at most 100). `search` shrinks its last request to the leads still wanted, which makes a page number mean different records; a continued search reads the whole page and takes what it needs, and the next search re-reads that page and skips the records already taken.
+- **Changed criteria start at the first record.** Different criteria are a different result list. Going back to earlier criteria continues them.
+- **The keyword fallback is remembered.** When the exact industry filter finds nobody at the first record, the industries are sent as keywords, as before; that is a different list, so the next search continues the keyword list (`as_keywords`). Past the first record an empty answer means the list is exhausted, never "try keywords".
+- **Exhaustion is reported, not looped.** When the provider has no more records, or Apollo's ceiling of 500 pages is reached, the search ends, the source stage's result carries `search_exhausted: true` (with `search_start` and `search_next`), and the cursor says so. The next search of those criteria starts again at the first record: one pass, which finds whoever has appeared since and skips everyone else as a duplicate.
+
+Limits: the provider's ordering is its own, so people added or removed between two searches shift the list and a record can be read twice (skipped) or missed until the next restart. A page cached within the last day is served from the cache, including the first page of a restart. The walk back over earlier batches stops after 200; beyond it the search starts at the first record. The `dataset` source is unchanged: it already skips the records a strategy has.
+
 ### No double spend
 
 Two things could start two paid searches for one strategy.
@@ -73,11 +93,13 @@ Two things could start two paid searches for one strategy.
 - **A race.** "Is a batch in flight?" and the insert were two statements. The button and the daily job now take a row lock on the strategy (`SELECT ... FOR UPDATE`, `standing_enrollment.lock_strategy`) before the in-flight check. `start_discovery_batch` takes it again and asks `batch_in_flight` again in the same transaction as the insert, and raises `DiscoveryInFlight` when another batch got there first; the button then answers `in_flight` with that batch's id. The second lock is needed because the spend forecast between the two may commit, which releases the first. SQLite ignores `FOR UPDATE`, so the tests assert the order of the calls and the statement, and replay the race by committing a batch between the check and the insert.
 - **Autopilot.** With Autopilot enabled and no batch of its own yet, one click started the button's batch and queued an Autopilot advance that sources another (`autopilot.advance` does not ask `batch_in_flight`). The button now answers `refused` / `autopilot_sources` for a strategy whose Autopilot is enabled and leaves the search to Autopilot. The nudge in step 3 is unchanged.
 
-### A batch that looks stuck
+### A batch that stopped
 
-An in-flight batch whose row has not changed for longer than `pipeline_run.stalled_after()` is reported: `sourcing` stays `in_flight`, `sourcing_stalled_since` is the ISO time the row last changed, and the summary says the search looks stuck and to use the strategy page's Stuck leads card. The window is the recovery services' own heartbeat window (`lead_batch_resume._active_window`, twice the hard step limit), so the report appears when those routes stop treating the batch as running.
+An in-flight batch whose row has not changed for longer than `pipeline_run.stalled_after()` is reported: `sourcing` stays `in_flight`, `sourcing_stalled_since` is the ISO time the row last changed, `sourcing_action` is `"clear_stalled"`, and the sentence is "The lead search that started on <date> stopped and never finished (no progress since <time> UTC). Clear it to start a new one. Clearing deletes no lead." The window is the recovery services' own heartbeat window (`lead_batch_resume._active_window`, twice the hard step limit). The test is `pipeline_run.stalled_since`, and the clear calls the same function, so the click says "clear it" exactly when the clear will act.
 
-This is a report only. The batch is not failed or reset, and `batch_in_flight` alone still decides whether a new batch may start. M-46 lists three "is this batch running?" rules that answer different questions; this adds none.
+The click itself is still a report only. The batch is not failed or reset by it, and `batch_in_flight` alone still decides whether a new batch may start. M-46 lists three "is this batch running?" rules that answer different questions; this adds none.
+
+Clearing is the owner's own action, on its own route, with a preview first: `POST /strategies/{strategy_id}/leads/search/clear-stalled` (`docs/features/stuck-lead-search.md`). The sentence used to end "ask your administrator to clear the stuck search"; the person reading it was the administrator and nothing could clear it.
 
 ### Checks that are stricter than the daily job's
 
@@ -103,6 +125,7 @@ HTTP 202. `ok`, `summary`, `nothing_happened` and one group of fields per step:
   "sourcing_batch_id": "…",
   "sourcing_requested_leads": 50,
   "sourcing_stalled_since": null,
+  "sourcing_action": null,
   "standing_sequence": true,
   "enrollment": {"sequence_id": "…", "enrolled": 12, "held_back": 0, "reason": null,
                  "already_enrolled": 0, "detail": null},
@@ -118,7 +141,8 @@ HTTP 202. `ok`, `summary`, `nothing_happened` and one group of fields per step:
 - When nobody was enrolled, the summary gives the reason as a sentence. Every reason the standing service can return has one (`pipeline_run._ENROLLMENT_TEXT`, then the standing service's own owner notice); a test reads the reasons out of that service's source and fails when one has none.
 - `autopilot` is `queued`, `off` or `error`. `advance_queued` is kept for the existing web client and is now the real value.
 - `messages_dispatched_now` counts messages handed to the send task for this strategy. Each still passes every send-time check, daily send approval included, so "dispatched" is not "sent".
-- `messages_held_for_next_sweep` counts due messages the dispatch did not hand over. First-touch messages are spaced out (`docs/features/send-stagger.md`), and those that do not fit before the next sweep stay scheduled for it. When it is above zero the summary says how many and that they follow at the next sweep.
+- `messages_held_for_next_sweep` counts due messages the dispatch did not hand over. First-touch messages are spaced out (`docs/features/send-stagger.md`), and those that do not fit before the next sweep stay scheduled for it. When it is above zero the summary says how many and gives an estimate (`pipeline_run.held_messages_text`): about how many first messages one account gets out per sending round, how often a round runs, and so about how many more rounds and how long these need, "if sending stays approved and the mailboxes are within their daily limits". The per-round figure is `outreach_tasks.first_touches_per_sweep()`, the dispatch's own arithmetic for a sweep that starts on its mark: `(beat_sweep_minutes x 60 - 60) // send_stagger_seconds + 1`, 30 at the defaults; with the stagger off nothing is held by spacing and no figure is given. It used to say the rest "follow at the next sending sweep (within about 30 minutes)", which was false for any backlog over one round: 396 held is about 14 rounds, seven hours. It is an estimate, not a promise: a mailbox's daily limit, the send window, a missing sender or a withdrawn approval each hold a message longer.
+- `sourcing_action` names what a person can press about the sourcing answer: `"clear_stalled"` for a batch that stopped, `null` otherwise. A client puts a control on the value it knows and ignores any other.
 - `nothing_happened` is `true` when no batch was started, nobody was enrolled, Autopilot was not queued and no message was dispatched. `nothing_happened_reason` joins the sourcing sentence and the enrolment sentence. An in-flight batch with nothing else to do is reported as nothing happened, with that reason.
 - `ok` is `false` only when a step raised.
 
@@ -165,7 +189,7 @@ No new error code.
 
 ## Not changed, and worth knowing
 
-- **A stuck batch is reported, not cleared.** Nothing here fails or resets it. A batch that died during sourcing with no leads cannot be resumed from the Stuck leads card either (M-46), and it keeps blocking the button and the daily job until someone clears it.
+- **A batch that stopped is reported by the click, not cleared by it.** The click names the action (`sourcing_action`); clearing is a separate route with a preview (`docs/features/stuck-lead-search.md`). Until someone clears it, it keeps blocking the button and the daily job. Nothing clears it on a timer.
 - **The daily job does not look at Autopilot.** The button leaves an Autopilot strategy's sourcing to Autopilot; the daily job still starts its own batch for such a strategy, and Autopilot's advance still does not ask `batch_in_flight`. `app/services/autopilot.py` was not changed.
 - **The daily job stops at the first batch it cannot publish.** That batch is marked `FAILED` and the exception propagates, so the task retries once after five minutes and the strategies after it wait for the retry.
 - **A strategy with no criteria on record gets no leads from the daily job** until someone presses Find leads once (or Autopilot records criteria). It is logged and counted, not notified to the owner.
@@ -184,10 +208,16 @@ Tests: `frontend/src/tests/pipelineRunPanel.test.tsx`, `frontend/src/tests/pipel
   "Done", "Done, but no new lead search", "Done, with a failed step", "Nothing happened", "Refused",
   "Rate limited", "Failed".
 - **"Done, but no new lead search"** (`no_search`) is the state for a run where something happened
-  (`nothing_happened: false`, `ok: true`) while the lead search was refused or looks stuck: `sourcing` is
+  (`nothing_happened: false`, `ok: true`) while the lead search was refused or stopped: `sourcing` is
   neither `started` nor a healthy `in_flight` (`sourcingProblem`). The server's `sourcing_message` is shown on
-  its own above the summary, and the row counts as needing attention (`needsAttention`). An `in_flight`
-  batch with no `sourcing_stalled_since` is a clean "Done".
+  its own above the rest of the summary, and the row counts as needing attention (`needsAttention`). An
+  `in_flight` batch with no `sourcing_stalled_since` is a clean "Done".
+- **The lead-search sentence is shown once.** The server's `summary` repeats `sourcing_message`; the row
+  shows the sentence in its own block and the summary without it (`textBesideSourcing`). The toast still
+  carries the whole summary.
+- **"Clear stuck search"** appears inside that block when the server sent `sourcing_action:
+  "clear_stalled"` (`frontend/src/components/pipeline/ClearStalledSearch.tsx`): a preview first, then a
+  confirmation, then a line saying to run the pipeline again. It never runs it.
 - **Refusals are shown.** A 409, a 429 and a 404 each become a row (`rowFromError`) instead of being
   swallowed. An answer without `summary` / `nothing_happened` (an older server) is reported as "Failed",
   not as run.
@@ -206,7 +236,7 @@ Tests: `frontend/src/tests/pipelineRunPanel.test.tsx`, `frontend/src/tests/pipel
 
 `tests/test_pipeline_run.py`: one click starts one batch with the criteria on record; a second click, and every live stage, starts nothing; a `FAILED` batch does not block; plan room, spend cap and missing criteria are each refused with their reason and create nothing; the standing result is passed through, including a refusal; Autopilot off is `off` and on is `queued`; dispatch touches only this strategy's messages and leaves another account's message and paused enrollment alone; the beat's unscoped dispatch is unchanged; another account's strategy is 404; both 409s; the rate limit is per strategy; a failing step is reported by name and the rest still run.
 
-Also in `tests/test_pipeline_run.py`: the route runs every step at the service's one clock; a failed publish is `error` / `publish_failed`, leaves the batch `FAILED` and does not block the next click; a stuck batch is reported and left alone; the strategy row is locked before the in-flight check and a batch that appears after it is not doubled; an enabled Autopilot is `refused` / `autopilot_sources`; every standing-enrolment reason has a sentence; held first messages are counted and explained.
+Also in `tests/test_pipeline_run.py`: the route runs every step at the service's one clock; a failed publish is `error` / `publish_failed`, leaves the batch `FAILED` and does not block the next click; a stopped batch is reported with its action and left alone by the click; the strategy row is locked before the in-flight check and a batch that appears after it is not doubled; an enabled Autopilot is `refused` / `autopilot_sources`; every standing-enrolment reason has a sentence; held first messages are counted and explained.
 
 `tests/test_auto_discovery_deadlock.py`: the daily batch carries the criteria and source on record; a strategy without criteria is skipped, logged and counted as `no_icp`; `start_discovery_batch` refuses empty criteria and a second batch; a batch that could not be published is `FAILED` and the next run starts one.
 
@@ -215,3 +245,5 @@ Every test in the two Run Pipeline files runs at a pinned clock (`NOW`), and eac
 `tests/mcp/test_run_outbound_tools.py`: both tools return the service's result, write one audit row, dispatch only the caller's strategy, refuse another account's strategy, share the route's rate limit; the workspace tool needs the write scope.
 
 The Autopilot tests run against `tests/conftest.py`'s stand-in for `enqueue_advance`, which applies the real rule (an enabled Autopilot row) and records instead of publishing.
+
+`tests/test_stuck_lead_search.py`: the stalled sentence names the action and no longer sends the owner to an administrator; every sourcing reason has a sentence; clearing a stalled batch lets the next click and the daily job start one.

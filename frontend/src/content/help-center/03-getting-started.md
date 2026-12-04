@@ -13,6 +13,11 @@ sources:
   - app/services/network_guard.py
   - app/api/onboarding.py
   - app/services/identity.py
+  - app/services/account_profile.py
+  - frontend/src/lib/timezones.ts
+  - frontend/src/components/profile/AddressTimezoneFields.tsx
+  - frontend/src/app/(app)/profile/page.tsx
+  - docs/features/account-address-timezone.md
   - app/services/phone_verification.py
   - app/api/products.py
   - app/api/strategies.py
@@ -84,6 +89,13 @@ New accounts go through a short, two-step verification screen after the email li
 
 **Step 1: Where are you based?** You choose the country you are personally in, and whether you are signing up as an individual or a company. A company also gives the country it is registered or operating in, and optionally its name. Vectorae compares your stated country with where your connection appears to come from. A mismatch never blocks you; it only flags your account for an administrator to review.
 
+The same step asks for two more things, and both are required:
+
+- **Your postal address.** It is shown in the footer of every email you send, as the law requires for commercial email, so use an address where you can receive mail. Vectorae does not check that the address is real.
+- **Your time zone.** It decides when your sending day starts and ends, which is the day your daily send approval covers. Eastern Time (New York) is preselected; choose your own zone if it is different. If your browser reports a different zone, a **Use my browser's time zone** button offers it in one click.
+
+You can change both later on **Profile**, in the **Postal address and time zone** card. Accounts that finished this step before the address and time zone were added are not asked again; add them on **Profile**.
+
 **Step 2: Verify your phone.** Enter your mobile number with its country code (for example +44 20 7946 0958) and press **Send code**. Vectorae texts you a 6-digit code.
 
 - The code expires after 10 minutes.
@@ -125,7 +137,7 @@ A strategy may be refused at launch if:
 
 ## What do I do once the strategy is verified?
 
-On the verified strategy's page, use **1. Find leads** to source and check contacts, then **2. Write the email and launch** to start outreach. Launching needs a verified phone number, and emails only go out once a Gmail account is connected.
+On the verified strategy's page, use **1. Find leads** to source and check contacts, then **2. Write the email and launch** to start outreach. Launching needs a verified phone number, and emails only go out once you have a mailbox that can send: a custom email account or a connected Gmail account. Custom email accounts send first; Gmail is used only when you have no active custom email account.
 
 ## What should I do in my first week?
 
@@ -134,7 +146,7 @@ Vectorae sets no timetable: research time depends on the AI service, and replies
 1. **Verify your email** with the link from the **Check your email** screen.
 2. **Verify your phone** when asked, or press **Do this later**. You need it before launching outreach.
 3. **Choose a plan** on **Pricing**. The app opens once you have one.
-4. **Connect Gmail**: **Settings**, **Integrations** tab.
+4. **Connect a mailbox to send from**: add a custom email account or connect Gmail, both in **Settings**, **Integrations** tab.
 5. **Check your sending domain**: **Settings**, **Deliverability** tab, **Email health** card. Fix SPF, DKIM and DMARC problems before sending.
 6. **Set up booking**: in **Calendar**, set your **Weekly availability**, then create a page under **Booking pages**.
 7. **Start a strategy**: **Strategies**, **New strategy**. A clear product description gives better research.

@@ -27,7 +27,8 @@ export interface CreateSmtpAccountPayload {
 }
 
 /** Active mailboxes only by default, which is what the send path picks from.
- *  `includeInactive` adds the switched-off ones, for the management card. */
+ *  `includeInactive` adds the switched-off ones, for the management card.
+ *  A mailbox removed with `deleteSmtpAccount` is in neither list. */
 export async function listSmtpAccounts(
   opts: { includeInactive?: boolean } = {},
 ): Promise<SmtpAccount[]> {
@@ -40,6 +41,9 @@ export async function createSmtpAccount(payload: CreateSmtpAccountPayload): Prom
   return apiClient.post<SmtpAccount>("/smtp-accounts", payload);
 }
 
+/** REMOVES the mailbox: the server erases its stored password, stops listing
+ *  it and refuses to switch it back on (409 `smtp_account_removed`). It can
+ *  only be added again as a new mailbox. Past sends are kept. */
 export async function deleteSmtpAccount(id: string): Promise<void> {
   await apiClient.delete(`/smtp-accounts/${id}`);
 }
@@ -78,7 +82,8 @@ function addressKey(account: SmtpAccount): string {
 }
 
 /** Split the list for the card: what is sending, and what is switched off.
- *  The server stores no reason for `is_active = false`, so none is derived. */
+ *  The server stores no reason for `is_active = false` (a pause or a rejected
+ *  login), so none is derived. Removed mailboxes never reach this list. */
 export function groupMailboxes(accounts: SmtpAccount[]): {
   active: SmtpAccount[];
   inactive: InactiveMailbox[];

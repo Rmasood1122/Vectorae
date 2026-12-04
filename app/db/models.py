@@ -523,6 +523,22 @@ class User(TimestampMixin, Base):
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # --- Postal address and time zone (migration 0121) ---------------------
+    # The postal address the account's email footer prints
+    # (app/services/account_profile.py: the campaign's client first, then
+    # these, then the deployment's SENDER_IDENTITY). All nullable, nothing
+    # backfilled: an account with none keeps the deployment footer. Written
+    # only through account_profile.clean_address; the renderer re-checks them
+    # anyway. address_country is ISO 3166-1 alpha-2, upper case.
+    address_line1: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    address_line2: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    address_city: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    address_region: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    address_postal_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    address_country: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    # IANA zone name. Read FIRST by daily_send_approval.account_timezone;
+    # NULL falls through to the calendar row and then UTC, as before 0121.
+    timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     products: Mapped[list["Product"]] = relationship(back_populates="user")
     email_verification_tokens: Mapped[list["EmailVerificationToken"]] = relationship(
@@ -1911,8 +1927,9 @@ class CustomSmtpAccount(TimestampMixin, Base):
     smtp_host: Mapped[str] = mapped_column(String(255))
     smtp_port: Mapped[int] = mapped_column(Integer, default=587, server_default=text("587"))
     smtp_username: Mapped[str] = mapped_column(String(320))
-    # Fernet-encrypted SMTP password. Never returned by the API.
-    smtp_password_ciphertext: Mapped[str] = mapped_column(Text)
+    # Fernet-encrypted SMTP password. Never returned by the API. NULL once the
+    # mailbox is removed (migration 0122): removal erases the credential.
+    smtp_password_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
     use_tls: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("1"), nullable=False
     )
@@ -1921,6 +1938,17 @@ class CustomSmtpAccount(TimestampMixin, Base):
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("1"), nullable=False
+    )
+    # Set when the owner REMOVED the mailbox (custom_smtp_service.remove_account):
+    # the password is erased and the row is kept only because history names a
+    # mailbox by `messages.sender_ref = "smtp:<id>"`. A removed mailbox is
+    # never sent from, listed to its owner or switched back on. NULL on a
+    # mailbox that is merely paused or was switched off by a rejected login.
+    removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    removed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
 
@@ -3823,6 +3851,16 @@ class ClientWorkspace(TimestampMixin, Base):
     archived_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Migration 0121: the client's own postal address. When set, it is the
+    # address in the footer of every email sent for a campaign assigned to
+    # this client (account_profile.postal_line_for_strategy); when not, the
+    # agency account's address is used, then the deployment's.
+    address_line1: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    address_line2: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    address_city: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    address_region: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    address_postal_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    address_country: Mapped[str | None] = mapped_column(String(2), nullable=True)
 
 
 class ClientInvoice(TimestampMixin, Base):
@@ -7101,6 +7139,196 @@ class SalesPayout(TimestampMixin, Base):
     reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
     recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+# --------------------------------------------------------------------------
+# 2-step verification (migration 0123, docs/features/two-step-verification.md)
+# --------------------------------------------------------------------------
+#
+# Every table hangs off users.id ON DELETE CASCADE and is erased with the
+# account. Nothing here holds a usable secret in clear: the authenticator
+# secret is Fernet ciphertext (app/core/crypto.py), every code is a hash.
+
+
+class TwoStepSettings(TimestampMixin, Base):
+    """One account's 2-step state: which methods are on, and the lockout.
+
+    No row = 2-step is off. A row with no `*_enabled_at` set is an enrolment
+    that was started and not confirmed; it protects nothing and blocks nothing.
+    `secret_encrypted` is the confirmed authenticator secret;
+    `pending_secret_encrypted` is one shown to the person and not yet proved
+    with a code. `totp_last_step` is the newest 30-second step a code was
+    accepted for: the same or an older step is refused (replay).
+    `failed_attempts` / `failed_window_started_at` / `locked_until` are the
+    per-account lockout, kept HERE because the Redis rate limiter fails open.
+    """
+
+    __tablename__ = "two_step_settings"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_two_step_settings_user_id"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_secret_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    email_enabled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sms_enabled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # totp | email | sms
+    preferred_method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    failed_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    failed_window_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The SAME three counters for step-ups made while signed in (API key,
+    # connector, settings changes, enrolment confirm). Kept apart from the
+    # sign-in counters above so a stolen session or API key that guesses
+    # codes can pause step-ups but can never lock the owner out of SIGNING IN.
+    step_up_failed_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    step_up_window_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    step_up_locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the account was last emailed about repeated wrong codes (once per
+    # two_step.FAILURE_NOTICE_WINDOW_SECONDS).
+    failure_notice_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class TwoStepRecoveryCode(Base):
+    """One single-use recovery code, stored as a SHA-256 of the account id and
+    the code (80 random bits, so the hash cannot be searched). `used_at` is
+    claimed atomically; a used code never works again."""
+
+    __tablename__ = "two_step_recovery_codes"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class TwoStepCode(Base):
+    """One 6-digit code sent by email or SMS.
+
+    Only an HMAC is stored, keyed by the signing secret and bound to the
+    account, the purpose, the method and `binding` (the sign-in challenge it
+    was sent for, or the address it was sent to), so a code sent for one thing
+    proves nothing else. Not `phone_verification_codes`: that table has no
+    purpose column and its service treats the newest row per account as THE
+    code, so a sign-in code there would displace a phone-verification code.
+    """
+
+    __tablename__ = "two_step_codes"
+    __table_args__ = (
+        Index("ix_two_step_codes_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # login | enroll | action
+    purpose: Mapped[str] = mapped_column(String(10), nullable=False)
+    # email | sms
+    method: Mapped[str] = mapped_column(String(10), nullable=False)
+    binding: Mapped[str] = mapped_column(String(64), default="", server_default="",
+                                         nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The network address a SIGN-IN code was asked from (null for codes asked
+    # for while signed in). Only counted, never shown: it is what lets one
+    # address exhaust its own share of the hourly cap and not the owner's.
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class TwoStepChallenge(Base):
+    """A password that was just verified, waiting for the second step.
+
+    The row id is the challenge token's `jti`. It is NOT a session: it carries
+    no access to anything and is the only place the wrong-code count for one
+    sign-in attempt lives. `consumed_at` is claimed atomically when the second
+    step succeeds, so a challenge signs in once.
+    """
+
+    __tablename__ = "two_step_challenges"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # "Keep me signed in", as ticked on the password step.
+    persistent: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    sends: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TwoStepSessionGrant(Base):
+    """Which sign-ins (auth_sessions families) may renew themselves while
+    2-step is on: one that passed the second step, or the ONE sign-in that
+    switched 2-step on (every other sign-in is ended at that moment). A
+    family with no row here cannot be refreshed
+    (app/services/auth_sessions.py rotate)."""
+
+    __tablename__ = "two_step_session_grants"
+    __table_args__ = (
+        UniqueConstraint("family_id", name="uq_two_step_session_grants_family_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    family_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # second_step | enrolled_here
+    reason: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

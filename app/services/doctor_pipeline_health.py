@@ -253,8 +253,13 @@ def _send_approval_divergence_findings(session: Session, user_id, now: datetime)
 def _smtp_pool_findings(session: Session, user_id, now: datetime) -> list[dict]:
     from app.services import custom_smtp_service  # noqa: PLC0415
 
+    # A REMOVED mailbox (credentials erased, `removed_at` set) is not a
+    # connected mailbox: it can never send again and its owner no longer sees
+    # it. Counting it reported "no connected mailbox can send" to an account
+    # that removed its only SMTP mailbox and sends from Gmail.
     all_accounts = session.execute(
-        select(CustomSmtpAccount).where(CustomSmtpAccount.user_id == user_id)
+        select(CustomSmtpAccount).where(CustomSmtpAccount.user_id == user_id,
+                                        CustomSmtpAccount.removed_at.is_(None))
     ).scalars().all()
     if not all_accounts:
         return []   # never configured custom SMTP -- Gmail is the normal path

@@ -23,6 +23,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
+import { needsTwoStepCode } from "@/lib/api/twoStep";
+import { TwoStepStepUp, type TwoStepCodeValue } from "@/components/settings/TwoStepCodeFields";
 import { SequenceReviewPanel } from "@/components/campaigns/SequenceReviewPanel";
 
 const selectClass = "rounded border border-border bg-card px-2 py-1 text-sm";
@@ -102,10 +104,38 @@ function MembersPanel({ role }: { role: Role }) {
   const [newRole, setNewRole] = useState<Role>(assignableRoles(role).includes("sdr") ? "sdr" : "viewer");
   const [link, setLink] = useState<string | null>(null);
 
+  // 2-step verification (docs/features/two-step-verification.md, "Step-up"):
+  // inviting someone or changing a role gives another account standing access
+  // to this workspace's data, so a person with 2-step on is asked for a
+  // current code. Set once the server says so; the code is held here only
+  // until the request is sent, and the server's own sentence is shown.
+  const [inviteStepUp, setInviteStepUp] = useState<TwoStepCodeValue | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [roleChange, setRoleChange] = useState<{ id: string; email: string; r: Role } | null>(null);
+  const [roleStepUp, setRoleStepUp] = useState<TwoStepCodeValue>({ method: "totp", code: "" });
+  const [roleError, setRoleError] = useState<string | null>(null);
+
   const setRole = useMutation({
-    mutationFn: ({ id, r }: { id: string; r: Role }) => changeRole(id, r),
-    onSuccess: (rows) => qc.setQueryData(["members"], rows),
-    onError: fail,
+    mutationFn: ({ id, r, code }: { id: string; email: string; r: Role; code?: TwoStepCodeValue }) =>
+      changeRole(id, r, code && code.code.trim() ? code : undefined),
+    onSuccess: (rows) => {
+      qc.setQueryData(["members"], rows);
+      setRoleChange(null);
+      setRoleError(null);
+      setRoleStepUp({ method: "totp", code: "" });
+    },
+    onError: (e, vars) => {
+      if (needsTwoStepCode(e) && !vars.code) {
+        setRoleChange({ id: vars.id, email: vars.email, r: vars.r });
+        setRoleError((e as Error).message);
+        return;
+      }
+      if (vars.code) {
+        setRoleStepUp({ method: vars.code.method, code: "" });
+        setRoleError((e as Error).message);
+      }
+      fail(e);
+    },
   });
   const remove = useMutation({
     mutationFn: removeMember,
@@ -113,14 +143,25 @@ function MembersPanel({ role }: { role: Role }) {
     onError: fail,
   });
   const send = useMutation({
-    mutationFn: () => invite(email, newRole),
+    mutationFn: () => invite(
+      email, newRole, inviteStepUp && inviteStepUp.code.trim() ? inviteStepUp : undefined),
     onSuccess: (r) => {
       setLink(r.link);
       setEmail("");
+      setInviteStepUp(null);
+      setInviteError(null);
       qc.invalidateQueries({ queryKey: ["invitations"] });
       toast(`Invitation sent to ${r.email}`, "success");
     },
-    onError: fail,
+    onError: (e) => {
+      setInviteError((e as Error).message);
+      if (needsTwoStepCode(e) && inviteStepUp === null) {
+        setInviteStepUp({ method: "totp", code: "" });
+        return;
+      }
+      if (inviteStepUp !== null) setInviteStepUp({ method: inviteStepUp.method, code: "" });
+      fail(e);
+    },
   });
   const revoke = useMutation({
     mutationFn: revokeInvitation,
@@ -142,7 +183,8 @@ function MembersPanel({ role }: { role: Role }) {
                     {canManage(role, m.role) ? (
                       <select aria-label={`Role for ${m.email}`} className={selectClass}
                               value={m.role}
-                              onChange={(e) => setRole.mutate({ id: m.user_id, r: e.target.value as Role })}>
+                              onChange={(e) => setRole.mutate(
+                                { id: m.user_id, email: m.email, r: e.target.value as Role })}>
                         {Array.from(new Set([m.role, ...assignableRoles(role)])).map((r) => (
                           <option key={r} value={r}>{ROLE_LABELS[r]}</option>
                         ))}
@@ -162,6 +204,30 @@ function MembersPanel({ role }: { role: Role }) {
               ))}
             </ul>
           </AsyncState>
+          {roleChange && (
+            <form className="mt-3 space-y-2" aria-label="Confirm the role change"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setRole.mutate({ ...roleChange, code: roleStepUp });
+                  }}>
+              <p className="text-sm">
+                Change {roleChange.email} to {ROLE_LABELS[roleChange.r]}
+              </p>
+              {roleError && <p role="alert" className="text-xs text-destructive">{roleError}</p>}
+              <TwoStepStepUp value={roleStepUp} onChange={setRoleStepUp}
+                             disabled={setRole.isPending} />
+              <div className="flex gap-2">
+                <Button type="submit" size="sm"
+                        disabled={setRole.isPending || !roleStepUp.code.trim()}>
+                  Confirm role change
+                </Button>
+                <Button type="button" size="sm" variant="outline"
+                        onClick={() => { setRoleChange(null); setRoleError(null); }}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
           <p className="mt-3 text-[11px] text-muted-foreground">
             Managers approve SDR launches and manage SDRs and viewers. SDRs work leads and
             campaigns but cannot change integrations, costs or delete anything. Viewers read only.
@@ -187,7 +253,20 @@ function MembersPanel({ role }: { role: Role }) {
                   {assignableRoles(role).map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                 </select>
               </div>
-              <Button type="submit" size="sm" disabled={!email || send.isPending}>Send invite</Button>
+              <Button type="submit" size="sm"
+                      disabled={!email || send.isPending
+                        || (inviteStepUp !== null && !inviteStepUp.code.trim())}>
+                Send invite
+              </Button>
+              {inviteStepUp !== null && (
+                <div className="basis-full space-y-2">
+                  {inviteError && (
+                    <p role="alert" className="text-xs text-destructive">{inviteError}</p>
+                  )}
+                  <TwoStepStepUp value={inviteStepUp} onChange={setInviteStepUp}
+                                 disabled={send.isPending} />
+                </div>
+              )}
             </form>
             {link && <CopyLine label="Invitation link (also emailed)" value={link} />}
             {(invitations.data?.length ?? 0) > 0 && (

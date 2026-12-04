@@ -98,6 +98,16 @@ def create(db: Session, workspace: Workspace, *, name: str, **fields) -> ClientW
 
 
 def _apply(client: ClientWorkspace, fields: dict) -> None:
+    # Migration 0121. The key present with None clears the address; present
+    # with a dict replaces it whole; absent leaves it alone. Validated first,
+    # so a refused address changes nothing else on the client either.
+    if "postal_address" in fields:
+        from app.services import account_profile  # noqa: PLC0415
+
+        address, problem = account_profile.address_problem(fields["postal_address"])
+        if problem:
+            raise ClientError(problem)
+        account_profile.set_address(client, address)
     for key in ("contact_name", "contact_email", "billing_email", "billing_reference",
                 "notes"):
         if key in fields and fields[key] is not None:
@@ -360,7 +370,13 @@ def billing_view(db: Session, client: ClientWorkspace,
 
 
 def client_out(db: Session, client: ClientWorkspace) -> dict:
+    from app.services import account_profile  # noqa: PLC0415
+
     return {
+        # The address as entered, and the one line the email footer prints
+        # for this client's campaigns (None: the agency account's is used).
+        "postal_address": account_profile.address_of(client),
+        "postal_line": account_profile.postal_line(client),
         "id": str(client.id),
         "name": client.name,
         "slug": client.slug,

@@ -2,8 +2,12 @@
 
 POST   /smtp-accounts           add an account (encrypts password at rest)
 GET    /smtp-accounts           list ACTIVE accounts; ?include_inactive=true adds
-                                the switched-off ones (no passwords returned)
-DELETE /smtp-accounts/{id}      soft-delete (deactivate) an account
+                                the switched-off ones (no passwords returned);
+                                a REMOVED mailbox is in neither
+DELETE /smtp-accounts/{id}      remove an account: its stored password is ERASED
+                                and it cannot be switched back on; the row is
+                                kept for history (admin view: GET
+                                /admin/users/{user_id}/smtp-accounts)
 PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active,
                                 smtp_password (re-encrypted, never returned)
 POST   /smtp-accounts/{id}/test verify SMTP credentials by opening a connection
@@ -15,7 +19,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
@@ -25,7 +29,7 @@ from app.db.base import get_db
 from app.db.models import CustomSmtpAccount, User
 from app.services.smtp_channel import SmtpChannel
 from app.services import custom_smtp_service as svc
-from app.services.custom_smtp_service import SmtpServiceError
+from app.services.custom_smtp_service import SmtpAccountRemoved, SmtpServiceError
 
 router = APIRouter(tags=["smtp-accounts"])
 
@@ -71,25 +75,33 @@ class SmtpAccountOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-def _get_account_or_404(
+def _actor_id(request: Request, current_user: User) -> uuid.UUID:
+    """The person signed in: in a workspace `current_user` is the OWNER and
+    `request.state.actor` the member acting (app/api/deps.py)."""
+    actor = getattr(request.state, "actor", None)
+    return (actor or current_user).id
+
+
+def _usable_account_or_error(
     account_id: uuid.UUID, user_id: uuid.UUID, db: Session
 ) -> CustomSmtpAccount:
-    from sqlalchemy import select
-
-    account = db.execute(
-        select(CustomSmtpAccount).where(
-            CustomSmtpAccount.id == account_id,
-            CustomSmtpAccount.user_id == user_id,
-        )
-    ).scalar_one_or_none()
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SMTP account not found")
-    return account
+    """The caller's own mailbox, for testing or editing. Another account's id
+    is 404 (R-C4) whether or not that mailbox was removed; the caller's own
+    REMOVED mailbox is 409 `smtp_account_removed`."""
+    try:
+        return svc.ensure_usable(svc.get_account_or_404(db, account_id, user_id))
+    except SmtpAccountRemoved:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=svc.removed_detail()) from None
+    except SmtpServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=str(exc)) from None
 
 
 @router.post("/smtp-accounts", response_model=SmtpAccountOut, status_code=status.HTTP_201_CREATED)
 def create_smtp_account(
     body: SmtpAccountIn,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> SmtpAccountOut:
@@ -105,6 +117,8 @@ def create_smtp_account(
             display_name=body.display_name,
             use_tls=body.use_tls,
             daily_limit=body.daily_limit,
+            actor_id=_actor_id(request, current_user),
+            request=request,
         )
         db.commit()
         db.refresh(account)
@@ -121,7 +135,8 @@ def list_smtp_accounts(
 ) -> list[SmtpAccountOut]:
     """The caller's mailboxes. Active only by default (unchanged for existing
     callers); `include_inactive=true` adds the ones that are switched off, so
-    a mailbox retired by a rejected login can be found and re-enabled."""
+    a mailbox retired by a rejected login can be found and re-enabled. A
+    mailbox the caller REMOVED is never listed, with either value."""
     accounts = svc.list_accounts(db, current_user.id, include_inactive=include_inactive)
     return [SmtpAccountOut.model_validate(a) for a in accounts]
 
@@ -130,11 +145,16 @@ def list_smtp_accounts(
                response_model=None)
 def delete_smtp_account(
     account_id: uuid.UUID,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> None:
+    """Remove the mailbox: its stored password is erased, it stops sending and
+    it cannot be switched back on (add it again as a new mailbox). The row is
+    kept so past sends still resolve. Removing it twice is a quiet 204."""
     try:
-        svc.remove_account(db, account_id, current_user.id)
+        svc.remove_account(db, account_id, current_user.id,
+                           removed_by=_actor_id(request, current_user), request=request)
         db.commit()
     except SmtpServiceError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -149,8 +169,9 @@ def update_smtp_account(
 ) -> SmtpAccountOut:
     """Partial update: only the fields the caller sent are touched (M-75), so
     a new password does not switch the mailbox on and switching it on does not
-    need the password. Nothing here tests the login -- POST .../test does."""
-    account = _get_account_or_404(account_id, current_user.id, db)
+    need the password. Nothing here tests the login -- POST .../test does.
+    A removed mailbox takes no update at all (409 `smtp_account_removed`)."""
+    account = _usable_account_or_error(account_id, current_user.id, db)
     sent = body.model_dump(exclude_unset=True)
     password = sent.get("smtp_password")
     if password is not None and not 1 <= len(password) <= PASSWORD_MAX_CHARS:
@@ -181,7 +202,7 @@ def test_smtp_account(
     changes nothing on the row. The failure text is fixed: `health_check`
     reports a bool, so no provider text can reach the response."""
     enforce_rate_limit(str(current_user.id), "smtp_account_test", TEST_LIMIT_SETTING)
-    account = _get_account_or_404(account_id, current_user.id, db)
+    account = _usable_account_or_error(account_id, current_user.id, db)
     channel = SmtpChannel(account)
     ok = channel.health_check()
     if not ok:

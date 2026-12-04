@@ -4,6 +4,7 @@ import { getRefreshToken } from "../auth-session";
 import { resetAuthStore } from "../stores/authStore";
 import type { TokenBundle, UserOut } from "./types";
 import { readSignupSource } from "../signupSource";
+import { TwoStepRequiredError, isTwoStepChallenge, type TwoStepChallenge } from "./twoStep";
 
 /** Create an account.
  *
@@ -34,16 +35,24 @@ export async function signup(
 }
 
 /** `rememberMe` ("keep me signed in", default on): a 30-day session that
- *  survives closing the browser. Off: the session ends with the browser. */
+ *  survives closing the browser. Off: the session ends with the browser.
+ *
+ *  An account with 2-step verification on gets NO session from the password
+ *  alone: this then THROWS `TwoStepRequiredError` carrying the challenge
+ *  (lib/api/twoStep.ts), and nothing is saved or cleared until
+ *  `completeTwoStepLogin` succeeds. Thrown rather than returned so that no
+ *  caller can mistake a challenge for a signed-in user. The "keep me signed
+ *  in" choice travels inside the challenge. */
 export async function login(email: string, password: string, rememberMe = true): Promise<UserOut> {
-  const bundle = await api<TokenBundle>("/auth/login", {
+  const answer = await api<TokenBundle | TwoStepChallenge>("/auth/login", {
     body: { email, password, remember_me: rememberMe },
     auth: false,
   });
+  if (isTwoStepChallenge(answer)) throw new TwoStepRequiredError(answer);
   // Signing in replaces whoever was signed in on this tab (see signup).
   announceSessionEnded();
-  saveSession(bundle);
-  return bundle.user;
+  saveSession(answer);
+  return answer.user;
 }
 
 /** Ask for a fresh verification link.

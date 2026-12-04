@@ -239,8 +239,11 @@ def _send_invite(ctx: Context, email: str, role: str, token: str) -> None:
             "<p>The link expires in 7 days.</p>")
     try:
         send_email(to=email, subject=subject, html=html, text=text)
-    except Exception:  # noqa: BLE001 -- the invitation stands; it can be resent
-        logger.exception("could not email the invitation to %s", email)
+    except Exception as exc:  # noqa: BLE001 -- the invitation stands; it can be resent
+        # No address (R-S5) and no traceback: an unexpected exception's text
+        # is not ours to vouch for.
+        logger.error("could not email the invitation for workspace %s: %s",
+                     ctx.workspace.id, type(exc).__name__)
 
 
 def invitations(db: Session, ws: Workspace) -> list[dict]:

@@ -1256,7 +1256,16 @@ class TestFlagOffQueries:
                                          TestLeadStageStop._Task()) == 7
         finally:
             stop()
-        assert len(seen) == 1 and "system_settings" in seen[0]
+        # Requirement change (docs/features/stuck-lead-search.md, "A stage
+        # that has started always shows it"): every stage task now begins
+        # with ONE conditional UPDATE of its batch -- the heartbeat, which
+        # also refuses a batch a person cleared. That statement is the stage
+        # runner's, not the spend hooks'; what this test pins is unchanged:
+        # the hooks still cost exactly one flag read.
+        heartbeat = [sql for sql in seen if sql.startswith("UPDATE lead_batches SET updated_at")]
+        hooks = [sql for sql in seen if sql not in heartbeat]
+        assert len(heartbeat) == 1
+        assert len(hooks) == 1 and "system_settings" in hooks[0]
 
     def test_an_outermost_capped_scope_costs_one_query(self, db_session, test_user,
                                                        monkeypatch):

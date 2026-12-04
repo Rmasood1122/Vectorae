@@ -153,10 +153,13 @@ def gmail_token_failed(session: Session, account_id) -> bool:
 
 
 def smtp_mailbox_counts(session: Session, owner_id) -> tuple[int, int]:
-    """(active, switched off) custom SMTP mailboxes of this account."""
+    """(active, switched off) custom SMTP mailboxes of this account. A
+    REMOVED mailbox is neither: it cannot be switched back on, so counting it
+    as "switched off" told its owner to switch on a mailbox that is gone."""
     rows = session.execute(
         select(CustomSmtpAccount.is_active, func.count(CustomSmtpAccount.id))
-        .where(CustomSmtpAccount.user_id == owner_id)
+        .where(CustomSmtpAccount.user_id == owner_id,
+               CustomSmtpAccount.removed_at.is_(None))
         .group_by(CustomSmtpAccount.is_active)).all()
     active = sum(int(n) for is_active, n in rows if is_active)
     return active, sum(int(n) for is_active, n in rows if not is_active)

@@ -1,5 +1,6 @@
 import { api } from "./client";
 import type { VerificationStatus } from "../identity";
+import type { PostalAddress } from "../postalAddress";
 
 export interface Country {
   code: string;
@@ -11,6 +12,10 @@ export interface IdentityInput {
   account_type: "individual" | "company";
   company_name?: string | null;
   company_country?: string | null;
+  /** Required by the server: the address the email footer prints. */
+  postal_address: PostalAddress;
+  /** Required by the server: an IANA zone name (src/lib/timezones.ts). */
+  timezone: string;
 }
 
 export interface PhoneSendResult {

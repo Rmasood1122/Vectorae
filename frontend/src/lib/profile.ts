@@ -26,6 +26,8 @@ export function passwordErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 429) return "Too many attempts. Wait a while and try again.";
     if (err.status === 400 || err.status === 422) return err.message;
+    // 2-step verification: the server's own sentence (a code is needed).
+    if (err.status === 403 && err.code === "two_step_required" && err.detail) return err.detail;
   }
   return "Could not change the password. Try again.";
 }

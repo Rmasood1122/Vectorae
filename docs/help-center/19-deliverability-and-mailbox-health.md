@@ -13,6 +13,9 @@ sources:
   - app/config.py
   - app/integrations/mailreach.py
   - app/workers/outreach_tasks.py
+  - app/services/custom_smtp_service.py
+  - frontend/src/components/settings/SmtpAccountsCard.tsx
+  - docs/features/inactive-mailboxes.md
   - frontend/src/components/settings/DeliverabilityCard.tsx
   - frontend/src/components/settings/MailboxHealthCard.tsx
   - frontend/src/app/(app)/settings/page.tsx
@@ -86,6 +89,10 @@ When a mailbox is paused, its messages are moved to the next day's send window w
 A paused mailbox is **never** resumed automatically, even if a later check scores higher. Click **Resume** on the mailbox. If its score is still under 70, it comes back throttled, not at full speed.
 
 These limits are applied to email sends from your connected Gmail mailboxes. If the health check itself fails, the mailbox is treated as healthy, so a fault in the check does not stop your sending.
+
+## What happens to a custom email account whose login is rejected?
+
+Vectorae switches a custom email account off when its mail server rejects the login. The message it was sending stays scheduled and goes out later from another active custom mailbox, or from your connected Gmail when no custom mailbox is left active. Nothing switches the mailbox back on automatically. On **Settings**, **Integrations** tab, the **Custom email accounts** card lists it under **Not sending**, with **Test login**, **Re-enter password** and **Switch back on**; switching back on tests the login first and only succeeds when the test passes. Removing a mailbox is different: it erases the stored password, and a removed mailbox cannot be switched back on, only added again as a new account. See [Email sending through Gmail](09-email-sending-gmail.md#how-do-i-remove-a-custom-email-account-or-switch-it-back-on).
 
 ## What else pauses sending automatically?
 

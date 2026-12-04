@@ -4,10 +4,10 @@
     GET    /workspaces/current                           the selected one + my role
     PATCH  /workspaces/current                           {name?, approval_required?} (owner)
     GET    /workspaces/current/members
-    PATCH  /workspaces/current/members/{user_id}         {role}
+    PATCH  /workspaces/current/members/{user_id}         {role, two_step_code?}
     DELETE /workspaces/current/members/{user_id}         remove (or leave) -> 204
     GET    /workspaces/current/invitations               (manager+)
-    POST   /workspaces/current/invitations               {email, role} -> 201
+    POST   /workspaces/current/invitations               {email, role, two_step_code?} -> 201
     DELETE /workspaces/current/invitations/{id}          -> 204
     POST   /workspaces/invitations/accept                {token}
     GET    /workspaces/current/branding
@@ -89,6 +89,32 @@ def list_members(request: Request, db: Session = Depends(get_db),
 
 class RoleIn(BaseModel):
     role: str
+    # 2-step verification step-up (see _step_up). No length constraint: a 422
+    # would echo the code back (M-101).
+    two_step_code: str | None = None
+    two_step_method: str | None = None
+
+
+def _step_up(request: Request, db: Session, ctx: workspaces.Context, code: str | None,
+             method: str | None, action: str) -> None:
+    """Giving another account standing access to this workspace's data, or
+    raising what it may do, needs a current 2-step verification code when the
+    person doing it has 2-step on (docs/features/two-step-verification.md):
+    403 `two_step_required` without one. A personal API key cannot pass it.
+    Nothing changes for a person without 2-step."""
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.services import two_step  # noqa: PLC0415
+
+    if (getattr(request.state, "auth_via", None) == "api_key"
+            and two_step.is_enabled(db, ctx.actor.id)):
+        raise HTTPException(status_code=403, detail={
+            "error": two_step.API_KEY_REFUSED,
+            "message": "Sign in to Vectorae to do this: an API key cannot pass 2-step "
+                       "verification."})
+    try:
+        two_step.step_up(db, ctx.actor, method, code, action=action, request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
 
 
 @router.patch("/workspaces/current/members/{user_id}")
@@ -96,6 +122,9 @@ def change_role(user_id: uuid.UUID, body: RoleIn, request: Request,
                 db: Session = Depends(get_db),
                 current_user: User = Depends(get_current_user)) -> list[dict]:
     ctx = _ctx(request, db, current_user)
+    enforce_rate_limit(str(current_user.id), "workspace_role", "RATE_LIMIT_AI_ACTION")
+    _step_up(request, db, ctx, body.two_step_code, body.two_step_method,
+             "workspace_role_change")
     workspaces.set_role(db, ctx, user_id, body.role)
     return workspaces.members(db, ctx.workspace)
 
@@ -119,14 +148,17 @@ def list_invitations(request: Request, db: Session = Depends(get_db),
 class InviteIn(BaseModel):
     email: str = Field(max_length=320)
     role: str = "sdr"
+    two_step_code: str | None = None
+    two_step_method: str | None = None
 
 
 @router.post("/workspaces/current/invitations", status_code=201)
 def create_invitation(body: InviteIn, request: Request, db: Session = Depends(get_db),
                       current_user: User = Depends(get_current_user)) -> dict:
     enforce_rate_limit(str(current_user.id), "workspace_invite", "RATE_LIMIT_AI_ACTION")
-    invitation, token = workspaces.invite(db, _ctx(request, db, current_user), body.email,
-                                          body.role)
+    ctx = _ctx(request, db, current_user)
+    _step_up(request, db, ctx, body.two_step_code, body.two_step_method, "workspace_invite")
+    invitation, token = workspaces.invite(db, ctx, body.email, body.role)
     # The link is returned to the inviter as well as emailed, so it can be
     # shared another way; accepting still requires the invitee's own login
     # with the invited address.

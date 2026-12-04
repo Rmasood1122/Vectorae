@@ -101,8 +101,8 @@ conversation, and state exactly what will happen first:
 - `recover_leads` (dry run by default), `resume_lead_verification`,
   `rescore_leads`, `rescore_leads_fpta` can spend budget: say so first.
 - `add_smtp_account`, `test_smtp_account`, `update_smtp_account_status`;
-  `delete_smtp_account` only deactivates (the row is kept and can be
-  resumed). Never repeat a password back to the user.
+  `delete_smtp_account` REMOVES it for good (password erased, cannot be
+  resumed; confirm first). Never repeat a password back to the user.
 
 **Review queue**
 - `approve_message` releases one flagged message to the send queue; optionally

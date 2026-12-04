@@ -98,7 +98,12 @@ def enqueue_onboarding_email(user_id) -> bool:
     Never raises; tests monkeypatch. Broker down: nothing is sent inline,
     because the caller is the verification-link redirect and a slow mail
     relay must not hold that page. The account keeps
-    onboarding_email_sent_at NULL, so it is findable for a catch-up send."""
+    onboarding_email_sent_at NULL, and the hourly sweep below
+    (onboarding_email_catch_up, beat entry `onboarding-email-catch-up`) sends
+    it -- as it does when the worker was down or the task above ran out of
+    retries. The sweep only reaches accounts verified within
+    onboarding_email.CATCH_UP_WINDOW; after that an admin sends it from
+    Admin > Users (POST /admin/users/{user_id}/onboarding-email)."""
     try:
         onboarding_email.apply_async(args=[str(user_id)], retry=False)
         return True
@@ -106,6 +111,20 @@ def enqueue_onboarding_email(user_id) -> bool:
         logger.warning("could not queue the onboarding email for %s: %s", user_id,
                        type(exc).__name__)
         return False
+
+
+@celery_app.task(name="app.workers.notification_tasks.onboarding_email_catch_up")
+def onboarding_email_catch_up() -> dict:
+    """Hourly: send the onboarding email to recently verified accounts that
+    never got it (onboarding_email.catch_up). No retries -- failures are
+    isolated per account inside the sweep, and the next hour is the retry."""
+    from app.services import onboarding_email as onboarding_svc  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        return onboarding_svc.catch_up(session)
+    finally:
+        session.close()
 
 
 def enqueue_event(user_id, event: str, **kwargs) -> bool:

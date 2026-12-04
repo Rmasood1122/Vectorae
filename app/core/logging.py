@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import time
 import uuid
@@ -36,6 +37,172 @@ _request_id_var: ContextVar[str] = ContextVar("request_id", default="")
 
 def get_request_id() -> str:
     return _request_id_var.get() or ""
+
+
+# ---------------------------------------------------------------------------
+# No email address in any log line (docs/features/log-redaction.md)
+# ---------------------------------------------------------------------------
+# About two hundred call sites log an exception's text or a traceback, and an
+# exception quotes what it choked on: PostgreSQL's "DETAIL: Key (email)=(...)
+# already exists." (the SERVER's message -- `hide_parameters` does not remove
+# it), an SMTP library's refused recipient, a provider's reply. Policing each
+# call cannot hold, so the rule is applied where every line passes:
+#
+#   * the standard library: `RedactedLogRecord` is the process's record
+#     factory, so whichever handler and formatter render a record (ours,
+#     uvicorn's, Celery's, `logging.lastResort`) are given cleaned text;
+#   * structlog: the LAST processor -- the one that renders -- is wrapped, so
+#     the rendered line is cleaned whatever was in the event, the bound
+#     context, the context variables or the exception.
+#
+# Installed when this module is imported, and re-checked by `get_logger`.
+
+EMAIL_PLACEHOLDER = "[email]"
+
+#: Loggers whose lines are NOT cleaned. One: the console mail transport, a
+#: developer tool whose purpose is to show the mail, on its own
+#: non-propagating stdout logger, in development only, refused in production
+#: (app/services/email_sender.py DEV_CONSOLE_LOGGER; the name is repeated
+#: here because that module imports this package, and
+#: tests/test_log_redaction.py fails if the two differ).
+UNREDACTED_LOGGERS: frozenset[str] = frozenset({"vectorae.dev.console_mail"})
+
+# local part, "@" (or the "%40" a browser sends in a query string), domain
+# with at least one dot. Every repeat is BOUNDED (64 is the longest local
+# part an address may have, 63 the longest label): an unbounded local part
+# makes the search quadratic on a long run of letters. A keyed reference
+# (`rcpt:<hex>`, email_sender.recipient_ref) holds no "@" and never matches.
+_EMAIL = r"[\w.%+\-]{1,64}(?:@|%40)[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,8}"
+_EMAIL_STR = re.compile(_EMAIL)
+_EMAIL_BYTES = re.compile(_EMAIL.encode("ascii"))
+_PLACEHOLDER_BYTES = EMAIL_PLACEHOLDER.encode("ascii")
+_MAX_DEPTH = 8
+
+
+def _redact_str(value: str) -> str:
+    if "@" not in value and "%40" not in value:
+        return value
+    return _EMAIL_STR.sub(EMAIL_PLACEHOLDER, value)
+
+
+def _redact(value: Any, depth: int) -> Any:
+    kind = type(value)
+    if kind is str:
+        return _redact_str(value)
+    if kind is bytes:
+        if b"@" not in value and b"%40" not in value:
+            return value
+        return _EMAIL_BYTES.sub(_PLACEHOLDER_BYTES, value)
+    if depth >= _MAX_DEPTH:
+        return value
+    if kind is dict:
+        return {_redact(key, _MAX_DEPTH): _redact(item, depth + 1)
+                for key, item in value.items()}
+    if kind is list:
+        return [_redact(item, depth + 1) for item in value]
+    if kind is tuple:
+        return tuple(_redact(item, depth + 1) for item in value)
+    return value
+
+
+def redact(value: Any) -> Any:
+    """`value` with every email address replaced by `[email]`.
+
+    Text and bytes are cleaned; a dict, list or tuple is copied with its
+    strings cleaned (keys too), eight levels deep; anything else -- None, a
+    number, an object, a subclass of those containers -- is returned as it
+    is. Never raises: a logging step that throws takes the request or the
+    task down with it, so on any surprise the value is returned unchanged
+    (the rendered line is cleaned again afterwards, as text).
+    """
+    try:
+        return _redact(value, 0)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return value
+
+
+class RedactedLogRecord(logging.LogRecord):
+    """The standard library's record, giving out cleaned text.
+
+    Three places hold what a formatter prints, and each is covered:
+    string arguments (cleaned when the record is made, because uvicorn's
+    access formatter reads `record.args` itself), the formatted message
+    (`getMessage`, which is also where an exception passed as an argument
+    becomes text) and the formatted traceback (`exc_text`, which every
+    `logging.Formatter` stores on the record and then appends).
+    `record.exc_info` -- the exception object -- is left alone.
+    """
+
+    def __init__(self, name, level, pathname, lineno, msg, args, exc_info,
+                 func=None, sinfo=None, **kwargs):
+        super().__init__(name, level, pathname, lineno, msg, args, exc_info,
+                         func, sinfo, **kwargs)
+        if name in UNREDACTED_LOGGERS:
+            return
+        if self.args:
+            self.args = redact(self.args)
+        elif type(self.msg) is str:
+            # No arguments means no %-formatting will happen: safe to clean.
+            self.msg = _redact_str(self.msg)
+
+    def getMessage(self) -> str:
+        message = super().getMessage()
+        if self.name in UNREDACTED_LOGGERS:
+            return message
+        return redact(message)
+
+    @property
+    def exc_text(self) -> str | None:
+        return redact(self.__dict__.get("exc_text"))
+
+    @exc_text.setter
+    def exc_text(self, value: str | None) -> None:
+        self.__dict__["exc_text"] = value
+
+
+class RedactingRenderer:
+    """Wraps the last structlog processor: cleans the event going in and the
+    rendered line coming out.
+
+    Going in covers a renderer that does not return text (the hand-over to
+    the standard library formatter passes the event dict on). Coming out
+    covers everything the renderer itself turns into text: an exception
+    object's repr, a formatted traceback, bytes.
+    """
+
+    def __init__(self, renderer: Any) -> None:
+        self.renderer = renderer
+
+    def __call__(self, logger: Any, method: str, event_dict: Any) -> Any:
+        return redact(self.renderer(logger, method, redact(event_dict)))
+
+
+def redact_event(logger: Any, method: str, event_dict: Any) -> Any:
+    """structlog processor: the event dict with its strings cleaned."""
+    return redact(event_dict)
+
+
+def redaction_installed() -> bool:
+    processors = structlog.get_config()["processors"]
+    return (logging.getLogRecordFactory() is RedactedLogRecord
+            and bool(processors)
+            and isinstance(processors[-1], (RedactingRenderer, structlog.testing.LogCapture)))
+
+
+def install_redaction() -> None:
+    """Make both loggers clean their lines. Safe to call any number of times.
+
+    The structlog processor list is changed IN PLACE: a logger bound before
+    this ran holds a reference to that very list, so replacing the list
+    would leave every module-level logger on the old one.
+    """
+    if logging.getLogRecordFactory() is not RedactedLogRecord:
+        logging.setLogRecordFactory(RedactedLogRecord)
+    processors = structlog.get_config()["processors"]
+    # LogCapture: a test is capturing events in memory; nothing is rendered.
+    if processors and not isinstance(
+            processors[-1], (RedactingRenderer, structlog.testing.LogCapture)):
+        processors[-1] = RedactingRenderer(processors[-1])
 
 
 # ---------------------------------------------------------------------------
@@ -79,12 +246,14 @@ def configure_logging(log_level: str = "INFO") -> None:
         _add_request_id,
         structlog.processors.StackInfoRenderer(),
         structlog.processors.format_exc_info,
+        # After format_exc_info, so the formatted traceback is cleaned too.
+        redact_event,
         _order_keys,
     ]
 
     structlog.configure(
         processors=shared_processors + [
-            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+            RedactingRenderer(structlog.stdlib.ProcessorFormatter.wrap_for_formatter),
         ],
         wrapper_class=structlog.stdlib.BoundLogger,
         context_class=dict,
@@ -93,7 +262,7 @@ def configure_logging(log_level: str = "INFO") -> None:
     )
 
     formatter = structlog.stdlib.ProcessorFormatter(
-        processor=structlog.processors.JSONRenderer(),
+        processor=RedactingRenderer(structlog.processors.JSONRenderer()),
         foreign_pre_chain=shared_processors,
     )
 
@@ -109,6 +278,8 @@ def configure_logging(log_level: str = "INFO") -> None:
     for noisy in ["httpx", "httpcore", "urllib3", "boto3", "botocore"]:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    install_redaction()
+
 
 def get_logger(service_name: str) -> structlog.stdlib.BoundLogger:
     """
@@ -118,6 +289,7 @@ def get_logger(service_name: str) -> structlog.stdlib.BoundLogger:
         logger = get_logger("pipeline.engine")
         logger.info("step_started", step_no=5, strategy_id="abc-123")
     """
+    install_redaction()
     return structlog.get_logger(service_name).bind(service=service_name)
 
 
@@ -201,3 +373,6 @@ class TaskTimer:
                 error_type=exc_type.__name__ if exc_type else None,
                 **self._extra,
             )
+
+
+install_redaction()

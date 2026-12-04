@@ -100,6 +100,67 @@ def _check_encryption_key(problems: list[str]) -> None:
         problems.append(f"ENCRYPTION_KEY is not a valid Fernet key: {exc}")
 
 
+def _check_rotation_keys(problems: list[str]) -> None:
+    """The optional keys of a rotation (SECURITY.md) must be usable when set.
+
+    Each of these fails QUIETLY otherwise. A mistyped ENCRYPTION_KEY_PREVIOUS
+    is skipped with one warning and every secret still under the old key
+    stops decrypting. A mistyped entry in LINK_TOKEN_KEYS_RETIRED is skipped
+    too, and the unsubscribe link in every email sent under that key answers
+    "invalid link" -- to recipients, never to us (CAN-SPAM). A mistyped
+    LINK_TOKEN_KEY stops every email at the moment its unsubscribe link is
+    built.
+
+    WHAT THIS CANNOT SEE: a key that was simply DELETED. A process has no way
+    to know what a variable used to hold, so an old key removed instead of
+    moved to LINK_TOKEN_KEYS_RETIRED looks exactly like a deployment that
+    never rotated. That state is visible only from the mail already sent:
+    GET /admin/encryption-key/preflight samples delivered unsubscribe links
+    and reports the ones no configured key can read. Values never appear in
+    a problem line: only the variable NAME does.
+    """
+    from cryptography.fernet import Fernet
+
+    def usable(value: str) -> bool:
+        try:
+            Fernet(value.encode())
+            return True
+        except Exception:  # noqa: BLE001 - any failure means unusable key
+            return False
+
+    current = os.getenv("ENCRYPTION_KEY", "").strip()
+    previous = os.getenv("ENCRYPTION_KEY_PREVIOUS", "").strip()
+    if previous and not usable(previous):
+        problems.append(
+            "ENCRYPTION_KEY_PREVIOUS is set but is not a valid Fernet key. Every "
+            "stored secret still under the old key (mailbox passwords, OAuth "
+            "tokens) would stop decrypting, and so would the unsubscribe link in "
+            "mail already delivered. Paste the old key again, exactly, or clear it."
+        )
+    elif previous and previous == current:
+        problems.append(
+            "ENCRYPTION_KEY_PREVIOUS is the same key as ENCRYPTION_KEY. During a "
+            "rotation ENCRYPTION_KEY holds the NEW key and ENCRYPTION_KEY_PREVIOUS "
+            "the OLD one; otherwise clear ENCRYPTION_KEY_PREVIOUS."
+        )
+    dedicated = os.getenv("LINK_TOKEN_KEY", "").strip()
+    if dedicated and not usable(dedicated):
+        problems.append(
+            "LINK_TOKEN_KEY is set but is not a valid Fernet key. No unsubscribe "
+            "link could be created, so no email could be sent."
+        )
+    entries = [e.strip() for e in os.getenv("LINK_TOKEN_KEYS_RETIRED", "").split(",")
+               if e.strip()]
+    bad = sum(1 for entry in entries if not usable(entry))
+    if bad:
+        problems.append(
+            f"LINK_TOKEN_KEYS_RETIRED has {bad} entry(ies) of {len(entries)} that are "
+            "not valid Fernet keys. Unsubscribe links in mail delivered under those "
+            "keys would answer 'invalid link' (CAN-SPAM). It is a comma-separated "
+            "list of old ENCRYPTION_KEY values; paste each again, exactly."
+        )
+
+
 def _check_cors_origins(problems: list[str]) -> None:
     raw = os.getenv("CORS_ORIGINS", "").strip()
     if not raw:
@@ -325,6 +386,7 @@ def validate_production_config(app_env: str | None = None) -> None:
     problems: list[str] = []
     _check_secret_key(problems)
     _check_encryption_key(problems)
+    _check_rotation_keys(problems)
     _check_cors_origins(problems)
     _check_public_base_url(problems)
     _check_redis_url(problems)

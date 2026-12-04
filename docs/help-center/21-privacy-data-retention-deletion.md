@@ -8,6 +8,8 @@ sources:
   - app/db/models.py
   - app/api/account_data.py
   - app/services/account_export.py
+  - app/services/custom_smtp_service.py
+  - docs/features/inactive-mailboxes.md
   - app/services/account_erasure.py
   - app/api/unsubscribe.py
   - app/workers/outreach_tasks.py
@@ -83,6 +85,7 @@ You get one JSON file, named like `vectorae-account-export-2026-10-10.json`. It 
 Things to know:
 
 - Passwords and connection secrets (such as encrypted tokens and API key hashes) are left out on purpose.
+- Your custom email accounts are included (address, mail server, login name, daily limit and whether each is on, off or removed), with the stored password removed.
 - Shared, deployment-wide lists with no owner, such as the suppression list, are not included.
 - You must sign in to export. A personal API key cannot download the whole account.
 - Every export, and every attempt refused for a wrong password, is recorded in the account's security log.

@@ -297,6 +297,36 @@ class TestSmtpPool:
         assert "smtp_pool_exhausted" in _codes(_report(db_session, dead_elsewhere))
 
 
+    def test_a_removed_mailbox_is_not_a_connected_one(self, db_session, test_user,
+                                                      no_redis):
+        """An account that REMOVED its only SMTP mailbox and sends from Gmail
+        was told "No connected mailbox can send right now"."""
+        from app.services import custom_smtp_service
+
+        gone = _smtp(db_session, test_user, name="gone")
+        custom_smtp_service.remove_account(db_session, gone.id, test_user.id,
+                                           now=NOW)
+        db_session.add(m.GmailAccount(
+            user_id=test_user.id, email_address="sender@leadpilot.dev",
+            token_ciphertext=encrypt("{}"), token_expires_at=NOW + timedelta(hours=1),
+            scopes="send read"))
+        db_session.commit()
+
+        assert "smtp_pool_exhausted" not in _codes(_report(db_session, test_user))
+
+    def test_a_removed_mailbox_beside_a_switched_off_one_is_not_counted(
+            self, db_session, test_user, no_redis):
+        from app.services import custom_smtp_service
+
+        gone = _smtp(db_session, test_user, name="gone")
+        custom_smtp_service.remove_account(db_session, gone.id, test_user.id, now=NOW)
+        _smtp(db_session, test_user, is_active=False, name="off")
+        db_session.commit()
+
+        f = _find(_report(db_session, test_user), "smtp_pool_exhausted")
+        assert f["detail"].startswith("All 1 connected mailbox(es)")
+
+
 # --------------------------------------------------------------------------
 # Contract: GET /doctor's existing shape is unchanged
 # --------------------------------------------------------------------------

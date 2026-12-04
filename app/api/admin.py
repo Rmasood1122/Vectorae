@@ -15,7 +15,7 @@ import uuid
 from typing import Any, Optional
 from datetime import datetime, timezone as datetime_timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,7 +29,12 @@ from app.services.admin_service import AdminService
 from app.core.circuit_breaker import get_all_states, _registry as cb_registry
 from app.workers.monitoring import get_celery_stats
 from app.core.plans import PLANS
-from app.core.rate_limiting import get_user_rate_limit_state, reset_user_rate_limits
+from app.core.rate_limiting import (
+    AUTH_WINDOW_SECONDS,
+    enforce_rate_limit,
+    get_user_rate_limit_state,
+    reset_user_rate_limits,
+)
 
 logger = get_logger("api.admin")
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -56,6 +61,11 @@ class UserSummary(BaseModel):
     declared_country: Optional[str] = None
     company_name: Optional[str] = None
     company_country: Optional[str] = None
+    # Admin > Users: is the address verified, and has the one-time onboarding
+    # email gone out (docs/features/onboarding-email.md).
+    email_verified: bool = False
+    email_verified_at: Optional[datetime] = None
+    onboarding_email_sent_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -135,7 +145,7 @@ async def suspend_user(
     success = AdminService.suspend_user(db, user_id=user_id, reason=body.reason, suspended_by=admin.email)
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
-    logger.info("admin.user_suspended", user_id=user_id, by=admin.email)
+    logger.info("admin.user_suspended", user_id=user_id, by=str(admin.id))
     return {"status": "suspended", "user_id": user_id}
 
 
@@ -183,8 +193,139 @@ async def update_user_plan(
         "msg": f"Plan changed to '{body.plan}' by {admin.email}. Reason: {body.reason}",
     })
     db.commit()
-    logger.info("admin.plan_updated", user_id=user_id, plan=body.plan, by=admin.email)
+    logger.info("admin.plan_updated", user_id=user_id, plan=body.plan, by=str(admin.id))
     return {"status": "updated", "user_id": user_id, "plan": body.plan}
+
+
+# ---------------------------------------------------------------------------
+# Onboarding and verification email for one named account
+# (docs/features/onboarding-email.md)
+# ---------------------------------------------------------------------------
+
+_ONBOARDING_REFUSALS = {
+    "no_password": "this account has no password yet, so nobody has claimed it",
+    "suspended": "this account is suspended",
+    "email_not_verified": (
+        "this customer has not verified their email address yet. They must click "
+        "the verification link first; \"Resend verification email\" sends them a new one"),
+}
+_VERIFICATION_REFUSALS = {
+    "no_password": "this account has no password yet, so there is nothing to verify",
+    "already_verified": "this customer's email address is already verified",
+}
+
+
+def _named_user(db: Session, user_id: str) -> User:
+    try:
+        user = db.get(User, uuid.UUID(user_id))
+    except ValueError:
+        user = None
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+def _audit_email_action(db: Session, request, admin: User, user: User, action: str,
+                        result: str) -> None:
+    """One security_audit_events row per press, whatever came of it. No
+    address in the row or the log line: ids and the outcome only."""
+    from app.services import security_audit  # noqa: PLC0415
+
+    security_audit.record(db, action=action, request=request, user_id=admin.id,
+                          owner_user_id=user.id, target_type="user", target_id=user.id,
+                          details={"result": result})
+    db.commit()
+    logger.info(action, user_id=str(user.id), result=result, by=str(admin.id))
+
+
+@router.post("/users/{user_id}/onboarding-email")
+def send_onboarding_email(
+    user_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Send the one-time onboarding email to one named account.
+
+    The same send_once() the automatic path uses: never a second copy, never
+    to an unverified or suspended account, never marked sent when the mail
+    did not go out. The answer says which of those happened.
+    """
+    enforce_rate_limit(f"user:{user_id}", "admin_onboarding_email",
+                       "RATE_LIMIT_AUTH", AUTH_WINDOW_SECONDS)
+    from app.services import onboarding_email as onboarding  # noqa: PLC0415
+    from app.services.email_sender import EmailSendError  # noqa: PLC0415
+
+    user = _named_user(db, user_id)
+    try:
+        outcome = onboarding.send_once(db, user.id)
+    except EmailSendError:
+        _audit_email_action(db, request, admin, user, onboarding.AUDIT_ADMIN_SEND, "failed")
+        raise HTTPException(status_code=502, detail={
+            "error": "onboarding_email_send_failed",
+            "message": ("The onboarding email could not be sent: the mail provider "
+                        "refused it or could not be reached. The account is not "
+                        "marked as sent, so you can try again."),
+        })
+    db.refresh(user)
+    _audit_email_action(db, request, admin, user, onboarding.AUDIT_ADMIN_SEND, outcome)
+
+    if outcome == onboarding.NOT_ELIGIBLE:
+        reasons = onboarding.ineligibility(user)
+        why = "; ".join(_ONBOARDING_REFUSALS[r] for r in reasons) or "the account changed"
+        raise HTTPException(status_code=409, detail={
+            "error": "onboarding_email_not_eligible", "reasons": reasons,
+            "message": f"Not sent: {why}.",
+        })
+    sent_at = user.onboarding_email_sent_at
+    if sent_at is not None and sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=datetime_timezone.utc)
+    when = sent_at.strftime("%Y-%m-%d %H:%M UTC") if sent_at else "an unknown time"
+    message = ("Onboarding email sent." if outcome == onboarding.SENT else
+               f"Already sent on {when}. It is sent once per account, so nothing "
+               "was sent now.")
+    return {"status": outcome, "user_id": str(user.id),
+            "sent_at": sent_at.isoformat() if sent_at else None, "message": message}
+
+
+@router.post("/users/{user_id}/verification-email")
+def resend_verification_email(
+    user_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Send one named account a fresh verification link.
+
+    Delegates to the function POST /auth/resend-verification uses, under the
+    same two conditions (a password, and not yet verified). It verifies
+    nothing: only the customer's click on the link does that.
+    """
+    enforce_rate_limit(f"user:{user_id}", "admin_verification_email",
+                       "RATE_LIMIT_AUTH", AUTH_WINDOW_SECONDS)
+    from app.api.auth import _deliver_verification  # noqa: PLC0415
+    from app.services import onboarding_email as onboarding  # noqa: PLC0415
+
+    user = _named_user(db, user_id)
+    reasons = [r for r, hit in (("no_password", not user.password_hash),
+                                ("already_verified", bool(user.email_verified))) if hit]
+    if reasons:
+        raise HTTPException(status_code=409, detail={
+            "error": "verification_email_not_applicable", "reasons": reasons,
+            "message": "Not sent: " + "; ".join(_VERIFICATION_REFUSALS[r] for r in reasons) + ".",
+        })
+    sent = _deliver_verification(db, user)
+    _audit_email_action(db, request, admin, user, onboarding.AUDIT_ADMIN_VERIFICATION,
+                        "sent" if sent else "failed")
+    if not sent:
+        raise HTTPException(status_code=502, detail={
+            "error": "verification_email_send_failed",
+            "message": ("The verification email could not be sent: the mail provider "
+                        "refused it or could not be reached. Try again."),
+        })
+    return {"status": "sent", "user_id": str(user.id),
+            "message": ("Verification email sent. Only the link in this newest "
+                        "email works; earlier links are cancelled.")}
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +409,7 @@ async def reset_circuit_breaker(provider: str, admin=Depends(require_admin)) -> 
     if not cb:
         raise HTTPException(status_code=404, detail=f"No circuit breaker for '{provider}'")
     cb.record_success()
-    logger.info("admin.circuit_breaker_reset", provider=provider, by=admin.email)
+    logger.info("admin.circuit_breaker_reset", provider=provider, by=str(admin.id))
     return {"status": "reset", "provider": provider, "new_state": "CLOSED"}
 
 
@@ -319,7 +460,7 @@ async def list_playbook_scores(
 async def recompute_playbook(admin=Depends(require_admin)) -> dict:
     from app.workers.learning_tasks import run_strategy_aggregation
     run_strategy_aggregation.delay()
-    logger.info("admin.playbook_recompute_triggered", by=admin.email)
+    logger.info("admin.playbook_recompute_triggered", by=str(admin.id))
     return {"status": "triggered"}
 
 
@@ -343,7 +484,7 @@ async def reset_rate_limits(
 ) -> dict:
     """Clear all rate-limit counters for a user (support action)."""
     deleted = reset_user_rate_limits(user_id)
-    logger.info("admin.rate_limits_reset", user_id=user_id, keys_deleted=deleted, by=admin.email)
+    logger.info("admin.rate_limits_reset", user_id=user_id, keys_deleted=deleted, by=str(admin.id))
     return {"status": "reset", "user_id": user_id, "keys_deleted": deleted}
 
 
@@ -791,7 +932,7 @@ def growth_dashboard(
     """
     from app.services import growth_dashboard as growth  # noqa: PLC0415
 
-    logger.info("admin.growth_dashboard_read", by=viewer.email, days=days)
+    logger.info("admin.growth_dashboard_read", by=str(viewer.id), days=days)
     return growth.build(db, days=days)
 
 
@@ -843,7 +984,7 @@ def decide_identity_review(
     identity_svc.review(db, user, decision=body.decision, reviewer_email=admin.email,
                         note=body.note)
     logger.info("admin.identity_review", user_id=user_id, decision=body.decision,
-                by=admin.email)
+                by=str(admin.id))
     return identity_svc.review_out(user)
 
 
@@ -874,16 +1015,86 @@ def list_security_events(
             for r in rows]
 
 
-@router.post("/rotate-encryption-key")
-async def rotate_encryption_key(
+# ---------------------------------------------------------------------------
+# Encryption key rotation (SECURITY.md, docs/features/key-rotation.md).
+# Self-contained block. The key itself is changed by a person in the hosting
+# dashboard; these two routes never see, return or log a key or a value.
+# ---------------------------------------------------------------------------
+
+class RotateKeyIn(BaseModel):
+    # True: report what would be re-encrypted and write nothing.
+    dry_run: bool = False
+    # The ADMINISTRATOR's own current 2-step verification code: required when
+    # the administrator has 2-step on. No length constraint (M-101).
+    two_step_code: Optional[str] = None
+    two_step_method: Optional[str] = None
+
+
+@router.get("/encryption-key/preflight")
+def encryption_key_preflight(
     db: Session = Depends(get_db),
-    admin=Depends(require_admin),
+    admin: User = Depends(require_admin),
 ) -> dict:
-    from app.core.crypto import rotate_all_secrets
-    logger.info("admin.encryption_key_rotation_started", by=admin.email)
-    result = rotate_all_secrets(db)
-    logger.info("admin.encryption_key_rotation_completed", **result, by=admin.email)
-    return {**result, "status": "ok"}
+    """Read-only: does every stored secret decrypt, how many values does each
+    column hold, and do link tokens (unsubscribe links) verify under the
+    configured keys? Run it BEFORE changing any variable and again after a
+    rotation. Returns names, counts, state words and row ids -- never a
+    value, a key or a token. Admin only; API keys refused (require_admin)."""
+    from app.services import key_rotation  # noqa: PLC0415
+
+    enforce_rate_limit(f"user:{admin.id}", "admin_key_preflight", "RATE_LIMIT_AUTH",
+                       AUTH_WINDOW_SECONDS)
+    return key_rotation.preflight(db)
+
+
+@router.post("/rotate-encryption-key")
+def rotate_encryption_key(
+    request: Request,
+    body: Optional[RotateKeyIn] = Body(default=None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Re-encrypt every stored secret under ENCRYPTION_KEY, reading the ones
+    still under ENCRYPTION_KEY_PREVIOUS. `{"dry_run": true}` writes nothing
+    and returns the counts the real run would.
+
+    Refused with 409 when there is no usable, different previous key
+    (nothing to rotate from). Admin only (API keys refused), rate limited
+    per administrator, and it needs the administrator's OWN current 2-step
+    code when they have 2-step on (403 `two_step_required` without one). The
+    security audit row and the log line carry counts only. Safe to repeat:
+    a second run rotates nothing. A value no key can read is reported by
+    table and row id and left exactly as it is."""
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.core import crypto  # noqa: PLC0415
+    from app.services import key_rotation, security_audit, two_step  # noqa: PLC0415
+
+    enforce_rate_limit(f"user:{admin.id}", "admin_rotate_encryption_key", "RATE_LIMIT_AUTH",
+                       AUTH_WINDOW_SECONDS)
+    dry_run = bool(body.dry_run) if body else False
+    try:
+        two_step.step_up(db, admin, body.two_step_method if body else None,
+                         body.two_step_code if body else None,
+                         action="admin_rotate_encryption_key", request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
+    admin_id = admin.id                     # read before the per-column commits
+    logger.info("admin.encryption_key_rotation_started", admin_id=str(admin_id),
+                dry_run=dry_run)
+    try:
+        result = key_rotation.run(db, dry_run=dry_run)
+    except crypto.RotationRefused as exc:
+        raise HTTPException(status_code=409, detail={"error": exc.code,
+                                                     "message": exc.message}) from None
+    security_audit.record(
+        db, request=request, user_id=admin_id, target_type="encryption_key",
+        action=(key_rotation.AUDIT_KEY_ROTATION_DRY_RUN if dry_run
+                else key_rotation.AUDIT_KEY_ROTATED),
+        details=key_rotation.audit_details(result))
+    db.commit()
+    logger.info("admin.encryption_key_rotation_completed", admin_id=str(admin_id),
+                **key_rotation.audit_details(result))
+    return result
 
 
 @router.get("/config-warnings")
@@ -894,3 +1105,73 @@ def config_warnings(_admin: User = Depends(require_admin)) -> list[dict]:
     from app.services import identity  # noqa: PLC0415
 
     return identity.config_warnings()
+
+
+# ---------------------------------------------------------------------------
+# 2-step verification: reset for a user who lost every factor
+# (docs/features/two-step-verification.md). Self-contained block.
+# ---------------------------------------------------------------------------
+
+class TwoStepResetIn(BaseModel):
+    # The ADMINISTRATOR's own current 2-step verification code: required when
+    # the administrator has 2-step on. No length constraint (M-101).
+    two_step_code: Optional[str] = None
+    two_step_method: Optional[str] = None
+
+
+@router.post("/users/{user_id}/two-step/reset")
+def admin_reset_two_step(
+    user_id: uuid.UUID,
+    request: Request,
+    body: Optional[TwoStepResetIn] = Body(default=None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Turn 2-step verification off for one user, end every sign-in of that
+    account and email it. The security audit row names this administrator.
+    API keys never reach admin routes (require_admin).
+
+    Removing someone's second factor is the most a stolen administrator
+    session could do to an account, so it is rate limited per administrator
+    and needs the administrator's OWN current code when they have 2-step on
+    (403 `two_step_required` without one)."""
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.services import two_step  # noqa: PLC0415
+
+    enforce_rate_limit(f"user:{admin.id}", "admin_two_step_reset", "RATE_LIMIT_AUTH",
+                       AUTH_WINDOW_SECONDS)
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    try:
+        if two_step.is_enabled(db, target.id):
+            two_step.step_up(db, admin, body.two_step_method if body else None,
+                             body.two_step_code if body else None,
+                             action="admin_two_step_reset", request=request)
+        return two_step.admin_reset(db, target, admin, request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
+
+
+# ---------------------------------------------------------------------------
+# A user's custom SMTP mailboxes, removed ones included
+# (docs/features/inactive-mailboxes.md). Self-contained block.
+# ---------------------------------------------------------------------------
+
+@router.get("/users/{user_id}/smtp-accounts")
+def admin_list_user_smtp_accounts(
+    user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[dict]:
+    """Every custom SMTP mailbox of one user, INCLUDING the ones that user
+    removed -- the only place a removed mailbox is listed. A removal erases
+    the stored password; this view returns no credential field for any
+    mailbox, removed or not (no password, no ciphertext, no username)."""
+    from app.services import custom_smtp_service  # noqa: PLC0415
+
+    if db.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    accounts = custom_smtp_service.list_accounts(
+        db, user_id, include_inactive=True, include_removed=True)
+    return [custom_smtp_service.admin_view(account) for account in accounts]

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { listStrategies } from "@/lib/api/strategies";
 import { useAnalytics } from "@/lib/api/hooks";
@@ -19,6 +19,12 @@ import { MultiVariateResults } from "@/components/strategies/MultiVariateResults
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { historyLabel } from "@/lib/analyticsHistory";
 import { Badge } from "@/components/ui/badge";
+import { AnalyticsOverviewSection } from "@/components/analytics/overview/AnalyticsOverviewSection";
+import { SendingNowPanel } from "@/components/analytics/overview/SendingNowPanel";
+import { campaignLabels } from "@/components/analytics/overview/CampaignComparisonChart";
+import { DEFAULT_PERIOD, PERIODS, type Period } from "@/lib/api/analyticsOverview";
+import { SESSION_ENDED_EVENT } from "@/lib/sessionEvents";
+import { cn } from "@/lib/utils";
 
 // CSS-variable-aware recharts theme: reads the current primary/accent
 // computed values at render time so every preset recolors charts instantly.
@@ -43,9 +49,29 @@ function buildSeries(data: AnalyticsPoint[], event: string) {
 export default function AnalyticsPage() {
   const [strategyId, setStrategyId] = useState("");
   const [granularity, setGranularity] = useState("day");
+  const [period, setPeriod] = useState<Period>(DEFAULT_PERIOD);
   const { data: strats } = useQuery({ queryKey: ["strategies"], queryFn: listStrategies });
+  // The overview takes the filter as chosen ("" = every campaign). The
+  // per-campaign panels further down need one campaign, so with no choice
+  // they show the newest, and say so.
   const effectiveId = strategyId || (strats?.[0]?.id ?? "");
   const { data, isLoading, error } = useAnalytics(effectiveId, granularity);
+  const names = campaignLabels((strats ?? []).map((s) => ({
+    strategy_id: s.id, name: s.product_name ?? s.id.slice(0, 8),
+  })));
+
+  // The chosen campaign belongs to the account that chose it. When the
+  // session ends (sign-out, a refused refresh, another sign-in) forget it,
+  // so the next account never starts on the previous one's campaign id.
+  useEffect(() => {
+    const reset = () => {
+      setStrategyId("");
+      setPeriod(DEFAULT_PERIOD);
+      setGranularity("day");
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, reset);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, reset);
+  }, []);
 
   // Product defect #18 / review L5: the series covers only the plan's window.
   const historyWindow = historyLabel(data?.history_days);
@@ -58,24 +84,28 @@ export default function AnalyticsPage() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">Analytics</h1>
         <select className="rounded border border-border bg-card px-2 py-1 text-sm"
-                value={effectiveId}
+                value={strategyId}
                 onChange={e => setStrategyId(e.target.value)}
-                aria-label="Strategy">
-          <option value="">All strategies</option>
+                aria-label="Campaign">
+          <option value="">All campaigns</option>
           {strats?.map(s => (
-            <option key={s.id} value={s.id}>
-              {(s as unknown as { product_name?: string }).product_name ?? s.id.slice(0, 8)}
-            </option>
+            <option key={s.id} value={s.id}>{names.get(s.id)}</option>
           ))}
         </select>
-        <select className="rounded border border-border bg-card px-2 py-1 text-sm"
-                value={granularity}
-                onChange={e => setGranularity(e.target.value)}
-                aria-label="Granularity">
-          <option value="day">Daily</option>
-          <option value="week">Weekly</option>
-          <option value="month">Monthly</option>
-        </select>
+        <div role="group" aria-label="Period" className="inline-flex overflow-hidden rounded border border-border">
+          {PERIODS.map(days => (
+            <button key={days} type="button" aria-pressed={period === days}
+                    onClick={() => setPeriod(days)}
+                    className={cn(
+                      "min-h-6 px-2.5 py-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[rgb(var(--primary))]",
+                      period === days
+                        ? "bg-primary font-medium text-primary-foreground"
+                        : "bg-card text-foreground hover:bg-muted",
+                    )}>
+              {days} days
+            </button>
+          ))}
+        </div>
         {/* Feature Group 3 */}
         <Link href="/analytics/revenue"
               className="ml-auto text-sm font-medium text-[rgb(var(--primary))] hover:underline">
@@ -86,6 +116,30 @@ export default function AnalyticsPage() {
               className="text-sm font-medium text-[rgb(var(--primary))] hover:underline">
           Usage &amp; spend →
         </Link>
+      </div>
+
+      {/* Which campaign is sending mail right now (auto-refreshing). */}
+      <SendingNowPanel />
+
+      {/* KPI tiles, line, bar, donut and pie for the chosen period and campaign. */}
+      <AnalyticsOverviewSection days={period} strategyId={strategyId || undefined} />
+
+      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+        <h2 className="text-base font-semibold">Campaign detail</h2>
+        {effectiveId && (
+          <p className="text-sm text-muted-foreground">
+            {names.get(effectiveId)}
+            {!strategyId && " (your newest campaign; choose one above to change it)"}
+          </p>
+        )}
+        <select className="ml-auto rounded border border-border bg-card px-2 py-1 text-sm"
+                value={granularity}
+                onChange={e => setGranularity(e.target.value)}
+                aria-label="Granularity">
+          <option value="day">Daily</option>
+          <option value="week">Weekly</option>
+          <option value="month">Monthly</option>
+        </select>
       </div>
 
       <AsyncState isLoading={isLoading} error={error}

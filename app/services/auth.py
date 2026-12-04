@@ -76,6 +76,23 @@ def verify_password(password: str, stored: str | None) -> bool:
         return False
 
 
+# A real hash of a password nobody has, computed once at import with the
+# same algorithm and iteration count as every stored hash. Signing in to an
+# address with no account (or no password yet) is checked against it, so that
+# path costs the same PBKDF2 as a wrong password for a real account and the
+# response time does not say which addresses have accounts.
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
+def verify_login_password(password: str, stored: str | None) -> bool:
+    """verify_password for the sign-in route: ALWAYS one PBKDF2, account or
+    not. False when there is no stored hash, whatever was typed."""
+    if not stored:
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        return False
+    return verify_password(password, stored)
+
+
 # --------------------------------------------------------------------------
 # Tokens
 # --------------------------------------------------------------------------

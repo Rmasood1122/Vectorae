@@ -413,6 +413,14 @@ class TestUserApi:
         # No dataset imported yet: sourcing still works, through Apollo.
         assert self._source(leads_client, db_session, verified_strategy,
                             icp_criteria={"titles": ["CTO"]}) == "apollo"
+        # Requirement change (docs/features/stuck-lead-search.md, "Find
+        # leads"): a second search is refused while one is in flight (409
+        # lead_search_in_flight). This test is about WHICH source is chosen,
+        # so the first search is finished before the second is asked for.
+        for batch in db_session.query(m.LeadBatch).filter_by(
+                strategy_id=verified_strategy.id):
+            batch.stage = m.BatchStage.FINALIZED
+        db_session.commit()
         _ready_dataset(db_session)
         assert self._source(leads_client, db_session, verified_strategy,
                             icp_criteria={"industries": ["dentist"]}) == "apollo"

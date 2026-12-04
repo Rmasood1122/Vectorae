@@ -48,6 +48,14 @@ OWNERSHIP: dict[str, list[str]] = {
     "api_usage": ["user_id"],
     "attribution_entries": ["user_id"],
     "auth_sessions": ["user_id"],
+    # 2-step verification (migration 0123): which methods are on and since
+    # when, recovery codes used, codes sent, sign-in challenges and the
+    # sign-ins allowed to renew. Secrets and hashes are redacted below.
+    "two_step_settings": ["user_id"],
+    "two_step_recovery_codes": ["user_id"],
+    "two_step_codes": ["user_id"],
+    "two_step_challenges": ["user_id"],
+    "two_step_session_grants": ["user_id"],
     # Connector consent: which client was approved, when, for which scopes
     # (the code itself is a one-way hash and never exported).
     "oauth_authorization_codes": ["user_id"],
@@ -98,6 +106,13 @@ OWNERSHIP: dict[str, list[str]] = {
     "external_crm_connections": ["user_id"],
     "external_crm_links": ["user_id"],
     "gmail_accounts": ["user_id"],
+    # The account's own SMTP mailboxes: address, host, port, login name,
+    # display name, daily limit, on / off, and for a removed one when it was
+    # removed. The password ciphertext is redacted below. (This table used to
+    # sit in EXCLUDED with a note that it was exported "as
+    # connected_email_accounts" -- a name that existed nowhere, so the
+    # mailboxes were in no export at all.)
+    "custom_smtp_accounts": ["user_id"],
     "guardrail_exclusions": ["user_id"],
     "guardrail_library": ["user_id"],
     "integration_tokens": ["user_id"],
@@ -214,20 +229,22 @@ EXCLUDED: dict[str, str] = {
     "voice_clone_deletions": ("voice twin: provider voice ids still to be deleted at "
                               "ElevenLabs after an erasure; no owner column, nothing "
                               "personal"),
-    "custom_smtp_accounts": ("user-connected outbound SMTP credentials; exported via "
-                             "the gmail_accounts path as 'connected_email_accounts'"),
 }
 
 # Credentials: never exported, on any table.
 REDACTED_COLUMNS = frozenset({
     "password_hash", "token_hash", "key_hash", "code_hash", "token_ciphertext",
     "secret_encrypted", "encrypted_value", "unsubscribe_token",
+    # custom_smtp_accounts: the mailbox password (Fernet ciphertext).
+    "smtp_password_ciphertext",
     "domain_verification_token",
 })
 # Per-table credentials whose column name is too generic to redact everywhere.
 REDACTED_BY_TABLE: dict[str, frozenset[str]] = {
     "integration_tokens": frozenset({"value"}),
     "device_tokens": frozenset({"token"}),
+    # An authenticator secret shown but not yet confirmed (ciphertext).
+    "two_step_settings": frozenset({"pending_secret_encrypted"}),
     # Voice twin: the provider's live-call control URL is a capability link.
     "calls": frozenset({"control_url"}),
 }

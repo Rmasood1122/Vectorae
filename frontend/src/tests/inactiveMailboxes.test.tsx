@@ -123,9 +123,12 @@ describe("SmtpAccountsCard — inactive mailboxes", () => {
     const group = await notSending();
     expect(within(group).getByText("off@example.com")).toBeTruthy();
     expect(within(group).queryByText("on@example.com")).toBeNull();
+    // Requirement changed (founder decision 2026-12-03, docs/features/
+    // inactive-mailboxes.md): a removal now erases the mailbox and the server
+    // no longer lists it, so "or when it is removed" left this sentence.
     expect(within(group).getByText(
       "This mailbox is switched off. Vectorae switches a mailbox off when its login is " +
-      "rejected, when it is paused, or when it is removed — it cannot tell which.",
+      "rejected or when it is paused — it cannot tell which. A removed mailbox is not listed.",
     )).toBeTruthy();
     // One mailbox is still sending, so the nothing-can-send line is absent.
     expect(screen.queryByText(/No custom SMTP mailbox can send/)).toBeNull();

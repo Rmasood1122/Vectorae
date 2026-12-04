@@ -58,18 +58,36 @@ _NOTICES = {
 }
 
 
-def region_notice(lead: Lead) -> str | None:
+def region_notice(lead: Lead, postal_line: str | None = None) -> str | None:
     """An extra footer line for the regimes that ask for one. An
     email-network lead of unknown region gets the strictest one (the GDPR
-    right-to-object notice) -- review round H2."""
+    right-to-object notice) -- review round H2.
+
+    The CASL "Sent by" line names the same address as the footer of the
+    email: `postal_line` when passed, else the one the send path set
+    (account_profile.footer_address), else the deployment string."""
     region = compliance_region.lead_region(lead)
     if region is None and compliance_region.strictest_when_unknown(lead):
         region = "eu"
     text = _NOTICES.get(region or "")
-    return text.format(sender=settings.sender_identity) if text else None
+    if not text:
+        return None
+    from app.services import account_profile  # noqa: PLC0415
+
+    sender = account_profile.footer_line(postal_line)
+    # replace(), not format(): the address is user-entered text and may hold
+    # a brace.
+    return text.replace("{sender}", sender)
 
 
-def checks_for(lead: Lead, message: Message | None, channel: str) -> dict:
+def checks_for(lead: Lead, message: Message | None, channel: str,
+               postal: tuple[str, str] | None = None) -> dict:
+    """`postal` is (postal line, source) as resolved for the lead's campaign
+    (account_profile.postal_line_for_lead) -- the line the footer prints.
+    Omitted, the deployment string is what is checked, as before."""
+    from app.services import account_profile  # noqa: PLC0415
+
+    line, source = postal or (settings.sender_identity, account_profile.SOURCE_DEPLOYMENT)
     region = compliance_region.lead_region(lead)
     checks: dict = {
         "region_source": "country" if compliance_region.lead_country(lead) else
@@ -77,11 +95,14 @@ def checks_for(lead: Lead, message: Message | None, channel: str) -> dict:
         "legal_basis": LEGAL_BASIS.get(region or "", "unknown region: baseline "
                                                      "identification + unsubscribe applied"),
         "suppression_checked": True,
-        "sender_identity": bool((settings.sender_identity or "").strip()),
+        "sender_identity": bool((line or "").strip()),
+        # Which address that was: client | account | deployment. The address
+        # itself is not copied here -- it is on the account / client row.
+        "sender_identity_source": source,
     }
     if channel == "email" and message is not None:
         checks["unsubscribe_link"] = bool(message.unsubscribe_token)
-        checks["region_notice"] = region_notice(lead) is not None
+        checks["region_notice"] = region_notice(lead, postal_line=line) is not None
         checks["open_tracking"] = compliance_region.open_tracking_allowed(lead)
     if channel == "phone":
         checks["phone_consent"] = lead.phone_consent_at is not None
@@ -95,11 +116,16 @@ def record(db: Session, *, lead: Lead, message: Message | None, channel: str, de
            user_id=None, extra: dict | None = None) -> ComplianceAuditLog:
     """Add (not commit) one audit row -- it rides the caller's transaction,
     so a send and its audit row are committed together or not at all."""
+    from app.services import account_profile  # noqa: PLC0415
+
     region = compliance_region.lead_region(lead)
     row = ComplianceAuditLog(
         user_id=user_id, lead_id=lead.id, message_id=message.id if message else None,
         channel=channel, region=region, regime=compliance_region.REGIMES.get(region or ""),
-        decision=decision, checks_json={**checks_for(lead, message, channel), **(extra or {})},
+        decision=decision,
+        checks_json={**checks_for(lead, message, channel,
+                                  postal=account_profile.postal_line_for_lead(db, lead)),
+                     **(extra or {})},
     )
     db.add(row)
     return row

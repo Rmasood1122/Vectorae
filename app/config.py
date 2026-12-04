@@ -716,6 +716,21 @@ class Settings(BaseSettings):
     FIREBASE_CREDENTIALS_JSON: str = "{}"
 
     ENCRYPTION_KEY_PREVIOUS: Optional[str] = None
+    # Link tokens (docs/features/key-rotation.md). Tokens inside links that
+    # have been DELIVERED -- the unsubscribe link in every email, WhatsApp
+    # opt-in links, video page links -- cannot be re-encrypted by a key
+    # rotation, so they are verified under more keys than data at rest is.
+    # Set BOTH on the API and on the worker.
+    #   LINK_TOKEN_KEYS_RETIRED  comma-separated Fernet keys that used to be
+    #       ENCRYPTION_KEY. Verification only: nothing is minted under them
+    #       and they do NOT decrypt data at rest. A key stays here for as long
+    #       as an email sent under it can exist -- in practice, for ever.
+    #   LINK_TOKEN_KEY  optional dedicated Fernet key NEW link tokens are
+    #       minted under, so that later rotations of ENCRYPTION_KEY never
+    #       touch them. Once set it must never be removed or changed; to
+    #       replace it, move the old value to LINK_TOKEN_KEYS_RETIRED.
+    LINK_TOKEN_KEYS_RETIRED: str = ""
+    LINK_TOKEN_KEY: str = ""
 
     # ---------------------------------------------------------------------------
     # Circuit breaker (M8-C3)

@@ -41,6 +41,12 @@ RATE_LIMITED_ROUTES = [
     # Opens an outbound SMTP connection to a caller-chosen host
     # (docs/features/inactive-mailboxes.md).
     ("/smtp-accounts/{account_id}/test", "POST"),
+    # Each sends one email to a named customer (docs/features/onboarding-email.md).
+    ("/admin/users/{user_id}/onboarding-email", "POST"),
+    ("/admin/users/{user_id}/verification-email", "POST"),
+    # Clearing a stalled lead search lets the next click start a paid one
+    # (docs/features/stuck-lead-search.md).
+    ("/strategies/{strategy_id}/leads/search/clear-stalled", "POST"),
 ]
 
 
