@@ -2,7 +2,9 @@
 (docs/features/key-rotation.md, SECURITY.md).
 
 The unsubscribe link in every email, the WhatsApp opt-in link, the video
-page link and OAuth `state` are Fernet tokens. A rotation re-encrypts
+page link and OAuth `state` are Fernet tokens. Only the first three are ever
+in delivered mail; OAuth state is not, and it never verifies under a retired
+key (TestOAuthStateIgnoresRetiredKeys). A rotation re-encrypts
 database columns; it cannot reach a link a recipient already holds. Before
 this, those tokens were read with ENCRYPTION_KEY and ENCRYPTION_KEY_PREVIOUS
 only, and the documented procedure ended by removing the previous key -- at
@@ -76,7 +78,7 @@ def keys(monkeypatch):
     crypto._get_fernet.cache_clear()
 
 
-#: Every kind of token that leaves the system: name -> (mint, read, expected).
+#: Every kind of token that is in DELIVERED MAIL: name -> (mint, read, expected).
 KINDS = {
     "unsubscribe": (lambda: engine.make_unsubscribe_token(LEAD_ID, ADDRESS),
                     engine.parse_unsubscribe_payload, (LEAD_ID, ADDRESS)),
@@ -85,6 +87,12 @@ KINDS = {
     "whatsapp_optin": (lambda: whatsapp_optin.make_optin_token(LEAD_ID),
                        whatsapp_optin.parse_optin_token, LEAD_ID),
     "video_page": (lambda: loom_video.make_token(LEAD_ID), loom_video.parse_token, LEAD_ID),
+}
+
+#: OAuth `state`: name -> (mint, read, expected). Short-lived and never in
+#: delivered mail, so it reads only under the keys a state minted during a
+#: rotation overlap could have been made with.
+OAUTH_KINDS = {
     "oauth_state": (lambda: oauth_state.make(USER_ID, "hubspot"),
                     lambda state: oauth_state.parse(state, "hubspot"), USER_ID),
     "gmail_oauth_state": (lambda: gmail.make_state(USER_ID), gmail.parse_state, USER_ID),
@@ -147,6 +155,67 @@ class TestADeliveredLinkSurvivesARotation:
         old_style = crypto.encrypt_json(payload)
 
         assert read(old_style) == expected
+
+
+# REQUIREMENT CHANGED (2026-12-04 verifier finding, R-G2 / M-62): OAuth state
+# used to be asserted by TestADeliveredLinkSurvivesARotation, i.e. to verify
+# under a RETIRED key. Retired keys exist only for links in mail already
+# delivered; OAuth state is never in mail, and Gmail's state has no expiry, so
+# a holder of a compromised retired key could forge connect state for any user
+# for ever. The requirement is now: OAuth state verifies under LINK_TOKEN_KEY,
+# ENCRYPTION_KEY and ENCRYPTION_KEY_PREVIOUS, and never under a retired key.
+@pytest.mark.parametrize("kind", sorted(OAUTH_KINDS))
+class TestOAuthStateIgnoresRetiredKeys:
+    def test_it_verifies_under_the_current_and_previous_key(self, keys, kind):
+        mint, read, expected = OAUTH_KINDS[kind]
+        state = mint()                                       # under A
+        assert keys.made_under(keys.a, state)
+        assert read(state) == expected
+
+        keys.configure(current=keys.b, previous=keys.a)      # the rotation window
+        assert read(state) == expected
+
+    def test_it_is_refused_under_a_key_that_is_only_retired(self, keys, kind):
+        mint, read, _expected = OAUTH_KINDS[kind]
+        state = mint()                                       # under A
+        keys.configure(current=keys.b, retired=keys.a)
+
+        with pytest.raises(ValueError):
+            read(state)
+
+    def test_a_retired_key_is_refused_even_beside_a_dedicated_link_key(self, keys, kind):
+        mint, read, _expected = OAUTH_KINDS[kind]
+        state = mint()
+        keys.configure(current=keys.b, link_key=keys.c, retired=keys.a)
+
+        with pytest.raises(ValueError):
+            read(state)
+
+    def test_it_verifies_under_the_dedicated_link_key(self, keys, kind):
+        mint, read, expected = OAUTH_KINDS[kind]
+        keys.configure(current=keys.a, link_key=keys.c)
+        state = mint()
+        assert keys.made_under(keys.c, state)
+
+        keys.configure(current=keys.b, link_key=keys.c, retired=keys.a)
+        assert read(state) == expected
+
+    def test_a_new_one_is_minted_under_the_current_key(self, keys, kind):
+        mint, read, expected = OAUTH_KINDS[kind]
+        keys.configure(current=keys.b, retired=keys.a)
+
+        fresh = mint()
+
+        assert keys.made_under(keys.b, fresh) and not keys.made_under(keys.a, fresh)
+        assert read(fresh) == expected
+
+    def test_the_token_format_did_not_change(self, keys, kind):
+        """A state minted the way origin/master mints it still reads."""
+        mint, read, expected = OAUTH_KINDS[kind]
+        payload = crypto.decrypt_link_json(mint())
+
+        assert read(crypto.encrypt_json(payload)) == expected
+        assert read(crypto.encrypt_link_json(payload)) == expected
 
 
 class TestDataAtRestIsNotWidened:
@@ -244,6 +313,15 @@ class TestTheRetiredList:
             with pytest.raises(InvalidToken):
                 crypto.decrypt_link_json(bad)
 
+    def test_the_delivered_kinds_still_read_under_a_retired_key(self, keys):
+        """The other half of TestOAuthStateIgnoresRetiredKeys: narrowing OAuth
+        state must not narrow a link in delivered mail."""
+        delivered = {name: mint() for name, (mint, _r, _e) in KINDS.items()}
+        keys.configure(current=keys.b, retired=keys.a)
+
+        for name, (_mint, read, expected) in KINDS.items():
+            assert read(delivered[name]) == expected, name
+
     def test_a_token_of_another_purpose_is_still_refused(self, keys):
         """More keys to verify with does not mean fewer checks."""
         optin = whatsapp_optin.make_optin_token(LEAD_ID)
@@ -253,8 +331,11 @@ class TestTheRetiredList:
             engine.parse_unsubscribe_token(optin)
 
     def test_an_expired_oauth_state_stays_expired(self, keys, monkeypatch):
+        # Was configured with A retired; OAuth state no longer reads under a
+        # retired key at all (TestOAuthStateIgnoresRetiredKeys), so the expiry
+        # check is reached with A as the previous key instead.
         state = oauth_state.make(USER_ID, "hubspot")
-        keys.configure(current=keys.b, retired=keys.a)
+        keys.configure(current=keys.b, previous=keys.a)
         real = time.time()
         monkeypatch.setattr(oauth_state.time, "time", lambda: real + oauth_state.TTL_SECONDS + 5)
 

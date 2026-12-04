@@ -80,7 +80,7 @@ Do the steps in order. Do not skip the checks. Each "set on both services" step 
 
 7. **Check that sending still works**: `GET /health/channels`, or send one test email.
 
-8. **Move the old key to the retired list.** On both services, add the **old** key to the END of `LINK_TOKEN_KEYS_RETIRED` (a comma between keys; if the variable does not exist, create it with just the old key). Do this BEFORE step 9.
+8. **Move the old key to the retired list.** On both services, add the **old** key to the END of `LINK_TOKEN_KEYS_RETIRED` (a comma between keys; if the variable does not exist, create it with just the old key). Do this BEFORE step 9. Then call `GET /admin/encryption-key/preflight` once more and go on only when it says `"pending": 0`: after step 9 a value still under the old key can no longer be read, and would show as unreadable instead of pending.
 
 9. **Clear `ENCRYPTION_KEY_PREVIOUS`** on both services (API first, then worker).
 

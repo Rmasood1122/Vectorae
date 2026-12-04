@@ -22,8 +22,10 @@ TWO KINDS OF CIPHERTEXT, TWO KEY SETS (docs/features/key-rotation.md)
     WhatsApp opt-in links, video page links, OAuth `state`. A rotation
     cannot re-encrypt a link a recipient already holds, so these verify
     under LINK_TOKEN_KEY (when set), ENCRYPTION_KEY, ENCRYPTION_KEY_PREVIOUS
-    and every key in LINK_TOKEN_KEYS_RETIRED. New ones are minted under
-    LINK_TOKEN_KEY when it is set, else under ENCRYPTION_KEY.
+    and every key in LINK_TOKEN_KEYS_RETIRED -- except OAuth `state`, which
+    is never in delivered mail and reads with `allow_retired=False` (never
+    under a retired key). New ones are minted under LINK_TOKEN_KEY when it is
+    set, else under ENCRYPTION_KEY.
 
 Generating a key:
     python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -188,11 +190,11 @@ def _link_mint_fernet() -> Fernet:
     return _primary_fernet()
 
 
-def _link_verify_fernets() -> list[Fernet]:
+def _link_verify_fernets(*, allow_retired: bool = True) -> list[Fernet]:
     """Every key a link token may have been minted under, newest first:
-    LINK_TOKEN_KEY, ENCRYPTION_KEY, ENCRYPTION_KEY_PREVIOUS, then the retired
-    list. An unusable optional key is skipped, never fatal: one bad entry
-    must not break every other link."""
+    LINK_TOKEN_KEY, ENCRYPTION_KEY, ENCRYPTION_KEY_PREVIOUS, then (unless
+    allow_retired is False) the retired list. An unusable optional key is
+    skipped, never fatal: one bad entry must not break every other link."""
     fernets: list[Fernet] = []
     dedicated = _fernet_or_none(_setting(LINK_TOKEN_KEY_SETTING)) \
         if _setting(LINK_TOKEN_KEY_SETTING) else None
@@ -204,7 +206,8 @@ def _link_verify_fernets() -> list[Fernet]:
         fernet = _fernet_or_none(previous)
         if fernet is not None:
             fernets.append(fernet)
-    fernets.extend(retired_link_keys()[0])
+    if allow_retired:
+        fernets.extend(retired_link_keys()[0])
     return fernets
 
 
@@ -215,16 +218,21 @@ def encrypt_link_json(data: dict) -> str:
     return _link_mint_fernet().encrypt(json.dumps(data).encode("utf-8")).decode("utf-8")
 
 
-def decrypt_link_json(token: str) -> dict:
+def decrypt_link_json(token: str, *, allow_retired: bool = True) -> dict:
     """Read a link token minted by `encrypt_link_json` -- or, before it
     existed, by `encrypt_json`; the format is the same. Raises InvalidToken
     when no configured key made it. Logs nothing: a bad token in a public
-    URL is ordinary, and the token itself must not reach a log."""
+    URL is ordinary, and the token itself must not reach a log.
+
+    allow_retired=False is for tokens that are never in delivered mail
+    (OAuth `state`): they read only under the keys a token minted during a
+    rotation overlap could have been made with, never under a retired key,
+    which exists only so links already delivered keep working."""
     import json
 
     if not token:
         raise InvalidToken
-    return json.loads(MultiFernet(_link_verify_fernets())
+    return json.loads(MultiFernet(_link_verify_fernets(allow_retired=allow_retired))
                       .decrypt(token.encode("utf-8")).decode("utf-8"))
 
 
@@ -248,7 +256,8 @@ ENCRYPTED_COLUMNS: tuple[tuple[str, str, str | None], ...] = (
     ("webhook_targets", "secret_encrypted", None),
     ("tool_integration_settings", "config_value", "is_encrypted"),
     # The 2-step authenticator secrets. They used to be handed to
-    # two_step.rotate_secrets, which re-encrypts every value on every run and
+    # two_step.rotate_secrets (still defined, called by nothing), which
+    # re-encrypts every value on every run and
     # cannot count without writing; here they get the same dry run,
     # "already current" check and per-row report as every other column.
     ("two_step_settings", "secret_encrypted", None),

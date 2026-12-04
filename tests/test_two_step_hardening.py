@@ -1336,3 +1336,83 @@ class TestSurvivingMutants:
             "challenge": challenge, "method": "totp", "code": _code(two_step, secret, clock)})
         assert resp.status_code == 400 and _error(resp) == "two_step_challenge_invalid"
         assert _sessions(db_session, alice) == []
+
+    # A challenge that complete_login has consumed is dead for every purpose,
+    # sending a code included. The consumed_at check in _load_challenge could
+    # be removed with the whole suite green (2026-12-04 verifier), and the
+    # send reservation was not conditional on it, so a send racing the
+    # sign-in could still mail a code for a sign-in that had already finished.
+
+    def _signed_in_challenge(self, api, db_session, two_step, alice, clock, mailbox):
+        _enable_email(api, alice, mailbox)
+        clock.advance(minutes=2)
+        challenge = _login(api).json()["challenge"]
+        assert api.post("/auth/login/2fa/send",
+                        json={"challenge": challenge, "method": "email"}).status_code == 200
+        done = api.post("/auth/login/2fa", json={"challenge": challenge, "method": "email",
+                                                 "code": _last_code(mailbox)})
+        assert done.status_code == 200, done.text
+        clock.advance(seconds=two_step.RESEND_COOLDOWN_SECONDS + 1)
+        return challenge
+
+    def _code_rows(self, db):
+        db.expire_all()
+        return db.execute(select(func.count()).select_from(m.TwoStepCode)).scalar_one()
+
+    def test_11_a_consumed_challenge_sends_no_code_through_the_route(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        challenge = self._signed_in_challenge(api, db_session, two_step, alice, clock, mailbox)
+        rows, sent = self._code_rows(db_session), len(mailbox)
+
+        resp = api.post("/auth/login/2fa/send", json={"challenge": challenge, "method": "email"})
+
+        assert resp.status_code == 400 and _error(resp) == "two_step_challenge_invalid", resp.text
+        assert self._code_rows(db_session) == rows
+        assert len(mailbox) == sent
+
+    def test_11_a_consumed_challenge_sends_no_code_through_the_service(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        challenge = self._signed_in_challenge(api, db_session, two_step, alice, clock, mailbox)
+        rows, sent = self._code_rows(db_session), len(mailbox)
+
+        with pytest.raises(two_step.TwoStepError) as refused:
+            two_step.send_login_code(db_session, challenge, "email", ip="198.51.100.7")
+
+        assert refused.value.code == two_step.CHALLENGE_INVALID
+        assert self._code_rows(db_session) == rows
+        assert len(mailbox) == sent
+
+    def test_11_the_load_refuses_a_consumed_challenge_on_its_own(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        """The inner layer, pinned directly: the send reservation below would
+        otherwise hide its removal."""
+        challenge = self._signed_in_challenge(api, db_session, two_step, alice, clock, mailbox)
+
+        with pytest.raises(two_step.TwoStepError) as refused:
+            two_step._load_challenge(db_session, challenge, clock.at)
+        assert refused.value.code == two_step.CHALLENGE_INVALID
+
+    def test_11_a_send_racing_the_sign_in_is_refused_by_the_reservation(
+            self, api, db_session, two_step, alice, clock, mailbox, monkeypatch):
+        """complete_login consumes the challenge between the send's read and
+        its reservation: the reservation itself must refuse."""
+        _enable_email(api, alice, mailbox)
+        clock.advance(minutes=2)
+        challenge = _login(api).json()["challenge"]
+        real_load = two_step._load_challenge
+
+        def load_then_lose_the_race(db, token, now):
+            row, user = real_load(db, token, now)
+            db.execute(update(m.TwoStepChallenge).where(m.TwoStepChallenge.id == row.id)
+                       .values(consumed_at=now).execution_options(synchronize_session=False))
+            return row, user
+
+        monkeypatch.setattr(two_step, "_load_challenge", load_then_lose_the_race)
+        rows, sent = self._code_rows(db_session), len(mailbox)
+
+        with pytest.raises(two_step.TwoStepError) as refused:
+            two_step.send_login_code(db_session, challenge, "email", ip="198.51.100.7")
+
+        assert refused.value.code == two_step.CHALLENGE_INVALID
+        assert self._code_rows(db_session) == rows
+        assert len(mailbox) == sent

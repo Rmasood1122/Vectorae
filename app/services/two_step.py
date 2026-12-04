@@ -1333,13 +1333,20 @@ def send_login_code(db: Session, token: str | None, method: str, *,
     if method not in SENT_METHODS or method not in enabled_methods(_settings(db, user.id)):
         raise TwoStepError(METHOD_NOT_ENABLED, "That method is not switched on for this "
                            "account.")
-    # Counted first, in one conditional UPDATE (see _reserve_attempt).
+    # Counted first, in one conditional UPDATE (see _reserve_attempt). It also
+    # requires the challenge to be unconsumed: complete_login may finish the
+    # sign-in between the read in _load_challenge and this line.
     reserved = db.execute(update(TwoStepChallenge)
                           .where(TwoStepChallenge.id == challenge.id,
+                                 TwoStepChallenge.consumed_at.is_(None),
                                  TwoStepChallenge.sends < CHALLENGE_MAX_SENDS)
                           .values(sends=TwoStepChallenge.sends + 1)
                           .execution_options(synchronize_session=False)).rowcount
     if not reserved:
+        consumed = db.execute(select(TwoStepChallenge.consumed_at)
+                              .where(TwoStepChallenge.id == challenge.id)).scalar_one_or_none()
+        if consumed is not None:
+            raise _dead()
         raise TwoStepError(SEND_LIMIT, "No more codes can be sent for this sign-in. Sign "
                            "in again with your password.", 429,
                            retry_after=CHALLENGE_TTL_SECONDS)
@@ -1443,7 +1450,9 @@ def session_allowed(db: Session, user_id, family_id) -> bool:
 
 def rotate_secrets(db: Session) -> dict[str, int]:
     """Re-encrypt every stored authenticator secret with the current primary
-    key (app/core/crypto.py rotate_all_secrets calls this). Does not commit."""
+    key. Does not commit. NOTHING calls this: `rotate_all_secrets` rotates the
+    2-step columns through app/core/crypto.py ENCRYPTED_COLUMNS instead
+    (docs/features/key-rotation.md)."""
     from app.core import crypto  # noqa: PLC0415
 
     rotated = failed = 0

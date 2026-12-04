@@ -30,9 +30,14 @@ Two things stood in the way.
 | What | the columns in `crypto.ENCRYPTED_COLUMNS` | tokens inside links that leave the system |
 | Helpers | `crypto.encrypt` / `decrypt` / `encrypt_json` / `decrypt_json` | `crypto.encrypt_link_json` / `decrypt_link_json` |
 | Written under | `ENCRYPTION_KEY` | `LINK_TOKEN_KEY` when set, else `ENCRYPTION_KEY` |
-| Read with | `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS` | `LINK_TOKEN_KEY`, `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS`, then every key in `LINK_TOKEN_KEYS_RETIRED`, in that order |
+| Read with | `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS` | `LINK_TOKEN_KEY`, `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS`, then every key in `LINK_TOKEN_KEYS_RETIRED`, in that order (OAuth state: never a retired key, see below) |
 | A rotation | re-encrypts every value | cannot reach them; the old key is **moved** to `LINK_TOKEN_KEYS_RETIRED` |
 
+- OAuth state is never in delivered mail, so it reads with
+  `decrypt_link_json(..., allow_retired=False)`: `LINK_TOKEN_KEY`, `ENCRYPTION_KEY` and
+  `ENCRYPTION_KEY_PREVIOUS` only, **never** a retired key. Otherwise a holder of a
+  compromised retired key could forge connect state for any user, and Gmail's state has no
+  expiry. A state started during the rotation window still completes under the previous key.
 - A retired key reads link tokens **only**. `crypto.decrypt` never tries it, and the
   rotation counts a stored value that only a retired key could read as unreadable. Data at
   rest must end up under the current key or be reported.
@@ -246,7 +251,7 @@ when an administrator asks, not at boot. The worker does not run `production_gua
   `require_admin` do not.
 - A rotation run by a deploy still in progress (old and new instances side by side) is safe
   only because of the two-phase order.
-- Gmail's OAuth `state` has no expiry of its own; keeping retired keys means such a state
-  stays readable for as long as its key is retired. It was already readable for ever under
-  a key that was never rotated.
+- Gmail's OAuth `state` has no expiry of its own. It is never read under a retired key, so
+  a rotation ends it once the old key leaves `ENCRYPTION_KEY_PREVIOUS`; under a key that is
+  never rotated it stays readable for ever.
 - Tokens are read cross-tenant by the pre-flight (admin only, counts only).

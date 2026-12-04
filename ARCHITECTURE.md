@@ -193,7 +193,8 @@ flowchart TD
    opt-in, video page, OAuth state) cannot be re-encrypted, so they are link tokens: minted
    under `LINK_TOKEN_KEY` when it is set, else `ENCRYPTION_KEY`, and verified under
    `LINK_TOKEN_KEY`, `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS` and every key in
-   `LINK_TOKEN_KEYS_RETIRED` (`app/core/crypto.py` (_link_verify_fernets)). After a rotation
+   `LINK_TOKEN_KEYS_RETIRED` (`app/core/crypto.py` (_link_verify_fernets)); OAuth state is
+   the exception and is never accepted under a retired key (`allow_retired=False`). After a rotation
    the old key is moved to `LINK_TOKEN_KEYS_RETIRED`, never deleted; a deleted one cannot be
    detected at start-up (`SECURITY.md`, `docs/features/key-rotation.md`, GAP-SEC-04). All
    four settings must hold the same values on the API and the worker, which nothing checks

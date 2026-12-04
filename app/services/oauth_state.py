@@ -31,7 +31,8 @@ def parse(state: str | None, purpose: str) -> uuid.UUID:
     if not state:
         raise InvalidState("missing state")
     try:
-        data = crypto.decrypt_link_json(state)
+        # Never under a retired link key: a state is never in delivered mail.
+        data = crypto.decrypt_link_json(state, allow_retired=False)
     except Exception as exc:
         raise InvalidState("invalid or tampered state") from exc
     if data.get("p") != purpose:

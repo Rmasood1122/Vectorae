@@ -99,7 +99,9 @@ def make_state(user_id: uuid.UUID) -> str:
 
 def parse_state(state: str) -> uuid.UUID:
     try:
-        return uuid.UUID(crypto.decrypt_link_json(state)["user_id"])
+        # Never under a retired link key: this state has no expiry and is
+        # never in delivered mail (app/core/crypto.py decrypt_link_json).
+        return uuid.UUID(crypto.decrypt_link_json(state, allow_retired=False)["user_id"])
     except Exception as exc:
         raise ValueError("invalid or tampered OAuth state") from exc
 
