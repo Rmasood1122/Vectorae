@@ -119,8 +119,15 @@ export function listSignIns(opts: {
   })}`);
 }
 
-export function revokeSignIn(id: string): Promise<RevokeResult> {
-  return api<RevokeResult>(`/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** The server ends a sign-in only for a caller it can show is itself still
+ *  signed in. On the web the refresh cookie says so; the native app has no
+ *  cookie, so it names its own sign-in in the body, as below. */
+export async function revokeSignIn(id: string): Promise<RevokeResult> {
+  const refresh = usesCookieTransport() ? null : await getRefreshToken();
+  return api<RevokeResult>(`/auth/sessions/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    ...(refresh ? { body: { refresh_token: refresh } } : {}),
+  });
 }
 
 export async function revokeOtherSignIns(): Promise<RevokeOthersResult> {

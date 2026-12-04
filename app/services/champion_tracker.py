@@ -796,8 +796,8 @@ def _finish_move(db: Session, owner, lead: Lead, move: ChampionMove, person: Per
     else:
         move.outcome = NOT_CHAMPION
     db.commit()
-    logger.info("champion tracker: lead %s left %s -> %s (%s)", lead.id, move.from_company,
-                move.to_company, move.outcome)
+    # No company names: where a named person works is lead data (R-S5).
+    logger.info("champion tracker: lead %s changed company (%s)", lead.id, move.outcome)
     return move
 
 

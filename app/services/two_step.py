@@ -21,7 +21,9 @@ LIMITS LIVE IN THE DATABASE. The Redis rate limiter fails open (ERRORS.md
 ERR-D5), so the limits that matter are rows: five wrong codes kill a sign-in
 challenge; LOCK_THRESHOLD wrong codes inside LOCK_WINDOW_SECONDS lock the
 second step for LOCK_SECONDS (time-boxed: nobody is locked out for ever);
-SENDS_PER_HOUR bounds emailed and texted codes per account. Every one of
+SENDS_PER_HOUR bounds emailed and texted codes per account (plus a small
+reserve for addresses the account has signed in from, up to
+SENDS_PER_HOUR_CEILING -- THE OWNER'S RESERVE below). Every one of
 them is COUNTED BEFORE THE CODE IS LOOKED AT, by one conditional UPDATE that
 only succeeds while the count is under the limit, so two requests racing on
 the same row cannot both get a guess the limit would have refused.
@@ -116,13 +118,39 @@ LOGIN = "login"
 ENROLL = "enroll"
 ACTION = "action"
 
-# Emailed / texted SIGN-IN codes are also counted per network address. Past
-# SENDS_PER_HOUR an address that has had fewer than SENDS_RESERVED_PER_ADDRESS
-# sign-in codes this hour still gets one, up to SENDS_PER_HOUR_CEILING for the
-# account: someone who knows the password cannot spend the whole allowance
-# from one address and leave the owner with no code.
+# THE OWNER'S RESERVE. Someone who knows the password can ask for sign-in
+# codes until SENDS_PER_HOUR is spent, and would leave the owner with none.
+# So past SENDS_PER_HOUR a SIGN-IN code is still sent -- up to
+# SENDS_RESERVED_PER_ADDRESS an hour per address, and never past
+# SENDS_PER_HOUR_CEILING for the account -- but ONLY to a network address this
+# account has SIGNED IN from with its second step (_known_address): one found
+# on an auth_sessions row of a sign-in that holds a two_step_session_grants
+# row, created in the last KNOWN_ADDRESS_DAYS.
+#
+# Why the grant and not "any address", or any past sign-in. The address is
+# request.client.host, which behind a proxy chain is whatever the forwarded
+# header says and may be chosen by the caller: a reserve for every address
+# with few codes this hour was a reserve for an attacker rotating addresses
+# (20 codes in 20 seconds, the owner refused for an hour). A grant exists only
+# for a sign-in that passed the second step, or the one that switched 2-step
+# on; a password alone cannot create one, and the sign-ins a password holder
+# made before 2-step was on were ended, and their grants never existed.
+#
+# Why KNOWN_ADDRESS_DAYS. Addresses are reassigned, so an old one is weak
+# evidence of the owner. 90 days is three times the longest a sign-in lives
+# without being renewed (JWT_REFRESH_TTL_SECONDS, 30 days), and every renewal
+# writes a new row with the address it came from, so a device in use stays
+# known and one unused for a quarter does not.
+#
+# What is NOT protected: the owner on an address they have never signed in
+# from, once the base allowance is spent, is refused until it frees up (the
+# authenticator app and recovery codes are not sent, so they still work).
 SENDS_RESERVED_PER_ADDRESS = 2
 SENDS_PER_HOUR_CEILING = 20
+KNOWN_ADDRESS_DAYS = 90
+# What app.core.rate_limiting.client_ip answers when it cannot tell. Every
+# such caller shares it, so it is nobody's known address.
+UNKNOWN_ADDRESS = "unknown"
 # Repeated wrong codes: email the account once per window (no code in it).
 FAILURE_NOTICE_THRESHOLD = 3
 FAILURE_NOTICE_WINDOW_SECONDS = 3600
@@ -641,10 +669,28 @@ def _deliver_code(user: User, method: str, code: str) -> None:
     send_email(to=user.email, subject=subject, html=html, text=text)
 
 
+def _known_address(db: Session, user_id, ip: str | None, now: datetime) -> bool:
+    """Has this account signed in from `ip` WITH its second step, recently?
+    (THE OWNER'S RESERVE, above.) Filtered by the account on both tables."""
+    ip = (ip or "")[:64]            # as auth_sessions stores it
+    if not ip or ip == UNKNOWN_ADDRESS:
+        return False
+    since = now - timedelta(days=KNOWN_ADDRESS_DAYS)
+    return db.execute(
+        select(AuthSession.id)
+        .join(TwoStepSessionGrant, TwoStepSessionGrant.family_id == AuthSession.family_id)
+        .where(AuthSession.user_id == user_id, TwoStepSessionGrant.user_id == user_id,
+               AuthSession.oauth_client_id.is_(None), AuthSession.ip == ip,
+               AuthSession.created_at > since)
+        .limit(1)).first() is not None
+
+
 def _send_cap_reached(db: Session, user: User, purpose: str, ip: str | None,
                       now: datetime) -> int | None:
     """Seconds to wait when this account may be sent no further code right
-    now, else None. See SENDS_RESERVED_PER_ADDRESS for the reserve."""
+    now, else None. Below SENDS_PER_HOUR nothing but the count is looked at.
+    Past it only a sign-in code to a known address is sent (THE OWNER'S
+    RESERVE, above)."""
     hour_ago = now - timedelta(hours=1)
     recent = (TwoStepCode.user_id == user.id, TwoStepCode.created_at > hour_ago)
     total, oldest = db.execute(select(func.count(), func.min(TwoStepCode.created_at))
@@ -653,10 +699,12 @@ def _send_cap_reached(db: Session, user: User, purpose: str, ip: str | None,
     if total < SENDS_PER_HOUR:
         return None
     wait = max(int(((_aware(oldest) or now) + timedelta(hours=1) - now).total_seconds()), 1)
-    if purpose != LOGIN or not ip or total >= SENDS_PER_HOUR_CEILING:
+    if (purpose != LOGIN or total >= SENDS_PER_HOUR_CEILING
+            or not _known_address(db, user.id, ip, now)):
         return wait
     from_here = int(db.execute(select(func.count()).where(
-        *recent, TwoStepCode.purpose == LOGIN, TwoStepCode.ip == ip)).scalar_one())
+        *recent, TwoStepCode.purpose == LOGIN,
+        TwoStepCode.ip == (ip or "")[:64])).scalar_one())      # as _issue_code stores it
     return None if from_here < SENDS_RESERVED_PER_ADDRESS else wait
 
 

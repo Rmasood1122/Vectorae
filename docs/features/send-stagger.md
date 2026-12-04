@@ -140,8 +140,13 @@ max FIRST-TOUCH sends per burst, per account =
 Follow-ups are not staggered, so they are not subject to this ceiling.
 
 At the defaults: `(30*60 - 60) / 60` = **29 per burst**, two bursts an hour,
-**~1,392 a day** for each account; there is no ceiling across accounts. GAP-RT-09 notes default-on daily sourcing of up to 1,000 leads
-per active strategy, so a single busy strategy can approach that. Raising
+**~1,392 a day** for each account; there is no ceiling across accounts. The exact
+figure is 29 or 30: the loop holds a message only when `countdown > window`, so a
+sweep that starts exactly on its mark fits message 0 through 29, and one that starts
+a second late fits one fewer (`app/workers/outreach_tasks.py` (first_touches_per_sweep)
+returns the on-the-mark 30 and its callers say "about"). The daily job sources
+`AUTO_DISCOVERY_LEADS_PER_RUN` leads per active strategy (`app/workers/lead_tasks.py`;
+GAP-RT-09), far under that ceiling, so the ceiling binds only on a backlog. Raising
 `send_stagger_seconds` lowers the ceiling proportionally; lowering
 `beat_sweep_minutes` raises it (and speeds reply pickup) at the cost of letting
 the database idle less.

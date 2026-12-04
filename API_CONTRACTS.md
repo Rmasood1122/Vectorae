@@ -3,7 +3,9 @@
 Owner: co-founders (DECISIONS FOUNDERS). Policy sections are hand-written; §8 is generated
 by `python3 scripts/agent/api_inventory.py` and checked by `tests/test_agent_config.py`.
 Last verified: 2026-11-30 against `5219350e`. §5 (two rate-limit rows), §7 (connector scope
-changes) and §8 re-verified 2026-12-03 against branch commit `54df2bba` (not yet on `master`).
+changes) and §8 re-verified 2026-12-03 against branch commit `54df2bba`. §3 (2-step verification,
+suspended accounts), §5 (the 2-step, clear-stalled and role-change scopes), §7 (behaviour changes)
+and §8 re-verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`).
 
 ## 1. Source of truth
 
@@ -100,18 +102,18 @@ from `app/config.py` (overridable by env). Exceeded → 429, `Retry-After`,
 |---|---|---|
 | `RATE_LIMIT_STRATEGIES` 2 | user | `strategies` (create strategy) |
 | `RATE_LIMIT_LEADS_SOURCE` 5 | user; user + strategy for `pipeline_run` | `leads_source`, `customers_import`, `pipeline_run` (`POST /strategies/{id}/run-outbound` and the `run_outbound` connector tools, one bucket per strategy) |
-| `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute, `account_security_revoke` (`DELETE /auth/sessions/{family_id}`, `POST /auth/sessions/revoke-others`), `lead_search_clear` (`POST /strategies/{strategy_id}/leads/search/clear-stalled`, preview and apply alike; the Doctor's `lead_search_stuck` fix on apply only) |
+| `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute, `account_security_revoke` (`DELETE /auth/sessions/{family_id}`, `POST /auth/sessions/revoke-others`), `lead_search_clear` (`POST /strategies/{strategy_id}/leads/search/clear-stalled` when it applies; the Doctor's `lead_search_stuck` fix on apply only), `workspace_role` (`PATCH /workspaces/current/members/{user_id}`) |
 | `RATE_LIMIT_AGENT_RUN` 120 | user | `agent_run` |
-| `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions, `smtp_account_test` (`POST /smtp-accounts/{id}/test`) |
+| `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions, `smtp_account_test` (`POST /smtp-accounts/{id}/test`), `lead_search_clear_preview` (the dry run of the clear-stalled route, its own bucket so previews cannot use up the apply's slots: `app/services/lead_search_recovery.py` (rate_bucket)) |
 | `RATE_LIMIT_CALENDAR_WRITE` 300 | user | `calendar_write` |
-| `RATE_LIMIT_AUTH` 10 | account / IP; the target account for the two admin scopes | password confirm, auth endpoints (window 900 s), `admin_onboarding_email` (`POST /admin/users/{user_id}/onboarding-email`), `admin_verification_email` (`POST /admin/users/{user_id}/verification-email`) |
-| `RATE_LIMIT_OTP_SEND` 5, `RATE_LIMIT_OTP_VERIFY` 10 | user / phone | phone OTP |
+| `RATE_LIMIT_AUTH` 10 | account / IP; the target account for the two admin email scopes; the administrator for `admin_two_step_reset` | password confirm, auth endpoints (window 900 s), `admin_onboarding_email` (`POST /admin/users/{user_id}/onboarding-email`), `admin_verification_email` (`POST /admin/users/{user_id}/verification-email`), `two_step_login` (`POST /auth/login/2fa`, per IP), `two_step_enrol` and `two_step_change` (the `/auth/two-step/*` start, confirm and change routes, per person), `admin_two_step_reset` (`POST /admin/users/{id}/two-step/reset`). The 2-step locks and send caps themselves are database rows and hold when Redis is down (`docs/features/two-step-verification.md`, "Code rules") |
+| `RATE_LIMIT_OTP_SEND` 5, `RATE_LIMIT_OTP_VERIFY` 10 | user / phone; IP for a sign-in code | phone OTP; `two_step_send` (`POST /auth/login/2fa/send` per IP; `POST /auth/two-step/code/send` and the email / SMS enrolment starts per person) |
 | `RATE_LIMIT_OAUTH` 600 | IP | `oauth_register`, `oauth_authorize` |
 | `RATE_LIMIT_PUBLIC_SHARE` 120 | IP | `public_roi`, `audit_verify` |
 | `RATE_LIMIT_PUBLIC_STATUS` 600 | IP | `public_status` |
 | `RATE_LIMIT_OPEN_PIXEL` 30 | token | `open_pixel`, `click_redirect` |
 | `RATE_LIMIT_SUPPORT_CHAT` 20 | user | support chat messages per day |
-| `RATE_LIMIT_GET` 300 / 60 s | user | `account_security_read` (`GET /auth/sessions`, `GET /auth/activity`), `analytics_overview` (`GET /analytics/overview`), `analytics_sending_now` (`GET /analytics/sending-now`) |
+| `RATE_LIMIT_GET` 300 / 60 s | user | `account_security_read` (`GET /auth/sessions`, `GET /auth/activity`), `two_step_read` (`GET /auth/two-step`), `analytics_overview` (`GET /analytics/overview`), `analytics_sending_now` (`GET /analytics/sending-now`) |
 | `RATE_LIMIT_PUBLIC_BOOKING` 30, `RATE_LIMIT_PUBLIC_VIDEO` 120, `RATE_LIMIT_PLAYBOOK_RECOMPUTE` 3, `RATE_LIMIT_WA_TEMPLATES` 20 | see `app/config.py` | — |
 
 AI spend is limited separately (per-plan daily cap, monthly cap → `monthly_spend_cap_reached`).
@@ -160,6 +162,25 @@ it keeps working for every account that did not opt in and breaks for one that d
 | `POST /auth/two-step/{method}/start`, `…/confirm`, `PUT /auth/two-step/preferred` | 2026-12-04 (unmerged branch, never released in the earlier shape) | see "Enrolment contract" (§3): a factor to add or change once 2-step is on; `refresh_token` in the body for a client without the cookie; 409 `two_step_session_unknown` | web app and the Android build | none known: these routes have no other client |
 | `GET /auth/activity` | 2026-12-04 (unmerged branch) | each item gains `actor` (`you` / `member` / `admin` / `system`); additive | web app | none needed |
 
+**Behaviour changes on existing operations (2026-12-04, unmerged branch `claude/kind-darwin-kcax4y`).**
+Each is a change of the "breaking" or "tighten" class in the table above for a client written
+before it. **Founder approval is not recorded in any PR description yet**; the SDK was not
+changed and has had no major bump.
+
+| Operation | Before | Now | Clients updated | Not updated |
+|---|---|---|---|---|
+| `DELETE /smtp-accounts/{account_id}` | set `is_active = false`; the encrypted password stayed and the mailbox could be switched back on | erases `smtp_password_ciphertext`, sets `removed_at` / `removed_by_user_id`; the mailbox is no longer listed by `GET /smtp-accounts` (with or without `include_inactive`), and `PATCH` and `POST …/test` on it answer 409 `smtp_account_removed`. Still 204, and 204 again when repeated (`app/services/custom_smtp_service.py` (remove_account)) | web card; connector tools `delete_smtp_account`, `update_smtp_account_status`, `test_smtp_account`, `list_smtp_accounts` (both `tools.md` copies) | any script that used DELETE as a pause; the DECISIONS CONN-WRITES row for `delete_smtp_account` (founder record) |
+| `PUT /onboarding/identity` | identity answers only | `postal_address` and `timezone` are **required**: 422 with one sentence when either is missing or refused, and nothing is stored (`app/api/onboarding.py` (IdentityIn) keeps both optional in the schema so the refusal is a sentence, not a field list) | web onboarding form | any client that completes onboarding through the API: it must send both |
+| `PATCH /auth/me` | a body without `full_name` cleared the name | partial update: only keys sent are written; accepts `postal_address` and `timezone` (`docs/features/account-address-timezone.md`) | web profile page | none known |
+| `POST /auth/login` | a suspended account with the right password got 200 and tokens, which every other route then refused | 403 `account suspended` once the password is right; a wrong password is still the same 401 (`app/api/auth.py` (login), security review M2). `tests/test_account_suspension.py` changed its expectation for this requirement: its login test now expects the 403 where it expected a 200 followed by a refused request (R-G2: the requirement changed, the test was not weakened) | web app, which shows a sentence | any client that treated a 200 from login as "the account is usable" |
+| `POST /strategies/{strategy_id}/leads/source` and the `source_dataset_leads` connector tool | always started a batch | 409 `lead_search_in_flight` (`detail={error,message,batch_id,action,stalled_since}`) while a lead batch of the strategy is in flight; nothing is created, metered or forecast (`app/services/pipeline_run.py` (refuse_if_search_running)) | web app shows `message` | scripts that call Find leads in a loop |
+| `GET /auth/me` and the sign-in responses of its shape | — | gain `postal_address`, `timezone`, `default_timezone`, `profile_missing`; additive | web app | none needed |
+
+**The Python SDK does not handle the 2-step challenge.** `sdk/src/clienthunter/client.py` posts
+to `/auth/login` and reads tokens from the answer; for an account with 2-step verification on
+it receives the challenge shape and no tokens, and it has no call for `/auth/login/2fa`. Such an
+account must use a personal API key with the SDK (GAP-SEC-07). No SDK release carries a fix.
+
 **Deprecated operations.** Removal dates are recorded in `MEMORY.md`; this table is the index.
 
 | Operation | Deprecated | Removal on or after | Why | Gap |
@@ -191,7 +212,7 @@ in-repo callers by construction (M-65).
 <!-- BEGIN GENERATED: api-inventory -->
 <!-- Generated by scripts/agent/api_inventory.py. Do not edit by hand. -->
 
-**667 operations.** Auth mix: admin 82, admin+viewer 16, oauth 5, public 26, signed 11, token 12, user 515.
+**668 operations.** Auth mix: admin 83, admin+viewer 16, oauth 5, public 26, signed 11, token 12, user 515.
 
 ### Operations by router module
 
@@ -199,7 +220,7 @@ in-repo callers by construction (M-65).
 |---|---:|---|---|
 | `app.api.account_data` | 2 | user 2 | `/me` |
 | `app.api.account_security` | 4 | user 4 | `/auth` |
-| `app.api.admin` | 39 | admin 37, admin+viewer 2 | `/admin` |
+| `app.api.admin` | 40 | admin 38, admin+viewer 2 | `/admin` |
 | `app.api.admin_clients` | 5 | admin 5 | `/admin` |
 | `app.api.admin_integrations` | 5 | admin 5 | `/admin` |
 | `app.api.admin_sales` | 14 | admin+viewer 14 | `/admin` |

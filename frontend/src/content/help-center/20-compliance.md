@@ -6,6 +6,9 @@ last_verified: 2026-10-28
 owner: help-center
 sources:
   - app/services/sequence_engine.py
+  - app/services/account_profile.py
+  - docs/features/account-address-timezone.md
+  - frontend/src/app/(app)/profile/page.tsx
   - app/api/unsubscribe.py
   - app/workers/lead_tasks.py
   - app/workers/outreach_tasks.py
@@ -42,7 +45,7 @@ Vectorae builds several compliance safeguards into how it sends: an unsubscribe 
 
 Every email Vectorae sends includes:
 
-- a footer with the **sender identity** (your business name and postal address, set by whoever runs your deployment) and an unsubscribe link: "Don't want these emails? Unsubscribe instantly";
+- a footer with the **sender identity**, a postal address on one line, and an unsubscribe link: "Don't want these emails? Unsubscribe instantly". The address is the first of these that is on file: the address of the client the campaign is assigned to, then your account's own address (entered when you signed up, or on **Profile** in the **Postal address and time zone** card), then the deployment's default address. If your account has no address yet, open **Profile**, fill in the address and press **Save address and time zone**; until you do, your emails carry the deployment's default address. In the web app a client's address cannot be entered yet; it can be set through the Vectorae API only;
 - `List-Unsubscribe` headers that support one-click unsubscribe in mail apps that offer it.
 
 A production deployment refuses to start if the sender identity is missing or still the placeholder address, or if the public address used to build unsubscribe links is not set.

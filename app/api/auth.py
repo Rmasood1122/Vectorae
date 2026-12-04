@@ -78,7 +78,7 @@ from app.services import email_verification as verify_svc
 from app.services import identity as identity_svc
 from app.services import network_guard
 from app.services import security_audit
-from app.services.email_sender import EmailSendError
+from app.services.email_sender import EmailSendError, recipient_ref
 
 logger = logging.getLogger(__name__)
 
@@ -241,9 +241,12 @@ def _deliver_verification(db: Session, user: User) -> bool:
     try:
         verify_svc.send_link(user, raw)
     except EmailSendError as exc:
-        # Logged at error level with the address, because this is the failure
-        # mode that silently strands users and it must be greppable.
-        logger.error("verification email FAILED for %s: %s", user.email, exc)
+        # Logged at error level, greppable, because this is the failure mode
+        # that silently strands users -- by user id and the recipient
+        # reference the gateway logs, never the address (R-S5). The error's
+        # text is address-free by construction (email_sender.EmailSendError).
+        logger.error("verification email FAILED user_id=%s recipient=%s: %s",
+                     user.id, recipient_ref(user.email), exc)
         return False
     return True
 
@@ -716,9 +719,12 @@ def _send_reset_link(email: str, raw: str) -> None:
     try:
         password_reset.send_link(email, raw)
     except EmailSendError as exc:
-        logger.error("password reset email FAILED for %s: %s", email, exc)
-    except Exception:  # a background task must not crash the worker
-        logger.exception("password reset email FAILED for %s", email)
+        logger.error("password reset email FAILED recipient=%s: %s",
+                     recipient_ref(email), exc)
+    except Exception as exc:  # a background task must not crash the worker
+        # No traceback: an unexpected exception's text is not ours to vouch for.
+        logger.error("password reset email FAILED recipient=%s: %s",
+                     recipient_ref(email), type(exc).__name__)
 
 
 @router.post("/auth/password-reset/request")

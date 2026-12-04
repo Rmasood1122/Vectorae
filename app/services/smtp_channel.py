@@ -29,6 +29,16 @@ from app.core.crypto import decrypt as decrypt_str, encrypt as encrypt_str
 
 logger = logging.getLogger(__name__)
 
+
+def _log_reason(exc: Exception) -> str:
+    """What a LOG line says about an SMTP failure: the exception's type and
+    the server's numeric code. Never its text -- a server's reply names the
+    mailbox (SMTPSenderRefused) or the recipient, and can quote the message
+    (R-S5). What the send path decides from the exception is unchanged."""
+    code = getattr(exc, "smtp_code", None)
+    return f"{type(exc).__name__} (SMTP {code})" if isinstance(code, int) \
+        else type(exc).__name__
+
 MAX_ACCOUNTS_PER_USER = 50
 
 
@@ -99,7 +109,7 @@ class SmtpChannel(OutreachChannel):
                 return self._send_failure(exc, phase, message)
             # The server accepted the message; only the QUIT failed.
             logger.warning("smtp: QUIT failed after an accepted send, account %s: %s",
-                           self._account.id, exc)
+                           self._account.id, _log_reason(exc))
 
         provider_id = msg["Message-ID"]
         return SendResult(
@@ -116,12 +126,16 @@ class SmtpChannel(OutreachChannel):
 
     def _send_failure(self, exc: Exception, phase: str, message: OutboundMessage) -> SendResult:
         if isinstance(exc, smtplib.SMTPAuthenticationError):
-            logger.warning("smtp: auth failed for account %s: %s", self._account.id, exc)
+            logger.warning("smtp: auth failed for account %s: %s", self._account.id,
+                           _log_reason(exc))
             return self._mailbox_unusable(f"SMTP auth failed: {exc.smtp_error}")
         if isinstance(exc, smtplib.SMTPRecipientsRefused):
-            logger.warning("smtp: recipient refused %s: %s", message.to_address, exc)
+            # The refusal's text IS the recipient address (a dict keyed by it).
+            logger.warning("smtp: recipient refused by the server for account %s",
+                           self._account.id)
             return SendResult(ok=False, error="recipient refused", permanent_failure=True)
-        logger.warning("smtp: send failed for account %s: %s", self._account.id, exc)
+        logger.warning("smtp: send failed for account %s: %s", self._account.id,
+                       _log_reason(exc))
         if phase == "data" and not isinstance(exc, smtplib.SMTPResponseException) \
                 and isinstance(exc, (smtplib.SMTPServerDisconnected, OSError)):
             # A timeout or disconnect inside send_message does not prove the

@@ -11,6 +11,9 @@ sources:
   - alembic/versions/0093_playbook_scores_owner.py
   - app/services/rbac.py
   - app/api/workspaces.py
+  - app/services/two_step.py
+  - frontend/src/app/(app)/team/page.tsx
+  - docs/features/two-step-verification.md
   - app/core/plans.py
   - app/api/strategies.py
   - frontend/src/app/(app)/invite/page.tsx
@@ -24,7 +27,6 @@ sources:
   - app/services/billing.py
   - frontend/src/components/shell/Shell.tsx
   - app/config.py
-  - frontend/src/app/(app)/team/page.tsx
   - frontend/src/components/shell/WorkspaceSwitcher.tsx
   - frontend/src/app/(app)/clients/page.tsx
   - frontend/src/lib/clients.ts
@@ -32,6 +34,8 @@ sources:
   - docs/features/workspaces.md
   - docs/features/agency-mode.md
   - docs/program/BASELINE.md
+  - app/workers/outreach_tasks.py
+  - app/services/custom_smtp_service.py
 ---
 
 # Workspaces, team roles and agency mode
@@ -65,6 +69,7 @@ Open **Team**, go to the **Members** tab, and use the **Invite** card: enter the
 - The invitation is emailed, and the link is also shown to you as **Invitation link (also emailed)**, so you can send it yourself.
 - The link expires after 7 days and works once. It only works for a signed-in person using the invited email address.
 - Inviting the same address again replaces the earlier link. You can also **Revoke** a pending invitation.
+- If 2-step verification is on for your own account, sending an invitation and changing a member's role each ask you for a current code first (from any of your 2-step methods, or a recovery code). People without 2-step verification are not asked. A personal API key cannot do either for an account with 2-step verification on; sign in to Vectorae instead.
 
 ## How do campaign approvals work?
 
@@ -86,7 +91,7 @@ Branding changes what people see in the app and the brand name used in invitatio
 
 ## Who sends the outreach when a teammate works a lead?
 
-The workspace owner's connected accounts. Inside a workspace, a lead can be assigned to a member (the **Owner** column in the CRM grid), but that only records who works the lead. Messages are still sent from the owner's Gmail and LinkedIn accounts, written in the owner's voice profile. The person a lead is assigned to is not notified, and the grid cannot filter by assignee yet.
+The workspace owner's connected accounts. Inside a workspace, a lead can be assigned to a member (the **Owner** column in the CRM grid), but that only records who works the lead. Messages are still sent from the owner's email accounts (custom email accounts or Gmail) and LinkedIn account, written in the owner's voice profile. The person a lead is assigned to is not notified, and the grid cannot filter by assignee yet.
 
 ## What is agency mode (Clients)?
 
@@ -120,7 +125,7 @@ The web form sets only the name and the monthly retainer. A client's per-meeting
 ## What are the limits of agency mode?
 
 - Filing a strategy under a client is currently done through the Vectorae API; the web app has no button for it yet.
-- An account can connect only one Gmail mailbox. So a client's domain list can block sends from the wrong domain, but it cannot route sends between several mailboxes.
+- An account can connect only one Gmail mailbox. With Gmail, a client's domain list can block sends from the wrong domain, but it cannot route sends between several mailboxes. Custom email accounts are different: you can add several, and a client's campaign is sent only from the ones whose domain is in that client's sending-domain list.
 - WhatsApp uses one sender number for the whole deployment, so every client's prospects see the same WhatsApp number. Domain isolation applies to email only.
 - The learning loop's playbook scores are kept per account, not per client: all of an agency account's strategies with the same pattern key feed one score, so outcomes from different clients can feed the same score. Other accounts' outcomes never do.
 

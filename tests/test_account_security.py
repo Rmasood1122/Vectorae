@@ -466,6 +466,175 @@ class TestRevoke:
 
 
 # --------------------------------------------------------------------------
+# N1 -- a sign-in that has ENDED cannot sign the live ones out
+# --------------------------------------------------------------------------
+
+
+class TestAnEndedSignInEndsNothing:
+    """Requirement (security re-review, N1): ending a sign-in refuses its
+    refresh, but the access token it already holds works until it expires. A
+    caller whose own sign-in cannot be shown to be LIVE must not be able to
+    end any other sign-in -- all at once or one by one."""
+
+    def _ended_and_owner(self, client, *, web):
+        """(a sign-in that was signed out but still holds its access token,
+        the owner's live sign-in)."""
+        ended = _sign_in(client, web=web)
+        owner = _sign_in(client)
+        client.cookies.clear()
+        out = client.post("/auth/logout", json={"refresh_token": ended.refresh})
+        assert out.status_code == 204
+        assert _refresh(client, ended).status_code == 401
+        return ended, owner
+
+    def test_the_reviewers_attack_everywhere_else_with_a_dead_refresh_token(
+            self, client, db_session, alice):
+        ended, owner = self._ended_and_owner(client, web=False)
+        resp = client.post("/auth/sessions/revoke-others",
+                           json={"refresh_token": ended.refresh},
+                           headers=ended.headers(cookie=False))
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "current_session_unknown"
+        assert ended.refresh not in resp.text
+        assert len(_live_rows(db_session, owner.family)) == 1
+        assert _events(db_session, security_audit.AUTH_OTHER_SESSIONS_REVOKED) == []
+        assert _refresh(client, owner).status_code == 200
+
+    def test_the_same_attack_with_the_dead_refresh_cookie(self, client, db_session, alice):
+        ended, owner = self._ended_and_owner(client, web=True)
+        resp = client.post("/auth/sessions/revoke-others", headers=ended.headers())
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "current_session_unknown"
+        assert _refresh(client, owner).status_code == 200
+
+    def test_an_expired_sign_in_is_not_live_either(self, client, db_session, alice):
+        old = _sign_in(client)
+        owner = _sign_in(client)
+        row = db_session.get(m.AuthSession, uuid.UUID(old.session_id))
+        row.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+        db_session.commit()
+        resp = client.post("/auth/sessions/revoke-others", headers=old.headers())
+        assert resp.status_code == 409, resp.text
+        assert _refresh(client, owner).status_code == 200
+
+    def test_a_refreshed_live_sign_in_can_still_sign_out_everywhere_else(
+            self, client, db_session, alice):
+        """Rotation revokes the old ROW, not the sign-in: the family is live."""
+        other = _sign_in(client)
+        here = _sign_in(client)
+        renewed = _refresh(client, here)
+        assert renewed.status_code == 200
+        here = SignIn(renewed, True)
+        resp = client.post("/auth/sessions/revoke-others", headers=here.headers())
+        assert resp.status_code == 200 and resp.json()["signed_out"] == 1
+        assert _refresh(client, other).status_code == 401
+        assert _refresh(client, here).status_code == 200
+
+    def test_an_ended_sign_in_is_not_marked_this_device(self, client, alice):
+        ended, owner = self._ended_and_owner(client, web=True)
+        body = client.get("/auth/sessions", params={"limit": 50},
+                          headers=ended.headers()).json()
+        assert body["current_known"] is False
+        assert [item["current"] for item in body["items"]] == [False, False]
+        # The live one is still told which it is.
+        mine = client.get("/auth/sessions", params={"limit": 50},
+                          headers=owner.headers()).json()
+        assert mine["current_known"] is True
+        assert {i["id"]: i["current"] for i in mine["items"]} == {
+            owner.family: True, ended.family: False}
+
+    def test_an_ended_sign_in_cannot_end_the_others_one_by_one(
+            self, client, db_session, alice):
+        for web in (True, False):
+            ended, owner = self._ended_and_owner(client, web=web)
+            for kwargs in ({"headers": ended.headers(cookie=web)},
+                           {"headers": ended.headers(cookie=web),
+                            "json": {"refresh_token": ended.refresh}}):
+                resp = client.request("DELETE", f"/auth/sessions/{owner.family}", **kwargs)
+                assert resp.status_code == 409, resp.text
+                assert resp.json()["detail"]["error"] == "current_session_unknown"
+                assert ended.refresh not in resp.text
+            assert len(_live_rows(db_session, owner.family)) == 1
+            assert _refresh(client, owner).status_code == 200
+        assert _events(db_session, security_audit.AUTH_SESSION_REVOKED) == []
+
+    def test_a_caller_that_names_no_sign_in_ends_nothing(self, client, db_session, alice):
+        other = _sign_in(client)
+        here = _sign_in(client, web=False)
+        resp = client.delete(f"/auth/sessions/{other.family}",
+                             headers=here.headers(cookie=False))
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error"] == "current_session_unknown"
+        assert len(_live_rows(db_session, other.family)) == 1
+
+    def test_a_live_body_transport_sign_in_names_itself_and_ends_another(
+            self, client, db_session, alice):
+        """The native app, SDK and CLI hold no cookie: they name their sign-in
+        in the body, as they do for revoke-others and /auth/logout."""
+        other = _sign_in(client)
+        here = _sign_in(client, web=False)
+        resp = client.request("DELETE", f"/auth/sessions/{other.family}",
+                              json={"refresh_token": here.refresh},
+                              headers=here.headers(cookie=False))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["status"] == "revoked" and resp.json()["current"] is False
+        assert here.refresh not in resp.text
+        assert _live_rows(db_session, other.family) == []
+        # ... and itself, which behaves like signing out.
+        own = client.request("DELETE", f"/auth/sessions/{here.family}",
+                             json={"refresh_token": here.refresh},
+                             headers=here.headers(cookie=False))
+        assert own.status_code == 200 and own.json()["current"] is True
+        assert _live_rows(db_session, here.family) == []
+
+    def test_another_accounts_live_sign_in_proves_nothing(self, client, db_session,
+                                                          alice, bob):
+        mine_ended, owner = self._ended_and_owner(client, web=False)
+        theirs = _sign_in(client, BOB, web=False)
+        resp = client.request("DELETE", f"/auth/sessions/{owner.family}",
+                              json={"refresh_token": theirs.refresh},
+                              headers=mine_ended.headers(cookie=False))
+        assert resp.status_code == 409, resp.text
+        others = client.post("/auth/sessions/revoke-others",
+                             json={"refresh_token": theirs.refresh},
+                             headers=mine_ended.headers(cookie=False))
+        assert others.status_code == 409, others.text
+        assert len(_live_rows(db_session, owner.family)) == 1
+        assert len(_live_rows(db_session, theirs.family)) == 1
+
+    def test_the_rule_is_in_the_service_not_only_the_route(self, client, db_session, alice):
+        """A later caller of the service (a connector tool, say) gets it too."""
+        from app.services import account_security
+
+        ended, owner = self._ended_and_owner(client, web=False)
+        gone, live = uuid.UUID(ended.family), uuid.UUID(owner.family)
+        assert account_security.live_sign_in(db_session, alice.id, live) is True
+        assert account_security.live_sign_in(db_session, alice.id, gone) is False
+        assert account_security.live_sign_in(db_session, alice.id, None) is False
+        with pytest.raises(ValueError):
+            account_security.end_other_sign_ins(db_session, alice, gone)
+        for acting in (gone, None):
+            result = account_security.end_sign_in(db_session, alice, live,
+                                                  acting_family_id=acting)
+            assert result["status"] == account_security.CALLER_UNKNOWN
+        assert len(_live_rows(db_session, owner.family)) == 1
+        assert _events(db_session, security_audit.AUTH_OTHER_SESSIONS_REVOKED) == []
+        assert _events(db_session, security_audit.AUTH_SESSION_REVOKED) == []
+
+    def test_the_answers_that_change_nothing_are_unchanged(self, client, db_session,
+                                                          alice, bob):
+        """Not found is still 404 and already-ended is still idempotent, for
+        a caller that could not have ended anything."""
+        ended, owner = self._ended_and_owner(client, web=True)
+        theirs = _sign_in(client, BOB)
+        assert client.delete(f"/auth/sessions/{theirs.family}",
+                             headers=ended.headers()).status_code == 404
+        again = client.delete(f"/auth/sessions/{ended.family}", headers=ended.headers())
+        assert again.status_code == 200 and again.json()["status"] == "already_ended"
+        assert len(_live_rows(db_session, theirs.family)) == 1
+
+
+# --------------------------------------------------------------------------
 # Workspace member vs owner
 # --------------------------------------------------------------------------
 

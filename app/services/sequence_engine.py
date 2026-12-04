@@ -650,12 +650,12 @@ def make_unsubscribe_token(lead_id: uuid.UUID, email: str | None = None) -> str:
     payload = {"lead_id": str(lead_id), "purpose": "unsubscribe"}
     if email:
         payload["to"] = email.strip().lower()
-    return crypto.encrypt_json(payload)
+    return crypto.encrypt_link_json(payload)     # a delivered link: see app/core/crypto.py
 
 
 def parse_unsubscribe_payload(token: str) -> tuple[uuid.UUID, str | None]:
     """(lead id, recipient address or None for tokens minted before 2026-10-11)."""
-    data = crypto.decrypt_json(token)
+    data = crypto.decrypt_link_json(token)
     if data.get("purpose") != "unsubscribe":
         raise ValueError("not an unsubscribe token")
     return uuid.UUID(data["lead_id"]), (data.get("to") or None)

@@ -87,9 +87,11 @@ account's **verified** phone number, and the "is SMS configured" answer is
 `identity.sms_transport_state()`. There is no second SMS sender.
 
 **Secrets at rest.** The authenticator secret is encrypted with `app.core.crypto.encrypt`
-(MultiFernet, `ENCRYPTION_KEY`). `crypto.rotate_all_secrets` rotated only
-`integration_tokens`; it now also calls `two_step.rotate_secrets`, so
-`POST /admin/rotate-encryption-key` re-encrypts both secret columns. Emailed and texted codes
+(MultiFernet, `ENCRYPTION_KEY`). `crypto.rotate_all_secrets`
+(`POST /admin/rotate-encryption-key`) re-encrypts every column listed in
+`app/core/crypto.py` (ENCRYPTED_COLUMNS) and then calls `two_step.rotate_secrets` for the two
+secret columns here, which that module lists under `ROTATED_ELSEWHERE`; on `master` before
+this branch it rotated `integration_tokens` only (GAP-SEC-03). Emailed and texted codes
 are six digits, so a plain hash would be reversible by trying a million values; they are an
 HMAC keyed by the signing secret (`SECRET_KEY`), as phone-verification codes are. Recovery
 codes carry about 79 random bits and are stored as SHA-256, as API keys are.
@@ -357,6 +359,10 @@ what a signed-in attacker gets from it, so the gap is on the record rather than 
 | `POST /devices/register` | push notifications about the account go to the caller's device | **Open** (`app/api/devices.py`) |
 | `POST /send-approval/pre-authorize` | standing approval for sends | A send-compliance control with its own rules; **open** as a 2-step question |
 | Provider OAuth connects (`/integrations/*/auth-url` + callback) | Vectorae gets access to the caller's Gmail, CRM or calendar | The grant runs towards Vectorae and is proved at the provider. Open only in the sense that an attacker could connect **their** mailbox |
+| `PUT /integrations/slack/channel` (and the Slack connect, `/integrations/slack/auth-url` + callback) | notifications about the account's leads and replies are posted to a Slack channel the caller picks, until changed | **Open gap**: standing egress (`app/api/slack_integration.py` has no reference to 2-step) |
+| `GET /integrations/hubspot/auth-url`, `GET /integrations/salesforce/auth-url` (+ callbacks), `PUT /integrations/{hubspot,salesforce}/settings`, `POST /integrations/{hubspot,salesforce}/sync` | the account's leads are synced **outward** to a CRM the caller connected, and keep syncing | **Open gap**: standing egress of lead data to a CRM an attacker controls (`app/api/crm_integrations.py`) |
+| `POST /clients`, `POST /clients/{client_id}/domains` | a client workspace, and a sending domain reserved for it: the first domain added restricts that client's campaigns to it | **Open gap**: standing change to who the account sends as and from where; manager-only, no code (`app/api/client_workspaces.py`) |
+| `PUT /admin/integrations/{provider}` | the deployment's system credential for a provider: every account's calls to that provider then run on the credential the caller set | **Open gap**: `require_admin` only, no code even when the administrator has 2-step on (`app/api/admin_integrations.py`) |
 | `PATCH /workspaces/current`, `PUT /workspaces/current/branding` (custom domain, white label) | changes how the workspace presents itself | Owner-only; no credential or access is created |
 | `POST /oauth/register` | an OAuth client record | Anonymous by RFC 7591; it grants nothing until a signed-in person approves it, which is stepped up |
 
@@ -415,8 +421,10 @@ No row carries a code, a secret, a recovery code or a phone number.
 - Nothing in `app/services/two_step.py` or `app/api/two_step.py` logs a code, a secret, a
   recovery code or a challenge. Request bodies have no pydantic constraint on a password or
   a code, because FastAPI echoes a rejected value in the 422 (M-101).
-- `email_sender.send_email` logs the recipient and the **subject**; the subject of a code
-  email is fixed and carries no code.
+- `email_sender.send_email` logs the provider, a keyed reference to the recipient
+  (`app/services/email_sender.py` (recipient_ref)) and the message id: no address, no
+  subject, no body (GAP-SEC-01; `tests/test_email_sender_logging.py`). The subject of a code
+  email is fixed and carries no code in any case.
 - `EMAIL_PROVIDER=console` writes the whole message body to the log. That is outside this
   change, so the email method is **refused** on such a deployment rather than handing it a
   code. `SMS_PROVIDER=console` logs a masked number and no body, and is refused as "not
@@ -508,10 +516,65 @@ Each is one constant in `app/services/two_step.py` unless stated.
   `auth.two_step_others_signed_out` or `auth.two_step_admin_reset` row for the account. If
   audit rows are ever pruned sooner than `JWT_REFRESH_TTL_SECONDS`, a pruned row stops
   cutting off tokens. No pruning job exists today.
-- **Other articles.** Help article 24 (workspaces) does not yet say that inviting or changing
-  a role asks for a code; article 23 does.
+- **Other articles.** Help article 24 (workspaces, "How do I invite someone?") does not yet
+  say that inviting or changing a role asks for a code; article 23 does. Handed to the
+  `help-center-fact-checker` agent on 2026-12-04, not yet changed.
 - **`ARCHITECTURE.md` §8** hard-codes a count of public operations; it was corrected to the
   generated inventory's count on 2026-12-04 and will drift again (M-64).
+
+## Residual risks the founder accepts
+
+Each is what the code does today, stated plainly. None is closed by this feature.
+
+1. **Whoever has the password and a live session can switch 2-step on first and lock the
+   real owner out.** The first method needs only the password and a session that can be
+   identified ("Enrolment"). Switching it on ends every other sign-in, the owner's included,
+   and the owner holds no factor and no recovery code. A password reset does not help: it
+   leaves 2-step on ("Bypasses closed"). Only `POST /admin/users/{user_id}/two-step/reset`
+   recovers the account.
+2. **Whoever has the password can keep the owner from signing in for as long as they keep
+   trying.** Ten wrong codes at sign-in pause the sign-in second step for `LOCK_SECONDS`
+   (900 s) and the attacker can renew the pause each time it ends; a right code is refused
+   during it, and a **recovery code is refused too**, because it is a method of the same
+   second step. Separately they can use up the hour's emailed and texted codes (up to
+   `SENDS_PER_HOUR_CEILING`, 20), which leaves the authenticator app and recovery codes as
+   the only methods until the hour moves on.
+3. **Sustained guessing is slowed, not stopped.** With the password, `LOCK_THRESHOLD` (10)
+   wrong codes per `LOCK_SECONDS` (900 s) is at most 10 x 96 = 960 authenticator guesses a
+   day against a six-digit code, of which three are valid at any moment
+   (`TOTP_WINDOW_STEPS`). The owner is emailed at most once an hour
+   (`FAILURE_NOTICE_WINDOW_SECONDS`), not once per attempt.
+4. **A stolen signed-in session can block password change and every 2-step change.** Wrong
+   codes on step-ups count on one counter per account, so a session thief can keep the
+   step-up lock running and the owner cannot change the password, add or remove a method or
+   regenerate recovery codes until the thief's session is ended. "Sign out everywhere else"
+   needs no code and ends it; an access token already issued lives out its lifetime.
+5. **An administrator who has not switched 2-step on can reset anyone's second factor with
+   no code.** The reset asks for the administrator's own code only when that administrator
+   has 2-step on (`app/api/admin.py` calls `two_step.step_up` for the administrator, which
+   asks nothing of an account with 2-step off); nothing requires administrators to enable it.
+6. **The atomic limits have not been exercised under real PostgreSQL concurrency.** The
+   offline suite is SQLite and the race is simulated ("Unverified").
+
+## What it does NOT do
+
+The short list; each item is detailed where named.
+
+- **It is not required of anyone.** It is opt-in per account, administrators included
+  ("Choices a founder can change").
+- **It does not protect a credential that never meets the sign-in page**: an existing API
+  key, an already issued access token, a connector approved after it was switched on, a
+  stolen session (threat-model table).
+- **It does not step up every route that grants something lasting.** Webhook targets, share
+  links, sending mailboxes, device registration, send pre-authorisation, the Slack channel,
+  CRM connections and sync, client workspaces and their sending domains, the admin system
+  credentials, the data export and account deletion take no code (the second table under
+  "Step-up"; GAP-SEC-06).
+- **It does not remember a device.** Every password sign-in asks for a code.
+- **It does not work with the Python SDK's password sign-in**
+  (`sdk/src/clienthunter/client.py` posts to `/auth/login` and reads tokens; GAP-SEC-07).
+- **It has no admin screen** for the reset route and no admin view of who has it on.
+- **It has no sweep job**: expired challenges and codes are deleted opportunistically.
 
 ## Unverified
 

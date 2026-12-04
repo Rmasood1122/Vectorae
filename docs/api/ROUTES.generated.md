@@ -31,6 +31,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | PATCH | `/admin/datasets/{dataset_id}` | admin | `app.api.business_datasets` | `patch_dataset` |
 | POST | `/admin/datasets/{dataset_id}/resume` | admin | `app.api.business_datasets` | `resume_dataset` |
 | GET | `/admin/doctor` | admin | `app.api.doctor` | `get_admin_doctor` |
+| GET | `/admin/encryption-key/preflight` | admin | `app.api.admin` | `encryption_key_preflight` |
 | GET | `/admin/growth` | admin+viewer | `app.api.admin` | `growth_dashboard` |
 | GET | `/admin/growth/access` | admin+viewer | `app.api.admin` | `growth_dashboard_access` |
 | GET | `/admin/identity-reviews` | admin | `app.api.admin` | `list_identity_reviews` |

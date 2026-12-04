@@ -8,6 +8,13 @@ sources:
   - app/services/pipeline_health.py
   - app/workers/health_tasks.py
   - app/api/analytics.py
+  - app/services/analytics_overview.py
+  - app/api/analytics_overview.py
+  - app/services/smtp_channel.py
+  - frontend/src/components/analytics/overview/SendingNowPanel.tsx
+  - frontend/src/components/analytics/overview/ShareCharts.tsx
+  - frontend/src/lib/api/analyticsOverview.ts
+  - docs/features/analytics-overview.md
   - app/services/roi_calculator.py
   - app/services/revenue_analytics.py
   - app/api/revenue_analytics.py
@@ -58,6 +65,34 @@ The score is refreshed every six hours for verified and running campaigns, and r
 Choose a campaign on **Analytics** to see, among other panels: reply quality (the raw reply rate next to the positive reply rate), sequence completion, attribution ("What earned the outcomes"), and benchmarks ("How you compare"). The page also links to **Revenue & ROI**.
 
 The positive reply rate counts only replies labelled **interested**. Replies that could not be classified are counted as unclassified, never guessed.
+
+Above those panels, the page opens with a **Sending now** panel and a set of overview charts for all your campaigns or a single campaign. They are described in the next two sections.
+
+## What do the overview charts on the Analytics page show?
+
+At the top of **Analytics**, choose **All campaigns** or a single campaign, and a period of 7, 30 or 90 days. Days are counted in your account's time zone, and the page names the zone. If your plan includes less analytics history than the period you chose, the page says how many days are shown instead.
+
+- **Sent, replies and meetings booked per day:** a line chart for the period. "Sent" counts messages that were sent on any channel, including ones that later bounced.
+- **Campaigns compared:** a bar chart of sent, replies and meetings booked for each campaign in the period.
+- **Leads by status:** every lead as of now. It is not limited to the period.
+- **Messages by current state:** every message as of now, for example scheduled, held, sent, bounced or failed. A held message is kept and goes out once the hold is cleared.
+- **Reply outcomes:** replies a person wrote in the period, by what they said. It is shown only when the period has replies.
+
+The tiles above the charts include **Reply rate**: replies divided by messages sent in the period, or a dash when nothing was sent. Each chart has a **Show the numbers as a table** option with the same figures. When nothing has been measured, a chart says "No data yet".
+
+**Reply figures can be lower than reality.** Replies and bounces to email sent from custom email accounts are not detected: for email, Vectorae checks only a connected Gmail mailbox. So for accounts that send from custom email accounts the reply counts, the reply rate and the reply outcomes are lower than the true numbers.
+
+## What does the "Sending now" panel mean?
+
+**Sending now**, at the top of **Analytics**, lists each campaign with its state, when it last sent, how many messages it sent today, how many are due now and when its next message is scheduled. Mail goes out in rounds, and the panel refreshes by itself. Each campaign shows a state:
+
+- **Sending:** a message of this campaign left within the last sending round. It does not mean a message is leaving this second.
+- **Queued:** messages are due and the next sending round will try them. Queued is not a promise to send: a mailbox's daily limit, the send window or a missing sender can still hold each message.
+- **Waiting for approval:** messages are due and are held until today's sending is approved (see [Daily send approval and notifications](39-daily-send-approval-and-notifications.md)).
+- **Scheduled:** messages are scheduled, none before the next sending round.
+- **Paused:** the campaign is paused or stopped, so nothing is sent.
+- **Idle:** nothing is scheduled.
+- **No sender** is shown instead of Queued when email is due but the account has no mailbox that can send it. Connect a mailbox to send those messages.
 
 ## How does attribution decide which message earned a meeting?
 

@@ -165,7 +165,7 @@ Authorization is the neighbouring recovery routes': the signed-in account or its
 
 The web app shows `message` as it is (`sourceErrorMessage`). The connector tool answers the same sentence as a tool error.
 
-Autopilot's own sourcing (`autopilot._source`) still creates its batch without this check or the lock. It is left as it is: Autopilot sources once per strategy (M-46), and Run Pipeline refuses to source beside it.
+Autopilot's own sourcing (`autopilot.start_sourcing`) still creates its batch without this check or the lock. It is left as it is: Autopilot sources once per strategy (M-46), and Run Pipeline refuses to source beside it. Quickstart is the same: `app/services/quickstart.py` (start_impl) builds its `LeadBatch` after the plan-room check only, with neither `batch_in_flight` nor the strategy lock. Both are open under GAP-LV-23.
 
 ## Run Pipeline
 
@@ -192,4 +192,4 @@ A refusal is shown in the server's words. The lead-search sentence is shown once
 - Clearing is not safe while the worker is down or behind (above): a search whose next stage is only waiting in the queue reads as stalled, and nothing here can see the queue.
 - The audit action has a sentence (`security_audit.ACTION_LABELS`), but its details (the count, the batch ids, the stages) are not shown on the Security page: `SAFE_DETAIL_KEYS` is limited to the actions `security_audit.py` declares itself.
 - Autopilot's own batch (`AutopilotLaunch.batch_id`) is never cleared from the launch row: after a clear Autopilot proceeds with the leads it has and still sources once per strategy (M-46).
-- Autopilot's `_source` does not ask `batch_in_flight` (see "Find leads").
+- Autopilot's `start_sourcing` and Quickstart's `start_impl` do not ask `batch_in_flight` (see "Find leads"; GAP-LV-23).

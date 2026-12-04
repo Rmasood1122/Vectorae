@@ -18,8 +18,11 @@ New code should import app.core.crypto directly instead of this module.
 from app.core.crypto import (
     decrypt as decrypt_str,
     decrypt_json,
+    decrypt_link_json,
     encrypt as encrypt_str,
     encrypt_json,
+    encrypt_link_json,
 )
 
-__all__ = ["encrypt_str", "decrypt_str", "encrypt_json", "decrypt_json"]
+__all__ = ["encrypt_str", "decrypt_str", "encrypt_json", "decrypt_json",
+           "encrypt_link_json", "decrypt_link_json"]

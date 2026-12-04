@@ -206,9 +206,37 @@ def sign_in_state(db: Session, user_id: uuid.UUID, family_id: uuid.UUID,
     return _family_item(list(rows), current_family=None, connector_names={}, now=now)
 
 
-def end_sign_in(db: Session, person: User, family_id: uuid.UUID, *, is_current: bool,
+def live_sign_in(db: Session, user_id: uuid.UUID, family_id: uuid.UUID | None,
+                 now: datetime | None = None) -> bool:
+    """Is this one of the user's own web or app sign-ins, and LIVE right now
+    (not signed out, not ended, not expired)?
+
+    This is the test for "which sign-in is asking". Existing is not enough: a
+    sign-in that was ended keeps a working access token until it expires
+    (ACCESS-TOKEN LAG in app/api/account_security.py) and still holds its dead
+    refresh token, so "the family exists" let an ended sign-in name itself and
+    sign the live ones out. A connector is never the sign-in a person acts
+    from."""
+    if family_id is None:
+        return False
+    state = sign_in_state(db, user_id, family_id, now)
+    return state is not None and state["active"] and state["kind"] == "sign_in"
+
+
+# end_sign_in's answer when the caller's own sign-in cannot be shown to be live.
+CALLER_UNKNOWN = "caller_unknown"
+
+
+def end_sign_in(db: Session, person: User, family_id: uuid.UUID, *,
+                acting_family_id: uuid.UUID | None,
                 request: Request | None = None, now: datetime | None = None) -> dict | None:
     """End one of this person's sign-ins. None = not theirs (404).
+
+    `acting_family_id` is the sign-in the request came from. Unless it is one
+    of this person's own LIVE sign-ins (live_sign_in), nothing is ended and
+    the answer is CALLER_UNKNOWN: a sign-in that has itself been ended must
+    not be able to end the others one by one. The rule lives here, not in the
+    route, so every caller gets it.
 
     Idempotent: ending a sign-in that is already over changes nothing, writes
     no second audit row and says "already_ended". Commits.
@@ -217,22 +245,29 @@ def end_sign_in(db: Session, person: User, family_id: uuid.UUID, *, is_current: 
     state = sign_in_state(db, person.id, family_id, now)
     if state is None:
         return None
+    is_current = acting_family_id is not None and acting_family_id == family_id
     if not state["active"]:
-        return {"status": "already_ended", "kind": state["kind"]}
+        return {"status": "already_ended", "kind": state["kind"], "current": is_current}
+    if not live_sign_in(db, person.id, acting_family_id, now):
+        return {"status": CALLER_UNKNOWN, "kind": state["kind"], "current": False}
     auth_sessions.revoke_family(db, family_id, auth_sessions.USER_REVOKED, now)
     security_audit.record(
         db, action=security_audit.AUTH_SESSION_REVOKED, request=request,
         user_id=person.id, target_type="auth_session_family", target_id=family_id,
         details={"current": bool(is_current), "connector": state["kind"] == "connector"})
     db.commit()
-    return {"status": "revoked", "kind": state["kind"]}
+    return {"status": "revoked", "kind": state["kind"], "current": is_current}
 
 
 def end_other_sign_ins(db: Session, person: User, keep_family_id: uuid.UUID, *,
                        request: Request | None = None, now: datetime | None = None) -> int:
-    """End every sign-in of this person except `keep_family_id`. Connectors
-    are sign-ins too and are ended with the rest. Commits."""
+    """End every sign-in of this person except `keep_family_id`, which must be
+    one of their own LIVE sign-ins (live_sign_in) -- ValueError otherwise,
+    before anything is ended. Connectors are sign-ins too and are ended with
+    the rest. Commits."""
     now = now or _now()
+    if not live_sign_in(db, person.id, keep_family_id, now):
+        raise ValueError("keep_family_id is not a live sign-in of this person")
     ended = auth_sessions.revoke_other_families(
         db, person.id, keep_family_id, auth_sessions.USER_REVOKED_OTHERS, now)
     security_audit.record(

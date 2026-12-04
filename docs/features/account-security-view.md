@@ -63,15 +63,19 @@ and `exp` only. So the current sign-in is read from the **refresh** token:
   the browser already sends it to these routes, and the API reads it only beside
   `X-Auth-Transport: cookie`, the same CSRF guard `/auth/refresh` and `/auth/logout` use;
 - native app, SDK, CLI: the `refresh_token` body field of
-  `POST /auth/sessions/revoke-others`, as `/auth/logout` takes it. The two read routes take
-  no body, so for those clients no item is marked and `current_known` is false.
+  `POST /auth/sessions/revoke-others` and of `DELETE /auth/sessions/{family_id}`, as
+  `/auth/logout` takes it. The two read routes take no body, so for those clients no item is
+  marked and `current_known` is false.
 
 The token's signature is checked and its `sub` must be the signed-in person; an expired
 token still names its session. Another account's cookie marks nothing.
 
 `app/api/account_security.py` (current_family) is the one function that answers "which
-sign-in is this request": the body token, else the cookie, and only when the family exists
-for this person. The 2-step enrolment routes use the same function, because switching 2-step
+sign-in is this request": the body token, else the cookie, and only when the family is one
+of this person's own web or app sign-ins and is **live** -- not signed out, not ended, not
+expired, not a connector (`app/services/account_security.py` (live_sign_in)). An ended
+sign-in still holds a working access token and its dead refresh token; it is never taken
+for "this device", and the list marks no ended sign-in as current. The 2-step enrolment routes use the same function, because switching 2-step
 verification on ends every other sign-in (`docs/features/two-step-verification.md`).
 
 ### `DELETE /auth/sessions/{family_id}` — end one sign-in
@@ -80,6 +84,11 @@ Uses the existing `auth_sessions.revoke_family` with the new reason `revoked_by_
 
 - Not this person's family, or unknown: **404 `session_not_found`**, the same body for both
   (R-C4).
+- The request does not name a **live** sign-in of this person (no refresh cookie and no
+  `refresh_token` in the body, or the sign-in it names has ended): **409
+  `current_session_unknown`**, nothing ended. The rule is in the service
+  (`account_security.end_sign_in` answers `CALLER_UNKNOWN`), so a sign-in that was itself
+  ended cannot end the others one by one with the access token it still holds.
 - Already ended: **200 `{"status": "already_ended"}`**, nothing changed and no second audit
   row. The call is idempotent.
 - The sign-in the request came from: allowed. The refresh cookie is cleared in the same
@@ -90,9 +99,10 @@ Uses the existing `auth_sessions.revoke_family` with the new reason `revoked_by_
 ### `POST /auth/sessions/revoke-others` — sign out everywhere else
 
 Ends every live sign-in of the person except the current one, **connectors included**
-(reason `revoked_by_user_others`). When the current sign-in cannot be identified the
-answer is **409 `current_session_unknown`** and nothing is revoked: guessing would sign
-the caller out too.
+(reason `revoked_by_user_others`). When the current sign-in cannot be identified, **or
+has itself ended**, the answer is **409 `current_session_unknown`** and nothing is revoked:
+guessing would sign the caller out too, and an ended sign-in must not sign the live ones
+out (`account_security.end_other_sign_ins` raises before anything is ended).
 
 **Pre-session refresh tokens are ended too** (Security-page check S3). A refresh token
 issued before migration 0052 has no `jti` and therefore no `auth_sessions` row to revoke; it
@@ -243,7 +253,9 @@ event and resets (M-105). Server error text is shown as sent.
 - **No proof of device.** A user agent is self-reported and can be forged.
 - **No retention policy.** Rows are kept as before; this change adds no deletion job and
   states no retention period anywhere. Account erasure already deletes `auth_sessions`
-  and scrubs IP, user agent and details from kept security rows.
+  and scrubs IP, user agent and details from kept security rows. Both tables are in the
+  account export (`app/services/account_export.py` (OWNERSHIP) lists `auth_sessions` and
+  `security_audit_events`), so sign-in history, with its IP address and user agent, is exported.
 - **No instant cut-off for a browser.** See "Access-token lag".
 - **Sign-up and background refreshes are not activity.** A session started by
   `/auth/signup`, or by exchanging a pre-session refresh token, appears in the sign-in
@@ -265,8 +277,13 @@ event and resets (M-105). Server error text is shown as sent.
 - **Timing.** Both refused paths now run one password hash and one bookkeeping write (see
   "No enumeration"). That makes them the same shape; it has not been measured against a
   deployed API, and the two writes touch different rows.
-- **Rows for unknown addresses** are never pruned: one count-only row per fifteen-minute
-  window in which someone tried an address with no account.
+- **Rows for unknown addresses are kept and nothing deletes them.** A failed sign-in to an
+  address with no account writes, or increments, one `auth.sign_in_failed` row per
+  fifteen-minute window (`AUTH_WINDOW_SECONDS`) that holds a count and names no account, no
+  email address, no IP and no device (`app/services/account_security.py`
+  (note_failed_sign_in)). No job, route or erasure removes these rows: they belong to no
+  account, so account erasure does not reach them. No retention period is set or stated for
+  them anywhere.
 - **The pre-session cut-off reads the audit log.** If audit rows were ever pruned sooner
   than `JWT_REFRESH_TTL_SECONDS`, a pruned row would stop cutting tokens off. Nothing prunes
   them today.

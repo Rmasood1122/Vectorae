@@ -145,7 +145,7 @@ async def suspend_user(
     success = AdminService.suspend_user(db, user_id=user_id, reason=body.reason, suspended_by=admin.email)
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
-    logger.info("admin.user_suspended", user_id=user_id, by=admin.email)
+    logger.info("admin.user_suspended", user_id=user_id, by=str(admin.id))
     return {"status": "suspended", "user_id": user_id}
 
 
@@ -193,7 +193,7 @@ async def update_user_plan(
         "msg": f"Plan changed to '{body.plan}' by {admin.email}. Reason: {body.reason}",
     })
     db.commit()
-    logger.info("admin.plan_updated", user_id=user_id, plan=body.plan, by=admin.email)
+    logger.info("admin.plan_updated", user_id=user_id, plan=body.plan, by=str(admin.id))
     return {"status": "updated", "user_id": user_id, "plan": body.plan}
 
 
@@ -409,7 +409,7 @@ async def reset_circuit_breaker(provider: str, admin=Depends(require_admin)) -> 
     if not cb:
         raise HTTPException(status_code=404, detail=f"No circuit breaker for '{provider}'")
     cb.record_success()
-    logger.info("admin.circuit_breaker_reset", provider=provider, by=admin.email)
+    logger.info("admin.circuit_breaker_reset", provider=provider, by=str(admin.id))
     return {"status": "reset", "provider": provider, "new_state": "CLOSED"}
 
 
@@ -460,7 +460,7 @@ async def list_playbook_scores(
 async def recompute_playbook(admin=Depends(require_admin)) -> dict:
     from app.workers.learning_tasks import run_strategy_aggregation
     run_strategy_aggregation.delay()
-    logger.info("admin.playbook_recompute_triggered", by=admin.email)
+    logger.info("admin.playbook_recompute_triggered", by=str(admin.id))
     return {"status": "triggered"}
 
 
@@ -484,7 +484,7 @@ async def reset_rate_limits(
 ) -> dict:
     """Clear all rate-limit counters for a user (support action)."""
     deleted = reset_user_rate_limits(user_id)
-    logger.info("admin.rate_limits_reset", user_id=user_id, keys_deleted=deleted, by=admin.email)
+    logger.info("admin.rate_limits_reset", user_id=user_id, keys_deleted=deleted, by=str(admin.id))
     return {"status": "reset", "user_id": user_id, "keys_deleted": deleted}
 
 
@@ -932,7 +932,7 @@ def growth_dashboard(
     """
     from app.services import growth_dashboard as growth  # noqa: PLC0415
 
-    logger.info("admin.growth_dashboard_read", by=viewer.email, days=days)
+    logger.info("admin.growth_dashboard_read", by=str(viewer.id), days=days)
     return growth.build(db, days=days)
 
 
@@ -984,7 +984,7 @@ def decide_identity_review(
     identity_svc.review(db, user, decision=body.decision, reviewer_email=admin.email,
                         note=body.note)
     logger.info("admin.identity_review", user_id=user_id, decision=body.decision,
-                by=admin.email)
+                by=str(admin.id))
     return identity_svc.review_out(user)
 
 
@@ -1015,16 +1015,86 @@ def list_security_events(
             for r in rows]
 
 
-@router.post("/rotate-encryption-key")
-async def rotate_encryption_key(
+# ---------------------------------------------------------------------------
+# Encryption key rotation (SECURITY.md, docs/features/key-rotation.md).
+# Self-contained block. The key itself is changed by a person in the hosting
+# dashboard; these two routes never see, return or log a key or a value.
+# ---------------------------------------------------------------------------
+
+class RotateKeyIn(BaseModel):
+    # True: report what would be re-encrypted and write nothing.
+    dry_run: bool = False
+    # The ADMINISTRATOR's own current 2-step verification code: required when
+    # the administrator has 2-step on. No length constraint (M-101).
+    two_step_code: Optional[str] = None
+    two_step_method: Optional[str] = None
+
+
+@router.get("/encryption-key/preflight")
+def encryption_key_preflight(
     db: Session = Depends(get_db),
-    admin=Depends(require_admin),
+    admin: User = Depends(require_admin),
 ) -> dict:
-    from app.core.crypto import rotate_all_secrets
-    logger.info("admin.encryption_key_rotation_started", by=admin.email)
-    result = rotate_all_secrets(db)
-    logger.info("admin.encryption_key_rotation_completed", **result, by=admin.email)
-    return {**result, "status": "ok"}
+    """Read-only: does every stored secret decrypt, how many values does each
+    column hold, and do link tokens (unsubscribe links) verify under the
+    configured keys? Run it BEFORE changing any variable and again after a
+    rotation. Returns names, counts, state words and row ids -- never a
+    value, a key or a token. Admin only; API keys refused (require_admin)."""
+    from app.services import key_rotation  # noqa: PLC0415
+
+    enforce_rate_limit(f"user:{admin.id}", "admin_key_preflight", "RATE_LIMIT_AUTH",
+                       AUTH_WINDOW_SECONDS)
+    return key_rotation.preflight(db)
+
+
+@router.post("/rotate-encryption-key")
+def rotate_encryption_key(
+    request: Request,
+    body: Optional[RotateKeyIn] = Body(default=None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Re-encrypt every stored secret under ENCRYPTION_KEY, reading the ones
+    still under ENCRYPTION_KEY_PREVIOUS. `{"dry_run": true}` writes nothing
+    and returns the counts the real run would.
+
+    Refused with 409 when there is no usable, different previous key
+    (nothing to rotate from). Admin only (API keys refused), rate limited
+    per administrator, and it needs the administrator's OWN current 2-step
+    code when they have 2-step on (403 `two_step_required` without one). The
+    security audit row and the log line carry counts only. Safe to repeat:
+    a second run rotates nothing. A value no key can read is reported by
+    table and row id and left exactly as it is."""
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.core import crypto  # noqa: PLC0415
+    from app.services import key_rotation, security_audit, two_step  # noqa: PLC0415
+
+    enforce_rate_limit(f"user:{admin.id}", "admin_rotate_encryption_key", "RATE_LIMIT_AUTH",
+                       AUTH_WINDOW_SECONDS)
+    dry_run = bool(body.dry_run) if body else False
+    try:
+        two_step.step_up(db, admin, body.two_step_method if body else None,
+                         body.two_step_code if body else None,
+                         action="admin_rotate_encryption_key", request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
+    admin_id = admin.id                     # read before the per-column commits
+    logger.info("admin.encryption_key_rotation_started", admin_id=str(admin_id),
+                dry_run=dry_run)
+    try:
+        result = key_rotation.run(db, dry_run=dry_run)
+    except crypto.RotationRefused as exc:
+        raise HTTPException(status_code=409, detail={"error": exc.code,
+                                                     "message": exc.message}) from None
+    security_audit.record(
+        db, request=request, user_id=admin_id, target_type="encryption_key",
+        action=(key_rotation.AUDIT_KEY_ROTATION_DRY_RUN if dry_run
+                else key_rotation.AUDIT_KEY_ROTATED),
+        details=key_rotation.audit_details(result))
+    db.commit()
+    logger.info("admin.encryption_key_rotation_completed", admin_id=str(admin_id),
+                **key_rotation.audit_details(result))
+    return result
 
 
 @router.get("/config-warnings")

@@ -97,8 +97,10 @@ def _send(to: str | None, subject: str, lines: list[str]) -> None:
     try:
         send_email(to=to, subject=subject, html=html, text=text)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("calendar email to %s failed (%s): %s", to,
-                       type(exc).__name__, exc)
+        from app.services.email_sender import recipient_ref  # noqa: PLC0415
+
+        logger.warning("calendar email failed recipient=%s (%s)", recipient_ref(to),
+                       type(exc).__name__)
 
 
 def _confirmation_emails(session: Session, booking: CalendarBooking,

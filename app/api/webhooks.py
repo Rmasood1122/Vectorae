@@ -38,6 +38,7 @@ from app.integrations.calendly import (
     verify_webhook_signature,
 )
 from app.services import notifications
+from app.services.email_sender import recipient_ref
 from app.services import sequence_engine as engine
 from app.services import webhook_claims
 
@@ -134,10 +135,10 @@ def _process_calendly_event(db: Session, payload: dict, event_id: str) -> dict:
     tenant_id = tenant_id_from_payload(payload)
     if tenant_id is None:
         logger.warning(
-            "calendly booking for %s carried no usable tenant id (event=%s, "
+            "calendly booking (invitee %s) carried no usable tenant id (event=%s, "
             "id=%s) - quarantined, no lead matched. A link generated before "
             "tenant tagging, or an organically-found one.",
-            email, event_type, event_id,
+            recipient_ref(email), event_type, event_id,
         )
         return {"ok": True, "matched": False, "reason": "no tenant id",
                 "quarantined": True}

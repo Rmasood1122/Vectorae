@@ -39,6 +39,11 @@ sources:
   - docs/features/two-step-verification.md
   - docs/features/account-security-view.md
   - app/api/workspaces.py
+  - app/api/webhook_targets.py
+  - app/api/share_links.py
+  - app/api/smtp_accounts.py
+  - app/api/account_data.py
+  - app/services/custom_smtp_service.py
   - frontend/src/app/(app)/team/page.tsx
   - frontend/src/components/shell/Shell.tsx
   - frontend/src/lib/storage.ts
@@ -97,12 +102,13 @@ Connected assistants (a Claude or ChatGPT connector you approved) are listed too
 - **Sign out** ends one sign-in, after you confirm. Signing out the device you are using takes you to the sign-in page.
 - **Sign out everywhere else** ends every sign-in except the one you are using, connected assistants included.
 - A browser or app you sign out this way can keep working for a short while, until its current access pass runs out (see "How long do I stay signed in?"). It cannot renew it. A connected assistant stops immediately.
+- Both buttons work only from a sign-in that is itself still active. If Vectorae cannot tell which sign-in you are using, or that sign-in has already been ended, nothing is signed out and you are asked to sign in again and retry. A device that was signed out cannot use the time it has left to sign your other devices out.
 
 Under the list are two charts, **Sign-ins per day** and **Sign-ins by device**. They count only the sign-ins shown in the list above them: one page of the list, and only active sign-ins unless **Show ended sign-ins** is ticked. When the list has more pages, the charts say how many sign-ins they counted out of how many. They are not a full history.
 
 ## What does Recent activity show, and what does the Security page not do?
 
-On the same **Security** tab, **Recent activity** lists the security events on your account, newest first: sign-ins, failed sign-ins (a wrong password), sign-outs, password changes and resets, API keys created or revoked, connected assistants approved or disconnected, data exports, deletions and similar events. Each one shows the time and, for things you did yourself, the network address and device. For something done by someone else, the entry says who in general terms: **By a member of your workspace**, **By a Vectorae administrator** (for example an administrator re-sending your verification email or turning off your 2-step verification), or **By Vectorae, automatically**. It never shows that person's name, network address or device. Repeated failed sign-ins in a short period are shown as one entry with a count.
+On the same **Security** tab, **Recent activity** lists the security events on your account, newest first: sign-ins, failed sign-ins (a wrong password), sign-outs, password changes and resets, API keys created or revoked, sending mailboxes connected or removed, 2-step verification events (a method switched on or removed, a code accepted or refused, recovery codes used or replaced), connected assistants approved or disconnected, data exports, deletions and similar events. Each one shows the time and, for things you did yourself, the network address and device. For something done by someone else, the entry says who in general terms: **By a member of your workspace**, **By a Vectorae administrator** (for example an administrator re-sending your verification email or turning off your 2-step verification), or **By Vectorae, automatically**. It never shows that person's name, network address or device. Repeated failed sign-ins in a short period are shown as one entry with a count.
 
 What this page does not do:
 
@@ -154,10 +160,10 @@ The rules, so you know what to expect:
 - An authenticator code works once. A code from the 30 seconds before or after the current one is accepted, to allow for a clock that is slightly off.
 - An emailed or texted code works once and for 10 minutes. Only the newest code works.
 - After your password is accepted you have about 5 minutes to enter a code. After 5 wrong codes, or when the time is up, you start again with your password.
-- After 10 wrong codes within 15 minutes at sign-in, sign-in codes are refused for that account for 15 minutes, then work again. Nobody is locked out permanently.
+- After 10 wrong codes within 15 minutes at sign-in, sign-in codes are refused for that account for 15 minutes, then work again. During that pause a correct code and a recovery code are refused too. Nobody is locked out permanently.
 - Wrong codes entered on a device that is already signed in (for example while creating an API key) are counted separately, with the same numbers. They pause actions that need a code on signed-in devices. They never stop you signing in.
 - After 3 wrong codes Vectorae emails your account address to say so, at most once an hour. The email contains no code. If it was not you, someone knows your password: change it.
-- At most 10 codes an hour are emailed or texted to one account. Past that, a sign-in code asked for from a network address that has had fewer than 2 sign-in codes in the hour is still sent, up to 20 codes an hour for the account in all. This stops someone who knows your password from using up your codes from one place. Asking for a code in one sign-in attempt does not cancel the code sent for another.
+- At most 10 codes an hour are emailed or texted to one account. Past that, a sign-in code is still sent only when it is asked for from a network address your account has signed in from, with a code, in the last 90 days: up to 2 an hour for each such address, and up to 20 codes an hour for the account in all. This keeps some codes for you when someone who knows your password uses up the rest. From an address you have never signed in from, you then wait until the hour moves on; the authenticator app and recovery codes are not sent, so they still work. Asking for a code in one sign-in attempt does not cancel the code sent for another.
 - A wrong password gets the same "invalid email or password" message whether or not 2-step verification is on.
 
 ## How do I change or turn off 2-step verification?
@@ -170,7 +176,7 @@ If you lose every method and your recovery codes, ask an administrator of your V
 
 - **API keys are separate credentials.** Switching 2-step verification on does not sign out or revoke an API key, and a key is never asked for a code. Revoke the keys you do not want. While 2-step verification is on, an API key cannot create another key, invite a workspace member, change a member's role or change your password.
 - **A connected assistant you approve afterwards** (Claude or ChatGPT) is asked for a code once, when you approve it, and then keeps working without one until you disconnect it.
-- **What does ask for a current code** while 2-step verification is on: signing in, changing any 2-step setting, creating an API key, approving a connected assistant, inviting someone to your workspace, changing a member's role, and changing your password. Other settings do not, including webhooks, share links and sending mailboxes: someone using a device where you are still signed in can change those.
+- **What does ask for a current code** while 2-step verification is on: signing in, changing any 2-step setting, creating an API key, approving a connected assistant, inviting someone to your workspace, changing a member's role, and changing your password. Other actions do not, so someone using a device where you are still signed in can do them: adding a webhook, creating a share link, adding a sending mailbox or changing its password, registering a phone for push notifications, pre-authorizing sending, connecting Slack or choosing its channel, connecting a CRM and syncing leads to it, and creating a client workspace or its sending domain. Downloading your data and deleting your account ask for your password, not a code.
 - **A device that is already signed in is not asked for a code on every action.** If a signed-in device is stolen or infected, sign it out from **Where you're signed in** and change your password.
 - **A device you sign out can keep working for a short while** (15 minutes by default), until its current access pass runs out (see "How long do I stay signed in?").
 - **Text message codes are the weakest method.** A phone number can be moved to another SIM card without your phone. Prefer the authenticator app.

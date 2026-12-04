@@ -56,21 +56,20 @@ def ensure_admin_from_env(session, admin_email: str | None) -> bool:
 
     if user is None:
         logger.error(
-            "ADMIN_EMAIL=%s is set but no user with that address exists, so "
+            "ADMIN_EMAIL is set but no user with that address exists, so "
             "nothing was promoted. Create it with: "
-            "python -m app.cli.create_admin --email %s   "
+            "python -m app.cli.create_admin --email <the ADMIN_EMAIL address>   "
             "(or sign up with that address, then restart).",
-            email, email,
         )
         return False
 
     if bool(getattr(user, "is_admin", False)):
-        logger.info("ADMIN_EMAIL=%s is already an admin", email)
+        logger.info("the ADMIN_EMAIL account (user %s) is already an admin", user.id)
         return False
 
     user.is_admin = True
     session.commit()
-    logger.warning("Promoted %s to admin via ADMIN_EMAIL", email)
+    logger.warning("Promoted user %s to admin via ADMIN_EMAIL", user.id)
     return True
 
 

@@ -34,6 +34,7 @@ sources:
   - docs/VERIFICATION_REPORT.md
   - docs/program/BASELINE.md
   - app/api/auth.py
+  - app/services/custom_smtp_service.py
 ---
 
 # What is Vectorae?
@@ -48,7 +49,7 @@ The work happens in a fixed order. Each stage has its own help article.
 2. **Research.** Vectorae runs a research pipeline for that strategy: 72 steps if you described past clients, or 144 steps if you did not. It runs once per strategy, not once per prospect.
 3. **Verification.** The finished strategy is checked against 10 criteria, including a legal and compliance check. Leads cannot be sourced and outreach cannot start until the strategy is verified.
 4. **Lead sourcing.** Vectorae searches for people who match the strategy, adds details about them, finds and checks their email address, and removes anyone on the suppression list.
-5. **Writing and sending.** Each email is written for one specific person at the moment it is sent (a WhatsApp template's wording is fixed; only its variables are filled per person). Messages are then sent automatically from your connected Gmail account (or the deployment's WhatsApp Business number), inside send windows and daily limits.
+5. **Writing and sending.** Each email is written for one specific person at the moment it is sent (a WhatsApp template's wording is fixed; only its variables are filled per person). Messages are then sent automatically from your custom email accounts or, when you have none that is active, your connected Gmail account (or the deployment's WhatsApp Business number), inside send windows and daily limits.
 6. **Follow-up.** Later steps go out after the delay you set. When someone replies, their sequence stops.
 7. **Booking and meetings.** Vectorae has its own booking pages and a meeting room for notes and an AI summary.
 8. **Learning.** Results are rolled up every night and fed into the starting point for new strategies.

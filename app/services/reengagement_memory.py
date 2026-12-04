@@ -262,7 +262,8 @@ def _clean_extraction(data: object, body: str, today: date) -> dict:
     # so it is kept only when the reply contains it. A paraphrase or an
     # invented reason becomes no reason, and the brief says so.
     if text and not grounding.appears_in(text, body):
-        logger.info("re-engagement reason %r is not in the reply; not kept", text[:80])
+        logger.info("re-engagement reason (%d chars) is not in the reply; not kept",
+                    len(text))
         text = ""
     return {"reason_kind": kind, "reason_text": text or None, "return_on": return_on}
 

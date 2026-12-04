@@ -10,6 +10,13 @@ sources:
   - app/api/leads.py
   - app/api/schemas.py
   - app/workers/lead_tasks.py
+  - app/services/lead_search_cursor.py
+  - app/services/pipeline_run.py
+  - app/services/lead_search_recovery.py
+  - frontend/src/components/pipeline/ClearStalledSearch.tsx
+  - frontend/src/components/strategy/LeadRecoveryCard.tsx
+  - docs/features/stuck-lead-search.md
+  - docs/features/run-pipeline.md
   - app/integrations/apollo.py
   - app/integrations/hunter.py
   - app/integrations/base.py
@@ -52,6 +59,8 @@ Once a strategy is verified, Vectorae can find people who match it, look up thei
 Open the verified strategy's page. In the **1. Find leads** card, enter **How many leads** (1 to 25 per click; the form starts at 5) and press **Find leads**. Vectorae shows "Finding leads. This takes a few minutes." and the list fills in as leads move through the stages.
 
 Sourcing is refused for a strategy whose status is not `verified`.
+
+A new search cannot be started for a strategy while another search for the same strategy is still running. Vectorae answers that a lead search for this strategy is already running and that no second search was started, because two searches at once pay for the same leads twice. Wait for it to finish, then try again. If the earlier search stopped and never finished, the message says so instead and points you to **Clear stuck search** (see [What is "Clear stuck search"?](#what-is-clear-stuck-search)).
 
 Vectorae builds the search from the strategy's research: job titles, industries, locations, company size ranges and keywords from the ideal customer profile. For a local business with a service area, the location is your city or postcode instead (the radius is not sent to the lead provider). Through the API a request can ask for up to 1,000 leads, but one sourcing run is capped at 200 by default.
 
@@ -133,9 +142,19 @@ When a strategy is full, a new sourcing request is refused with an upgrade messa
 
 ## What if a search finds nobody or a stage fails?
 
-- **Apollo returns no one.** The search stops at the first empty page and the run finishes with no new leads. No message says so; the list simply does not grow. The search uses all of the profile's titles, industries, locations, company sizes and keywords, so a narrow profile can return few or no people. Industries are first matched against Apollo's own industry names (for example "hospital & health care"); if that finds nobody, the search runs once more with the industries as free-text keywords.
+- **Apollo returns no one.** Each Apollo search for a strategy continues from where the last search with the same criteria stopped, so a later search reads new people instead of the same ones again. When Apollo has no more people for those criteria, the search ends and the run records that the list is used up; the search after that starts again from the beginning of the list, which finds anyone who has appeared since and skips everyone already in the strategy. The app shows no message for this; the list simply does not grow. Changing the criteria starts a new list from the beginning. The search uses all of the profile's titles, industries, locations, company sizes and keywords, so a narrow profile can return few or no people. Industries are first matched against Apollo's own industry names (for example "hospital & health care"); if that finds nobody, the search runs once more with the industries as free-text keywords.
 - **People are skipped** when they are already in the strategy, suppressed, on one of your exclusion lists (if your administrator turned those on), or beyond your plan's lead limit.
 - **A stage errors** (for example a provider is down or a key is wrong): it is retried up to 3 times, 30 seconds apart, and resumes where it stopped. The error is recorded but not shown in the app.
+
+## What is "Clear stuck search"?
+
+A lead search that stops part-way without finishing stays listed as running, and no new search starts for that strategy while it is listed. **Clear stuck search** is how you end it yourself.
+
+- **Where it is.** On the strategy's page, in the **Stuck leads** card. It also appears in the result of **Run pipeline** (on **Pipeline**, and **Run pipeline now** on **Campaigns**) when Vectorae reports that the lead search "stopped and never finished".
+- **What it does.** Pressing **Clear stuck search** first shows what would be cleared: which search, the stage it stopped at, when it last moved and how many leads it holds. Press **Yes, clear it** to go ahead, or **Cancel** to change nothing. Clearing marks the stopped search as failed, so that a new search can start.
+- **What it does not do.** It deletes no lead and changes no lead. It starts nothing and costs nothing; the next search is paid for like any other.
+- **Afterwards.** Run the pipeline again to start a new lead search. Clearing does not do that for you. The confirmation may also list what you can do with the leads the stopped search already holds.
+- **When not to use it.** Do not clear a search that may still be running. A search that made progress recently is left alone, and Vectorae tells you so. A search whose next step is only waiting its turn can look stopped; clearing it ends that search for good, and the new search pays for sourcing again. When this may be the case, the preview shows a caution above the confirmation. If you are not sure, wait and check again later.
 
 ## Can I upload my own contact list?
 

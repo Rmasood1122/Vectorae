@@ -74,11 +74,11 @@ def loom_embed_id(share_url: str | None) -> str | None:
 
 
 def make_token(lead_id: uuid.UUID) -> str:
-    return crypto.encrypt_json({"lead_id": str(lead_id), "purpose": PURPOSE})
+    return crypto.encrypt_link_json({"lead_id": str(lead_id), "purpose": PURPOSE})
 
 
 def parse_token(token: str) -> uuid.UUID:
-    data = crypto.decrypt_json(token)
+    data = crypto.decrypt_link_json(token)
     if data.get("purpose") != PURPOSE:
         raise ValueError("not a video page token")
     return uuid.UUID(data["lead_id"])

@@ -234,7 +234,8 @@ def run_checks(db: Session, user_id, now: datetime | None = None) -> dict:
             client = mailreach.get_client(db, user_id)
             mailreach_data = client.account_health(address) if client else None
         except Exception as exc:  # noqa: BLE001 -- optional enrichment
-            logger.warning("mailreach health for %s failed: %s", address, exc)
+            logger.warning("mailreach health for a mailbox of user %s failed: %s", user_id,
+                           type(exc).__name__)
         if mailreach_data and mailreach_data.get("score") is not None:
             source = "mailreach"
             if mailreach_data["score"] < score:

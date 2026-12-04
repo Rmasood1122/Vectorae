@@ -37,6 +37,12 @@ sources:
   - docs/program/BASELINE.md
   - app/services/daily_send_approval.py
   - app/services/send_diagnostics.py
+  - app/services/pipeline_run.py
+  - app/services/lead_search_recovery.py
+  - app/services/custom_smtp_service.py
+  - frontend/src/components/pipeline/ClearStalledSearch.tsx
+  - docs/features/stuck-lead-search.md
+  - docs/features/send-stagger.md
   - frontend/src/components/strategy/SendDiagnosticsPanel.tsx
 ---
 
@@ -104,13 +110,18 @@ Open **Settings** › **Integrations** and find the **Gmail** card.
 
 Leads can only be sourced for a strategy that passed all 10 verification checks. Otherwise you see "leads can only be sourced for a strategy that passed all 10 verification passes". If the strategy is full for your plan, you get a 402 instead.
 
+A new search is also refused while another search for the same strategy is still running: Vectorae says "A lead search for this strategy is already running" and starts no second search. Wait for it to finish, then try again.
+
+If Vectorae says the lead search "stopped and never finished", that search is stuck and blocks every new search. Open the strategy's page and, in the **Stuck leads** card, press **Clear stuck search**, check what it shows and press **Yes, clear it**. Clearing deletes no lead. Then run the pipeline again to start a new search; clearing does not start it for you. Do not clear a search that may still be running. See [Lead sourcing and email verification](06-lead-sourcing-and-email-verification.md#what-is-clear-stuck-search).
+
 ## Nothing is sending. Why?
 
 Open the strategy and look at the **Why isn't this sending?** panel. It lists, for each channel, everything that is stopping messages right now, in plain words, with what to do and a link to fix it. It uses the same checks as sending itself. You can also check these in order:
 
 1. **Is the campaign paused?** On **Campaigns**, a "Campaign paused" banner shows the reason. Press **Resume** when ready.
 2. **Is it inside the send window?** By default, messages go out between 09:00 and 17:00 in the lead's time zone (UTC if unknown), on weekdays only.
-3. **Has today's limit been reached?** By default a Gmail mailbox sends at most 100 messages a day. A newly connected mailbox starts at 10 a day and adds 10 each day until it reaches that limit.
+3. **Which mailbox is sending, and has today's limit been reached?** Custom email accounts send first; Gmail is used only when you have no active custom email account. When every active custom email account has reached its daily limit, the email waits; it is not sent from Gmail instead. By default a Gmail mailbox sends at most 100 messages a day. A newly connected mailbox starts at 10 a day and adds 10 each day until it reaches that limit.
+   **Are first emails still being paced?** The first email of a sequence is spaced out rather than sent all at once: with the default settings, about 30 first emails for each account in a single sending round. The rest wait for the next round. Follow-ups are not paced this way.
 4. **Is the mailbox paused or slowed?** Look at **Settings** › **Deliverability**. A paused mailbox needs **Resume**.
 5. **Is a message waiting for review?** Held messages wait in the send-review queue until approved.
    **Has today's automatic sending been approved?** Automatic messages wait until the account owner or a manager approves today's sending for that channel (the banner at the top of each page links to the approval page). Approving only email leaves LinkedIn waiting.

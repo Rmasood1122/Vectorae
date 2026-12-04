@@ -15,8 +15,17 @@ key pasted into a Zap must not be able to read it or sign anyone out.
 issue_access_token carries sub/typ/iat/exp only), so the current sign-in is
 read from the REFRESH token: the HttpOnly cookie, which the browser sends to
 /auth/* and the API reads only beside X-Auth-Transport (the CSRF guard in
-app/api/auth.py), or -- for the native app, SDK and CLI, on the POST only --
-the request body, as /auth/logout takes it. With neither, no item is marked.
+app/api/auth.py), or -- for the native app, SDK and CLI, on the POST and the
+DELETE -- the request body, as /auth/logout takes it. With neither, no item
+is marked.
+
+ONLY A LIVE SIGN-IN CAN END ANOTHER. The sign-in a request names counts only
+while it is LIVE (account_security.live_sign_in). One that was signed out or
+ended keeps a working access token until it expires (below) and still holds
+its dead refresh token; if "the family exists" were enough it could name
+itself and sign the owner out. So both routes that end a sign-in answer 409
+`current_session_unknown` unless the caller's own sign-in is shown to be
+live, and the list marks no ended sign-in as "this device".
 
 ACCESS-TOKEN LAG. Ending a sign-in refuses its next refresh. The access token
 that device already holds is stateless and keeps working until it expires
@@ -36,10 +45,8 @@ from app.api.auth import (
     RefreshIn,
     _clear_refresh_cookie,
     _presented_refresh_token,
-    _wants_cookie,
 )
 from app.api.deps import get_current_user
-from app.config import settings
 from app.core.rate_limiting import enforce_rate_limit
 from app.db.base import get_db
 from app.db.models import User
@@ -56,9 +63,9 @@ READ_WINDOW_SECONDS = 60
 API_KEY_REFUSED = ("Account security is for the signed-in person: sign in to "
                    "Vectorae to use it. API keys are not accepted here.")
 SESSION_NOT_FOUND = "That sign-in was not found on your account."
-CURRENT_SESSION_UNKNOWN = ("We could not tell which sign-in this request came from, so "
-                           "nothing was signed out. Sign out the others one at a time, or "
-                           "sign in again and retry.")
+CURRENT_SESSION_UNKNOWN = ("We could not tell which sign-in this request came from, or "
+                           "that sign-in has ended, so nothing was signed out. Sign in "
+                           "again and retry.")
 
 
 def _person(request: Request, user: User) -> User:
@@ -83,22 +90,19 @@ def _family_of_token(token: str | None, person: User) -> uuid.UUID | None:
         return None
 
 
-def _cookie_family(request: Request, person: User) -> uuid.UUID | None:
-    if not _wants_cookie(request):
-        return None
-    return _family_of_token(request.cookies.get(settings.auth_refresh_cookie_name), person)
-
-
 def current_family(db: Session, request: Request, person: User,
                    body_token: str | None = None) -> uuid.UUID | None:
     """The sign-in this request came from -- named by the refresh token in the
-    body, else by the refresh cookie -- when it is this person's own and still
-    exists. None when it cannot be told: callers that would end the OTHER
-    sign-ins refuse then, rather than guess. Shared with the 2-step enrolment
-    routes (app/api/two_step.py)."""
+    body, else by the refresh cookie -- when it is this person's own and LIVE
+    (account_security.live_sign_in). None when it cannot be told, or when the
+    sign-in it names has ended: an ended sign-in still holds a working access
+    token and its dead refresh token, and must not be taken for "this
+    device". Callers that would end OTHER sign-ins refuse on None, rather
+    than guess. Shared with the 2-step enrolment routes (app/api/two_step.py).
+    """
     body = RefreshIn(refresh_token=body_token) if body_token else None
     family = _family_of_token(_presented_refresh_token(request, body), person)
-    if family is None or account_security.sign_in_state(db, person.id, family) is None:
+    if not account_security.live_sign_in(db, person.id, family):
         return None
     return family
 
@@ -120,16 +124,17 @@ def list_sessions(request: Request,
     person = _person(request, current_user)
     enforce_rate_limit(f"user:{person.id}", "account_security_read",
                        "RATE_LIMIT_GET", READ_WINDOW_SECONDS)
-    current = _cookie_family(request, person)
+    # The cookie only (a GET has no body), and only while that sign-in is
+    # live: an ended one is listed as ended, never as "this device".
+    current = current_family(db, request, person)
     items, total = account_security.list_sign_ins(
         db, person.id, limit=limit, offset=offset, active_only=active_only,
         current_family=current)
-    if current is not None and account_security.sign_in_state(db, person.id, current) is None:
-        current = None
     return {
         "items": items, "total": total, "limit": limit, "offset": offset,
-        # False = the request carried no refresh cookie, so no item can be
-        # marked "this device" (the native app, an SDK).
+        # False = the request carried no refresh cookie (the native app, an
+        # SDK) or the sign-in it names has ended, so no item is marked
+        # "this device".
         "current_known": current is not None,
         "access_token_lifetime_seconds": account_security.access_token_lifetime_seconds(),
     }
@@ -137,18 +142,28 @@ def list_sessions(request: Request,
 
 @router.delete("/auth/sessions/{family_id}")
 def revoke_session(family_id: uuid.UUID, request: Request, response: Response,
+                   body: RefreshIn | None = Body(default=None),
                    db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)) -> dict:
     """End one sign-in. Another account's id, or an unknown one, is the same
-    404. Ending the sign-in this request came from behaves like signing out."""
+    404. Ending the sign-in this request came from behaves like signing out.
+
+    Refused (409) unless the request names a LIVE sign-in of this person --
+    the refresh cookie, or `refresh_token` in the body for the native app,
+    SDK and CLI -- so a sign-in that was itself ended cannot end the others
+    one by one with the access token it still holds."""
     person = _person(request, current_user)
     enforce_rate_limit(f"user:{person.id}", "account_security_revoke", "RATE_LIMIT_AI_ACTION")
-    is_current = _cookie_family(request, person) == family_id
-    result = account_security.end_sign_in(db, person, family_id, is_current=is_current,
+    acting = current_family(db, request, person, body.refresh_token if body else None)
+    result = account_security.end_sign_in(db, person, family_id, acting_family_id=acting,
                                           request=request)
     if result is None:
         raise HTTPException(status_code=404, detail={
             "error": "session_not_found", "message": SESSION_NOT_FOUND})
+    if result["status"] == account_security.CALLER_UNKNOWN:
+        raise HTTPException(status_code=409, detail={
+            "error": "current_session_unknown", "message": CURRENT_SESSION_UNKNOWN})
+    is_current = result["current"]
     if is_current:
         _clear_refresh_cookie(response)
     if result["status"] == "already_ended":
@@ -168,15 +183,21 @@ def revoke_other_sessions(request: Request, body: RefreshIn | None = Body(defaul
                           db: Session = Depends(get_db),
                           current_user: User = Depends(get_current_user)) -> dict:
     """Sign out everywhere else: end every sign-in except the one this
-    request came from. Refused (409) when that one cannot be identified,
-    rather than guessing and signing this device out too."""
+    request came from. Refused (409) when that one cannot be identified or
+    has itself ended, rather than guessing and signing this device out too --
+    or letting an ended sign-in sign the live ones out."""
     person = _person(request, current_user)
     enforce_rate_limit(f"user:{person.id}", "account_security_revoke", "RATE_LIMIT_AI_ACTION")
     keep = current_family(db, request, person, body.refresh_token if body else None)
     if keep is None:
         raise HTTPException(status_code=409, detail={
             "error": "current_session_unknown", "message": CURRENT_SESSION_UNKNOWN})
-    ended = account_security.end_other_sign_ins(db, person, keep, request=request)
+    try:
+        ended = account_security.end_other_sign_ins(db, person, keep, request=request)
+    except ValueError:      # it ended between the check above and here
+        raise HTTPException(status_code=409, detail={
+            "error": "current_session_unknown",
+            "message": CURRENT_SESSION_UNKNOWN}) from None
     if ended == 0:
         message = "There was nowhere else to sign out."
     else:

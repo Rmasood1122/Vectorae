@@ -206,6 +206,10 @@ ACTION_LABELS: dict[str, str] = {
                                "to an account"),
     "admin.verification_email": ("An administrator asked for a new verification email to "
                                  "be sent to an account"),
+    "admin.encryption_key_rotated": ("An administrator re-encrypted the stored secrets "
+                                     "under a new encryption key"),
+    "admin.encryption_key_rotation_dry_run": ("An administrator checked what an encryption "
+                                              "key rotation would change"),
     "lead_search.stalled_cleared": "A lead search that had stopped was cleared",
     "sequence.launch_lawful_basis": "The lawful-basis statement was confirmed for a launch",
     "sequence.auto_enroll_on": "Automatic enrolment was switched on for a sequence",

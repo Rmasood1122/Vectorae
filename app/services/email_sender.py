@@ -12,9 +12,9 @@ the EMAIL_PROVIDER setting.
     resend   HTTPS POST to api.resend.com.        Production.
     smtp     Plain SMTP.                          Mailtrap sandbox locally,
                                                   any relay in production.
-    console  Logs the whole message, sends none.  Local dev with no creds.
-                                                  REFUSED when APP_ENV is
-                                                  production (see below).
+    console  Prints the whole message to the  Local dev with no creds.
+             developer's terminal, sends      REFUSED when APP_ENV is
+             none.                            production (see below).
     memory   Appends to SENT_MESSAGES, sends none. The test suite asserts on it.
 
 WHAT IS LOGGED (R-S5)
@@ -31,6 +31,19 @@ show a developer the mail. So it must never run where the mail is real:
 production start-up already refuses EMAIL_PROVIDER=console
 (app/core/production_guard.py), and `_send_console` refuses again at send
 time, which also covers a worker process that never ran the start-up check.
+And it does not write to the application log at all: it prints through its
+own logger (DEV_CONSOLE_LOGGER), which has its own stdout handler, does not
+propagate, and is used only when APP_ENV is a development value
+(app.config.DEBUG_ROUTE_ENVS). Anywhere else -- staging, a preview -- the
+transport still sends nothing and says so in one line with no address,
+subject or body.
+
+WHAT AN ERROR CARRIES
+`EmailSendError` is logged by its callers (`logger.error("... %s", exc)`),
+so its text is safe by construction: a fixed sentence, the HTTP or SMTP
+status code, and a category from a fixed vocabulary. The provider's
+response body and the SMTP server's reply are NOT in it -- both quote the
+recipient address -- and are not kept anywhere.
 
 WHY THE PROVIDER IS EXPLICIT AND NOT INFERRED
 A tempting design is "use Resend if RESEND_API_KEY is set, else log". That
@@ -53,8 +66,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import os
+import re
 import smtplib
 import ssl
+import sys
 from email.message import EmailMessage
 
 import httpx
@@ -77,10 +93,33 @@ NO_RECIPIENT_REF = "rcpt:-"
 
 
 class EmailSendError(ClientHunterError):
-    """The message could not be handed to the transport. Can carry the
-    provider's response text: never put in an API response as is."""
+    """The message could not be handed to the transport.
+
+    The text is built here from fixed sentences, a status code and a
+    category (`_category`), never from the provider's response or the SMTP
+    server's reply, so logging it cannot print a recipient address. Still
+    not for an API response as is (it names configuration variables)."""
 
     user_safe = False
+
+
+#: A provider's own error category is used only when it looks like one: a
+#: short lower-case identifier ("validation_error", "rate_limit_exceeded").
+#: Anything else -- a sentence, an address, a quoted field -- is dropped.
+_CATEGORY = re.compile(r"[a-z][a-z0-9_]{1,39}")
+
+_HTTP_CATEGORIES = {401: "unauthorized", 403: "forbidden", 404: "not_found",
+                    409: "conflict", 422: "validation_error", 429: "rate_limited"}
+
+
+def _category(status_code: int, provider_name: object = None) -> str:
+    """A fixed-vocabulary reason for an HTTP refusal: the provider's error
+    `name` when it is a plain identifier, else one derived from the status."""
+    if isinstance(provider_name, str) and _CATEGORY.fullmatch(provider_name):
+        return provider_name
+    if status_code in _HTTP_CATEGORIES:
+        return _HTTP_CATEGORIES[status_code]
+    return "provider_error" if status_code >= 500 else "rejected"
 
 
 # In-process capture for EMAIL_PROVIDER=memory. Tests read this; nothing in
@@ -115,6 +154,35 @@ def recipient_ref(address: str | None) -> str:
     except Exception:  # noqa: BLE001 -- no key, no reference; the send goes on
         return NO_RECIPIENT_REF
     return f"rcpt:{digest[:12]}"
+
+
+#: The console transport's own logger. NOT the application log: it does not
+#: propagate, and its one handler writes to stdout. Used only in development.
+DEV_CONSOLE_LOGGER = "vectorae.dev.console_mail"
+
+
+def _is_development() -> bool:
+    """APP_ENV is one of the development values (the list that also gates
+    the debug routes). Unset means the settings default."""
+    from app.config import DEBUG_ROUTE_ENVS  # noqa: PLC0415
+
+    env = (os.getenv("APP_ENV", "") or settings.app_env or "").strip().lower()
+    return env in DEBUG_ROUTE_ENVS
+
+
+def _dev_console_logger() -> logging.Logger:
+    dev = logging.getLogger(DEV_CONSOLE_LOGGER)
+    dev.propagate = False               # never the application log
+    dev.setLevel(logging.INFO)
+    if not any(getattr(h, "_dev_console", False) for h in dev.handlers):
+        handler = logging.StreamHandler(sys.stdout)
+        handler._dev_console = True  # type: ignore[attr-defined]
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        dev.addHandler(handler)
+    for handler in dev.handlers:        # stdout as it is NOW (it can be replaced)
+        if getattr(handler, "_dev_console", False):
+            handler.setStream(sys.stdout)
+    return dev
 
 
 def _from_header() -> str:
@@ -153,13 +221,20 @@ def _send_resend(to: str, subject: str, html: str, text: str) -> str:
             timeout=settings.email_send_timeout_seconds,
         )
     except httpx.HTTPError as exc:
-        raise EmailSendError(f"resend request failed: {exc}") from exc
+        # The exception's own text can quote the request; its type cannot.
+        raise EmailSendError(
+            f"resend request failed: {type(exc).__name__}") from None
     if resp.status_code >= 400:
-        # The body carries Resend's own reason (unverified domain, bad key,
-        # rate limit). Truncated because it goes into a log line, not a page.
+        # Resend's reason is its error `name` (validation_error,
+        # missing_api_key, rate_limit_exceeded ...). Its `message` and the
+        # raw body quote the recipient, so neither is read into the error.
+        try:
+            provider_name = resp.json().get("name")
+        except (ValueError, AttributeError):
+            provider_name = None
         raise EmailSendError(
             f"resend rejected the message: HTTP {resp.status_code} "
-            f"{resp.text[:300]}"
+            f"({_category(resp.status_code, provider_name)})"
         )
     try:
         message_id = resp.json().get("id", "")
@@ -194,7 +269,12 @@ def _send_smtp(to: str, subject: str, html: str, text: str) -> str:
                 server.login(settings.smtp_user, settings.smtp_password)
             server.send_message(message)
     except (smtplib.SMTPException, OSError) as exc:
-        raise EmailSendError(f"smtp send failed: {exc}") from exc
+        # An SMTP reply names the address it refused (SMTPRecipientsRefused
+        # is a dict keyed by it): keep the type and the numeric code only.
+        code = getattr(exc, "smtp_code", None)
+        detail = f" (SMTP {code})" if isinstance(code, int) else ""
+        raise EmailSendError(
+            f"smtp send failed: {type(exc).__name__}{detail}") from None
     return ""
 
 
@@ -208,7 +288,14 @@ def _send_console(to: str, subject: str, html: str, text: str) -> str:
             "EMAIL_PROVIDER=console is refused in production: it delivers nothing and "
             "writes the whole message to the log. Set EMAIL_PROVIDER=resend (or smtp)."
         )
-    logger.warning(
+    if not _is_development():
+        # Not production, not a developer's machine (staging, a preview):
+        # nothing is sent and nothing of the message is printed.
+        logger.warning(
+            "EMAIL NOT SENT (EMAIL_PROVIDER=console) recipient=%s; the message is "
+            "shown only when APP_ENV is a development value", recipient_ref(to))
+        return ""
+    _dev_console_logger().warning(
         "EMAIL NOT SENT (EMAIL_PROVIDER=console). to=%s subject=%s\n"
         "----- text body -----\n%s\n---------------------",
         to,

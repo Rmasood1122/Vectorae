@@ -1,6 +1,6 @@
 # ERRORS.md — Vectorae error taxonomy
 
-Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`.
+Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`. The `two_step_*`, `lead_search_*`, `smtp_account_removed`, account-security and admin-email rows of §3 and §6 items 9-11 were verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`).
 The seven `standing_*` rows in §3 and §6 step 8 were verified 2026-12-03 against branch commit `54df2bba`.
 Enforced by `scripts/agent/check_agent_config.py` (run by `tests/test_agent_config.py`):
 every machine-readable `"error"` code and every `ComplianceError` code in `app/` must
@@ -83,8 +83,11 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `standing_duration_invalid` | 422 | `detail={error,message}` | no, send 1 to 365 days together with `auto_enroll: true` | `message` (`auto_enroll_days` must be between 1 and 365, or it was sent while automatic enrolment is off) | none | backend | `app/api/sequences.py` (standing_duration_invalid) via `app/services/standing_enrollment.py` (DurationInvalid) |
 | `smtp_account_removed` | 409 | `detail={error,message}` | no, add the mailbox again as a new one | `message` (the mailbox was removed and its stored password erased; it cannot be tested, given a password or switched back on) | none | backend | `app/services/custom_smtp_service.py` (smtp_account_removed) via `app/api/smtp_accounts.py` (removed_detail) |
 | `review_already_decided` | 409 | `detail={error,message}` | no | `message` (says whether it was approved or rejected) | none | backend | `app/services/send_review.py` (review_already_decided) |
+| `rotation_no_previous_key` | 409 | `detail={error,message}` | no, set `ENCRYPTION_KEY_PREVIOUS` to the old key on the API and the worker first | `message` (names variables, never a value); nothing was read or written | none | backend | `app/core/crypto.py` (rotation_no_previous_key) via `app/api/admin.py` (rotate_encryption_key) |
+| `rotation_previous_key_invalid` | 409 | `detail={error,message}` | no, paste the old key again | `message` (`ENCRYPTION_KEY_PREVIOUS` is set and is not a Fernet key; the value is not echoed) | none | backend | `app/core/crypto.py` (rotation_previous_key_invalid) via `app/api/admin.py` (rotate_encryption_key) |
+| `rotation_previous_key_is_current` | 409 | `detail={error,message}` | no, `ENCRYPTION_KEY` must hold the NEW key | `message` (both variables hold the same key, so there is nothing to rotate) | none | backend | `app/core/crypto.py` (rotation_previous_key_is_current) via `app/api/admin.py` (rotate_encryption_key) |
 | `session_not_found` | 404 | `detail={error,message}` | no | `message` (that sign-in is not on your account; another account's id answers the same) | none | backend | `app/api/account_security.py` (session_not_found) |
-| `current_session_unknown` | 409 | `detail={error,message}` | no, send the refresh cookie or name the session in the body | `message` (the request did not say which sign-in it came from, so nothing was signed out) | none | backend | `app/api/account_security.py` (current_session_unknown) |
+| `current_session_unknown` | 409 | `detail={error,message}` | no, send the refresh cookie or name the session in the body | `message` (the request did not say which sign-in it came from, or that sign-in has ended, so nothing was signed out; `POST /auth/sessions/revoke-others` and `DELETE /auth/sessions/{family_id}`) | none | backend | `app/api/account_security.py` (current_session_unknown) |
 | `security_api_key_refused` | 403 | `detail={error,message}` | no | `message` (account security needs a signed-in person, not an API key) | none | backend | `app/api/account_security.py` (security_api_key_refused) |
 | `two_step_api_key_refused` | 403 | `detail={error,message}` | no | `message` (2-step verification is managed by the signed-in person, not an API key; with 2-step on, a key also cannot create a key, invite a member, change a role or change the password) | none | backend | `app/services/two_step.py` (two_step_api_key_refused) via `app/api/two_step.py` (to_http) |
 | `two_step_password_incorrect` | 400 | `detail={error,message}` | no, re-enter the password | fixed sentence; 400 not 401 so the web client does not try to refresh | none | backend | `app/services/two_step.py` (two_step_password_incorrect) via `app/api/two_step.py` (to_http) |
@@ -164,3 +167,17 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
    `copy_claims_research: ` and `copy_signoff_placeholder: ` are copy-guard holds
    (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `daily_send_approval: ` waits for the owner
    (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.
+9. "No new leads" with a batch listed as running: read `lead_batches.error` and `updated_at`. An
+   `error` that starts `stalled lead search cleared` on a `FAILED` batch is a person's clear
+   (`app/services/lead_search_recovery.py` (CLEARED_PREFIX)), not a failure, and a stage task that
+   arrives later returns `{"skipped": "cleared"}`. 409 `lead_search_in_flight` with
+   `action: "clear_stalled"` names a batch silent for longer than `pipeline_run.stalled_after()`;
+   check `/health` reads `celery: ok` before clearing it (`docs/features/stuck-lead-search.md`).
+10. 429 `two_step_locked` is a database lock, not the Redis limiter: `two_step_settings.locked_until`
+   pauses the sign-in second step and `step_up_locked_until` pauses step-ups on signed-in devices,
+   separately, and each ends by itself (`app/services/two_step.py` (lock_scope)). A person locked
+   out with no working method uses a recovery code or `POST /admin/users/{id}/two-step/reset`.
+11. 409 `smtp_account_removed` is final for that mailbox id: the password was erased
+   (`app/services/custom_smtp_service.py` (remove_account)). Add the mailbox again as a new one.
+   A plain 403 `account suspended` from `POST /auth/login` means the password was right and the
+   account is suspended (`app/api/auth.py` (login)); it is free text, not a registered code.

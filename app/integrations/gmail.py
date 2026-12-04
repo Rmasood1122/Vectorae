@@ -94,12 +94,12 @@ class ChannelNotReady(NotImplementedError):
 
 
 def make_state(user_id: uuid.UUID) -> str:
-    return crypto.encrypt_json({"user_id": str(user_id), "nonce": uuid.uuid4().hex})
+    return crypto.encrypt_link_json({"user_id": str(user_id), "nonce": uuid.uuid4().hex})
 
 
 def parse_state(state: str) -> uuid.UUID:
     try:
-        return uuid.UUID(crypto.decrypt_json(state)["user_id"])
+        return uuid.UUID(crypto.decrypt_link_json(state)["user_id"])
     except Exception as exc:
         raise ValueError("invalid or tampered OAuth state") from exc
 

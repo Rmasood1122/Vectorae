@@ -166,7 +166,8 @@ def second_pass(classification: str, from_address: str | None, subject: str | No
         return classification
     automated, reason = is_automated(from_address, subject, body)
     if automated:
-        logger.info("reply from %s reclassified %s -> automated_response (%s)",
-                    from_address, classification, reason)
+        # No sender address: it is the lead's (R-S5). The caller knows the reply.
+        logger.info("reply reclassified %s -> automated_response (%s)",
+                    classification, reason)
         return AUTOMATED
     return classification

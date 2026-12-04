@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import jwt
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.config import settings
 from app.db import models as m
@@ -85,6 +86,18 @@ def _sign_in_with(api, two_step, secret, clock, email=ALICE):
     challenge = _login(api, email).json()["challenge"]
     return api.post("/auth/login/2fa", json={
         "challenge": challenge, "method": "totp", "code": _code(two_step, secret, clock)})
+
+
+def _signed_in_from(db, two_step, user, ip, *, second_step=True):
+    """A sign-in of this account made from `ip`. With second_step it is what
+    POST /auth/login/2fa leaves behind (the session row carrying the caller's
+    address, and its grant); without, a password-only sign-in."""
+    request = SimpleNamespace(client=SimpleNamespace(host=ip), headers={})
+    tokens = auth_sessions.issue_session_tokens(db, user, request=request)
+    if second_step:
+        two_step.grant_family(db, user.id, tokens.family_id, two_step.GRANT_SECOND_STEP)
+        db.commit()
+    return tokens
 
 
 def _settings_row(db, user):
@@ -293,6 +306,29 @@ class TestM1EnablingEndsOtherSignIns:
                         json={"refresh_token": mine["refresh_token"]}).status_code == 200
         assert api.post("/auth/refresh",
                         json={"refresh_token": _SIGN_IN[alice.id][0]}).status_code == 401
+
+    def test_n1_the_sign_in_it_ended_cannot_sign_the_owner_out(
+            self, api, db_session, two_step, alice, clock):
+        """Security re-review N1. The sign-in that switching 2-step on ENDED
+        still holds a working access token and its dead refresh token: it
+        must not be able to name itself as "this device" and end the rest."""
+        old = _login(api).json()        # someone with the password, before 2-step
+        _enable_totp(api, two_step, alice, clock)
+        assert api.post("/auth/refresh",
+                        json={"refresh_token": old["refresh_token"]}).status_code == 401
+        headers = _bearer(old["access_token"])
+        resp = api.post("/auth/sessions/revoke-others", headers=headers,
+                        json={"refresh_token": old["refresh_token"]})
+        assert resp.status_code == 409, resp.text
+        assert _error(resp) == "current_session_unknown"
+        one = api.request("DELETE", f"/auth/sessions/{_SIGN_IN[alice.id][1]}",
+                          headers=headers, json={"refresh_token": old["refresh_token"]})
+        assert one.status_code == 409 and _error(one) == "current_session_unknown"
+        assert _events(db_session, security_audit.AUTH_OTHER_SESSIONS_REVOKED) == []
+        assert _events(db_session, security_audit.AUTH_SESSION_REVOKED) == []
+        # The owner's sign-in -- the one that switched 2-step on -- still renews.
+        assert api.post("/auth/refresh",
+                        json={"refresh_token": _SIGN_IN[alice.id][0]}).status_code == 200
 
     def test_api_keys_are_not_revoked(self, api, db_session, two_step, alice, clock):
         _row, key = api_keys_svc.create(db_session, alice.id, "Zap")
@@ -580,42 +616,213 @@ class TestL3SendingCannotBeTurnedOnTheOwner:
                                                  "code": my_code})
         assert done.status_code == 200, done.text
 
-    def test_one_address_cannot_spend_the_owners_share_of_the_hourly_cap(
-            self, api, db_session, two_step, alice, clock, mailbox):
-        _enable_email(api, alice, mailbox)                 # 1 code (the enrolment)
-        attacker, owner = "198.51.100.7", "203.0.113.20"
-        refused = None
-        for _ in range(two_step.SENDS_PER_HOUR + 2):
-            clock.advance(minutes=2)
-            token = two_step.start_challenge(db_session, alice, persistent=True)["challenge"]
+    # N2 (security re-review). The reserve past SENDS_PER_HOUR used to go to
+    # ANY address with fewer than two sign-in codes this hour -- and the
+    # address is whatever the proxy chain reports, which a caller may choose.
+    # The requirement changed: the reserve belongs only to an address this
+    # account SIGNED IN from with its second step. The two tests that asserted
+    # the old rule (a fresh address still gets a code; rotating addresses reach
+    # the ceiling) are replaced by the ones below.
+
+    def _spend_the_base_cap(self, db, two_step, user, clock, *, rotate=True):
+        """Someone with the password asks for sign-in codes until well past
+        every limit: from a different address on every request, or (rotate
+        off) from one. Returns what each request got."""
+        outcomes = []
+        for n in range(two_step.SENDS_PER_HOUR_CEILING + 6):
+            clock.advance(seconds=61)
+            token = two_step.start_challenge(db, user, persistent=True)["challenge"]
             try:
-                two_step.send_login_code(db_session, token, "email", ip=attacker)
+                two_step.send_login_code(db, token, "email",
+                                         ip=f"198.51.100.{n if rotate else 7}")
+                outcomes.append("sent")
             except two_step.TwoStepError as exc:
-                refused = exc.code
-        assert refused == "two_step_send_limit"
+                outcomes.append(exc.code)
+        return outcomes
+
+    def _send(self, db, two_step, user, clock, ip):
+        clock.advance(seconds=61)
+        token = two_step.start_challenge(db, user, persistent=True)["challenge"]
+        two_step.send_login_code(db, token, "email", ip=ip)
+        return token
+
+    def test_n2_an_attacker_rotating_addresses_stops_at_the_base_cap(
+            self, db_session, two_step, alice, clock, mailbox, api):
+        _enable_email(api, alice, mailbox)                 # 1 code (the enrolment)
+        before = len(mailbox)
+        outcomes = self._spend_the_base_cap(db_session, two_step, alice, clock)
+        assert outcomes.count("sent") == two_step.SENDS_PER_HOUR - 1
+        assert set(outcomes[two_step.SENDS_PER_HOUR - 1:]) == {"two_step_send_limit"}
+        assert len(mailbox) - before == two_step.SENDS_PER_HOUR - 1
+
+    def test_n2_the_owner_on_an_address_they_signed_in_from_still_gets_a_code(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        _enable_email(api, alice, mailbox)
+        home = "203.0.113.20"
+        _signed_in_from(db_session, two_step, alice, home)
+        self._spend_the_base_cap(db_session, two_step, alice, clock)
         sent = len(mailbox)
-        # The owner, from another address, still gets a code and signs in.
-        token = two_step.start_challenge(db_session, alice, persistent=True)["challenge"]
-        two_step.send_login_code(db_session, token, "email", ip=owner)
+        token = self._send(db_session, two_step, alice, clock, home)
         assert len(mailbox) == sent + 1
         done = api.post("/auth/login/2fa", json={"challenge": token, "method": "email",
                                                  "code": _last_code(mailbox)})
         assert done.status_code == 200, done.text
+        # The reserve is small: two codes an hour for that address, no more.
+        self._send(db_session, two_step, alice, clock, home)
+        with pytest.raises(two_step.TwoStepError) as refused:
+            self._send(db_session, two_step, alice, clock, home)
+        assert refused.value.code == "two_step_send_limit"
+        assert len(mailbox) == sent + two_step.SENDS_RESERVED_PER_ADDRESS
 
-    def test_the_reserve_is_small_and_the_account_has_a_ceiling(
-            self, db_session, two_step, alice, clock, mailbox, api):
+    def test_n2_one_address_cannot_spend_the_owners_share(
+            self, api, db_session, two_step, alice, clock, mailbox):
         _enable_email(api, alice, mailbox)
+        attacker, home = "198.51.100.7", "203.0.113.20"
+        _signed_in_from(db_session, two_step, alice, home)
+        refused = None
+        for _ in range(two_step.SENDS_PER_HOUR + 2):
+            try:
+                self._send(db_session, two_step, alice, clock, attacker)
+            except two_step.TwoStepError as exc:
+                refused = exc.code
+        assert refused == "two_step_send_limit"
+        sent = len(mailbox)
+        self._send(db_session, two_step, alice, clock, home)
+        assert len(mailbox) == sent + 1
+
+    def test_n2_the_owner_on_a_brand_new_address_is_refused_after_the_cap(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        """The documented residual: past the cap a code goes only to an
+        address the account has signed in from. The owner on a new network
+        waits, or uses the authenticator app or a recovery code."""
+        _enable_email(api, alice, mailbox)
+        _signed_in_from(db_session, two_step, alice, "203.0.113.20")
+        self._spend_the_base_cap(db_session, two_step, alice, clock, rotate=False)
+        sent = len(mailbox)
+        with pytest.raises(two_step.TwoStepError) as refused:
+            self._send(db_session, two_step, alice, clock, "192.0.2.44")
+        assert refused.value.code == "two_step_send_limit"
+        assert refused.value.status_code == 429 and refused.value.retry_after >= 1
+        assert len(mailbox) == sent
+
+    def test_n2_below_the_cap_a_new_address_is_served_as_before(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        _enable_email(api, alice, mailbox)
+        sent = len(mailbox)
+        self._send(db_session, two_step, alice, clock, "192.0.2.44")
+        self._send(db_session, two_step, alice, clock, None)
+        assert len(mailbox) == sent + 2
+
+    def test_n2_a_sign_in_that_never_passed_the_second_step_earns_no_reserve(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        """Someone with the password could sign in BEFORE 2-step was on, from
+        as many addresses as they liked. Those sign-ins were ended when it was
+        switched on and hold no grant: their addresses are not the owner's."""
+        early = [f"198.51.100.{n}" for n in range(200, 206)]
+        for ip in early:
+            _signed_in_from(db_session, two_step, alice, ip, second_step=False)
+        _enable_email(api, alice, mailbox)
+        self._spend_the_base_cap(db_session, two_step, alice, clock, rotate=False)
+        sent = len(mailbox)
+        for ip in early:
+            with pytest.raises(two_step.TwoStepError) as refused:
+                self._send(db_session, two_step, alice, clock, ip)
+            assert refused.value.code == "two_step_send_limit"
+        assert len(mailbox) == sent
+
+    def test_n2_the_account_ceiling_holds_whatever_the_addresses(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        _enable_email(api, alice, mailbox)
+        known = [f"203.0.113.{n}" for n in range(1, 13)]
+        for ip in known:
+            _signed_in_from(db_session, two_step, alice, ip)
+        self._spend_the_base_cap(db_session, two_step, alice, clock)
         outcomes = []
-        for n in range(two_step.SENDS_PER_HOUR_CEILING + 6):
-            clock.advance(seconds=61)
-            token = two_step.start_challenge(db_session, alice, persistent=True)["challenge"]
-            try:      # a different address every time: the worst case
-                two_step.send_login_code(db_session, token, "email", ip=f"198.51.100.{n}")
+        for ip in known:
+            try:
+                self._send(db_session, two_step, alice, clock, ip)
                 outcomes.append("sent")
             except two_step.TwoStepError as exc:
                 outcomes.append(exc.code)
-        assert outcomes.count("sent") == two_step.SENDS_PER_HOUR_CEILING - 1
-        assert set(outcomes[two_step.SENDS_PER_HOUR_CEILING - 1:]) == {"two_step_send_limit"}
+        extra = two_step.SENDS_PER_HOUR_CEILING - two_step.SENDS_PER_HOUR
+        assert outcomes == ["sent"] * extra + ["two_step_send_limit"] * (len(known) - extra)
+        hour_ago = clock.at - timedelta(hours=1)
+        assert db_session.execute(select(func.count()).select_from(m.TwoStepCode).where(
+            m.TwoStepCode.user_id == alice.id,
+            m.TwoStepCode.created_at > hour_ago)).scalar_one() \
+            == two_step.SENDS_PER_HOUR_CEILING
+
+    def test_n2_known_addresses_and_counts_are_per_account(
+            self, api, db_session, two_step, alice, bob, clock, mailbox):
+        _enable_email(api, alice, mailbox)
+        _enable_email(api, bob, mailbox)
+        shared = "203.0.113.20"
+        _signed_in_from(db_session, two_step, bob, shared)      # bob's, not alice's
+        self._spend_the_base_cap(db_session, two_step, alice, clock, rotate=False)
+        sent = len(mailbox)
+        with pytest.raises(two_step.TwoStepError) as refused:
+            self._send(db_session, two_step, alice, clock, shared)
+        assert refused.value.code == "two_step_send_limit"
+        assert len(mailbox) == sent
+        # Alice's spent allowance is not bob's: he is under his own cap.
+        self._send(db_session, two_step, bob, clock, "192.0.2.44")
+        assert len(mailbox) == sent + 1 and mailbox[-1]["to"] == BOB
+
+    def test_n2_an_address_is_known_for_a_bounded_time(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        _enable_email(api, alice, mailbox)
+        stale, recent = "203.0.113.20", "203.0.113.21"
+        days = two_step.KNOWN_ADDRESS_DAYS
+        for ip, age in ((stale, timedelta(days=days, minutes=1)),
+                        (recent, timedelta(days=days) - timedelta(hours=2))):
+            tokens = _signed_in_from(db_session, two_step, alice, ip)
+            db_session.execute(update(m.AuthSession)
+                               .where(m.AuthSession.family_id == tokens.family_id)
+                               .values(created_at=clock.at - age))
+        db_session.commit()
+        self._spend_the_base_cap(db_session, two_step, alice, clock)   # about 27 minutes
+        sent = len(mailbox)
+        with pytest.raises(two_step.TwoStepError):
+            self._send(db_session, two_step, alice, clock, stale)
+        self._send(db_session, two_step, alice, clock, recent)
+        assert len(mailbox) == sent + 1
+
+    def test_n2_no_address_and_the_unknown_bucket_earn_no_reserve(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        """client_ip() answers "unknown" when it cannot tell: every such
+        caller shares that word, so it is nobody's known address."""
+        _enable_email(api, alice, mailbox)
+        _signed_in_from(db_session, two_step, alice, "unknown")
+        self._spend_the_base_cap(db_session, two_step, alice, clock, rotate=False)
+        for ip in ("unknown", None, ""):
+            with pytest.raises(two_step.TwoStepError) as refused:
+                self._send(db_session, two_step, alice, clock, ip)
+            assert refused.value.code == "two_step_send_limit"
+
+    def test_n2_end_to_end_the_address_of_a_real_second_step_sign_in(
+            self, api, db_session, two_step, alice, clock, mailbox):
+        """Through the routes: POST /auth/login/2fa records the address and
+        the grant; POST /auth/login/2fa/send past the cap then serves it."""
+        secret, _ = _enable_totp(api, two_step, alice, clock)
+        api.post("/auth/two-step/email/start", headers=_as(alice), json={
+            "password": PASSWORD, "two_step_code": _code(two_step, secret, clock)})
+        assert api.post("/auth/two-step/email/confirm", headers=_as(alice),
+                        json={"code": _last_code(mailbox)}).status_code == 200
+        clock.advance(seconds=30)
+        self._spend_the_base_cap(db_session, two_step, alice, clock)
+
+        def ask():
+            clock.advance(seconds=61)
+            return api.post("/auth/login/2fa/send", json={
+                "challenge": _login(api).json()["challenge"], "method": "email"})
+
+        # Nobody has signed in from this address with a second step yet.
+        over = ask()
+        assert over.status_code == 429 and _error(over) == "two_step_send_limit"
+        assert _sign_in_with(api, two_step, secret, clock).status_code == 200
+        sent = len(mailbox)
+        assert ask().status_code == 200
+        assert len(mailbox) == sent + 1
 
     def test_a_signed_in_code_cannot_use_the_reserve(
             self, api, db_session, two_step, alice, clock, mailbox):
