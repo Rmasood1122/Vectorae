@@ -253,7 +253,10 @@ def dataset_preview(strategy_id: uuid.UUID, body: PreviewRequest,
     product = db.get(Product, strategy.product_id) if strategy else None
     if product is None or product.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="strategy not found")
-    total = business_dataset.count(db, body.icp_criteria)
+    # Criteria the dataset cannot filter on are reported as matching nothing,
+    # which is what a search with them returns (business_dataset.search).
+    total = (business_dataset.count(db, body.icp_criteria)
+             if business_dataset.can_filter(body.icp_criteria) else 0)
     used = len(business_dataset.already_used(db, strategy.id))
     return {"matching": total, "already_sourced": used,
             "available": max(total - used, 0), "criteria": body.icp_criteria}

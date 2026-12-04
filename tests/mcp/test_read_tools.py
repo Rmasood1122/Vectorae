@@ -28,7 +28,7 @@ READ_TOOLS = {
     # Pipeline-health (PR3 of 4, docs/features/pipeline-health-checks.md)
     "get_pipeline_health_report",
     # Cross-workspace operations (read-only)
-    "workspace_summary", "run_outbound_in_workspace",
+    "workspace_summary",
     "get_leads_in_workspace", "list_messages_in_workspace",
     "list_sequences_in_workspace",
 }
@@ -102,6 +102,10 @@ WRITE_TOOLS = {
     # workspace's sequence and activate sequences across workspace boundaries
     # for manager workspace access to owned workspaces.
     "enroll_leads_in_sequence_cross_workspace", "activate_sequence_in_workspace",
+    # Run Pipeline in a workspace: starts paid sourcing, enrols and dispatches
+    # (docs/features/run-pipeline.md). It was listed above as a read tool
+    # while it raised for every caller; tests/mcp/test_run_outbound_tools.py.
+    "run_outbound_in_workspace",
 }
 
 
@@ -346,7 +350,6 @@ def _valid_calls(world):
         # Pipeline-health (PR3 of 4)
         ("get_pipeline_health_report", {}),
         # Cross-workspace operations (read-only)
-        ("run_outbound_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("list_sequences_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("get_leads_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
         ("list_messages_in_workspace", {"strategy_id": str(mine.strategy.id), "workspace_id": str(world.me.id)}),
@@ -355,8 +358,6 @@ def _valid_calls(world):
         # workspace-aware tools (docs/features/workspace-aware-mcp-tools.md)
         # workspace_id is validated after the account-state guards, so a
         # placeholder id correctly triggers "account suspended" on a suspended user.
-        ("run_outbound_in_workspace",
-         {"strategy_id": str(mine.strategy.id), "workspace_id": "ws-test"}),
         ("list_sequences_in_workspace",
          {"strategy_id": str(mine.strategy.id), "workspace_id": "ws-test"}),
         ("get_leads_in_workspace",

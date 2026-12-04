@@ -283,6 +283,10 @@ export interface StrategyOut {
   business_type?: string | null;
   service_area?: Record<string, unknown> | null;
   local_offer?: string | null;
+  /** GET /strategies (list) only: the product's name and the campaign state
+   *  (app/services/strategy_read.py list_owned). */
+  product_name?: string | null;
+  campaign_state?: string | null;
 }
 
 /** src/tests/statusTone.test.ts imports the strategy shape as `Strategy`,
@@ -473,6 +477,21 @@ export interface SequenceOut {
   /** sequence-campaign-duration: when set, the campaign auto-stops after
    *  this instant (null = no limit). */
   campaign_ends_at?: string | null;
+  /** Standing sequence (docs/features/standing-sequence.md), as SequenceOut in
+   *  app/api/sequences.py. Optional: absent on an older server. */
+  auto_enroll?: boolean;
+  auto_enroll_confirmed_at?: string | null;
+  auto_enroll_text_version?: string | null;
+  /** After this instant nobody NEW is enrolled; the sequence is not stopped. */
+  auto_enroll_ends_at?: string | null;
+  /** The last automatic-enrolment run: when, why it enrolled nobody (null =
+   *  it enrolled someone), and how many it enrolled. */
+  auto_enroll_last_run_at?: string | null;
+  auto_enroll_last_reason?: string | null;
+  auto_enroll_last_enrolled?: number | null;
+  /** Eligible leads the pacing caps left for the next run: not dropped, not
+   *  marked. Null when the last run was refused before pacing. */
+  auto_enroll_last_held_back?: number | null;
 }
 
 // --------------------------------------------------------------------------

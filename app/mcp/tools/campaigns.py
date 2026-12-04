@@ -100,6 +100,31 @@ def refused(call: ToolCall, tool: str, exc: HTTPException, *, target_type: str,
     return exc
 
 
+def run_pipeline_tool(call: ToolCall, tool: str, strategy_uuid) -> dict[str, Any]:
+    """The body of `run_outbound` and `run_outbound_in_workspace`: the same
+    service, rate limit and refusals as POST /strategies/{id}/run-outbound
+    (app/services/pipeline_run.py), so there is one behaviour (M-93). One
+    audit row per call, done or refused."""
+    from app.services import pipeline_run  # noqa: PLC0415
+
+    # Before the audited block: a refused loop must not write a row per call.
+    enforce_rate_limit(pipeline_run.rate_identity(call.user.id, strategy_uuid),
+                       pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
+    try:
+        strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+        problem = pipeline_run.refusal(strategy, tool)
+        if problem:
+            raise HTTPException(status_code=409, detail=problem)
+    except HTTPException as exc:
+        raise refused(call, tool, exc, target_type="strategy",
+                      target_id=strategy_uuid) from None
+    result = pipeline_run.run(call.db, strategy, call.user)
+    outcome = ("failed" if not result["ok"] else
+               "nothing_happened" if result["nothing_happened"] else result["sourcing"])
+    audit(call, tool, target_type="strategy", target_id=strategy_uuid, outcome=outcome)
+    return result
+
+
 def register(server) -> None:
 
     @server.tool(
@@ -305,54 +330,22 @@ def register(server) -> None:
         name="run_outbound",
         title="Run outbound pipeline",
         description=(
-            "Manually triggers the full outbound pipeline for a verified, active strategy: "
-            "(1) queues an autopilot advance asynchronously — sources new leads via Apollo/Hunter "
-            "using the current ICP, enriches pending leads, and enrolls verified leads into "
-            "active sequences; (2) dispatches any messages already due right now. "
-            "Safe to call at any time (idempotent). "
-            "Requires the strategy to be verified and the campaign to be active. "
-            "Call update_icp first to change the lead-search criteria. "
+            "Runs the pipeline for ONE verified, active strategy and reports what each "
+            "step really did (the web app's Run Pipeline button): (1) starts one "
+            "lead-sourcing batch with the strategy's search criteria, unless one is "
+            "already in flight or it is refused (plan lead room, spend cap, no criteria "
+            "on record); (2) enrols verified, not-yet-enrolled leads into the strategy's "
+            "standing sequence, if it has one; (3) nudges Autopilot (autopilot: queued "
+            "or off); (4) dispatches this strategy's messages that are due now. Read "
+            "`summary` and `nothing_happened`. Can start paid sourcing, so it is rate "
+            "limited per strategy. Call update_icp first to change the search criteria. "
             "Requires leadpilot:write scope."),
-        annotations=destructive("Run outbound pipeline", idempotent=True),
+        annotations=destructive("Run outbound pipeline", idempotent=False),
     )
     def run_outbound(strategy_id: str) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
         with tool_call(scope=scopes.WRITE) as call:
-            try:
-                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
-            except HTTPException as exc:
-                raise refused(call, "run_outbound", exc, target_type="strategy",
-                              target_id=strategy_uuid) from None
-            from app.db.models import StrategyStatus  # noqa: PLC0415
-
-            if strategy.status is not StrategyStatus.VERIFIED:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(f"strategy status is '{strategy.status.value}' — "
-                            "run_outbound requires a verified strategy"),
-                )
-            from app.services.sequence_engine import CAMPAIGN_ACTIVE  # noqa: PLC0415
-
-            if strategy.campaign_state != CAMPAIGN_ACTIVE:
-                raise HTTPException(
-                    status_code=409,
-                    detail="campaign is paused — resume it before running the pipeline",
-                )
-            from app.workers import autopilot_tasks  # noqa: PLC0415
-            from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
-
-            autopilot_tasks.enqueue_advance(call.db, strategy.id)
-            dispatched = dispatch_due_messages_impl(call.db)
-            audit(call, "run_outbound", target_type="strategy", target_id=strategy_uuid,
-                  outcome="queued")
-        return {
-            "summary": (f"Pipeline triggered for strategy {strategy_uuid}. "
-                        f"{len(dispatched)} message(s) dispatched now. "
-                        "Autopilot advance queued asynchronously."),
-            "strategy_id": str(strategy_uuid),
-            "advance_queued": True,
-            "messages_dispatched_now": len(dispatched),
-        }
+            return run_pipeline_tool(call, "run_outbound", strategy_uuid)
 
     @server.tool(
         name="source_dataset_leads",
@@ -407,7 +400,10 @@ def register(server) -> None:
                 criteria = extract_icp_criteria(call.db, strategy)
                 ensure_pattern_key(call.db, strategy, criteria)
             from app.services import business_dataset  # noqa: PLC0415
-            if business_dataset.count(call.db, criteria) == 0:
+            # Criteria the dataset cannot filter on (titles / sizes only) match
+            # nothing: counting them would count the whole dataset.
+            if (not business_dataset.can_filter(criteria)
+                    or business_dataset.count(call.db, criteria) == 0):
                 raise HTTPException(status_code=409, detail={
                     "error": "dataset_no_match",
                     "message": (

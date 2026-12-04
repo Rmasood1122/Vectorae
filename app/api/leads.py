@@ -123,9 +123,12 @@ def source_leads_for_strategy(
                     settings.leads_max_per_run,
                     room if room is not None else settings.leads_max_per_run)
     source_provider = business_dataset.choose_source(db, criteria, body.source)
-    if body.source == "dataset" and business_dataset.count(db, criteria) == 0:
-        # Nothing in the shared dataset matches: say so now, instead of
-        # queuing a batch that can only come back empty.
+    if body.source == "dataset" and (not business_dataset.can_filter(criteria)
+                                     or business_dataset.count(db, criteria) == 0):
+        # Nothing in the shared dataset matches -- or the criteria name nothing
+        # it can be filtered on (titles / sizes only), where "everything
+        # matches" is not a match: say so now, instead of queuing a batch
+        # that can only come back empty.
         raise HTTPException(status_code=409, detail={
             "code": "DATASET_NO_MATCH",
             "message": "No business in the shared dataset matches these criteria.",

@@ -1505,6 +1505,43 @@ class Sequence(TimestampMixin, Base):
     campaign_ends_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # --- Standing sequence (migration 0120, docs/features/standing-sequence.md)
+    # auto_enroll = "every newly verified lead of this strategy is enrolled
+    # here when its batch finalizes". The four auto_enroll_* columns are the
+    # lawful-basis confirmation given ONCE when it was switched on -- who,
+    # when, the text version and the exact text, the same shape as
+    # AutopilotLaunch. app/services/standing_enrollment.py enrols nothing
+    # unless the stored version equals the current one.
+    # Indexed: the hourly standing sweep finds every switched-on sequence in
+    # one query (standing_enrollment.sweep).
+    auto_enroll: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False, index=True
+    )
+    auto_enroll_confirmed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    auto_enroll_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    auto_enroll_text_version: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    auto_enroll_confirmed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "For a month": after this instant nobody NEW is enrolled. It bounds
+    # enrolment only -- the sequence is not completed by it, so people already
+    # enrolled receive their remaining steps (unlike campaign_ends_at above).
+    auto_enroll_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The last enrolment run's outcome, so a stop is visible on the sequence.
+    auto_enroll_last_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    auto_enroll_last_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_enroll_last_enrolled: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Eligible leads the pacing caps left for the next run ("N more waiting").
+    # NULL when the last run was refused before pacing.
+    auto_enroll_last_held_back: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # {"<reason>": "<iso ts>"} -- the owner is told once per distinct reason.
+    auto_enroll_notified_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     strategy: Mapped["Strategy"] = relationship(back_populates="sequences")
     steps: Mapped[list["SequenceStep"]] = relationship(

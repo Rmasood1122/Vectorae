@@ -1198,7 +1198,9 @@ def finalize_lead_batch(self, _prev=None, *, batch_id: str, resume: bool = False
     def impl(session: Session, bid: uuid.UUID) -> dict:
         return finalize_lead_batch_impl(session, bid, resume=resume)
 
-    return _run_stage(impl, batch_id, self)
+    result = _run_stage(impl, batch_id, self)
+    _enroll_standing(batch_id)   # after the stage returned; never raises (end of file)
+    return result
 
 
 #: LeadBatch.source_provider of a batch made for a CSV import. Never a real
@@ -1348,6 +1350,9 @@ def auto_discover_leads_impl(session: Session) -> dict:
 
     Safe to run daily: each strategy gets at most one new batch per call.
     A strategy with a batch in flight is skipped so we never double-source.
+    A strategy with no lead-search criteria on record is skipped too and
+    counted as `no_icp` (a key present only when it happened): a batch without
+    criteria is an unfiltered provider search (see _discover_for).
 
     GAP-LV-12: this used to ask `stage != FINALIZED`, which counts the
     TERMINAL `FAILED` stage as still running. No AUTOMATIC path ever resets a
@@ -1368,46 +1373,30 @@ def auto_discover_leads_impl(session: Session) -> dict:
     over two hours in sourcing would read as finished and we would pay a
     second provider run on the same ICP.
     """
-    from app.db.models import BatchStage, Product, Strategy  # noqa: PLC0415
+    from app.db.models import Product, Strategy  # noqa: PLC0415
     from app.services import sequence_engine  # noqa: PLC0415
 
-    terminal = [getattr(BatchStage, name) for name in _TERMINAL_STAGES]
-    active_strategies = session.execute(
-        select(Strategy)
+    # Ids only: a skipped strategy ends in a rollback (to release its row
+    # lock), which would expire loaded Strategy objects.
+    strategy_ids = session.execute(
+        select(Strategy.id)
         .join(Product, Product.id == Strategy.product_id)
         .where(Strategy.campaign_state == sequence_engine.CAMPAIGN_ACTIVE)
     ).scalars().all()
 
-    started = skipped = 0
-    for strategy in active_strategies:
-        # Both terminal stages are excluded in SQL, so this stays a bounded
-        # existence check: every FAILED batch a strategy ever had would
-        # otherwise be loaded in full, every day, for ever.
-        running = session.execute(
-            select(LeadBatch.id)
-            .where(LeadBatch.strategy_id == strategy.id,
-                   LeadBatch.stage.not_in(terminal))
-            .limit(1)
-        ).scalar_one_or_none()
-        if running is not None:
-            skipped += 1
-            continue
+    counts = {DISCOVERY_STARTED: 0, DISCOVERY_SKIPPED: 0, DISCOVERY_NO_ICP: 0}
+    for strategy_id in strategy_ids:
+        # Shared with the Run Pipeline button (app/services/pipeline_run.py):
+        # one in-flight rule, one source of criteria and one way to start a
+        # batch, all defined at the end of this file.
+        counts[_discover_for(session, strategy_id)] += 1
 
-        batch = LeadBatch(
-            strategy_id=strategy.id,
-            requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
-            stage=BatchStage.SOURCING,
-            source_provider=settings.lead_source_provider,
-            verifier_provider=settings.email_verifier_provider,
-        )
-        session.add(batch)
-        session.commit()
-        start_lead_chain(str(batch.id))
-        started += 1
-        logger.info("auto_discover_leads: started batch %s for strategy %s",
-                    batch.id, strategy.id)
-
-    return {"started": started, "skipped": skipped}
+    result = {"started": counts[DISCOVERY_STARTED], "skipped": counts[DISCOVERY_SKIPPED]}
+    if counts[DISCOVERY_NO_ICP]:
+        # Present only when it happened, so the two-key return every earlier
+        # reader of this job matches on is unchanged for a healthy run.
+        result["no_icp"] = counts[DISCOVERY_NO_ICP]
+    return result
 
 
 @celery_app.task(name="leadpilot.leads.auto_discover", bind=True, max_retries=1)
@@ -1423,3 +1412,221 @@ def auto_discover_leads(self):
         raise self.retry(exc=exc, countdown=300)
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------
+# Standing sequence. At the END of the file on purpose: docs cite this module
+# by line number (M-77), and code inserted above them drifts every citation.
+# --------------------------------------------------------------------------
+
+
+def _enroll_standing(batch_id: str) -> None:
+    """Called by finalize_lead_batch once the stage has returned, outside its
+    retry handling: the batch is finalized whatever enrolment does next.
+
+    Standing sequence (docs/features/standing-sequence.md): enrol the
+    strategy's newly verified leads into its auto_enroll sequence, if it has
+    one. Never raises -- sourcing has succeeded, and a failure here must not
+    fail or retry the finalize stage. Its own session, so a broken enrolment
+    cannot leave the stage's session dirty. Logs ids and counts only."""
+    session = SessionLocal()
+    try:
+        from app.db.models import Strategy as _Strategy  # noqa: PLC0415
+        from app.services import standing_enrollment  # noqa: PLC0415
+
+        batch = session.get(LeadBatch, uuid.UUID(batch_id))
+        if batch is None or batch.stage is not BatchStage.FINALIZED:
+            return                    # skipped or stopped (spend cap): not finalized
+        strategy = session.get(_Strategy, batch.strategy_id)
+        if strategy is None or not standing_enrollment.has_standing_sequence(
+                session, strategy.id):
+            return
+        outcome = standing_enrollment.enroll_new_leads(session, strategy)
+        logger.info("standing_enrollment batch=%s strategy=%s sequence=%s enrolled=%s "
+                    "held_back=%s reason=%s", batch_id, strategy.id, outcome["sequence_id"],
+                    outcome["enrolled"], outcome["held_back"],
+                    (outcome["reason"] or "").split(":")[0] or None)
+    except Exception:
+        session.rollback()
+        logger.exception("standing_enrollment_failed batch=%s", batch_id)
+    finally:
+        session.close()
+
+
+# --------------------------------------------------------------------------
+# Starting a discovery batch. Shared by the daily job above
+# (auto_discover_leads_impl) and the Run Pipeline button
+# (app/services/pipeline_run.py), so there is ONE in-flight rule and ONE way a
+# discovery batch is created. At the end of the file for the same reason as
+# the standing-sequence block (M-77).
+# --------------------------------------------------------------------------
+
+
+def batch_in_flight(session: Session, strategy_id: uuid.UUID) -> uuid.UUID | None:
+    """The id of a batch of this strategy that is still running, or None.
+
+    "In flight" is "not in a terminal stage" (FINALIZED, FAILED) and nothing
+    else -- see auto_discover_leads_impl for why this is deliberately not
+    `autopilot._batch_done`. Both terminal stages are excluded in SQL, so this
+    stays a bounded existence check: every FAILED batch a strategy ever had
+    would otherwise be loaded in full on every call."""
+    terminal = [getattr(BatchStage, name) for name in _TERMINAL_STAGES]
+    return session.execute(
+        select(LeadBatch.id)
+        .where(LeadBatch.strategy_id == strategy_id,
+               LeadBatch.stage.not_in(terminal))
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+#: Why a discovery batch could not be published, as stored on the batch. A
+#: fixed sentence: exception text never reaches a row a person reads.
+PUBLISH_FAILED_ERROR = ("sourcing chain could not be published: the batch was created but "
+                        "no worker was given it, so no provider was called")
+
+
+class DiscoveryRefused(Exception):
+    """`start_discovery_batch` created nothing."""
+
+
+class NoSearchCriteria(DiscoveryRefused):
+    """No usable lead-search criteria: the batch would be an UNFILTERED
+    provider search (source_leads_impl searches with `{}`), and a standing
+    sequence would enrol and email whoever it returned."""
+
+
+class DiscoveryInFlight(DiscoveryRefused):
+    """The strategy already has a batch running; `batch_id` is that batch."""
+
+    def __init__(self, batch_id: uuid.UUID) -> None:
+        self.batch_id = batch_id
+        super().__init__(f"batch {batch_id} is already in flight")
+
+
+class DiscoveryPublishFailed(Exception):
+    """The batch row was committed but its chain could not be published. The
+    batch has been marked FAILED, so it blocks nothing; `batch_id` names it."""
+
+    def __init__(self, batch_id: uuid.UUID) -> None:
+        self.batch_id = batch_id
+        super().__init__(f"the chain of batch {batch_id} could not be published")
+
+
+def has_search_criteria(criteria) -> bool:
+    """Would these criteria FILTER a lead search at all?
+
+    True only when at least one of the keys a source reads
+    (icp_extraction.CRITERIA_KEYS: titles, industries, locations,
+    company_size_ranges, keywords) holds a value. `{}`, `{"titles": []}` and a
+    dict of other keys all build an empty provider query
+    (apollo.icp_to_apollo_params) -- fifty arbitrary people."""
+    from app.services.icp_extraction import CRITERIA_KEYS  # noqa: PLC0415
+
+    return isinstance(criteria, dict) and any(criteria.get(key) for key in CRITERIA_KEYS)
+
+
+def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
+                          icp_criteria: dict | None = None,
+                          source_provider: str | None = None) -> LeadBatch:
+    """Create one AUTO_DISCOVERY_LEADS_PER_RUN-lead sourcing batch for the
+    strategy, commit it and publish its chain. Returns the batch.
+
+    Refuses, having created nothing:
+      * NoSearchCriteria -- `icp_criteria` would not filter the search. There
+        is no default: a caller cannot start an unfiltered search by omission.
+      * DiscoveryInFlight -- the strategy has a batch running. The strategy
+        row is locked (SELECT ... FOR UPDATE) from this check to the commit
+        of the new row, so two callers cannot both read "none" and both pay
+        the providers (M-46). Callers still ask `batch_in_flight` first, to
+        refuse cheaply; this is the check that cannot be raced.
+
+    Raises DiscoveryPublishFailed when the row was committed and the publish
+    then raised: the batch is marked FAILED with PUBLISH_FAILED_ERROR first,
+    so it is no longer in flight and the next run can start one. Before this
+    it stayed at SOURCING with no chain behind it, for ever.
+
+    The plan's lead room and the monthly spend cap are enforced by the chain
+    itself, per lead and per provider call (source_leads_impl, _run_stage's
+    spend_guard.batch_scope)."""
+    from app.services import standing_enrollment  # noqa: PLC0415
+
+    if not has_search_criteria(icp_criteria):
+        raise NoSearchCriteria(f"no lead-search criteria for strategy {strategy_id}")
+    standing_enrollment.lock_strategy(session, strategy_id)
+    running = batch_in_flight(session, strategy_id)
+    if running is not None:
+        raise DiscoveryInFlight(running)
+    batch = LeadBatch(
+        strategy_id=strategy_id,
+        requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
+        stage=BatchStage.SOURCING,
+        icp_criteria_json=dict(icp_criteria),
+        source_provider=source_provider or settings.lead_source_provider,
+        verifier_provider=settings.email_verifier_provider,
+    )
+    session.add(batch)
+    session.commit()                    # releases the strategy row lock
+    batch_id = batch.id
+    try:
+        start_lead_chain(str(batch_id))
+    except Exception as exc:
+        session.rollback()
+        logger.exception("discovery_publish_failed batch=%s strategy=%s",
+                         batch_id, strategy_id)
+        failed = session.get(LeadBatch, batch_id)
+        failed.stage = BatchStage.FAILED
+        failed.error = PUBLISH_FAILED_ERROR
+        session.commit()
+        raise DiscoveryPublishFailed(batch_id) from exc
+    return batch
+
+
+DISCOVERY_STARTED = "started"
+DISCOVERY_SKIPPED = "skipped"
+DISCOVERY_NO_ICP = "no_icp"
+
+
+def _discover_for(session: Session, strategy_id: uuid.UUID) -> str:
+    """The daily job's step for ONE strategy: DISCOVERY_STARTED, _SKIPPED (a
+    batch is in flight) or _NO_ICP (no criteria on record; nothing started).
+
+    The criteria and the source are the Run Pipeline button's
+    (pipeline_run.known_icp, business_dataset.choose_source): this job used
+    to start its batch with none, which is an unfiltered provider search
+    whose results a standing sequence then emails.
+
+    The strategy row is locked before the in-flight check and stays locked
+    until the batch row is committed or, when nothing is started, until the
+    rollback below. A DiscoveryPublishFailed propagates: the batch is already
+    FAILED, and the task's retry starts a fresh one."""
+    from app.services import (  # noqa: PLC0415
+        business_dataset,
+        pipeline_run,
+        standing_enrollment,
+    )
+
+    standing_enrollment.lock_strategy(session, strategy_id)
+    outcome = DISCOVERY_SKIPPED
+    try:
+        if batch_in_flight(session, strategy_id) is not None:
+            return outcome
+        criteria = pipeline_run.known_icp(session, strategy_id)
+        if not has_search_criteria(criteria):
+            outcome = DISCOVERY_NO_ICP
+            logger.warning(
+                "auto_discover_leads no_icp strategy=%s action=skipped detail=no lead-search "
+                "criteria on record; run Find leads once to record them", strategy_id)
+            return outcome
+        try:
+            batch = start_discovery_batch(
+                session, strategy_id, icp_criteria=criteria,
+                source_provider=business_dataset.choose_source(session, criteria))
+        except DiscoveryInFlight:
+            return outcome
+        outcome = DISCOVERY_STARTED
+        logger.info("auto_discover_leads: started batch %s for strategy %s",
+                    batch.id, strategy_id)
+        return outcome
+    finally:
+        if outcome != DISCOVERY_STARTED:
+            session.rollback()          # nothing was written; release the lock

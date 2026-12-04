@@ -69,8 +69,8 @@ Quickstart and Autopilot all choose the source with
 
 | `source` in the request | Source used |
 |---|---|
-| omitted (and every Quickstart / Autopilot run) | the dataset, **if any record matches the ICP**; otherwise the provider (Apollo), so sourcing never stalls before an import or for an ICP the dataset does not cover |
-| `"dataset"` | the dataset; 409 `DATASET_NO_MATCH` when nothing matches |
+| omitted (and every Quickstart / Autopilot / Run Pipeline / daily-job run) | the dataset, **if the criteria name something it can filter on and any record matches**; otherwise the provider (Apollo), so sourcing never stalls before an import or for an ICP the dataset does not cover |
+| `"dataset"` | the dataset; 409 `DATASET_NO_MATCH` when nothing matches, or when the criteria name nothing it can filter on |
 | `"provider"` | the provider (Apollo) |
 
 Set `DEFAULT_LEAD_SOURCE=provider` to go back to Apollo as the default.
@@ -82,6 +82,12 @@ When the dataset is used:
 - `locations` match `"Austin, Texas, United States"`, `"TX"`, `"Travis County"`
   or `"78701"`. Each comma part must match the state, zip, city or county.
 - `titles` and `company_size_ranges` are not in registry data and are ignored.
+- **Criteria with no industry, keyword or usable location never search the
+  dataset** (`business_dataset.can_filter`; GAP-OUT-17). Titles or sizes alone
+  would match every record. `choose_source` uses the provider for them,
+  `search` returns nothing and logs `dataset_search unfiltered_refused`, and
+  the preview reports 0 matching. A location that is only a country word
+  ("United States") is not a usable location.
 - **Businesses only** by default. A record with no business name, such as an
   individual's own licence, is not matched.
 - Records this strategy already has a lead for are skipped, so each batch

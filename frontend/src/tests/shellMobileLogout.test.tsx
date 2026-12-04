@@ -12,6 +12,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace }),
 }));
 vi.mock("@/lib/api/client", () => ({ restoreSession: vi.fn(async () => true) }));
+// Signing out is a FULL page load (lib/hardNavigate.ts), not a client-side
+// route change: nothing in this tab's memory may outlive the session.
+const hardNavigate = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/hardNavigate", () => ({ hardNavigate }));
 vi.mock("@/lib/api/auth", () => ({
   isUnverifiedError: () => false,
   logout: vi.fn(async () => undefined),
@@ -32,6 +36,7 @@ vi.mock("@/components/campaigns/SendApprovalBanner", () => ({ SendApprovalBanner
 vi.mock("@/components/calls/LiveCallBanner", () => ({ LiveCallBanner: () => null }));
 
 import { logout } from "@/lib/api/auth";
+import { SESSION_ENDED_EVENT } from "@/lib/sessionEvents";
 import { Shell } from "@/components/shell/Shell";
 
 async function mobileLogoutButton() {
@@ -43,6 +48,7 @@ async function mobileLogoutButton() {
 describe("mobile log out", () => {
   beforeEach(() => {
     replace.mockClear();
+    hardNavigate.mockClear();
     vi.mocked(logout).mockClear();
   });
 
@@ -55,10 +61,24 @@ describe("mobile log out", () => {
     expect(button.className).toMatch(/\bw-11\b/);
   });
 
+  it("a session that ends under the app (a refused refresh) leaves for /login too", async () => {
+    await mobileLogoutButton();        // the shell is up, with a session
+    expect(hardNavigate).not.toHaveBeenCalled();
+
+    // What lib/api/client.ts announces when the refresh is answered 401, a
+    // password is changed or the account is deleted.
+    window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+
+    expect(hardNavigate).toHaveBeenCalledWith("/login");
+    expect(logout).not.toHaveBeenCalled();
+  });
+
   it("signs out through the API and returns to /login", async () => {
     const button = await mobileLogoutButton();
     await userEvent.click(button);
     expect(logout).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/login"));
+    await waitFor(() => expect(hardNavigate).toHaveBeenCalledWith("/login"));
+    // Not a client-side route change, which would keep the heap.
+    expect(replace).not.toHaveBeenCalledWith("/login");
   });
 });

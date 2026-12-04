@@ -48,6 +48,44 @@ DUPLICATE_ERROR = "duplicate of a held step - cancelled on release"
 # describe FAILED-status holds.
 DAILY_APPROVAL_PREFIX = "daily_send_approval: "
 
+# --- Sender DEFERRALS: SCHEDULED, moved later, reason on `message.error` ----
+# Not holds in the HOLD_PREFIXES sense (those are FAILED-status rows a guard
+# releases): a deferred message stays SCHEDULED and simply goes out later.
+# The send path (app/workers/outreach_tasks.py) writes one of these when the
+# message cannot leave NOW for a reason about the SENDER, and clears it the
+# next time a sender is found. Deferred, never failed, never dropped (the
+# founder rule of 2026-11-24, docs/features/sender-account-priority.md).
+# Not in hold_of(): the "On hold" badge's kinds are a fixed set the web app
+# mirrors (frontend/src/lib/conversation.ts).
+
+#: The account has NO sender at all: no active custom SMTP mailbox and no
+#: Gmail account. Before this prefix existed the send path raised a bare
+#: RuntimeError here, the task rolled back and retried three times, the row
+#: stayed SCHEDULED with no `error`, and every sweep did it again.
+NO_SENDER_PREFIX = "no sending account: "
+#: The mailbox's daily allowance (cap, health throttle, warm-up ramp) is used
+#: up, so the message moves to the next day's window.
+DAILY_CAP_PREFIX = "daily sending limit: "
+#: Every sender-deferral prefix defined HERE. The send path adds its own
+#: pool-deferral prefix to these when it clears a stale reason.
+SENDER_DEFERRAL_PREFIXES: tuple[str, ...] = (NO_SENDER_PREFIX, DAILY_CAP_PREFIX)
+
+NO_SENDER_REASON = (
+    f"{NO_SENDER_PREFIX}no active custom SMTP mailbox and no Gmail account is connected. "
+    "Add or re-enable a mailbox in Settings > Integrations; this message is kept and "
+    "goes out once one is connected.")
+DAILY_CAP_REASON = (
+    f"{DAILY_CAP_PREFIX}today's sending limit for this mailbox is used up (daily cap and "
+    "warm-up). Nothing to do: this message goes out in the next sending window.")
+
+
+class NoSenderAccount(RuntimeError):
+    """The strategy's account has no sender at all (no active custom SMTP
+    mailbox, no Gmail account). A RuntimeError subclass so existing callers
+    that expect the old bare RuntimeError keep working; the send path catches
+    THIS and defers the message instead of failing the task."""
+
+
 #: prefix -> (kind, label) for the "On hold" badge (hold_of below).
 _HOLD_KINDS: dict[str, tuple[str, str]] = {
     BOUNCE_SHIELD_PREFIX: ("bounce_shield", "Bounce Shield"),

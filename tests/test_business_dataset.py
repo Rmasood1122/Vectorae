@@ -447,10 +447,95 @@ class TestChooseSource:
         assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "apollo"
         _ready_dataset(db_session)
         assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "dataset"
-        assert bd.choose_source(db_session, {}) == "dataset"
+        # Was "dataset" (every record "matched" criteria that filter nothing).
+        # Requirement changed by GAP-OUT-17: the dataset is never chosen for
+        # criteria it cannot filter on -- see TestCriteriaTheDatasetCannotFilterOn.
+        assert bd.choose_source(db_session, {}) == "apollo"
         assert bd.choose_source(db_session, {"industries": ["zzz"]}) == "apollo"
         assert bd.choose_source(db_session, {"industries": ["zzz"]}, "dataset") == "dataset"
         assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "apollo"
+
+
+#: Criteria that say something (the provider filters on them) but nothing
+#: the dataset has a column for.
+UNFILTERABLE = [
+    {"titles": ["Owner"]},
+    {"company_size_ranges": ["11,50"]},
+    {"titles": ["Owner"], "industries": [], "locations": [], "keywords": [],
+     "company_size_ranges": ["11,50"]},
+    {"titles": ["Owner"], "locations": ["United States"]},   # a country word is no clause
+    {"titles": ["Owner"], "industries": ["  "], "keywords": [""]},
+]
+
+
+class TestCriteriaTheDatasetCannotFilterOn:
+    """GAP-OUT-17 (compliance). `filter_clauses` reads industries, keywords
+    and locations only. Criteria holding only titles or company sizes built a
+    query with NO criteria clause, `count` was the whole dataset, so
+    `choose_source` picked the dataset and the batch sourced arbitrary
+    businesses -- which a standing sequence then enrols and emails."""
+
+    @pytest.mark.parametrize("criteria", UNFILTERABLE + [{}])
+    def test_the_search_returns_nothing_and_says_so(self, db_session, caplog, criteria):
+        _ready_dataset(db_session)
+        with caplog.at_level("WARNING", logger="app.services.business_dataset"):
+            assert bd.search(db_session, criteria, 50) == []
+            assert bd.search(db_session, criteria, 50, require_business=False) == []
+        warned = [r.getMessage() for r in caplog.records
+                  if "unfiltered_refused" in r.getMessage()]
+        assert len(warned) == 2
+        assert "Owner" not in warned[0], "key names only, never the values"
+
+    @pytest.mark.parametrize("criteria", UNFILTERABLE)
+    def test_the_default_source_is_the_provider(self, db_session, criteria):
+        _ready_dataset(db_session)
+        assert bd.can_filter(criteria) is False
+        assert bd.choose_source(db_session, criteria) == "apollo"
+
+    @pytest.mark.parametrize("criteria", [
+        {"industries": ["a/c"]}, {"keywords": ["electric"]}, {"locations": ["Dallas, TX"]},
+        {"titles": ["Owner"], "locations": ["75201"]}])
+    def test_criteria_it_can_filter_on_still_use_it(self, db_session, criteria):
+        _ready_dataset(db_session)
+        assert bd.can_filter(criteria) is True
+        assert bd.choose_source(db_session, criteria) == "dataset"
+        found = bd.search(db_session, criteria, 50)
+        assert 0 < len(found) < 3, "filtered: never all three businesses"
+
+    def test_a_dataset_batch_with_such_criteria_sources_nobody(
+            self, db_session, verified_strategy):
+        """The backstop, through the chain: even a batch already stamped
+        `dataset` (written before this fix, or by a caller that skipped the
+        resolver) adds no lead."""
+        _ready_dataset(db_session)
+        batch = _dataset_batch(db_session, verified_strategy, {"titles": ["Owner"]})
+        assert lead_tasks.source_leads_impl(db_session, batch.id)["added"] == 0
+        assert db_session.query(m.Lead).count() == 0
+
+    def test_find_leads_goes_to_the_provider(self, leads_client, db_session,
+                                             verified_strategy):
+        _ready_dataset(db_session)
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": {"titles": ["Owner"]}})
+        assert r.status_code == 202, r.text
+        batch = db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"]))
+        assert batch.source_provider == "apollo"
+
+    def test_find_leads_asked_for_the_dataset_is_refused(
+            self, leads_client, db_session, verified_strategy, chain_calls):
+        _ready_dataset(db_session)
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": {"titles": ["Owner"]},
+                                    "source": "dataset"})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "DATASET_NO_MATCH"
+        assert chain_calls == [] and db_session.query(m.LeadBatch).count() == 0
+
+    def test_the_preview_does_not_call_the_whole_dataset_a_match(
+            self, client, db_session, verified_strategy):
+        _ready_dataset(db_session)
+        r = client.post(f"/strategies/{verified_strategy.id}/leads/dataset-preview",
+                        json={"icp_criteria": {"titles": ["Owner"]}})
+        assert r.json()["matching"] == 0 and r.json()["available"] == 0
 
 
 class TestResume:

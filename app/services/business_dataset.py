@@ -592,6 +592,36 @@ def _location_clause(location: str):
     return and_(*clauses) if clauses else None
 
 
+def _criteria_clauses(criteria: dict | None) -> list:
+    """The clauses that come from the CRITERIA: one for industries / keywords,
+    one for locations. Empty when the criteria name nothing this data can be
+    filtered on."""
+    criteria = criteria if isinstance(criteria, dict) else {}
+    clauses = []
+    words = _terms(criteria.get("industries")) + _terms(criteria.get("keywords"))
+    if words:
+        name = func.lower(func.coalesce(BusinessRecord.business_name, ""))
+        clauses.append(or_(*[or_(BusinessRecord.industry.contains(w), name.contains(w))
+                             for w in words]))
+    locations = [c for c in (_location_clause(loc) for loc in criteria.get("locations") or [])
+                 if c is not None]
+    if locations:
+        clauses.append(or_(*locations))
+    return clauses
+
+
+def can_filter(criteria: dict | None) -> bool:
+    """Would these criteria narrow a dataset search AT ALL?
+
+    False for criteria that hold only job titles or company sizes (neither is
+    a dataset filter, see filter_clauses), for `{}`, and for locations that
+    are only a country word. Searching with such criteria would return the
+    whole dataset -- arbitrary businesses a standing sequence then emails --
+    so `choose_source` never picks the dataset for them and `search` returns
+    nothing (GAP-OUT-17)."""
+    return bool(_criteria_clauses(criteria))
+
+
 def filter_clauses(criteria: dict, *, require_business: bool = True) -> list:
     """The WHERE clauses for one strategy's ICP criteria.
 
@@ -604,16 +634,7 @@ def filter_clauses(criteria: dict, *, require_business: bool = True) -> list:
     clauses = [BusinessDataset.active.is_(True), BusinessDataset.status == "ready"]
     if require_business:
         clauses.append(BusinessRecord.business_name.isnot(None))
-    words = _terms(criteria.get("industries")) + _terms(criteria.get("keywords"))
-    if words:
-        name = func.lower(func.coalesce(BusinessRecord.business_name, ""))
-        clauses.append(or_(*[or_(BusinessRecord.industry.contains(w), name.contains(w))
-                             for w in words]))
-    locations = [c for c in (_location_clause(loc) for loc in criteria.get("locations") or [])
-                 if c is not None]
-    if locations:
-        clauses.append(or_(*locations))
-    return clauses
+    return clauses + _criteria_clauses(criteria)
 
 
 def already_used(db: Session, strategy_id) -> set[uuid.UUID]:
@@ -634,8 +655,17 @@ def search(db: Session, criteria: dict, limit: int, *, strategy_id=None,
            require_business: bool = True) -> list[BusinessRecord]:
     """Records matching the criteria, skipping the ones this strategy already
     has as leads -- so each new batch reaches new businesses. Ordered by id
-    for a stable result; records with a phone, email or domain come first."""
+    for a stable result; records with a phone, email or domain come first.
+
+    Criteria that would not filter the data (`can_filter`) return NOTHING: a
+    search is never the whole table, whoever the caller is."""
     if limit <= 0:
+        return []
+    if not can_filter(criteria):
+        logger.warning(
+            "dataset_search unfiltered_refused strategy=%s criteria_keys=%s action=returned_none "
+            "detail=criteria name no industry, keyword or location the dataset can filter on",
+            strategy_id, ",".join(sorted(k for k, v in (criteria or {}).items() if v)) or None)
         return []
     query = (select(BusinessRecord)
              .join(BusinessDataset, BusinessDataset.id == BusinessRecord.dataset_id)
@@ -656,7 +686,11 @@ def choose_source(db: Session, criteria: dict | None, requested: str | None = No
     requested, settings.default_lead_source decides; when that is "dataset"
     but no record matches the criteria (no dataset imported yet, or an ICP
     it does not cover), the provider is used instead, so a pipeline is never
-    left with an empty batch just because of the default."""
+    left with an empty batch just because of the default. The dataset is also
+    never the default for criteria it cannot filter on (`can_filter`: titles
+    or company sizes only) -- every record would "match" them. The provider
+    DOES filter on those keys; callers refuse criteria that filter nothing
+    anywhere (lead_tasks.has_search_criteria)."""
     from app.config import settings  # noqa: PLC0415
 
     provider = settings.lead_source_provider
@@ -665,6 +699,10 @@ def choose_source(db: Session, criteria: dict | None, requested: str | None = No
     if requested == "provider":
         return provider
     if settings.default_lead_source != SOURCE:
+        return provider
+    if not can_filter(criteria):
+        logger.info("default source is the dataset but the criteria name nothing it can "
+                    "filter on; using %s", provider)
         return provider
     if count(db, criteria or {}) > 0:
         return SOURCE

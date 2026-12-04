@@ -19,6 +19,8 @@ import { InboxBadge } from "./InboxBadge";
 import { SendApprovalBanner } from "@/components/campaigns/SendApprovalBanner";
 import { LiveCallBanner } from "@/components/calls/LiveCallBanner";
 import { currentPath, rememberReturnTo } from "@/lib/returnTo";
+import { hardNavigate } from "@/lib/hardNavigate";
+import { SESSION_ENDED_EVENT } from "@/lib/sessionEvents";
 import { planGateRedirect } from "@/lib/post-login";
 
 /** Responsive app shell: collapsible sidebar on >=md, bottom-tab bar on
@@ -133,8 +135,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   // One handler for both controls: the sidebar's (md and up) and the top
   // bar's (below md, where the sidebar is not rendered at all).
+  // A session that ends while the app is open -- the refresh credential is
+  // refused (signed out elsewhere, password changed), the account deleted --
+  // has already had its caches dropped (SESSION_ENDED_EVENT). Leave for
+  // /login with a full page load rather than sit on a page of errors.
+  // Listening only once `ready`: before that the gate above is still deciding
+  // and sends a signed-out visitor to /login itself, remembering the page.
+  useEffect(() => {
+    if (!ready) return undefined;
+    const leave = () => hardNavigate("/login");
+    window.addEventListener(SESSION_ENDED_EVENT, leave);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, leave);
+  }, [ready]);
+
+  // logout() clears the tokens, the selected workspace and (through
+  // SESSION_ENDED_EVENT) every cached query; the full page load then drops
+  // whatever else this tab holds in memory, so the next account to sign in
+  // here starts from nothing of this one's.
   const signOut = () => {
-    void logout().then(() => router.replace("/login"));
+    void logout().then(() => hardNavigate("/login"));
   };
 
   if (!ready) return null;
