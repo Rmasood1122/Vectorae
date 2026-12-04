@@ -40,11 +40,25 @@ versioned on PyPI), personal-API-key integrations (Zapier/Make), and the MCP con
 
 | Scheme | How to send | Issued by | Notes |
 |---|---|---|---|
-| Session JWT (HS256) | `Authorization: Bearer <access>` | `POST /auth/login` (`email`, `password` 8–200 chars, `remember_me`) | Refresh with `POST /auth/refresh`; revoke with `POST /auth/logout`. Suspended users are refused at `get_current_user`. |
-| Personal API key | `X-API-Key: <key>` or `Authorization: Bearer <key>` | `/me/api-keys` | Refused on every admin route (`app/api/deps.py:25-26`). |
+| Session JWT (HS256) | `Authorization: Bearer <access>` | `POST /auth/login` (`email`, `password` 8–200 chars, `remember_me`); for an account with 2-step verification on, `POST /auth/login/2fa` (see below) | Refresh with `POST /auth/refresh`; revoke with `POST /auth/logout`. Suspended users are refused at `get_current_user`. |
+| Personal API key | `X-API-Key: <key>` or `Authorization: Bearer <key>` | `/me/api-keys` (creating one needs `two_step_code` when the account has 2-step verification on: 403 `two_step_required`) | Refused on every admin route (`app/api/deps.py:25-26`), on the account-security routes (`/auth/sessions*`, `/auth/activity`: 403 `security_api_key_refused`) and on `/auth/two-step*` (403 `two_step_api_key_refused`). A key never meets the second step: it is a separate credential. |
 | OAuth 2.1 (connector) | Bearer access token from `/oauth/token` | `/oauth/register` (dynamic client registration), `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`; metadata at `/.well-known/oauth-authorization-server` | Acts on the signed-in user's own data only (CONN-WORKSPACE); write tools need scopes and step-up (`insufficient_scope`). |
 | Webhook signature | provider header (see §6) | provider | No user session. |
 | Capability token | token in path or query | the app (unsubscribe, opt-in, share, tracking, SSE ticket, booking slug) | Possession is the authorization; tokens must be unguessable and scoped to one object. |
+
+**2-step verification (opt-in per account, `docs/features/two-step-verification.md`).** For an
+account that has it on, `POST /auth/login` with the right password answers **200 with no tokens
+and no session**: `{"two_factor_required": true, "challenge": "<token>", "methods": ["totp",
+"email", "sms"], "preferred": "totp"}` (only the methods that are on). The challenge is a signed
+token with its own `typ`; it is refused wherever an access or refresh token is expected and
+lives about five minutes. `POST /auth/login/2fa` (`challenge`, `method` = `totp` | `email` |
+`sms` | `recovery`, `code`) then answers exactly what `/auth/login` answers for an account
+without it, cookie or body transport included. `POST /auth/login/2fa/send` (`challenge`,
+`method` = `email` | `sms`) sends a code. A wrong password is the same 401 for every account.
+An account without 2-step verification is answered as before, byte for byte. Refusals on these
+two routes are 400 / 409 / 429 / 502 with `detail.error` = `two_step_*` (ERRORS.md §3), never
+401. Approving a connector (`POST /oauth/requests/{id}/decision`) takes the same optional
+`two_step_code` / `two_step_method` as API-key creation.
 
 Authorization levels detected per operation: `user`, `admin` (`require_admin`),
 `admin+viewer` (`require_growth_viewer`: admin **and** on `GROWTH_DASHBOARD_VIEWERS`).
@@ -71,18 +85,19 @@ from `app/config.py` (overridable by env). Exceeded → 429, `Retry-After`,
 |---|---|---|
 | `RATE_LIMIT_STRATEGIES` 2 | user | `strategies` (create strategy) |
 | `RATE_LIMIT_LEADS_SOURCE` 5 | user; user + strategy for `pipeline_run` | `leads_source`, `customers_import`, `pipeline_run` (`POST /strategies/{id}/run-outbound` and the `run_outbound` connector tools, one bucket per strategy) |
-| `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute |
+| `RATE_LIMIT_AI_ACTION` 60 | user | rescoring, deliverability checks, roleplay, webhook test/register, workspace invite/accept, API key create, email-network scan/import, send-time recompute, `account_security_revoke` (`DELETE /auth/sessions/{family_id}`, `POST /auth/sessions/revoke-others`), `lead_search_clear` (`POST /strategies/{strategy_id}/leads/search/clear-stalled`, preview and apply alike; the Doctor's `lead_search_stuck` fix on apply only) |
 | `RATE_LIMIT_AGENT_RUN` 120 | user | `agent_run` |
 | `RATE_LIMIT_CRM_WRITE` 600 | user | CRM writes, consent withdraw, send approval / review decisions, `smtp_account_test` (`POST /smtp-accounts/{id}/test`) |
 | `RATE_LIMIT_CALENDAR_WRITE` 300 | user | `calendar_write` |
-| `RATE_LIMIT_AUTH` 10 | account / IP | password confirm, auth endpoints |
+| `RATE_LIMIT_AUTH` 10 | account / IP; the target account for the two admin scopes | password confirm, auth endpoints (window 900 s), `admin_onboarding_email` (`POST /admin/users/{user_id}/onboarding-email`), `admin_verification_email` (`POST /admin/users/{user_id}/verification-email`) |
 | `RATE_LIMIT_OTP_SEND` 5, `RATE_LIMIT_OTP_VERIFY` 10 | user / phone | phone OTP |
 | `RATE_LIMIT_OAUTH` 600 | IP | `oauth_register`, `oauth_authorize` |
 | `RATE_LIMIT_PUBLIC_SHARE` 120 | IP | `public_roi`, `audit_verify` |
 | `RATE_LIMIT_PUBLIC_STATUS` 600 | IP | `public_status` |
 | `RATE_LIMIT_OPEN_PIXEL` 30 | token | `open_pixel`, `click_redirect` |
 | `RATE_LIMIT_SUPPORT_CHAT` 20 | user | support chat messages per day |
-| `RATE_LIMIT_PUBLIC_BOOKING` 30, `RATE_LIMIT_PUBLIC_VIDEO` 120, `RATE_LIMIT_GET` 300, `RATE_LIMIT_PLAYBOOK_RECOMPUTE` 3, `RATE_LIMIT_WA_TEMPLATES` 20 | see `app/config.py` | — |
+| `RATE_LIMIT_GET` 300 / 60 s | user | `account_security_read` (`GET /auth/sessions`, `GET /auth/activity`), `analytics_overview` (`GET /analytics/overview`), `analytics_sending_now` (`GET /analytics/sending-now`) |
+| `RATE_LIMIT_PUBLIC_BOOKING` 30, `RATE_LIMIT_PUBLIC_VIDEO` 120, `RATE_LIMIT_PLAYBOOK_RECOMPUTE` 3, `RATE_LIMIT_WA_TEMPLATES` 20 | see `app/config.py` | — |
 
 AI spend is limited separately (per-plan daily cap, monthly cap → `monthly_spend_cap_reached`).
 
@@ -117,6 +132,15 @@ Rules: verify the signature over the **raw** body before parsing; compare with
 Deprecation: mark the operation `deprecated=True` in its FastAPI decorator, keep it working
 for at least one released SDK version, and record the removal date in `MEMORY.md`.
 
+**Opt-in response shapes.** A change that gives an existing operation a second response shape
+only for accounts that switched a feature on is recorded here, because a client written before
+it keeps working for every account that did not opt in and breaks for one that did.
+
+| Operation | Since | New shape, and when | Clients updated | Not updated |
+|---|---|---|---|---|
+| `POST /auth/login` | 2026-12-04 (unmerged branch) | 200 `{two_factor_required, challenge, methods, preferred}` with no tokens, only for an account with 2-step verification on (§3) | web app and the Android (Capacitor) build, which share `frontend/src/lib/api/twoStep.ts` | any SDK, CLI or script that signs in with a password: it must call `POST /auth/login/2fa`, or use an API key |
+| `POST /me/api-keys`, `POST /oauth/requests/{id}/decision` | 2026-12-04 (unmerged branch) | 403 `two_step_required` without `two_step_code`, only for an account with 2-step verification on | web app | scripts that create API keys with a session token |
+
 **Deprecated operations.** Removal dates are recorded in `MEMORY.md`; this table is the index.
 
 | Operation | Deprecated | Removal on or after | Why | Gap |
@@ -148,20 +172,22 @@ in-repo callers by construction (M-65).
 <!-- BEGIN GENERATED: api-inventory -->
 <!-- Generated by scripts/agent/api_inventory.py. Do not edit by hand. -->
 
-**644 operations.** Auth mix: admin 78, admin+viewer 16, oauth 5, public 24, signed 11, token 12, user 498.
+**667 operations.** Auth mix: admin 82, admin+viewer 16, oauth 5, public 26, signed 11, token 12, user 515.
 
 ### Operations by router module
 
 | Module | Ops | Auth mix | Path prefixes |
 |---|---:|---|---|
 | `app.api.account_data` | 2 | user 2 | `/me` |
-| `app.api.admin` | 35 | admin 33, admin+viewer 2 | `/admin` |
+| `app.api.account_security` | 4 | user 4 | `/auth` |
+| `app.api.admin` | 39 | admin 37, admin+viewer 2 | `/admin` |
 | `app.api.admin_clients` | 5 | admin 5 | `/admin` |
 | `app.api.admin_integrations` | 5 | admin 5 | `/admin` |
 | `app.api.admin_sales` | 14 | admin+viewer 14 | `/admin` |
 | `app.api.agents` | 3 | user 3 | `/agents` |
 | `app.api.ai_intelligence` | 10 | user 10 | `/leads` `/strategies` |
 | `app.api.analytics` | 8 | user 8 | `/strategies` |
+| `app.api.analytics_overview` | 2 | user 2 | `/analytics` |
 | `app.api.api_keys` | 3 | user 3 | `/me` |
 | `app.api.attribution` | 4 | user 4 | `/attribution` `/leads` |
 | `app.api.audit` | 5 | public 2, user 3 | `/audit` |
@@ -193,7 +219,7 @@ in-repo callers by construction (M-65).
 | `app.api.inbox` | 5 | user 5 | `/inbox` |
 | `app.api.integrations` | 3 | public 1, user 2 | `/integrations` |
 | `app.api.integrations_microsoft365` | 3 | public 1, user 2 | `/integrations` |
-| `app.api.leads` | 15 | user 15 | `/alerts` `/leads` `/strategies` |
+| `app.api.leads` | 16 | user 16 | `/alerts` `/leads` `/strategies` |
 | `app.api.linkedin` | 1 | user 1 | `/leads` |
 | `app.api.linkedin_network` | 10 | user 10 | `/linkedin-network` |
 | `app.api.linkedin_tasks` | 6 | user 6 | `/linkedin-tasks` |
@@ -232,6 +258,7 @@ in-repo callers by construction (M-65).
 | `app.api.tracking` | 2 | token 2 | `/t` |
 | `app.api.trust` | 8 | user 8 | `/compliance` `/deliverability` `/leads` |
 | `app.api.tutorials` | 5 | user 5 | `/tutorials` |
+| `app.api.two_step` | 12 | public 2, user 10 | `/auth` |
 | `app.api.ui_support` | 8 | admin 2, user 6 | `/integrations` `/leads` `/strategies` `/suppression` |
 | `app.api.unsubscribe` | 2 | token 2 | `/unsubscribe` |
 | `app.api.voice_twin` | 16 | admin 1, user 15 | `/admin` `/me` `/voice-twin` |
@@ -256,6 +283,8 @@ A new row here is a security-review item (`.claude/skills/security-audit`).
 | GET | `/audit/public-key` | public | `app.api.audit.get_public_key` |
 | POST | `/audit/verify` | public | `app.api.audit.verify_report` |
 | POST | `/auth/login` | public | `app.api.auth.login` |
+| POST | `/auth/login/2fa` | public | `app.api.two_step.login_second_step` |
+| POST | `/auth/login/2fa/send` | public | `app.api.two_step.login_send_code` |
 | POST | `/auth/logout` | public | `app.api.auth.logout` |
 | POST | `/auth/password-reset/confirm` | public | `app.api.auth.confirm_password_reset` |
 | POST | `/auth/password-reset/request` | public | `app.api.auth.request_password_reset` |

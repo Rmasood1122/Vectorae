@@ -87,6 +87,16 @@ def _origin_fields(user, origin: Optional[dict]) -> dict[str, Any]:
     }
 
 
+def _email_fields(user) -> dict[str, Any]:
+    """Whether the address is verified and when the one-time onboarding email
+    went out (docs/features/onboarding-email.md), for Admin > Users."""
+    return {
+        "email_verified": bool(getattr(user, "email_verified", False)),
+        "email_verified_at": getattr(user, "email_verified_at", None),
+        "onboarding_email_sent_at": getattr(user, "onboarding_email_sent_at", None),
+    }
+
+
 class AdminService:
     # ---------------------------------------------------------------------------
     # User management
@@ -121,6 +131,7 @@ class AdminService:
                 "active_campaign_count": active_campaign_count,
                 "last_active_at": getattr(user, "last_active_at", None),
                 **_origin_fields(user, origins.get(str(user.id))),
+                **_email_fields(user),
             })
         return result
 
@@ -153,6 +164,7 @@ class AdminService:
             "active_campaign_count": active_campaign_count,
             "last_active_at": getattr(user, "last_active_at", None),
             **_origin_fields(user, origin),
+            **_email_fields(user),
         }
 
     @staticmethod

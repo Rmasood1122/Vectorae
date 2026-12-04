@@ -39,9 +39,9 @@ from __future__ import annotations
 import html as _html
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -57,6 +57,15 @@ __all__ = [
     "ALREADY_SENT",
     "NOT_ELIGIBLE",
     "NO_SUCH_USER",
+    "catch_up",
+    "CATCH_UP_WINDOW",
+    "CATCH_UP_LIMIT",
+    "ineligibility",
+    "REASON_NOT_VERIFIED",
+    "REASON_SUSPENDED",
+    "REASON_NO_PASSWORD",
+    "AUDIT_ADMIN_SEND",
+    "AUDIT_ADMIN_VERIFICATION",
 ]
 
 # send_once() outcomes.
@@ -64,6 +73,27 @@ SENT = "sent"
 ALREADY_SENT = "already_sent"
 NOT_ELIGIBLE = "not_eligible"
 NO_SUCH_USER = "no_such_user"
+
+# Why send_once() answers NOT_ELIGIBLE, in the order ineligibility() reports them.
+REASON_NO_PASSWORD = "no_password"
+REASON_SUSPENDED = "suspended"
+REASON_NOT_VERIFIED = "email_not_verified"
+
+# security_audit_events actions for the two Admin > Users buttons
+# (app/api/admin.py). details_json is {"result": <outcome>} and nothing else.
+AUDIT_ADMIN_SEND = "admin.onboarding_email"
+AUDIT_ADMIN_VERIFICATION = "admin.verification_email"
+
+# The catch-up sweep (catch_up below) only looks at accounts whose address was
+# verified this recently. Migration 0098 did no backfill, so every account
+# verified before it has a NULL onboarding_email_sent_at: without a window the
+# first sweep would send a "your account is ready" email to every long-standing
+# customer. Accounts that migration 0015 marked verified have no
+# email_verified_at at all and are never matched.
+CATCH_UP_WINDOW = timedelta(days=7)
+# Most accounts one sweep will try. The sweep is hourly, so a larger backlog
+# clears over the following hours instead of going out as one burst.
+CATCH_UP_LIMIT = 50
 
 # (label, in-app path). The paths are the onboarding checklist's own
 # (app/api/onboarding.py STEP_ACTIONS), so a link here is never a dead route.
@@ -226,3 +256,67 @@ def send_once(db: Session, user_id) -> str:
         raise
     logger.info("onboarding email sent to user %s", uid)
     return SENT
+
+
+def ineligibility(user: User) -> list[str]:
+    """Why send_once() would answer NOT_ELIGIBLE for this account; [] if it
+    would not. The same three tests, in words an admin can be shown."""
+    reasons = []
+    if not user.password_hash:
+        reasons.append(REASON_NO_PASSWORD)
+    if user.is_suspended:
+        reasons.append(REASON_SUSPENDED)
+    if not user.email_verified:
+        reasons.append(REASON_NOT_VERIFIED)
+    return reasons
+
+
+def catch_up(db: Session, *, now: datetime | None = None,
+             limit: int = CATCH_UP_LIMIT) -> dict:
+    """Send the onboarding email to recently verified accounts that never got it.
+
+    The normal trigger is one Celery message published by /auth/verify. If the
+    broker was down then, or the worker was, or the task used up its retries,
+    the account is left with onboarding_email_sent_at NULL and nothing else
+    sends it. This sweep does, hourly (beat entry `onboarding-email-catch-up`).
+
+    Every send goes through send_once(), so the once-only claim holds against
+    the normal task, a second sweep and the admin button. One account's
+    failure is counted and does not stop the others; send_once has already
+    released that account's claim, so the next sweep tries it again. At most
+    `limit` accounts are tried per run, the longest-verified first.
+
+    Log lines carry user ids and counts only, never an address.
+    """
+    cutoff = (now or _now()) - CATCH_UP_WINDOW
+    ids = db.execute(
+        select(User.id)
+        .where(User.onboarding_email_sent_at.is_(None),
+               User.email_verified.is_(True),
+               User.is_suspended.is_(False),
+               User.password_hash.is_not(None),
+               User.email_verified_at >= cutoff)
+        .order_by(User.email_verified_at.asc(), User.id.asc())
+        .limit(limit + 1)
+    ).scalars().all()
+    more, ids = len(ids) > limit, ids[:limit]
+
+    counts = {"candidates": len(ids), SENT: 0, ALREADY_SENT: 0, NOT_ELIGIBLE: 0,
+              "failed": 0, "limit": limit, "more": more}
+    for uid in ids:
+        try:
+            outcome = send_once(db, uid)
+        except Exception as exc:  # noqa: BLE001 -- one account must not stop the rest
+            db.rollback()
+            counts["failed"] += 1
+            # The exception text is a mail provider's and can quote the address.
+            logger.error("onboarding_email_catch_up_failed user_id=%s error_type=%s",
+                         uid, type(exc).__name__)
+            continue
+        counts[outcome if outcome in counts else NOT_ELIGIBLE] += 1
+    logger.info(
+        "onboarding_email_catch_up_complete candidates=%d sent=%d already_sent=%d "
+        "not_eligible=%d failed=%d limit=%d more=%s",
+        counts["candidates"], counts[SENT], counts[ALREADY_SENT], counts[NOT_ELIGIBLE],
+        counts["failed"], limit, more)
+    return counts

@@ -23,6 +23,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import CustomSmtpAccount, Message, MessageStatus
+from app.services import security_audit
 from app.services.smtp_channel import MAX_ACCOUNTS_PER_USER
 from app.core.crypto import decrypt as decrypt_str, encrypt as encrypt_str
 
@@ -33,8 +34,42 @@ MAX_ACCOUNTS = MAX_ACCOUNTS_PER_USER
 SEND_FAILED_PREFIX = "smtp send failed: "
 
 
+#: Audit target type, the same string the connector tools use.
+AUDIT_TARGET = "smtp_account"
+
+#: Machine-readable code for any attempt to use a removed mailbox (ERRORS.md).
+REMOVED_CODE = "smtp_account_removed"
+REMOVED_MESSAGE = (
+    "This mailbox was removed and its stored password was erased, so it cannot be "
+    "tested, given a password or switched back on. Add it again as a new mailbox.")
+
+
 class SmtpServiceError(Exception):
     pass
+
+
+class SmtpAccountRemoved(SmtpServiceError):
+    """The mailbox was removed by its owner: nothing may be done with it."""
+
+    def __init__(self) -> None:
+        super().__init__(REMOVED_MESSAGE)
+
+
+def is_removed(account: CustomSmtpAccount) -> bool:
+    return account.removed_at is not None
+
+
+def ensure_usable(account: CustomSmtpAccount) -> CustomSmtpAccount:
+    """Refuse a removed mailbox. Every route and tool that tests, edits or
+    re-enables a mailbox calls this, so the rule has one home (M-93)."""
+    if is_removed(account):
+        raise SmtpAccountRemoved()
+    return account
+
+
+def removed_detail() -> dict[str, str]:
+    """The `detail` of the 409 a removed mailbox answers with."""
+    return {"error": "smtp_account_removed", "message": REMOVED_MESSAGE}
 
 
 def add_account(
@@ -48,8 +83,14 @@ def add_account(
     display_name: str | None = None,
     use_tls: bool = True,
     daily_limit: int = 25,
+    *,
+    actor_id: uuid.UUID | None = None,
+    request=None,
 ) -> CustomSmtpAccount:
-    """Create a new SMTP account for the user (up to 12)."""
+    """Create a new SMTP account for the user (up to MAX_ACCOUNTS ACTIVE ones;
+    a removed mailbox is never active, so it does not count). Adds one
+    `smtp_account.added` audit row, committed by the caller with the mailbox.
+    `actor_id` is the person signed in when that is not the owner."""
     existing = session.execute(
         select(func.count()).select_from(CustomSmtpAccount).where(
             CustomSmtpAccount.user_id == user_id,
@@ -76,6 +117,11 @@ def add_account(
     )
     session.add(account)
     session.flush()
+    security_audit.record(
+        session, action=security_audit.SMTP_ACCOUNT_ADDED, request=request,
+        user_id=actor_id or user_id, owner_user_id=user_id,
+        target_type=AUDIT_TARGET, target_id=account.id,
+        details={"smtp_host": smtp_host, "smtp_port": smtp_port})
     return account
 
 
@@ -96,26 +142,72 @@ def get_account_or_404(
 
 def set_password(session: Session, account: CustomSmtpAccount, smtp_password: str) -> None:
     """Replace the stored password (plaintext in, encrypted exactly as
-    add_account does). Changes nothing else: `is_active` is the caller's call."""
+    add_account does). Changes nothing else: `is_active` is the caller's call.
+    Refused for a removed mailbox, which must never hold a credential again."""
+    ensure_usable(account)
     account.smtp_password_ciphertext = encrypt_str(smtp_password)
     session.flush()
 
 
 def list_accounts(session: Session, user_id: uuid.UUID, *,
-                  include_inactive: bool = False) -> List[CustomSmtpAccount]:
+                  include_inactive: bool = False,
+                  include_removed: bool = False) -> List[CustomSmtpAccount]:
     """The user's ACTIVE mailboxes -- the send path picks from this list, so
     that stays the default. `include_inactive=True` is for management views:
-    a paused or failure-deactivated mailbox must be findable to re-enable."""
+    a paused or failure-deactivated mailbox must be findable to re-enable.
+
+    A REMOVED mailbox is in neither: it is filtered out here whatever its
+    `is_active` says, so it can never be picked for a send or shown to its
+    owner. `include_removed=True` is for the admin view ONLY."""
     stmt = select(CustomSmtpAccount).where(CustomSmtpAccount.user_id == user_id)
+    if not include_removed:
+        stmt = stmt.where(CustomSmtpAccount.removed_at.is_(None))
     if not include_inactive:
         stmt = stmt.where(CustomSmtpAccount.is_active == True)  # noqa: E712
     return list(session.execute(stmt.order_by(CustomSmtpAccount.created_at)).scalars())
 
 
+def admin_view(account: CustomSmtpAccount) -> dict:
+    """One mailbox as an ADMIN sees it (GET /admin/users/{id}/smtp-accounts):
+    what identifies it and when it was removed. Built field by field so that a
+    credential column added to the model later is not returned by default."""
+    def _iso(value: datetime | None) -> str | None:
+        return value.isoformat() if value else None
+
+    return {
+        "id": str(account.id),
+        "user_id": str(account.user_id),
+        "email_address": account.email_address,
+        "display_name": account.display_name,
+        "smtp_host": account.smtp_host,
+        "smtp_port": account.smtp_port,
+        "use_tls": account.use_tls,
+        "daily_limit": account.daily_limit,
+        "is_active": account.is_active,
+        "created_at": _iso(account.created_at),
+        "removed_at": _iso(account.removed_at),
+        "removed_by_user_id": (str(account.removed_by_user_id)
+                               if account.removed_by_user_id else None),
+    }
+
+
 def remove_account(
-    session: Session, account_id: uuid.UUID, user_id: uuid.UUID
-) -> None:
-    """Soft-delete (deactivate) an account; raises if not found or not owned."""
+    session: Session, account_id: uuid.UUID, user_id: uuid.UUID, *,
+    removed_by: uuid.UUID | None = None, now: datetime | None = None, request=None,
+) -> CustomSmtpAccount:
+    """REMOVE a mailbox: erase every stored credential and mark the row.
+
+    The row stays -- history names a mailbox by `messages.sender_ref =
+    "smtp:<id>"` (sends_today, mailbox health, send diagnostics), and no
+    analytics may be lost -- with its address, host and id. What goes is the
+    password ciphertext, the only credential the row holds (the IMAP columns
+    of migration 0117 are an endpoint, counters and a coarse error; none is a
+    credential). A removed mailbox is never picked for a send, never listed to
+    its owner and cannot be switched back on; the owner adds it again as a NEW
+    mailbox. Adds one `smtp_account.removed` audit row; the caller commits.
+
+    Raises if not found or not owned. Removing a removed mailbox changes
+    nothing and writes no second audit row."""
     account = session.execute(
         select(CustomSmtpAccount).where(
             CustomSmtpAccount.id == account_id,
@@ -124,8 +216,19 @@ def remove_account(
     ).scalar_one_or_none()
     if account is None:
         raise SmtpServiceError("SMTP account not found")
+    if is_removed(account):
+        return account
     account.is_active = False
+    account.smtp_password_ciphertext = None
+    account.removed_at = now or datetime.now(timezone.utc)
+    account.removed_by_user_id = removed_by or user_id
     session.flush()
+    security_audit.record(
+        session, action=security_audit.SMTP_ACCOUNT_REMOVED, request=request,
+        user_id=removed_by or user_id, owner_user_id=user_id,
+        target_type=AUDIT_TARGET, target_id=account.id,
+        details={"credentials_erased": True})
+    return account
 
 
 def warmup_limit(account: CustomSmtpAccount) -> int:

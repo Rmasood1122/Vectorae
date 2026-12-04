@@ -665,17 +665,34 @@ def parse_unsubscribe_token(token: str) -> uuid.UUID:
     return parse_unsubscribe_payload(token)[0]
 
 
-def compliance_footer(unsubscribe_url: str) -> str:
+def compliance_footer(unsubscribe_url: str, postal_line: str | None = None) -> str:
+    """The visible footer: the sender's postal address, then the unsubscribe
+    link. The address is, in order: `postal_line` when passed; the one the
+    send path set for this campaign (account_profile.footer_address: the
+    client's, else the account's); else the deployment's
+    `settings.sender_identity` -- which is what a caller with no strategy and
+    an account with no address on file get, exactly as before.
+
+    The postal line is always ONE line of plain text: whatever arrives is
+    folded onto one line, so nothing in it can add a footer line."""
+    from app.services import account_profile  # noqa: PLC0415
+
     return (
         "\n\n--\n"
-        f"{settings.sender_identity}\n"
+        f"{account_profile.footer_line(postal_line)}\n"
         f"Don't want these emails? Unsubscribe instantly: {unsubscribe_url}"
     )
 
 
-def build_compliant_email(lead: Lead, subject: str, body: str) -> tuple[str, str, dict, str]:
+def build_compliant_email(lead: Lead, subject: str, body: str, *,
+                          postal_line: str | None = None) -> tuple[str, str, dict, str]:
     """Returns (subject, body_with_footer, headers, token). Headers carry
-    RFC 8058 one-click unsubscribe."""
+    RFC 8058 one-click unsubscribe.
+
+    `postal_line`: the postal address for the footer and the CASL notice.
+    The send path does not pass it -- it sets the campaign's address with
+    account_profile.footer_address around this call (see compliance_footer
+    for the order); with neither, both use the deployment string."""
     token = make_unsubscribe_token(lead.id, lead.email)
     url = f"{settings.public_base_url.rstrip('/')}/unsubscribe/{token}"
     headers = {
@@ -686,10 +703,10 @@ def build_compliant_email(lead: Lead, subject: str, body: str) -> tuple[str, str
     # regime asks for (right to object / sender + unsubscribe route).
     from app.services import compliance_audit  # noqa: PLC0415
 
-    notice = compliance_audit.region_notice(lead)
+    notice = compliance_audit.region_notice(lead, postal_line=postal_line)
     if notice:
         body = f"{body}\n\n{notice}"
-    return subject, body + compliance_footer(url), headers, token
+    return subject, body + compliance_footer(url, postal_line), headers, token
 
 
 # --------------------------------------------------------------------------

@@ -119,15 +119,79 @@ def test_update_status_resumes_a_paused_mailbox(world, boxes, db_session):
     assert [a.details_json["outcome"] for a in audits] == ["resumed"]
 
 
-def test_delete_deactivates_and_keeps_the_row(world, boxes, db_session):
+def test_delete_removes_the_mailbox_and_erases_its_password(world, boxes, db_session):
+    """REQUIREMENT CHANGED (founder decision 2026-12-03, GAP-OUT-15,
+    docs/features/inactive-mailboxes.md): "It removes the password from
+    everywhere; only admins can see [the removed mailbox]; and no analytics
+    will be removed." This test was `test_delete_deactivates_and_keeps_the_row`
+    and pinned the soft delete: status "deactivated", credentials kept, still
+    listed. The row is still kept (history names it by id); the rest is now
+    the opposite."""
     out = data(call_tool(world.me, "delete_smtp_account",
                          {"account_id": str(boxes["live"].id)}, scope=WRITE))
-    assert out["is_active"] is False and out["status"] == "deactivated"
-    assert _row(db_session, boxes["live"].id).is_active is False     # row kept
+    assert out["is_active"] is False and out["status"] == "removed"
+    assert out["credentials_erased"] is True
+    row = _row(db_session, boxes["live"].id)
+    assert row is not None                                         # row kept
+    assert row.is_active is False and row.smtp_password_ciphertext is None
+    assert row.removed_at is not None and row.removed_by_user_id == world.me.id
     assert [a.details_json["outcome"] for a in _audits(db_session, "delete_smtp_account")] \
-        == ["deactivated"]
+        == ["removed"]
+    removals = db_session.execute(select(m.SecurityAuditEvent).where(
+        m.SecurityAuditEvent.action == "smtp_account.removed")).scalars().all()
+    assert [(e.target_id, e.owner_user_id) for e in removals] \
+        == [(str(boxes["live"].id), world.me.id)]
     listed = data(call_tool(world.me, "list_smtp_accounts"))
-    assert str(boxes["live"].id) in {a["id"] for a in listed["accounts"]}
+    assert str(boxes["live"].id) not in {a["id"] for a in listed["accounts"]}
+    assert str(boxes["paused"].id) in {a["id"] for a in listed["accounts"]}, (
+        "a paused mailbox is not a removed one and stays listed")
+    assert listed["count"] == 1 and listed["active_count"] == 0
+
+
+def test_add_also_writes_the_mailbox_added_audit_row(world, db_session):
+    out = data(call_tool(world.me, "add_smtp_account", NEW, scope=WRITE))
+    db_session.expire_all()
+    added = db_session.execute(select(m.SecurityAuditEvent).where(
+        m.SecurityAuditEvent.action == "smtp_account.added")).scalars().all()
+    assert [(e.target_id, e.owner_user_id) for e in added] == [(out["id"], world.me.id)]
+    assert NEW["smtp_password"] not in str([e.details_json for e in added])
+
+
+@pytest.mark.parametrize("tool,extra", [("test_smtp_account", {}),
+                                        ("update_smtp_account_status", {"is_active": True})])
+def test_a_removed_mailbox_cannot_be_tested_or_resumed(world, boxes, db_session,
+                                                       monkeypatch, tool, extra):
+    monkeypatch.setattr(SmtpChannel, "health_check", lambda self: pytest.fail("connected"))
+    data(call_tool(world.me, "delete_smtp_account",
+                   {"account_id": str(boxes["live"].id)}, scope=WRITE))
+
+    text = error_text(call_tool(world.me, tool,
+                                {"account_id": str(boxes["live"].id), **extra},
+                                scope=WRITE))
+
+    assert "was removed" in text and "Add it again" in text
+    row = _row(db_session, boxes["live"].id)
+    assert row.is_active is False and row.smtp_password_ciphertext is None
+    assert [a.details_json["outcome"] for a in _audits(db_session, tool)] == ["refused_409"]
+
+
+def test_removing_twice_succeeds_and_changes_nothing(world, boxes, db_session):
+    args = {"account_id": str(boxes["live"].id)}
+    data(call_tool(world.me, "delete_smtp_account", args, scope=WRITE))
+    first = _row(db_session, boxes["live"].id).removed_at
+    out = data(call_tool(world.me, "delete_smtp_account", args, scope=WRITE))
+    assert out["status"] == "removed"
+    assert _row(db_session, boxes["live"].id).removed_at == first
+
+
+def test_the_delete_description_no_longer_says_credentials_are_kept(world):
+    tools = {t.name: t for t in list_tools(world.me).tools}
+    text = tools["delete_smtp_account"].description
+    assert "KEPT" not in text and "brings it back" not in text
+    assert "ERASED" in text and "add_smtp_account" in text
+    resume = tools["update_smtp_account_status"].description
+    assert "refused" in resume and "smtp_account_removed" in resume
+    assert "not listed" in tools["list_smtp_accounts"].description.lower()
 
 
 WRITE_CALLS = [("test_smtp_account", {}), ("delete_smtp_account", {}),

@@ -40,6 +40,21 @@ export interface AdminUser {
   declared_country: string | null;
   company_name: string | null;
   company_country: string | null;
+  /** Whether the address is verified, and when the one-time onboarding email
+   *  went out (null: never). docs/features/onboarding-email.md */
+  email_verified?: boolean;
+  email_verified_at?: string | null;
+  onboarding_email_sent_at?: string | null;
+}
+
+/** The answer to either Admin > Users email button. A refusal (409) or a
+ *  failed send (502) arrives as an ApiError whose `detail` is the server's
+ *  own sentence. */
+export interface AdminEmailResult {
+  status: "sent" | "already_sent";
+  user_id: string;
+  sent_at?: string | null;
+  message: string;
 }
 
 /** One row of GET /admin/signups: an account created, or a refused attempt. */
@@ -287,6 +302,15 @@ export const adminApi = {
 
   unsuspendUser: async (userId: string) =>
     apiClient.post(`/admin/users/${userId}/unsuspend`),
+
+  /** Sends the one-time onboarding email; never a second copy, never to an
+   *  unverified address. */
+  sendOnboardingEmail: async (userId: string) =>
+    apiClient.post<AdminEmailResult>(`/admin/users/${userId}/onboarding-email`),
+
+  /** Sends a fresh verification link. It verifies nothing by itself. */
+  resendVerificationEmail: async (userId: string) =>
+    apiClient.post<AdminEmailResult>(`/admin/users/${userId}/verification-email`),
 
   // -------------------------------------------------------------------
   // Suppression list

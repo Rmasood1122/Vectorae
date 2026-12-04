@@ -1,0 +1,140 @@
+/** GET /analytics/overview and GET /analytics/sending-now.
+ *
+ *  Every number is an aggregate the server computed; nothing here sums a
+ *  paginated list (MEMORY M-97). Definitions: docs/features/analytics-overview.md. */
+
+import { api } from "./client";
+
+export const PERIODS = [7, 30, 90] as const;
+export type Period = (typeof PERIODS)[number];
+export const DEFAULT_PERIOD: Period = 30;
+
+export interface OverviewDay {
+  /** A calendar day in the account's zone (`window.timezone`), YYYY-MM-DD. */
+  date: string;
+  /** Messages with status sent or bounced, by `sent_at`, every channel. */
+  sent: number;
+  /** The email part of `sent`. */
+  emails_sent: number;
+  /** `outcomes` rows with event = replied, by `ts`. */
+  replied: number;
+  /** `outcomes` rows with event = booked, by `ts`. */
+  booked: number;
+}
+
+export interface OverviewTotals {
+  sent: number;
+  emails_sent: number;
+  replied: number;
+  booked: number;
+  leads_added: number;
+  enrolled: number;
+}
+
+export interface OverviewCampaign {
+  strategy_id: string;
+  name: string;
+  campaign_state: string;
+  /** Every lead of the campaign, as of now (not windowed). */
+  leads_total: number;
+  leads_added: number;
+  enrolled: number;
+  sent: number;
+  replied: number;
+  booked: number;
+}
+
+export interface MessageStateRow {
+  key: string;
+  label: string;
+  count: number;
+  held: boolean;
+}
+
+export interface AnalyticsOverview {
+  strategy_id: string | null;
+  window: {
+    days: number;
+    requested_days: number;
+    /** The plan's analytics history in days; null = all of it. */
+    history_days_limit: number | null;
+    timezone: string;
+    timezone_source: "account" | "calendar_availability" | "utc_fallback";
+    first_day: string;
+    last_day: string;
+    start: string;
+    end: string;
+    as_of: string;
+  };
+  totals: OverviewTotals;
+  daily: OverviewDay[];
+  lead_statuses: { total: number; items: { status: string; count: number }[] };
+  message_states: { total: number; items: MessageStateRow[] };
+  campaigns: { total: number; limit: number; items: OverviewCampaign[] };
+  reply_outcomes: {
+    human_replies: number;
+    machine_replies: number;
+    classified: number;
+    unclassified: number;
+    items: { label: string; count: number }[];
+  };
+}
+
+export type SendingState =
+  | "sending"
+  | "queued"
+  | "waiting_for_approval"
+  | "scheduled"
+  | "paused"
+  | "idle";
+
+export interface SendingCampaign {
+  strategy_id: string;
+  name: string;
+  state: SendingState;
+  campaign_state: string;
+  last_sent_at: string | null;
+  sent_today: number;
+  sent_recently: number;
+  due_now: number;
+  queued_next_sweep: number;
+  waiting_for_approval: number;
+  next_send_at: string | null;
+}
+
+export interface SendingNow {
+  as_of: string;
+  timezone: string;
+  timezone_source: string;
+  sweep_minutes: number;
+  next_sweep_at: string;
+  last_sent_lookback_days: number;
+  approval: {
+    required: boolean;
+    status: "not_required" | "pending" | "approved" | "declined";
+    approved_channels: string[];
+  };
+  total: number;
+  limit: number;
+  campaigns: SendingCampaign[];
+}
+
+export function overviewPath(days: number, strategyId?: string): string {
+  const query = new URLSearchParams({ days: String(days) });
+  if (strategyId) query.set("strategy_id", strategyId);
+  return `/analytics/overview?${query.toString()}`;
+}
+
+export function getAnalyticsOverview(days: number, strategyId?: string): Promise<AnalyticsOverview> {
+  return api(overviewPath(days, strategyId));
+}
+
+export function getSendingNow(): Promise<SendingNow> {
+  return api("/analytics/sending-now");
+}
+
+/** How often the "Sending now" panel refetches. The route allows
+ *  RATE_LIMIT_GET requests per MINUTE per account (300 by default); one a
+ *  minute is far inside it, and the send path itself only moves once per
+ *  sweep (`sweep_minutes`, 30 by default). */
+export const SENDING_NOW_REFRESH_MS = 60_000;

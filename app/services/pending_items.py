@@ -838,9 +838,12 @@ def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list
     of them is active.
 
     Not one item per inactive mailbox, because the row cannot say why it is
-    off: DELETE /smtp-accounts/{id} is a soft delete that sets is_active False
-    (custom_smtp_service.remove_account), exactly what a rejected login does
-    (MEMORY.md M-71), and no column tells them apart. The settings card lists
+    off: a pause sets is_active False, exactly what a rejected login does
+    (MEMORY.md M-71), and no column tells them apart. A mailbox the owner
+    REMOVED is different and is not counted at all: its password is erased,
+    it carries `removed_at`, and its owner can neither see it nor switch it on
+    (custom_smtp_service.remove_account). Rows that were removed BEFORE that
+    change have no `removed_at` and still count. The settings card lists
     switched-off mailboxes (GET /smtp-accounts?include_inactive=true, the
     "Not sending" group of SmtpAccountsCard.tsx) and can test one and switch
     it back on, so the text points there
@@ -870,7 +873,10 @@ def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list
                                            else_=0)), 0),
                func.max(CustomSmtpAccount.updated_at),
                waiting_for_a_sender)
-        .where(CustomSmtpAccount.user_id == user_id)
+        # A REMOVED mailbox is not "switched off": its owner cannot see it or
+        # switch it on, so it is not counted (custom_smtp_service.remove_account).
+        .where(CustomSmtpAccount.user_id == user_id,
+               CustomSmtpAccount.removed_at.is_(None))
     ).one()
     total, active = int(total or 0), int(active or 0)
     if total == 0 or active > 0 or no_sender:
@@ -880,12 +886,12 @@ def mailbox_inactive_items(db: Session, user_id: uuid_module.UUID) -> tuple[list
         MAILBOX_INACTIVE, MAILBOX_NONE_ACTIVE_KEY,
         title="No custom SMTP mailbox can send",
         detail=(f"{_plural(total, 'custom SMTP mailbox', 'custom SMTP mailboxes')} {are} "
-                "inactive and none is active: removed, paused, or switched off after a "
+                "inactive and none is active: paused, or switched off after a "
                 "rejected login. Email is sent from your connected Gmail account if there "
                 "is one, and otherwise is not sent. Switched-off mailboxes are listed "
                 "under \"Not sending\" in Settings > Integrations, where one can be "
-                "tested and switched back on. If you removed them on purpose, nothing "
-                "needs doing."),
+                "tested and switched back on. If you switched them off on purpose, "
+                "nothing needs doing."),
         created_at=last_change,
         action_url=MAILBOX_URL,
         approve=None,

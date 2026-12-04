@@ -730,6 +730,41 @@ facts:
 - article: '23'
   phrase: at most 10 active keys
   expr: app.services.api_keys.MAX_ACTIVE
+- article: '23'
+  phrase: Vectorae shows **10 recovery codes**
+  expr: app.services.two_step.RECOVERY_CODE_COUNT
+- article: '23'
+  phrase: You can ask again after 60 seconds
+  expr: app.services.two_step.RESEND_COOLDOWN_SECONDS
+- article: '23'
+  phrase: A code from the 30 seconds before or after the current one
+  expr: app.services.two_step.TOTP_STEP_SECONDS
+- article: '23'
+  phrase: works once and for 10 minutes
+  expr: app.services.two_step.CODE_TTL_SECONDS // 60
+- article: '23'
+  phrase: you have about 5 minutes to enter a code
+  expr: app.services.two_step.CHALLENGE_TTL_SECONDS // 60
+- article: '23'
+  phrase: After 5 wrong codes, or when the time is up
+  expr: app.services.two_step.CHALLENGE_MAX_ATTEMPTS
+- article: '23'
+  phrase: After 10 wrong codes within 15 minutes
+  expr: app.services.two_step.LOCK_THRESHOLD
+  shows: After {v} wrong
+- article: '23'
+  phrase: After 10 wrong codes within 15 minutes
+  expr: app.services.two_step.LOCK_WINDOW_SECONDS // 60
+  shows: '{v} minutes'
+- article: '23'
+  phrase: codes are refused for that account for 15 minutes
+  expr: app.services.two_step.LOCK_SECONDS // 60
+- article: '23'
+  phrase: At most 10 codes an hour are emailed or texted
+  expr: app.services.two_step.SENDS_PER_HOUR
+- article: '23'
+  phrase: can keep working for a short while** (15 minutes by default)
+  expr: app.config.Settings.model_fields['jwt_access_ttl_seconds'].default // 60
 - article: '24'
   phrase: The link expires after 7 days
   expr: app.services.workspaces.INVITE_TTL.days

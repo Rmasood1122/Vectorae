@@ -15,7 +15,9 @@ export interface SendApprovalState {
   enabled: boolean;
   date: string;
   timezone: string;
-  timezone_source: "calendar_availability" | "utc_fallback";
+  /** "account": the zone the account chose at sign-up or on its profile
+   *  (users.timezone, migration 0121), which comes first. */
+  timezone_source: "account" | "calendar_availability" | "utc_fallback";
   valid_until: string;
   status: ApprovalStatus;
   approved_channels: ApprovalChannel[];
@@ -142,7 +144,11 @@ export function statusTone(state: SendApprovalState): "success" | "warning" | "d
 
 export function timezoneNote(state: SendApprovalState): string {
   if (state.timezone_source === "utc_fallback") {
-    return "Your day is counted in UTC because no timezone is set on your calendar availability.";
+    return "Your day is counted in UTC because no time zone is set on your profile or your "
+      + "calendar availability. Set one on your Profile page.";
+  }
+  if (state.timezone_source === "account") {
+    return `Your day is counted in ${state.timezone} (the time zone on your profile).`;
   }
   return `Your day is counted in ${state.timezone} (from your calendar availability).`;
 }

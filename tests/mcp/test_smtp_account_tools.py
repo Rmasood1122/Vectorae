@@ -177,26 +177,29 @@ def test_update_smtp_account_status_pauses_and_resumes(world, db_session):
         "paused", "resumed"]
 
 
-def test_delete_smtp_account_soft_deletes_the_row(world, db_session):
-    """The row SURVIVES, deactivated -- `svc.remove_account` is a soft delete.
-    The tool description and the connector skill reference both say
-    "permanently remove", which is wrong; reported, not changed here."""
+def test_delete_smtp_account_removes_the_mailbox_and_keeps_the_row(world, db_session):
+    """REQUIREMENT CHANGED (founder decision 2026-12-03, GAP-OUT-15,
+    docs/features/inactive-mailboxes.md): removing a mailbox erases its stored
+    password, hides it from its owner and cannot be undone by resuming it.
+    This test was `test_delete_smtp_account_soft_deletes_the_row` and pinned
+    status "deactivated" and a row that stayed listed. The row still SURVIVES
+    -- history names a mailbox by `messages.sender_ref`."""
     account = _account(db_session, world.me)
 
     out = data(call_tool(world.me, "delete_smtp_account",
                          {"account_id": str(account.id)}, scope=WRITE))
 
-    assert out["status"] == "deactivated"
+    assert out["status"] == "removed"
     db_session.expire_all()
     row = db_session.get(m.CustomSmtpAccount, account.id)
-    assert row is not None, "remove_account is a soft delete, not a row delete"
+    assert row is not None, "the row is kept for history"
     assert row.is_active is False
+    assert row.smtp_password_ciphertext is None and row.removed_at is not None
     assert [e.details_json["outcome"]
-            for e in _audit(db_session, "mcp.delete_smtp_account")] == ["deactivated"]
-    # A deactivated mailbox stays listed, marked inactive, so it can be found
-    # and re-enabled (it used to vanish from the list for good).
+            for e in _audit(db_session, "mcp.delete_smtp_account")] == ["removed"]
+    # A removed mailbox is not listed to its owner any more.
     listed = data(call_tool(world.me, "list_smtp_accounts", {}))
-    assert listed["count"] == 1 and listed["active_count"] == 0
+    assert listed["count"] == 0 and listed["active_count"] == 0
 
 
 @pytest.mark.parametrize("tool,args", [

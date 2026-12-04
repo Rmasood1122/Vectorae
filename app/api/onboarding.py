@@ -222,6 +222,7 @@ from fastapi import HTTPException, Request  # noqa: E402
 from pydantic import Field  # noqa: E402
 
 from app.core.rate_limiting import client_ip, enforce_rate_limit  # noqa: E402
+from app.services import account_profile  # noqa: E402
 from app.services import identity as identity_svc  # noqa: E402
 from app.services import phone_verification as phone_svc  # noqa: E402
 from app.services.countries import country_list  # noqa: E402
@@ -230,11 +231,32 @@ OTP_SEND_WINDOW_SECONDS = 3600
 OTP_VERIFY_WINDOW_SECONDS = 900
 
 
+class PostalAddressIn(BaseModel):
+    """A postal address as a form sends it. Deliberately loose here: the
+    rules (required fields, the state for US / CA, no line breaks, markup or
+    links, the caps) live in account_profile.clean_address, which answers
+    with one sentence the form can show. The generous max_length only bounds
+    the request."""
+
+    line1: Optional[str] = Field(default=None, max_length=500)
+    line2: Optional[str] = Field(default=None, max_length=500)
+    city: Optional[str] = Field(default=None, max_length=500)
+    region: Optional[str] = Field(default=None, max_length=500)
+    postal_code: Optional[str] = Field(default=None, max_length=500)
+    country: Optional[str] = Field(default=None, max_length=500)
+
+
 class IdentityIn(BaseModel):
     personal_country: str = Field(min_length=2, max_length=2)
     account_type: str = Field(pattern="^(individual|company)$")
     company_name: Optional[str] = Field(default=None, max_length=200)
     company_country: Optional[str] = Field(default=None, min_length=2, max_length=2)
+    # Founder requirements 2026-12-03: sign-up asks for the postal address the
+    # email footer prints, and for the account's time zone. Both are REQUIRED
+    # by the handler (not by the schema, so a missing one is answered with a
+    # sentence rather than a field list). docs/features/account-address-timezone.md
+    postal_address: Optional[PostalAddressIn] = None
+    timezone: Optional[str] = Field(default=None, max_length=200)
 
 
 class PhoneSendIn(BaseModel):
@@ -263,16 +285,31 @@ def submit_identity(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ) -> dict:
-    """Store where the person is, individual vs company, and the company's
-    country; cross-check the personal country against the request's IP.
+    """Store where the person is, individual vs company, the company's
+    country, the account's postal address and its time zone; cross-check the
+    personal country against the request's IP.
 
-    A mismatch never fails this request -- it queues an admin review."""
+    A mismatch never fails this request -- it queues an admin review.
+
+    The address and the time zone are validated BEFORE anything is stored and
+    written in the same commit as the identity answers, so a refusal of
+    either leaves the account exactly as it was."""
+    try:
+        if body.postal_address is None:
+            raise account_profile.ProfileError("Enter your postal address.")
+        address = account_profile.clean_address(body.postal_address.model_dump())
+        zone = account_profile.clean_timezone(body.timezone)
+    except account_profile.ProfileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    account_profile.set_address(current_user, address)
+    current_user.timezone = zone
     try:
         return identity_svc.submit_identity(
             db, current_user, personal_country=body.personal_country,
             account_type=body.account_type, company_name=body.company_name,
             company_country=body.company_country, ip=client_ip(request))
     except identity_svc.IdentityError as exc:
+        db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
 
 

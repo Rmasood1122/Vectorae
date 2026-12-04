@@ -1,6 +1,7 @@
 # Sends are spaced inside a burst
 
-**Status:** shipped 2026-11-24. **Setting:** `SEND_STAGGER_SECONDS` (default 60).
+**Status:** shipped 2026-11-24; counted per account owner since 2026-12-04 (GAP-OUT-13,
+section "One counter per account owner"). **Setting:** `SEND_STAGGER_SECONDS` (default 60).
 
 ## What happened
 
@@ -59,8 +60,9 @@ fails two tests.
 ## What now happens
 
 `dispatch_due_messages_impl` enqueues the *n*-th eligible **first-touch**
-message with `countdown = n * send_stagger_seconds`. The first message of a
-burst is never delayed, so spacing costs no latency on the first send.
+message **of an account** with `countdown = n * send_stagger_seconds`. The
+first message of each account's burst is never delayed, so spacing costs no
+latency on the first send.
 
 - `60` (default) — one minute between sends.
 - `0` — the whole burst at once, i.e. the behaviour before this change.
@@ -68,6 +70,41 @@ burst is never delayed, so spacing costs no latency on the first send.
 The countdown counts **staggered first-touch** sends, not rows examined: a row
 skipped for a paused campaign, and a follow-up dispatched at countdown 0,
 neither punch a gap into the first-touch spacing.
+
+### One counter per account owner
+
+Until 2026-12-04 the counter was one local variable for the whole sweep. About
+30 first emails left per sweep across **every** account, in `scheduled_at`
+order, so the account with the oldest backlog took every slot and another
+account's first touches waited for a later sweep (GAP-OUT-13). Founder
+decision 2026-12-03: "yes, build it".
+
+Now there is one counter per **account owner** (`Strategy -> Product.user_id`,
+returned by the dispatch query itself, so it costs no query per account):
+
+- each account's first-touch messages start at countdown 0 and are spaced and
+  capped by the window exactly as before, in that account's own `scheduled_at`
+  order;
+- an account alone on a deployment behaves exactly as it did;
+- two strategies, or two client workspaces, of **one** owner share that
+  owner's counter;
+- the one-strategy call (`strategy_id=`, Run Pipeline) is unchanged: it was
+  already scoped to one strategy and so to one owner.
+
+Two decisions are recorded here as founder-changeable:
+
+1. **Per account owner, not per client workspace.** An agency mailing for ten
+   clients gets one allocation per sweep, not ten.
+2. **No deployment-wide ceiling was added.** *N* accounts with a backlog now
+   send *N* times as many first touches in a sweep (29 each at the defaults),
+   all starting in the same second and one stagger apart within each account.
+   What still bounds a mailbox is its own daily cap and warm-up ramp
+   (`custom_smtp_service.pick_account`), the Gmail allowance, the plan and
+   daily send approval, all checked in `send_message_impl`, which this change
+   does not touch. Nothing bounds the deployment's total per sweep.
+
+Not per mailbox, and it cannot be at this point: the sending mailbox is
+chosen later, in `send_message_impl`.
 
 ### A burst never outlives its own sweep
 
@@ -93,24 +130,24 @@ test.
 
 ## The throughput ceiling this creates
 
-A burst spans one sweep, so:
+A burst spans one sweep, so, **per account owner**:
 
 ```
-max FIRST-TOUCH sends per burst =
+max FIRST-TOUCH sends per burst, per account =
     (beat_sweep_minutes * 60 - 60) / send_stagger_seconds
 ```
 
 Follow-ups are not staggered, so they are not subject to this ceiling.
 
 At the defaults: `(30*60 - 60) / 60` = **29 per burst**, two bursts an hour,
-**~1,392 a day**. GAP-RT-09 notes default-on daily sourcing of up to 1,000 leads
+**~1,392 a day** for each account; there is no ceiling across accounts. GAP-RT-09 notes default-on daily sourcing of up to 1,000 leads
 per active strategy, so a single busy strategy can approach that. Raising
 `send_stagger_seconds` lowers the ceiling proportionally; lowering
 `beat_sweep_minutes` raises it (and speeds reply pickup) at the cost of letting
 the database idle less.
 
 Nothing warns when the ceiling is reached — the deferral is only an INFO log
-line naming how many were held. That count is **eligible first-touch messages
+line naming how many were held and across how many accounts (not which). That count is **eligible first-touch messages
 only**: a row skipped for a paused campaign is not "held", and counting it
 would inflate the one backlog signal there is. If a backlog ever matters, that
 log is the signal, and a real alarm would be the follow-up.
@@ -129,8 +166,10 @@ exists to stop. Worth knowing before anyone attributes a database bill to it.
 - **It does not change `send_time.place`.** Placement still assigns per-minute
   times and can still put two messages in the same minute; the stagger, not the
   placement, is what separates them now.
-- **It does not pace per mailbox or per domain.** The gap is per burst across
-  every account, so two mailboxes sending at once are still one gap apart in
-  total, not each.
+- **It does not pace per mailbox or per domain.** The gap is per account
+  owner, so two mailboxes of one account sending at once are still one gap
+  apart in total, not each — and two accounts that send from the same domain
+  are not spaced against each other at all.
+- **It does not cap the deployment.** See "One counter per account owner".
 - **It did not help the 2026-11-24 batch.** Those fourteen had already been
   placed and went out in the 17:34 burst before this shipped.

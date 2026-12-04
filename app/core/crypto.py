@@ -154,6 +154,14 @@ def rotate_all_secrets(db_session) -> dict[str, int]:
             )
             failed += 1
 
+    # 2-step verification: the authenticator secrets in two_step_settings
+    # (docs/features/two-step-verification.md).
+    from app.services import two_step
+
+    two_step_result = two_step.rotate_secrets(db_session)
+    rotated += two_step_result["rotated"]
+    failed += two_step_result["failed"]
+
     db_session.commit()
     logger.info("crypto.rotation_complete", rotated=rotated, failed=failed)
     return {"rotated": rotated, "failed": failed}

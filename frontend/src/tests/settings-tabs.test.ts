@@ -3,6 +3,11 @@
  *
  * GET / POST /suppression are admin-only on the server, so the Settings ->
  * Suppression tab is hidden for everyone else instead of rendering a 403.
+ *
+ * 2026-12-04: the tab list gained "security" (founder requirement: every
+ * client can see where their account is signed in and its activity --
+ * docs/features/account-security-view.md). The two lists below name it; the
+ * admin-only rule they pin is unchanged.
  */
 
 import { describe, it, expect } from "vitest";
@@ -30,7 +35,7 @@ describe("visibleSettingsTabs", () => {
 
   it("leaves every other tab, in order, for a non-admin", () => {
     expect(visibleSettingsTabs(false)).toEqual(
-      ["appearance", "voice", "integrations", "deliverability", "sharing"],
+      ["appearance", "voice", "integrations", "deliverability", "sharing", "security"],
     );
   });
 });
@@ -46,7 +51,7 @@ describe("resolveSettingsTab", () => {
   });
 
   it("does not touch any other selection", () => {
-    for (const tab of ["appearance", "voice", "integrations", "deliverability", "sharing"] as const) {
+    for (const tab of ["appearance", "voice", "integrations", "deliverability", "sharing", "security"] as const) {
       expect(resolveSettingsTab(tab, false)).toBe(tab);
       expect(resolveSettingsTab(tab, true)).toBe(tab);
     }

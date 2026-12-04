@@ -48,6 +48,14 @@ OWNERSHIP: dict[str, list[str]] = {
     "api_usage": ["user_id"],
     "attribution_entries": ["user_id"],
     "auth_sessions": ["user_id"],
+    # 2-step verification (migration 0123): which methods are on and since
+    # when, recovery codes used, codes sent, sign-in challenges and the
+    # sign-ins allowed to renew. Secrets and hashes are redacted below.
+    "two_step_settings": ["user_id"],
+    "two_step_recovery_codes": ["user_id"],
+    "two_step_codes": ["user_id"],
+    "two_step_challenges": ["user_id"],
+    "two_step_session_grants": ["user_id"],
     # Connector consent: which client was approved, when, for which scopes
     # (the code itself is a one-way hash and never exported).
     "oauth_authorization_codes": ["user_id"],
@@ -228,6 +236,8 @@ REDACTED_COLUMNS = frozenset({
 REDACTED_BY_TABLE: dict[str, frozenset[str]] = {
     "integration_tokens": frozenset({"value"}),
     "device_tokens": frozenset({"token"}),
+    # An authenticator secret shown but not yet confirmed (ciphertext).
+    "two_step_settings": frozenset({"pending_secret_encrypted"}),
     # Voice twin: the provider's live-call control URL is a capability link.
     "calls": frozenset({"control_url"}),
 }

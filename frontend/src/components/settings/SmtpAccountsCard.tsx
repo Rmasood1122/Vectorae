@@ -194,6 +194,19 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** What a removal does, said before it happens: the server erases the
+ *  stored password and the mailbox cannot be switched back on
+ *  (docs/features/inactive-mailboxes.md). */
+function removalQuestion(address: string): string {
+  return (
+    `Remove ${address}? Its stored password is erased and it cannot be switched back on. ` +
+    "To use this mailbox again you add it again as a new one. Emails already sent from it " +
+    "stay in your reports."
+  );
+}
+
+const REMOVED_TOAST = "Mailbox removed. Its stored password was erased.";
+
 function AccountRow({ account }: { account: SmtpAccount }) {
   const toast = useToast();
   const qc = useQueryClient();
@@ -203,9 +216,8 @@ function AccountRow({ account }: { account: SmtpAccount }) {
     mutationFn: () => deleteSmtpAccount(account.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
-      // A removal only switches the mailbox off (soft delete), and the card
-      // now lists switched-off mailboxes, so say where it went.
-      toast("Mailbox switched off. It is now listed under Not sending.", "success");
+      // A removed mailbox is erased server-side and no longer listed at all.
+      toast(REMOVED_TOAST, "success");
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -271,7 +283,9 @@ function AccountRow({ account }: { account: SmtpAccount }) {
           size="sm"
           variant="ghost"
           className="text-[rgb(var(--destructive))] hover:bg-[rgb(var(--destructive))]/10"
-          onClick={() => { if (confirm(`Remove ${account.email_address}?`)) remove.mutate(); }}
+          onClick={() => {
+            if (window.confirm(removalQuestion(account.email_address))) remove.mutate();
+          }}
           disabled={remove.isPending}
           aria-label={`Remove ${account.email_address}`}
         >
@@ -283,10 +297,11 @@ function AccountRow({ account }: { account: SmtpAccount }) {
 }
 
 /** Why a mailbox is off is not recorded anywhere (one boolean covers a
- *  rejected login, a pause and a removal), so this says exactly that. */
+ *  rejected login and a pause), so this says exactly that. A REMOVED mailbox
+ *  is different: the server erases it and never lists it here. */
 const OFF_EXPLANATION =
   "This mailbox is switched off. Vectorae switches a mailbox off when its login is " +
-  "rejected, when it is paused, or when it is removed — it cannot tell which.";
+  "rejected or when it is paused — it cannot tell which. A removed mailbox is not listed.";
 
 /** True per the send path: Gmail is used only when the user has no active
  *  custom mailbox (app/workers/outreach_tasks.py _account_for_strategy). */
@@ -309,7 +324,8 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
   const { account, duplicate, blockedByActive } = row;
   const address = account.email_address;
   const qc = useQueryClient();
-  const [busy, setBusy] = useState<"test" | "switch" | "password" | null>(null);
+  const toast = useToast();
+  const [busy, setBusy] = useState<"test" | "switch" | "password" | "remove" | null>(null);
   const [note, setNote] = useState<RowNote | null>(null);
   const [editing, setEditing] = useState(false);
   const [password, setPassword] = useState("");
@@ -338,6 +354,20 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
       await qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
     } catch (e) {
       setNote({ tone: "error", text: `Not switched on: ${(e as Error).message}` });
+    }
+    setBusy(null);
+  }
+
+  async function removeMailbox() {
+    if (!window.confirm(removalQuestion(address))) return;
+    setBusy("remove");
+    setNote(null);
+    try {
+      await deleteSmtpAccount(account.id);
+      toast(REMOVED_TOAST, "success");
+      await qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
+    } catch (e) {
+      setNote({ tone: "error", text: `Not removed: ${(e as Error).message}` });
     }
     setBusy(null);
   }
@@ -407,6 +437,16 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
               {busy === "switch" ? "Testing login…" : "Switch back on"}
             </Button>
           )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-[rgb(var(--destructive))] hover:bg-[rgb(var(--destructive))]/10"
+            disabled={busy !== null}
+            onClick={removeMailbox}
+            aria-label={`Remove ${address}`}
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden />
+          </Button>
         </div>
       </div>
       {blockedByActive && (

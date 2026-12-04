@@ -1,10 +1,18 @@
 # Inactive mailboxes: see, test and switch back on a custom SMTP mailbox
 
-**Routes** `app/api/smtp_accounts.py` · **Service** `app/services/custom_smtp_service.py`
-(`list_accounts`, `set_password`) · **Card** `frontend/src/components/settings/SmtpAccountsCard.tsx`
-(Settings, Integrations tab) · **Client** `frontend/src/lib/api/smtpAccounts.ts` ·
-**Tests** `tests/test_inactive_mailboxes.py`, `frontend/src/tests/inactiveMailboxes.test.tsx` ·
+**Routes** `app/api/smtp_accounts.py`, `app/api/admin.py` (admin view) · **Service**
+`app/services/custom_smtp_service.py` (`list_accounts`, `set_password`, `remove_account`) ·
+**Card** `frontend/src/components/settings/SmtpAccountsCard.tsx` (Settings, Integrations tab) ·
+**Client** `frontend/src/lib/api/smtpAccounts.ts` · **Migration**
+`alembic/versions/0122_smtp_account_removal.py` · **Tests** `tests/test_inactive_mailboxes.py`,
+`tests/test_smtp_account_removal.py`, `tests/test_smtp_account_removal_migration.py`,
+`tests/mcp/test_smtp_tools.py`, `frontend/src/tests/inactiveMailboxes.test.tsx`,
+`frontend/src/tests/smtpAccountRemoval.test.tsx` ·
 **Related** `docs/features/sender-account-priority.md` (M-70, M-71)
+
+This document has two parts: switched-off mailboxes (2026-12-03, below) and **removing a
+mailbox**, which changed on 2026-12-04 and is the section "Removing a mailbox". Where the
+two disagree, the removal section is the current behaviour.
 
 ## Why
 
@@ -17,7 +25,7 @@ the connector tools.
 
 ## What it does
 
-### API (no schema change, no new route, no new error code)
+### API (as first shipped: no schema change, no new route, no new error code)
 
 | Operation | Change |
 |---|---|
@@ -32,7 +40,7 @@ Another account's mailbox id answers 404 on every route, as before.
 - The card asks for `include_inactive=true` and splits the list in two.
 - **Not sending** group: each switched-off mailbox by address, under the sentence
   "This mailbox is switched off. Vectorae switches a mailbox off when its login is
-  rejected, when it is paused, or when it is removed — it cannot tell which."
+  rejected or when it is paused — it cannot tell which. A removed mailbox is not listed."
 - Three actions per switched-off mailbox:
   - **Test login** — calls the test route and shows the result, in the server's words on failure.
   - **Re-enter password** — sends the new password with `PATCH`. Nothing else changes.
@@ -53,15 +61,15 @@ Another account's mailbox id answers 404 on every route, as before.
 
 ## What it does NOT do
 
-- **It cannot tell why a mailbox is off.** `custom_smtp_accounts` has one boolean. A
-  rejected login, a pause and a removal all leave the same row, and the card says so
-  rather than guessing. Recording the reason needs a column, which is a schema change.
+- **It cannot tell a pause from a rejected login.** Both leave `is_active = false` and
+  nothing else, and the card says so rather than guessing. A removal is now recorded
+  (`removed_at`, below); the reason a mailbox was switched off still is not.
 - **It re-enables nothing automatically.** A mailbox comes back only when a person
   presses "Switch back on" and the login test passes at that moment.
-- **Removed mailboxes reappear here.** `DELETE /smtp-accounts/{id}` is a soft delete that
-  only sets `is_active = false`, so a mailbox the user removed is listed under "Not
-  sending" and can be switched back on. Nothing in the web app erases a row or its stored
-  (encrypted) password.
+- **Mailboxes removed before 2026-12-04 still appear here.** Until then
+  `DELETE /smtp-accounts/{id}` only set `is_active = false`, so those rows look exactly
+  like a paused mailbox, keep their encrypted password and can be switched back on. See
+  "Rows that were already inactive" below.
 - **A passed test is not a guarantee.** The test and the switch are two requests. If the
   provider rejects the login on a later send, the send path switches the mailbox off again.
 - **The duplicate rule is in the web card only.** `PATCH /smtp-accounts/{id}` and the
@@ -70,6 +78,114 @@ Another account's mailbox id answers 404 on every route, as before.
 - **Switching on is not checked against the limit of 50.** The limit is enforced when a
   mailbox is added, counting active rows; `PATCH is_active: true` does not re-check it.
 - **No bulk action.** Mailboxes are switched on one at a time.
-- **The connector is unchanged.** No connector tool can replace a stored password.
+- **No connector tool can replace a stored password.**
 - **Username, host, port and TLS cannot be edited.** If one of those is wrong, add the
   mailbox again.
+
+## Removing a mailbox (2026-12-04, GAP-OUT-15)
+
+Founder decision: "It removes the password from everywhere; only admins can see [the
+removed mailbox]; and no analytics will be removed."
+
+### What a removal does
+
+`custom_smtp_service.remove_account`, reached from `DELETE /smtp-accounts/{id}`, the
+card's Remove button (on a sending mailbox and on a switched-off one) and the
+`delete_smtp_account` connector tool:
+
+| On the row | After removal |
+|---|---|
+| `smtp_password_ciphertext` | `NULL` — the encrypted password is erased, not hidden |
+| `is_active` | `false` |
+| `removed_at`, `removed_by_user_id` | when, and the person signed in (in a workspace, the member, not the owner) |
+| `id`, `email_address`, `smtp_host`, `smtp_port`, `smtp_username`, `display_name`, `daily_limit` | unchanged |
+
+The row is kept on purpose. History names a mailbox by the string
+`messages.sender_ref = "smtp:<id>"` (`custom_smtp_service.sends_today`, mailbox health, send
+diagnostics), so deleting the row would orphan every past send from it. Nothing in
+`messages`, `outcomes` or any report is touched.
+
+The password ciphertext is the only credential the table holds. Migration 0117's `imap_*`
+columns (an endpoint, UID counters, poll times, a coarse error string) hold none; the
+model does not declare them and no code on this branch reads or writes them.
+`tests/test_smtp_account_removal.py` fails if a column whose name contains `password`,
+`ciphertext`, `secret`, `token` or `credential` is added to the model without being erased.
+
+### What a removed mailbox can no longer do
+
+| Attempt | Answer |
+|---|---|
+| Be picked for a send | never: `list_accounts` filters `removed_at IS NULL` before `is_active`, so even a row forced active by hand is not picked |
+| `PATCH /smtp-accounts/{id}` (any field: `is_active`, `smtp_password`, `display_name`, `daily_limit`) | 409 `smtp_account_removed` |
+| `POST /smtp-accounts/{id}/test` | 409 `smtp_account_removed`; no connection is opened |
+| `update_smtp_account_status`, `test_smtp_account` (connector) | tool error with the same message; audited as `refused_409` |
+| `custom_smtp_service.set_password` | raises `SmtpAccountRemoved` |
+| `DELETE` again / `delete_smtp_account` again | succeeds, changes nothing, writes no second `smtp_account.removed` row |
+| Another account's id, removed or not | 404 on every route, as before (R-C4) |
+
+To use the mailbox again its owner adds it as a **new** mailbox (new id, new warm-up
+ramp, sends counted from zero). A removed mailbox does not count toward the limit of 50,
+which counts active rows.
+
+`SmtpChannel.send` and `health_check` treat a missing password as an unusable mailbox
+(`raw["mailbox_unusable"]`, `False`) without raising and without opening a connection.
+
+### Who can see it
+
+| Surface | Removed mailbox |
+|---|---|
+| `GET /smtp-accounts`, with or without `include_inactive` | not listed |
+| Settings card, both groups, and the "N/50 sending" header | not listed, not counted |
+| Needs approval item `mailbox_inactive` | not counted; an account whose only mailboxes are removed ones gets no item |
+| `list_smtp_accounts` (connector) | not listed |
+| `GET /admin/users/{user_id}/smtp-accounts` | listed, with `removed_at` and `removed_by_user_id` |
+
+The admin route uses `require_admin` like every route in `app/api/admin.py`: a signed-in
+admin only; a non-admin and an API key (an admin's included) are refused with 403. It
+returns id, user id, address, display name, host, port, TLS flag, daily limit,
+`is_active`, `created_at`, `removed_at`, `removed_by_user_id` — no password, no ciphertext
+and no username, for any mailbox. Unknown user id: 404. No admin UI page calls it yet.
+
+### Audit
+
+`security_audit_events` gets one row per mailbox added (`smtp_account.added`, details: host
+and port) and one per mailbox removed (`smtp_account.removed`, details:
+`credentials_erased: true`), written by the service in the same transaction as the change,
+so the REST routes and the connector tools both produce them. `user_id` is the person
+signed in, `owner_user_id` the account. The connector's own `mcp.<tool>` rows are
+unchanged and are written as well. No row carries a password, a username or an address.
+
+### Rows that were already inactive
+
+Migration 0122 changes no data. A mailbox that was inactive before this change keeps its
+encrypted password and a NULL `removed_at`, stays under "Not sending" and can still be
+switched back on. Nothing on record says whether such a row was removed, paused or
+rejected, so none is treated as removed. **A mailbox its owner removed before this change
+therefore still holds its password** until the owner presses Remove on it again (the
+"Not sending" rows now have a Remove button). Erasing them in bulk would also erase paused
+and login-rejected mailboxes; that is a founder decision and has not been taken.
+
+### Account export and erasure
+
+Unchanged. Erasing an account deletes every `custom_smtp_accounts` row of that user,
+removed ones included (`app/services/account_erasure.py`, `user_id`), and
+`removed_by_user_id` is `ON DELETE SET NULL`, which the erasure scrubs with the other
+SET NULL references to the erased user. The export never included this table.
+
+### Limits of the removal
+
+- **Two diagnostic reads still count removed mailboxes**:
+  `send_diagnostics.smtp_mailbox_counts` (the "switched off" figure) and
+  `doctor_pipeline_health._smtp_pool_findings` ("All N connected mailbox(es) are
+  deactivated or paused") select the table without the `removed_at` filter. They show a
+  count, never an address. `doctor_fixes._fix_smtp_pool` goes through `list_accounts` and
+  is already correct.
+- **The username is kept.** It is often the address itself and is not a secret, but it is
+  login material; say so if it should be erased too.
+- **A message already claimed by the mailbox** when it is removed fails its send as
+  "mailbox has no stored password", stays scheduled and is sent by another mailbox (or
+  Gmail, M-70) on the next dispatch.
+- **Downgrading migration 0122** writes an empty string into the erased passwords so NOT
+  NULL can be restored; it decrypts to nothing and the mailbox fails closed. The record of
+  which mailboxes were removed is lost by the downgrade.
+- **Not run against PostgreSQL here.** The migration was replayed on SQLite only.

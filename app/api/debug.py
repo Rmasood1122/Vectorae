@@ -67,6 +67,7 @@ from app.db.models import (
     User,
     ResearchStep,
 )
+from app.services import account_profile
 from app.services import sequence_engine as engine
 from app.services.auth import get_current_user
 from sqlalchemy.orm import Session
@@ -283,7 +284,8 @@ def send_email_raw(
             rule="suppressed", compliance_code="SUPPRESSED",
         )
     subject, final_body, headers, token = engine.build_compliant_email(
-        lead, body.subject, body.body
+        lead, body.subject, body.body,
+        postal_line=account_profile.postal_line_for_strategy(db, strategy)[0],
     )
     db.commit()
     return {
@@ -323,7 +325,8 @@ def schedule_send(
     _gmail_account(db, user)
 
     subject, final_body, headers, token = engine.build_compliant_email(
-        lead, payload.subject, payload.body
+        lead, payload.subject, payload.body,
+        postal_line=account_profile.postal_line_for_strategy(db, strategy)[0],
     )
     msg = Message(
         sequence_id=seq.id,

@@ -54,6 +54,10 @@ COOKIE_TRANSPORT = "cookie"
 ROTATED = "rotated"
 LOGOUT = "logout"
 REUSE_DETECTED = "reuse_detected"
+# The person ended this sign-in, or every other one, from the Security page
+# (app/api/account_security.py). Distinct from LOGOUT so the list can say which.
+USER_REVOKED = "revoked_by_user"
+USER_REVOKED_OTHERS = "revoked_by_user_others"
 
 
 def _now() -> datetime:
@@ -77,6 +81,9 @@ class IssuedTokens:
     access_token: str
     refresh_token: str | None      # None = access-only (grace-window refresh)
     persistent: bool
+    # The session family these tokens belong to, for the sign-in audit record
+    # (never part of bundle()). None for an access-only answer.
+    family_id: uuid.UUID | None = None
 
     def bundle(self) -> dict:
         out = {"access_token": self.access_token, "token_type": "bearer",
@@ -111,7 +118,8 @@ def _tokens_for(user: User, row: AuthSession) -> IssuedTokens:
         user.id, session_id=row.id, family_id=row.family_id,
         ttl_seconds=ttl_seconds(row.persistent))
     return IssuedTokens(user=user, access_token=auth_svc.issue_access_token(user.id),
-                        refresh_token=refresh, persistent=row.persistent)
+                        refresh_token=refresh, persistent=row.persistent,
+                        family_id=row.family_id)
 
 
 def issue_session_tokens(db: Session, user: User, *, persistent: bool = True,
@@ -146,6 +154,31 @@ def revoke_all_for_user(db: Session, user_id: uuid.UUID, reason: str,
         .execution_options(synchronize_session=False)
     )
     return int(result.rowcount or 0)
+
+
+def family_of_user(db: Session, user_id: uuid.UUID, family_id: uuid.UUID) -> bool:
+    """Does this session family belong to this user? The ownership check
+    behind "end this sign-in" (R-C4): another account's family is not found."""
+    return db.execute(
+        select(AuthSession.id).where(AuthSession.user_id == user_id,
+                                     AuthSession.family_id == family_id).limit(1)
+    ).first() is not None
+
+
+def revoke_other_families(db: Session, user_id: uuid.UUID, keep_family_id: uuid.UUID,
+                          reason: str, now: datetime | None = None) -> int:
+    """Revoke every still-live session of ONE user outside `keep_family_id`.
+    Returns how many sign-ins (families) that ended. Does not commit. A
+    session that has already expired is left as it is: it ended by itself."""
+    now = now or _now()
+    live = (AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > now, AuthSession.family_id != keep_family_id)
+    families = db.execute(select(AuthSession.family_id).where(*live).distinct()).all()
+    if families:
+        db.execute(update(AuthSession).where(*live)
+                   .values(revoked_at=now, revoked_reason=reason)
+                   .execution_options(synchronize_session=False))
+    return len(families)
 
 
 def _live_user(db: Session, user_id) -> User:
@@ -186,6 +219,13 @@ def _issued_before_password_change(user: User, claims: dict) -> bool:
         return True
 
 
+def _two_step():
+    """app/services/two_step.py, imported late: it imports this module."""
+    from app.services import two_step  # noqa: PLC0415
+
+    return two_step
+
+
 def rotate(db: Session, refresh_token: str, *, request: Request | None = None,
            now: datetime | None = None) -> IssuedTokens:
     """Exchange a refresh token for new tokens, or raise 401. Commits."""
@@ -200,6 +240,10 @@ def rotate(db: Session, refresh_token: str, *, request: Request | None = None,
         user = _live_user(db, user_id)
         if _issued_before_password_change(user, payload):
             raise _unauthorized("session expired")
+        # A pre-session token names no sign-in, so nothing can show it passed
+        # the second step: refused outright for an account with 2-step on.
+        if _two_step().is_enabled(db, user.id):
+            raise _unauthorized("session expired")
         logger.info("auth: exchanging a pre-session refresh token for user %s", user_id)
         return issue_session_tokens(db, user, persistent=True, request=request, now=now)
 
@@ -210,6 +254,11 @@ def rotate(db: Session, refresh_token: str, *, request: Request | None = None,
     row = db.get(AuthSession, session_id)
     if row is None or row.user_id != user_id:
         raise _unauthorized("session not found")
+    # 2-step verification: while it is on, only a sign-in that passed the
+    # second step (or already existed when it was switched on) may renew
+    # itself -- whichever branch below would answer with tokens.
+    if not _two_step().session_allowed(db, row.user_id, row.family_id):
+        raise _unauthorized("session expired")
 
     if row.revoked_at is not None:
         rotated_at = _aware(row.rotated_at)

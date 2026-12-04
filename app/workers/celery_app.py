@@ -583,6 +583,14 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.sequence_tasks.standing_enrollment_sweep",
         "schedule": _hourly(),
     },
+    # Onboarding email catch-up (docs/features/onboarding-email.md): hourly, in
+    # the same burst. Sends the one-time onboarding email to recently verified
+    # accounts whose send from /auth/verify was lost (broker or worker down,
+    # retries used up). Once-only per account; capped per run.
+    "onboarding-email-catch-up": {
+        "task": "app.workers.notification_tasks.onboarding_email_catch_up",
+        "schedule": _hourly(),
+    },
     # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for
     # every active strategy (app/workers/lead_tasks.py defines the number; do
     # not restate it here -- M-64).

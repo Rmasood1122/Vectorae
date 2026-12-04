@@ -9,6 +9,7 @@ sources:
   - app/services/auth.py
   - app/services/auth_sessions.py
   - app/api/auth.py
+  - app/services/two_step.py
   - app/config.py
   - app/core/crypto.py
   - app/services/api_keys.py
@@ -81,7 +82,7 @@ There are two records.
 
 **The activity audit trail** covers outreach: every send, open, click, reply and booked meeting for a lead. Each record holds ids, the sequence step, the variant and the reply classification, never an email address, a name or message text, so it can be handed to a third party and survives a GDPR erasure. Records are hash-chained: each one carries a SHA-256 hash of its content and of the record before it, so editing, deleting or inserting a record breaks the chain at that point. The application refuses edits and deletes, and in PostgreSQL a database trigger refuses them even for direct SQL. In **Settings**, **Deliverability** tab, the **Activity audit trail** card has **Verify chain**, **Signed JSON** and **PDF report**. The JSON report is signed with Ed25519; the matching public key is published by the API, and anyone holding a report can check it offline or through the API without an account.
 
-**The security log** records account-level actions: sign-outs, password changes and resets, detected reuse of a session token, data exports and refused export attempts, deleted strategies, imports and deletions of uploaded networks, account deletion, and similar events. There is no screen for it in the app; it is included in your account data export.
+**The security log** records account-level actions: sign-outs, password changes and resets, detected reuse of a session token, data exports and refused export attempts, deleted strategies, imports and deletions of uploaded networks, account deletion, and similar events. Each person can read their own entries under **Settings › Security**, and the log is included in your account data export.
 
 Neither record logs every field edit (for example a changed lead title), so there is no full per-field change history.
 
@@ -96,8 +97,8 @@ The founders' design decision is that one deployment serves one customer organis
 Be aware of these before you buy:
 
 - **No security certification.** Vectorae does not claim SOC 2, ISO 27001 or any other certification.
-- **No two-factor sign-in**, and no single sign-on.
-- **No list of active sessions.** Changing or resetting the password signs out everywhere and revokes API keys.
+- **No single sign-on, and 2-step verification is optional.** Each person can switch on 2-step verification (authenticator app, email code or text message code) in **Settings › Security**, but an administrator cannot require it for everyone. It protects password sign-in only: API keys and already-connected assistants keep working without a code.
+- **No location for a sign-in.** **Settings › Security** lists each person's signed-in devices with the network address and lets them sign one out, but shows no city or country, and a signed-out browser keeps working until its short-lived access token expires.
 - **No per-field change history**, as described above.
 - **DNS-rebinding window** on webhooks and Quickstart, as described above.
 - **Separation not yet proven on PostgreSQL**, as described above.

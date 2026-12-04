@@ -8,6 +8,9 @@
  *
  * This is presentation only. The server is what enforces access; hiding the
  * tab grants nothing and showing it would grant nothing either.
+ *
+ * The Security tab (docs/features/account-security-view.md) is for everyone:
+ * where the account is signed in and its recent security events.
  */
 
 export type SettingsTab =
@@ -16,10 +19,11 @@ export type SettingsTab =
   | "integrations"
   | "deliverability"
   | "sharing"
+  | "security"
   | "suppression";
 
 export const SETTINGS_TABS: SettingsTab[] = [
-  "appearance", "voice", "integrations", "deliverability", "sharing", "suppression",
+  "appearance", "voice", "integrations", "deliverability", "sharing", "security", "suppression",
 ];
 
 /** Tabs that only an admin may see. */

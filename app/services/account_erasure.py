@@ -126,6 +126,11 @@ KEPT: dict[str, str] = {
 # tests/test_account_erasure.py fails.
 DELETED: frozenset[str] = frozenset({
     "api_keys", "api_usage", "attribution_entries", "auth_sessions",
+    # 2-step verification (docs/features/two-step-verification.md): the
+    # encrypted authenticator secret, code and recovery-code hashes, pending
+    # sign-in challenges and the per-sign-in grants all go with the account.
+    "two_step_settings", "two_step_recovery_codes", "two_step_codes",
+    "two_step_challenges", "two_step_session_grants",
     # Connector consent records (docs/features/mcp-connector.md); the
     # sessions they started are auth_sessions rows, deleted above.
     "oauth_authorization_codes",

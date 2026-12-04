@@ -43,6 +43,7 @@ from app.db.models import (
     WhatsAppTemplateStatus,
 )
 from app.integrations.outreach_base import OutboundMessage, OutreachChannel
+from app.services import account_profile
 from app.services import sequence_engine as engine
 from app.services import message_personalization as personalization
 from app.services.message_personalization import (
@@ -170,6 +171,11 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     four minutes ahead of dispatch so a "stop" is on record before the next
     step goes out -- so without a stagger every message due in that half hour
     transmits in the same second. `enqueue` therefore takes the countdown.
+
+    The stagger is counted PER ACCOUNT OWNER (GAP-OUT-13, founder decision
+    2026-12-03): each owner's first-touch messages get their own slots in the
+    sweep, in that owner's `scheduled_at` order, so one account's backlog
+    cannot hold back another's. There is no deployment-wide ceiling on top.
     """
     now = now or _now()
     enqueue = enqueue or (
@@ -177,10 +183,13 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     if strategy_id is None:   # the beat. A one-strategy run: _strategy_scope (end of file)
         engine.resume_due_enrollments(session, now)
 
+    # The account owner comes back with each row (Strategy -> Product), so
+    # counting per owner costs no query per account.
     rows = session.execute(
-        select(Message, Strategy)
+        select(Message, Strategy, Product.user_id)
         .join(Lead, Lead.id == Message.lead_id)
         .join(Strategy, Strategy.id == Lead.strategy_id)
+        .join(Product, Product.id == Strategy.product_id)
         .where(Message.status == MessageStatus.SCHEDULED,
                Message.scheduled_at <= now, *_strategy_scope(strategy_id))
         .order_by(Message.scheduled_at)
@@ -205,28 +214,36 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     window = _stagger_window_seconds(now)
 
     enqueued: list[str] = []
-    staggered = 0          # first-touch messages given a countdown so far
+    # First-touch messages given a countdown so far, PER ACCOUNT OWNER. One
+    # shared counter let the account with the oldest backlog take every slot
+    # of the sweep (GAP-OUT-13). Per owner, not per mailbox: the sending
+    # mailbox is only chosen later, in send_message_impl.
+    staggered: dict[uuid.UUID, int] = {}
     held = 0               # first-touch messages deferred to the next burst
-    for message, strategy in rows:
+    held_owners: set[uuid.UUID] = set()
+    for message, strategy, owner_id in rows:
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
         if message.step_no != 1:
             enqueue(str(message.id), 0)   # follow-up: unchanged ordering
             enqueued.append(str(message.id))
             continue
-        countdown = staggered * stagger
+        countdown = staggered.get(owner_id, 0) * stagger
         if stagger and countdown > window:
             held += 1     # counted below: only ELIGIBLE rows, never a
+            held_owners.add(owner_id)
             continue      # paused-campaign skip. A follow-up later in the
-                          # queue still goes out.
+                          # queue still goes out, and so does another
+                          # account's first touch.
         enqueue(str(message.id), countdown)
         enqueued.append(str(message.id))
-        staggered += 1
+        staggered[owner_id] = staggered.get(owner_id, 0) + 1
     if held:
         # The only backlog signal there is (docs/features/send-stagger.md).
         logger.info("dispatch: %d first-touch message(s) held for the next "
-                    "burst (stagger %ds fills the %ds window)",
-                    held, stagger, window)
+                    "burst across %d account(s) (stagger %ds fills the %ds "
+                    "window, counted per account)",
+                    held, len(held_owners), stagger, window)
     return enqueued
 
 
@@ -1380,7 +1397,8 @@ def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
     citation = signal_radar.resolve_citation(pick, decisions)
     if citation is not None:
         used["signal_radar"] = citation
-    subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
+    with account_profile.footer_address(session, strategy):
+        subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
     message.subject = subject
     message.body = body
     message.unsubscribe_token = token
@@ -1423,7 +1441,8 @@ def _render_reply_copilot_outbound(session: Session, strategy: Strategy, lead: L
                                          message=message, channel="email",
                                          fields={"subject": subject, "body": body})
     subject, body = checked["subject"], checked["body"]
-    subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
+    with account_profile.footer_address(session, strategy):
+        subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
     # gaps-sweep-2 #6: In-Reply-To / References from the prospect's reply, so
     # the answer threads in their client too (Gmail's threadId only threads it
     # in the sender's mailbox). The compliance headers above are kept as built.
@@ -1457,7 +1476,8 @@ def _render_saved_opener_outbound(session: Session, strategy: Strategy, lead: Le
                                          message=message, channel="email",
                                          fields={"subject": subject, "body": body})
     subject, body = checked["subject"], checked["body"]
-    subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
+    with account_profile.footer_address(session, strategy):
+        subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
     message.subject = subject
     message.body = body
     message.unsubscribe_token = token
@@ -1490,7 +1510,8 @@ def _render_customer_email_outbound(session: Session, strategy: Strategy, lead: 
                                          message=message, channel="email",
                                          fields={"subject": subject, "body": body})
     subject, body = checked["subject"], checked["body"]
-    subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
+    with account_profile.footer_address(session, strategy):
+        subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
     message.subject = subject
     message.body = body
     message.unsubscribe_token = token

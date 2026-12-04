@@ -6,6 +6,7 @@ a Celery queue, a router group, a trust boundary, or an external provider.
 Partly re-verified 2026-12-03 against branch commit `54df2bba` (not yet on `master`): the §5
 enrollment node, the §6 Outreach row and three §9 rows (standing-sequence sweep, daily lead
 search without criteria, no sending account). Nothing else was re-read on that date.
+The §9 onboarding-email catch-up row was added 2026-12-04 against the working tree (not yet on `master`).
 `docs/architecture.md` is the older narrative; where it names files that no longer
 exist (`app/api/campaigns.py`, `app/services/pipeline_service.py`,
 `strategy_service.py`, `lead_service.py`, `playbook.py`), this file wins.
@@ -148,7 +149,7 @@ flowchart TD
 
 1. **Internet → API.** Every operation not behind `get_current_user` is listed in
    `API_CONTRACTS.md` §8 (generated). 11 are signature-verified webhooks, 12 carry a
-   capability token, 5 are OAuth endpoints, 23 are public.
+   capability token, 5 are OAuth endpoints, 26 are public.
 2. **User → another user's rows.** Tenant isolation is by owner filter in services, not
    by the database. Cross-tenant bugs have shipped from ad-hoc lookups
    (`app/services/notifications.py:326` (owner_of_strategy) names both incidents; CLAUDE.md).
@@ -159,6 +160,11 @@ flowchart TD
    (DECISIONS CONN-WORKSPACE); write tools need scopes and step-up.
 6. **Outbound fetches.** `app/services/safe_fetch.py` is the SSRF boundary for
    user-supplied URLs.
+7. **Password → session.** For an account with 2-step verification on, a correct password
+   yields only a challenge; `POST /auth/login/2fa` creates the session and
+   `auth_sessions.rotate` renews only a sign-in that passed it (`app/services/two_step.py`).
+   API keys and connector sessions are separate credentials and do not cross this boundary;
+   creating either needs a fresh code (`docs/features/two-step-verification.md`).
 
 ## 9. Failure modes
 
@@ -174,6 +180,7 @@ flowchart TD
 | Standing-sequence sweep overlaps another enrolment run (beat entry `standing-enrollment-sweep`, hourly; the finalize hook and Run Pipeline call the same service) | the later run returns `run_in_progress`; `standing_enrollment_sweep_complete` log line carries `in_progress` and `failed` counts | none: the run holding the lock does the work, the next hourly sweep picks up the rest | PostgreSQL advisory lock per strategy on its own connection (`app/services/standing_enrollment.py` `_run_lock`); unique `(sequence_id, lead_id)` as backstop; `standing_run_started` / `standing_run_finished` audit rows show a run that died in between |
 | Daily lead search has no criteria on record for a strategy (beat entry `auto-lead-discovery`, task `leadpilot.leads.auto_discover`) | worker log `auto_discover_leads no_icp strategy=<id>`; the task's return gains `no_icp: N` only when N > 0 | that strategy gets no new leads from the daily job; nobody is notified | `app/workers/lead_tasks.py` (start_discovery_batch) raises `NoSearchCriteria` rather than start an unfiltered provider search; pressing Find leads once, or Autopilot's cached criteria, puts criteria on record (`app/services/pipeline_run.py` (known_icp)) |
 | No sending account for a due email (no active custom SMTP mailbox and no Gmail) | `messages.error` starts `no sending account: `; send task returns `deferred_no_sender`; readiness reason `smtp_mailboxes_inactive` or `gmail_not_connected` from `app/services/send_diagnostics.py` | the message stays `scheduled` and is retried after `NO_SENDER_RETRY` (one hour); nothing is rendered or failed | `app/workers/outreach_tasks.py` (_defer_no_sender); a person connects or re-enables a mailbox (`docs/features/inactive-mailboxes.md`). Nothing re-enables one automatically (M-71) |
+| Onboarding email not sent at verification (broker down when `GET /auth/verify` queued it, worker down, or the task's 3 retries used up) (beat entry `onboarding-email-catch-up`, hourly, queue `notifications`) | `users.onboarding_email_sent_at` stays NULL; worker log `onboarding_email_catch_up_complete candidates=N sent=N failed=N more=…` and `onboarding_email_catch_up_failed user_id=<id>` (ids only) | the new customer has the verification email and nothing after it | `app/services/onboarding_email.py` (catch_up) sends it through the same once-only claim, to accounts verified in the last 7 days, at most `CATCH_UP_LIMIT` per run. **Not covered:** an account verified more than 7 days ago with a NULL marker is never swept (deliberate: no backfill ran, so that is every older account) — an admin sends it from Admin > Users (`docs/features/onboarding-email.md`) |
 | Second Alembic head | `quick_gate.sh` migrations step, `verify-backend-postgres` | deploy breaks at boot | gate |
 | Dependency drift image vs CI | `tests/test_dependency_pins.py` | image fails at import (structlog, psycopg incidents) | pins mirrored in `pyproject.toml` and `requirements.txt` |
 

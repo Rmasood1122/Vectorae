@@ -1,4 +1,5 @@
 import { api } from "./client";
+import type { PostalAddress } from "../postalAddress";
 import type {
   ClientBilling,
   ClientOverview,
@@ -28,6 +29,9 @@ export interface ClientDraft {
   per_meeting_fee_cents?: number;
   currency?: string;
   notes?: string;
+  /** Printed in the footer of this client's campaigns, ahead of the agency
+   *  account's address. In a PATCH, null clears it. */
+  postal_address?: PostalAddress | null;
 }
 
 /** `body` is an OBJECT — api() stringifies it itself. */

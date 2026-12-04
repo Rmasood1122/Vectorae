@@ -36,6 +36,11 @@ export interface PipelineRunResult {
   /** Set (ISO instant) when the search listed as running has not moved for
    *  so long that it looks stuck; null for a healthy one. */
   sourcing_stalled_since?: string | null;
+  /** What a person can do about the sourcing answer, as a stable string:
+   *  "clear_stalled" when the search listed as running stopped and can be
+   *  cleared (`clearStalledSearch`). Null or absent when there is nothing to
+   *  press; absent on a server older than this field. */
+  sourcing_action?: string | null;
   standing_sequence: boolean;
   /** standing_enrollment.enroll_new_leads' own dict; null with no standing
    *  sequence. */
@@ -64,6 +69,48 @@ export interface PipelineRunResult {
  *  a call can start paid lead sourcing. */
 export function runPipeline(strategyId: string): Promise<PipelineRunResult> {
   return api(`/strategies/${strategyId}/run-outbound`, { method: "POST" });
+}
+
+/** One lead search that stopped, as POST
+ *  /strategies/{id}/leads/search/clear-stalled reports it
+ *  (app/services/lead_search_recovery.py `_describe`). */
+export interface StalledSearch {
+  batch_id: string;
+  stage: string;
+  started_at: string | null;
+  last_moved_at: string;
+  leads_total: number;
+  leads_by_status: Record<string, number>;
+  /** What can be done with the leads it holds; `message` is the sentence. */
+  next_steps: { action: string; leads: number; message: string }[];
+  /** The server's sentence for this search: when it started, where it
+   *  stopped, how many leads it holds. Shown as-is. */
+  summary: string;
+}
+
+export interface ClearStalledReport {
+  strategy_id: string;
+  dry_run: boolean;
+  /** The searches that were cleared; under a dry run, the ones that would be. */
+  cleared: StalledSearch[];
+  /** Searches that made progress recently: possibly running, never touched. */
+  skipped_running: { batch_id: string; stage: string; last_moved_at: string | null }[];
+  leads_deleted: number;
+  leads_changed: number;
+  can_search_again: boolean;
+  message: string;
+}
+
+/** Preview (`dryRun` true) or apply the clear of a lead search that stopped
+ *  and never finished (docs/features/stuck-lead-search.md). Applying with
+ *  nothing to clear is a 409 whose `detail` is the server's sentence. */
+export function clearStalledSearch(
+  strategyId: string,
+  dryRun: boolean,
+): Promise<ClearStalledReport> {
+  return api(`/strategies/${strategyId}/leads/search/clear-stalled`, {
+    method: "POST", body: { dry_run: dryRun },
+  });
 }
 
 export type PipelineRunState =
@@ -98,6 +145,21 @@ export interface PipelineRunRow {
   sourcingMessage?: string;
   /** A plain line above a refusal's server sentence, for the known cases. */
   hint?: string;
+  /** Set when the server named something the person can press for this row
+   *  (`sourcing_action`). Only the values this page has a control for. */
+  action?: "clear_stalled";
+}
+
+/** The row's text with the lead-search sentence taken out, for a row that
+ *  shows that sentence on its own above it: the server's `summary` repeats
+ *  it, and reading the same paragraph twice hides the rest. `row.text` itself
+ *  stays the whole summary (a toast shows only that). */
+export function textBesideSourcing(row: PipelineRunRow): string {
+  if (!row.sourcingMessage || !row.text.includes(row.sourcingMessage)) return row.text;
+  const rest = row.text.replace(row.sourcingMessage, "").replace(/\s+/g, " ").trim();
+  // "Nothing happened:" with nothing after it: the sentence above is the reason.
+  if (rest === "" || rest.endsWith(":")) return "";
+  return rest;
 }
 
 /** The strategy fields a row is built from. `status` and `campaign_state`
@@ -166,7 +228,11 @@ export function rowFromResult(
   // One due message handed over does not make a refused or stuck lead search
   // a clean run: `nothing_happened` is false, and the row must not be green.
   else state = sourcingMessage ? "no_search" : "done";
-  return { ...base, state, text: result.summary, ...(sourcingMessage ? { sourcingMessage } : {}) };
+  return {
+    ...base, state, text: result.summary,
+    ...(sourcingMessage ? { sourcingMessage } : {}),
+    ...(result.sourcing_action === "clear_stalled" ? { action: "clear_stalled" as const } : {}),
+  };
 }
 
 /** The plain line for a 409, chosen from the strategy's own state as the

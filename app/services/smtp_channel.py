@@ -50,6 +50,11 @@ class SmtpChannel(OutreachChannel):
     # ------------------------------------------------------------------
 
     def send(self, message: OutboundMessage) -> SendResult:
+        if not self._account.smtp_password_ciphertext:
+            # A removed mailbox: its password was erased (remove_account). It
+            # is never picked, so this is the last line, not the first.
+            logger.warning("smtp: account %s has no stored password", self._account.id)
+            return self._mailbox_unusable("mailbox has no stored password")
         try:
             password = decrypt_str(self._account.smtp_password_ciphertext)
         except Exception as exc:
@@ -136,6 +141,8 @@ class SmtpChannel(OutreachChannel):
         return {}
 
     def health_check(self) -> bool:
+        if not self._account.smtp_password_ciphertext:
+            return False     # removed: the password was erased, nothing to try
         try:
             password = decrypt_str(self._account.smtp_password_ciphertext)
             if self._account.use_tls:

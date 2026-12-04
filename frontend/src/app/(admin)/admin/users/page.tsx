@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { adminApi } from "@/lib/api/admin";
+import { adminApi, type AdminEmailResult } from "@/lib/api/admin";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -10,8 +10,13 @@ import {
 } from "@/components/ui/table";
 import { toast } from "sonner";
 
+type EmailAction = "onboarding" | "verification";
+/** The server's own sentence for the last email button pressed on a row. */
+type EmailAnswer = { text: string; ok: boolean };
+
 export default function AdminUsersPage() {
   const [search, setSearch] = useState("");
+  const [emailAnswers, setEmailAnswers] = useState<Record<string, EmailAnswer>>({});
   const qc = useQueryClient();
 
   const { data: users = [], isLoading } = useQuery({
@@ -27,6 +32,24 @@ export default function AdminUsersPage() {
       toast.success("User updated");
     },
     onError: () => toast.error("Action failed"),
+  });
+
+  // docs/features/onboarding-email.md: neither button can send a second
+  // onboarding email or mail an unverified address; the server refuses and
+  // its reason is shown under the buttons.
+  const emailMutation = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: EmailAction }): Promise<AdminEmailResult> =>
+      action === "onboarding"
+        ? adminApi.sendOnboardingEmail(id)
+        : adminApi.resendVerificationEmail(id),
+    onSuccess: (result, { id }) => {
+      setEmailAnswers((prev) => ({ ...prev, [id]: { text: result.message, ok: true } }));
+      qc.invalidateQueries({ queryKey: ["admin", "users"] });
+    },
+    onError: (err: unknown, { id }) => {
+      const text = (err instanceof Error && err.message) || "The request failed. Nothing was sent.";
+      setEmailAnswers((prev) => ({ ...prev, [id]: { text, ok: false } }));
+    },
   });
 
   const filtered = users.filter((u: any) =>
@@ -53,6 +76,8 @@ export default function AdminUsersPage() {
             <TableRow>
               <TableHead>Email</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>Email verified</TableHead>
+              <TableHead>Onboarding email</TableHead>
               <TableHead className="text-right">Strategies</TableHead>
               <TableHead className="text-right">Active Campaigns</TableHead>
               <TableHead>Signed up from</TableHead>
@@ -74,6 +99,48 @@ export default function AdminUsersPage() {
                   <Badge variant={user.is_suspended ? "destructive" : "secondary"}>
                     {user.is_suspended ? "Suspended" : "Active"}
                   </Badge>
+                </TableCell>
+                <TableCell>
+                  <Badge variant={user.email_verified ? "secondary" : "outline"}>
+                    {user.email_verified ? "Verified" : "Not verified"}
+                  </Badge>
+                </TableCell>
+                <TableCell className="text-sm">
+                  <div>
+                    {user.onboarding_email_sent_at
+                      ? `Sent ${new Date(user.onboarding_email_sent_at).toLocaleString()}`
+                      : "Not sent"}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={emailMutation.isPending}
+                      onClick={() => emailMutation.mutate({ id: user.id, action: "onboarding" })}
+                    >
+                      Send onboarding email
+                    </Button>
+                    {!user.email_verified && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={emailMutation.isPending}
+                        onClick={() => emailMutation.mutate({ id: user.id, action: "verification" })}
+                      >
+                        Resend verification email
+                      </Button>
+                    )}
+                  </div>
+                  {emailAnswers[user.id] && (
+                    <p
+                      role={emailAnswers[user.id].ok ? "status" : "alert"}
+                      className={`mt-1 max-w-xs text-xs ${
+                        emailAnswers[user.id].ok ? "text-muted-foreground" : "text-destructive"
+                      }`}
+                    >
+                      {emailAnswers[user.id].text}
+                    </p>
+                  )}
                 </TableCell>
                 <TableCell className="text-right">{user.strategy_count}</TableCell>
                 <TableCell className="text-right">{user.active_campaign_count}</TableCell>

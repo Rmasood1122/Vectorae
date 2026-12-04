@@ -104,6 +104,8 @@ LINKEDIN_WARNING_TEXT = (
     f"place. {LINKEDIN_QUESTION}"
 )
 
+#: The account's own `users.timezone` (migration 0121), asked at sign-up.
+TZ_SOURCE_ACCOUNT = "account"
 TZ_SOURCE_CALENDAR = "calendar_availability"
 TZ_SOURCE_UTC = "utc_fallback"
 
@@ -195,10 +197,20 @@ def gated_channels(db: Session) -> tuple[str, ...]:
 
 
 def account_timezone(db: Session, user_id) -> tuple[str, str]:
-    """(IANA zone, source). The timezone of the owner's EARLIEST active
-    calendar availability row -- ordered by created_at, then id, so two rows
-    created in the same instant still give one deterministic answer -- else
-    UTC (also for an invalid zone name)."""
+    """(IANA zone, source). First the account's OWN zone (`users.timezone`,
+    set at sign-up or on the profile page). Without one -- every account
+    created before migration 0121 -- exactly as before: the timezone of the
+    owner's EARLIEST active calendar availability row -- ordered by
+    created_at, then id, so two rows created in the same instant still give
+    one deterministic answer -- else UTC (also for an invalid zone name)."""
+    own = db.execute(select(User.timezone).where(User.id == _uuid(user_id))).scalars().first()
+    if own:
+        try:
+            ZoneInfo(own)
+            return own, TZ_SOURCE_ACCOUNT
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning("account %s has an invalid timezone %r -- trying the calendar",
+                           user_id, own)
     tz_name = db.execute(
         select(CalendarAvailability.timezone)
         .where(CalendarAvailability.user_id == _uuid(user_id),

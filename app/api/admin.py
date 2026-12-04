@@ -15,7 +15,7 @@ import uuid
 from typing import Any, Optional
 from datetime import datetime, timezone as datetime_timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,7 +29,12 @@ from app.services.admin_service import AdminService
 from app.core.circuit_breaker import get_all_states, _registry as cb_registry
 from app.workers.monitoring import get_celery_stats
 from app.core.plans import PLANS
-from app.core.rate_limiting import get_user_rate_limit_state, reset_user_rate_limits
+from app.core.rate_limiting import (
+    AUTH_WINDOW_SECONDS,
+    enforce_rate_limit,
+    get_user_rate_limit_state,
+    reset_user_rate_limits,
+)
 
 logger = get_logger("api.admin")
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -56,6 +61,11 @@ class UserSummary(BaseModel):
     declared_country: Optional[str] = None
     company_name: Optional[str] = None
     company_country: Optional[str] = None
+    # Admin > Users: is the address verified, and has the one-time onboarding
+    # email gone out (docs/features/onboarding-email.md).
+    email_verified: bool = False
+    email_verified_at: Optional[datetime] = None
+    onboarding_email_sent_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -185,6 +195,137 @@ async def update_user_plan(
     db.commit()
     logger.info("admin.plan_updated", user_id=user_id, plan=body.plan, by=admin.email)
     return {"status": "updated", "user_id": user_id, "plan": body.plan}
+
+
+# ---------------------------------------------------------------------------
+# Onboarding and verification email for one named account
+# (docs/features/onboarding-email.md)
+# ---------------------------------------------------------------------------
+
+_ONBOARDING_REFUSALS = {
+    "no_password": "this account has no password yet, so nobody has claimed it",
+    "suspended": "this account is suspended",
+    "email_not_verified": (
+        "this customer has not verified their email address yet. They must click "
+        "the verification link first; \"Resend verification email\" sends them a new one"),
+}
+_VERIFICATION_REFUSALS = {
+    "no_password": "this account has no password yet, so there is nothing to verify",
+    "already_verified": "this customer's email address is already verified",
+}
+
+
+def _named_user(db: Session, user_id: str) -> User:
+    try:
+        user = db.get(User, uuid.UUID(user_id))
+    except ValueError:
+        user = None
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+def _audit_email_action(db: Session, request, admin: User, user: User, action: str,
+                        result: str) -> None:
+    """One security_audit_events row per press, whatever came of it. No
+    address in the row or the log line: ids and the outcome only."""
+    from app.services import security_audit  # noqa: PLC0415
+
+    security_audit.record(db, action=action, request=request, user_id=admin.id,
+                          owner_user_id=user.id, target_type="user", target_id=user.id,
+                          details={"result": result})
+    db.commit()
+    logger.info(action, user_id=str(user.id), result=result, by=str(admin.id))
+
+
+@router.post("/users/{user_id}/onboarding-email")
+def send_onboarding_email(
+    user_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Send the one-time onboarding email to one named account.
+
+    The same send_once() the automatic path uses: never a second copy, never
+    to an unverified or suspended account, never marked sent when the mail
+    did not go out. The answer says which of those happened.
+    """
+    enforce_rate_limit(f"user:{user_id}", "admin_onboarding_email",
+                       "RATE_LIMIT_AUTH", AUTH_WINDOW_SECONDS)
+    from app.services import onboarding_email as onboarding  # noqa: PLC0415
+    from app.services.email_sender import EmailSendError  # noqa: PLC0415
+
+    user = _named_user(db, user_id)
+    try:
+        outcome = onboarding.send_once(db, user.id)
+    except EmailSendError:
+        _audit_email_action(db, request, admin, user, onboarding.AUDIT_ADMIN_SEND, "failed")
+        raise HTTPException(status_code=502, detail={
+            "error": "onboarding_email_send_failed",
+            "message": ("The onboarding email could not be sent: the mail provider "
+                        "refused it or could not be reached. The account is not "
+                        "marked as sent, so you can try again."),
+        })
+    db.refresh(user)
+    _audit_email_action(db, request, admin, user, onboarding.AUDIT_ADMIN_SEND, outcome)
+
+    if outcome == onboarding.NOT_ELIGIBLE:
+        reasons = onboarding.ineligibility(user)
+        why = "; ".join(_ONBOARDING_REFUSALS[r] for r in reasons) or "the account changed"
+        raise HTTPException(status_code=409, detail={
+            "error": "onboarding_email_not_eligible", "reasons": reasons,
+            "message": f"Not sent: {why}.",
+        })
+    sent_at = user.onboarding_email_sent_at
+    if sent_at is not None and sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=datetime_timezone.utc)
+    when = sent_at.strftime("%Y-%m-%d %H:%M UTC") if sent_at else "an unknown time"
+    message = ("Onboarding email sent." if outcome == onboarding.SENT else
+               f"Already sent on {when}. It is sent once per account, so nothing "
+               "was sent now.")
+    return {"status": outcome, "user_id": str(user.id),
+            "sent_at": sent_at.isoformat() if sent_at else None, "message": message}
+
+
+@router.post("/users/{user_id}/verification-email")
+def resend_verification_email(
+    user_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Send one named account a fresh verification link.
+
+    Delegates to the function POST /auth/resend-verification uses, under the
+    same two conditions (a password, and not yet verified). It verifies
+    nothing: only the customer's click on the link does that.
+    """
+    enforce_rate_limit(f"user:{user_id}", "admin_verification_email",
+                       "RATE_LIMIT_AUTH", AUTH_WINDOW_SECONDS)
+    from app.api.auth import _deliver_verification  # noqa: PLC0415
+    from app.services import onboarding_email as onboarding  # noqa: PLC0415
+
+    user = _named_user(db, user_id)
+    reasons = [r for r, hit in (("no_password", not user.password_hash),
+                                ("already_verified", bool(user.email_verified))) if hit]
+    if reasons:
+        raise HTTPException(status_code=409, detail={
+            "error": "verification_email_not_applicable", "reasons": reasons,
+            "message": "Not sent: " + "; ".join(_VERIFICATION_REFUSALS[r] for r in reasons) + ".",
+        })
+    sent = _deliver_verification(db, user)
+    _audit_email_action(db, request, admin, user, onboarding.AUDIT_ADMIN_VERIFICATION,
+                        "sent" if sent else "failed")
+    if not sent:
+        raise HTTPException(status_code=502, detail={
+            "error": "verification_email_send_failed",
+            "message": ("The verification email could not be sent: the mail provider "
+                        "refused it or could not be reached. Try again."),
+        })
+    return {"status": "sent", "user_id": str(user.id),
+            "message": ("Verification email sent. Only the link in this newest "
+                        "email works; earlier links are cancelled.")}
 
 
 # ---------------------------------------------------------------------------
@@ -894,3 +1035,54 @@ def config_warnings(_admin: User = Depends(require_admin)) -> list[dict]:
     from app.services import identity  # noqa: PLC0415
 
     return identity.config_warnings()
+
+
+# ---------------------------------------------------------------------------
+# 2-step verification: reset for a user who lost every factor
+# (docs/features/two-step-verification.md). Self-contained block.
+# ---------------------------------------------------------------------------
+
+@router.post("/users/{user_id}/two-step/reset")
+def admin_reset_two_step(
+    user_id: uuid.UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Turn 2-step verification off for one user, end every sign-in of that
+    account and email it. The security audit row names this administrator.
+    API keys never reach admin routes (require_admin)."""
+    from app.api.two_step import to_http  # noqa: PLC0415
+    from app.services import two_step  # noqa: PLC0415
+
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    try:
+        return two_step.admin_reset(db, target, admin, request=request)
+    except two_step.TwoStepError as exc:
+        raise to_http(exc) from None
+
+
+# ---------------------------------------------------------------------------
+# A user's custom SMTP mailboxes, removed ones included
+# (docs/features/inactive-mailboxes.md). Self-contained block.
+# ---------------------------------------------------------------------------
+
+@router.get("/users/{user_id}/smtp-accounts")
+def admin_list_user_smtp_accounts(
+    user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> list[dict]:
+    """Every custom SMTP mailbox of one user, INCLUDING the ones that user
+    removed -- the only place a removed mailbox is listed. A removal erases
+    the stored password; this view returns no credential field for any
+    mailbox, removed or not (no password, no ciphertext, no username)."""
+    from app.services import custom_smtp_service  # noqa: PLC0415
+
+    if db.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    accounts = custom_smtp_service.list_accounts(
+        db, user_id, include_inactive=True, include_removed=True)
+    return [custom_smtp_service.admin_view(account) for account in accounts]

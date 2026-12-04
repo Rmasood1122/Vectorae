@@ -8,6 +8,7 @@ import { rescoreStrategyFpta } from "@/lib/api/fpta";
 import { ApiError } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ClearStalledSearch } from "@/components/pipeline/ClearStalledSearch";
 
 /** GAP-UI-01. Both recovery routes existed with NO button and no connector
  *  tool, so a pipeline that stalled could not be restarted from the product.
@@ -107,6 +108,17 @@ export function LeadRecoveryCard({ strategyId }: { strategyId: string }) {
               <RefreshCw size={14} aria-hidden="true" />
               {resume.isPending ? "Restarting..." : "Resume verification"}
             </Button>
+          </div>
+          {/* A lead search that stopped and never finished blocks every new
+              one, and Resume verification only helps when it left leads with
+              an address found. This clears the search itself: a preview
+              first, then a confirmation (docs/features/stuck-lead-search.md). */}
+          <div className="border-t border-border pt-3">
+            <p className="text-muted-foreground">
+              If Run Pipeline says the lead search stopped and never finished, clear it
+              here so a new one can start. No lead is deleted.
+            </p>
+            <ClearStalledSearch strategyId={strategyId} />
           </div>
           <p className="text-xs text-muted-foreground">
             Both cost money: scoring is one model call per lead, verification is

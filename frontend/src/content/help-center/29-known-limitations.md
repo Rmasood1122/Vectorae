@@ -20,6 +20,7 @@ sources:
   - app/api/leads.py
   - app/services/account_erasure.py
   - app/api/auth.py
+  - app/services/two_step.py
   - app/api/billing.py
   - app/services/billing.py
   - app/integrations/stripe_billing.py
@@ -58,8 +59,8 @@ This is an honest list of what Vectorae does not do, does not do yet, or has not
 - **Undo an account deletion.** **Profile › Delete account** erases the account at once; there is no grace period and no way back. Download your data first if you want a copy.
 - **Have Vectorae revoke its access inside Google, HubSpot, Salesforce or Slack when you delete your account.** The connections and their tokens are erased from Vectorae, but the access you granted is not revoked on the provider's side; remove it there yourself. (LinkedIn accounts are disconnected at Unipile.)
 - **Have your Stripe customer record deleted when you delete your account.** Stripe keeps it under its own policy.
-- **Use two-factor sign-in.** It is not available.
-- **See or end individual sessions.** There is no list of signed-in devices. Changing or resetting your password signs out everywhere and revokes your API keys.
+- **Protect API keys and connected assistants with 2-step verification.** 2-step verification (**Settings › Security**) protects signing in with your password. An API key, and an assistant you already connected, keep working without a code; revoke them if you want them gone. Devices already signed in when you switch it on stay signed in until you sign them out.
+- **See where a sign-in is located.** **Settings › Security** lists your signed-in devices with their network address and lets you sign each one out, but it does not show a city or country. A device you sign out there can keep working for a short while, until its current access pass runs out.
 - **Erase a prospect from your CRM.** Erasing a lead erases what Vectorae holds about the person, but data already synced to HubSpot or Salesforce stays there.
 
 ## What are the billing limitations?

@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ from app.db.models import (
     DisplacementAlert, Lead, LeadBatch, LeadStatus, Product, Strategy,
     StrategyStatus, SuppressionEntry, User,
 )
-from app.services import business_dataset, fpta_scoring, lead_recovery
+from app.services import business_dataset, fpta_scoring, lead_recovery, lead_search_recovery
 from app.services import local_business
 from app.services.icp_extraction import ensure_pattern_key, extract_icp_criteria
 from app.workers import lead_tasks
@@ -179,6 +179,56 @@ def resume_lead_verification(
             "message": "No lead batch of this strategy has leads waiting for "
                        "email verification."})
     return result
+
+
+class ClearStalledSearchRequest(BaseModel):
+    """Body of POST /strategies/{id}/leads/search/clear-stalled. Optional:
+    with no body the call is a preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True
+
+
+# Declared here, above every `{lead_id}` route (M-58).
+@router.post("/strategies/{strategy_id}/leads/search/clear-stalled")
+def clear_stalled_lead_search(
+    strategy_id: uuid.UUID,
+    request: Request,
+    body: ClearStalledSearchRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Clear this strategy's lead search that stopped and never finished, so
+    that Run Pipeline and the daily job can start a new one
+    (docs/features/stuck-lead-search.md).
+
+    `dry_run` (default true) reports what would be cleared -- which search,
+    the stage it stopped at, when it last moved, the leads it holds by status
+    and what can be done with them -- and writes nothing. Applying marks each
+    stalled search failed. No lead is deleted or changed, nothing is started
+    and nothing is spent; a search that made progress inside the heartbeat
+    window is never touched, because it may be running.
+
+    404 for a strategy that is not yours. Applying with nothing to clear is
+    409: `lead_search_still_running` when a search is in flight and moved
+    inside the window, `no_stalled_lead_search` when none is in flight. An
+    applied clear writes one security audit row.
+    """
+    enforce_rate_limit(str(current_user.id), lead_search_recovery.RATE_SCOPE,
+                       lead_search_recovery.RATE_SETTING)
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    dry_run = body.dry_run if body is not None else True
+    report = lead_search_recovery.clear_stalled(
+        db, strategy, dry_run=dry_run, request=request,
+        actor=getattr(request.state, "actor", None) or current_user)
+    if not dry_run and not report["cleared"]:
+        if report["skipped_running"]:
+            raise HTTPException(status_code=409, detail={
+                "error": "lead_search_still_running", "message": report["message"]})
+        raise HTTPException(status_code=409, detail={
+            "error": "no_stalled_lead_search", "message": report["message"]})
+    return report
 
 
 @router.get("/leads", response_model=LeadListOut)

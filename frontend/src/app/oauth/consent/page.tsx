@@ -14,6 +14,8 @@ import { isRequestId, isSafeClientRedirect, rememberConsentRequest } from "@/lib
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LogoLockup } from "@/components/ui/Logo";
+import { needsTwoStepCode } from "@/lib/api/twoStep";
+import { TwoStepStepUp, type TwoStepCodeValue } from "@/components/settings/TwoStepCodeFields";
 
 export default function OAuthConsentPage() {
   const router = useRouter();
@@ -21,6 +23,9 @@ export default function OAuthConsentPage() {
   const [email, setEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 2-step verification: set once the server says approving needs a current
+  // code (docs/features/two-step-verification.md). Declining never does.
+  const [stepUp, setStepUp] = useState<TwoStepCodeValue | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -56,7 +61,9 @@ export default function OAuthConsentPage() {
     setBusy(true);
     setError(null);
     try {
-      const { redirect_to } = await decideConsent(request.request_id, approve);
+      const { redirect_to } = await decideConsent(
+        request.request_id, approve,
+        approve && stepUp && stepUp.code.trim() ? stepUp : undefined);
       if (!isSafeClientRedirect(redirect_to)) {
         setError("The app asked to return to an address Vectorae does not allow.");
         setBusy(false);
@@ -64,8 +71,13 @@ export default function OAuthConsentPage() {
       }
       window.location.assign(redirect_to);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not record your answer.");
       setBusy(false);
+      if (needsTwoStepCode(err) && stepUp === null) {
+        setStepUp({ method: "totp", code: "" });
+        return;
+      }
+      if (stepUp !== null) setStepUp({ method: stepUp.method, code: "" });
+      setError(err instanceof ApiError ? err.detail : "Could not record your answer.");
     }
   }
 
@@ -102,12 +114,16 @@ export default function OAuthConsentPage() {
                 It acts only on your own account. Nothing is sent or scheduled to your
                 prospects from this connection. You can disconnect it at any time from the app.
               </p>
+              {stepUp !== null && (
+                <TwoStepStepUp value={stepUp} onChange={setStepUp} disabled={busy} />
+              )}
               <div className="flex gap-2">
                 <Button type="button" variant="outline" className="flex-1" disabled={busy}
                         onClick={() => answer(false)}>
                   Decline
                 </Button>
-                <Button type="button" className="flex-1" disabled={busy}
+                <Button type="button" className="flex-1"
+                        disabled={busy || (stepUp !== null && !stepUp.code.trim())}
                         onClick={() => answer(true)}>
                   {busy ? "Working…" : "Allow"}
                 </Button>

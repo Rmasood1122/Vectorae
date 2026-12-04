@@ -394,6 +394,12 @@ def _batch_findings(session: Session, strategies, now: datetime) -> list[dict]:
                     "Broaden the ideal-customer profile (titles, industries, "
                     "locations), or try another lead source.", link, strategy_id=sid))
             continue
+        from app.services import lead_search_recovery  # noqa: PLC0415
+
+        if lead_search_recovery.was_cleared(batch):
+            # A person cleared it (docs/features/stuck-lead-search.md): that
+            # is their own action, not a failure to report back to them.
+            continue
         if batch.error or batch.stage is BatchStage.FAILED:
             cause, words = classify_error(batch.error)
             if cause == "spend_cap":
@@ -408,13 +414,43 @@ def _batch_findings(session: Session, strategies, now: datetime) -> list[dict]:
                 _LEAD_FIX.get(cause, _LEAD_FIX_DEFAULT), link, strategy_id=sid,
                 detail=f"Stopped at the {batch.stage.value.replace('_', ' ')} stage."))
         elif _aware(batch.updated_at) <= now - BATCH_STUCK_AFTER:
-            out.append(finding(
-                "lead_search_stuck", "leads", WARNING,
-                f"The lead search for “{name}” has been at the "
-                f"{batch.stage.value.replace('_', ' ')} stage for over an hour.",
-                "If background workers are running it will continue; otherwise search "
-                "again.", link, strategy_id=sid))
+            out.append(_stopped_search_finding(name, sid, batch))
+    # A search that stopped more than BATCH_LOOKBACK ago is not in `latest`
+    # at all, and it is the one that matters most: it has blocked the
+    # strategy's sourcing ever since (M-46). Same finding, same fix.
+    reported = {f["strategy_id"] for f in out if f["code"] == "lead_search_stuck"}
+    older = session.execute(
+        select(LeadBatch).where(LeadBatch.strategy_id.in_(list(names)),
+                                LeadBatch.created_at < now - BATCH_LOOKBACK,
+                                LeadBatch.stage.not_in((BatchStage.FINALIZED,
+                                                        BatchStage.FAILED)),
+                                LeadBatch.updated_at <= now - BATCH_STUCK_AFTER)
+        .order_by(LeadBatch.created_at)
+    ).scalars().all()
+    for batch in older:
+        if str(batch.strategy_id) not in reported:
+            reported.add(str(batch.strategy_id))
+            out.append(_stopped_search_finding(names[batch.strategy_id],
+                                               batch.strategy_id, batch))
     return out
+
+
+def _stopped_search_finding(name: str, strategy_id, batch: LeadBatch) -> dict:
+    """`lead_search_stuck`: a search that is listed as running and has not
+    moved for over an hour. Its fix is the owner's own to press
+    (doctor_fixes -> lead_search_recovery.clear_stalled); the wording is Run
+    Pipeline's (pipeline_run.stalled_message)."""
+    started, moved = _aware(batch.created_at), _aware(batch.updated_at)
+    return finding(
+        "lead_search_stuck", "leads", WARNING,
+        f"The lead search for “{name}” that started on {started:%Y-%m-%d} stopped and "
+        "never finished.",
+        "Clear it to start a new one: open the strategy and use Clear stuck search on its "
+        "Stuck leads card. Clearing deletes no lead, and no new search starts for this "
+        "strategy until it is cleared.",
+        strategy_link(strategy_id), strategy_id=strategy_id,
+        detail=(f"It has been at the {batch.stage.value.replace('_', ' ')} stage with no "
+                f"progress since {moved:%Y-%m-%d %H:%M} UTC."))
 
 
 def _has_outreach(session: Session, strategy: Strategy) -> bool:

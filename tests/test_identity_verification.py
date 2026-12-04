@@ -18,6 +18,18 @@ from app.services import identity
 from tests.conftest import auth_headers
 
 
+#: Founder requirement 2026-12-03 (docs/features/account-address-timezone.md):
+#: PUT /onboarding/identity now also REQUIRES the account's postal address and
+#: time zone, so every submission below carries them. What each test asserts
+#: about the identity answers is unchanged; the address and time zone rules
+#: are pinned in tests/test_account_address_timezone.py.
+PROFILE = {
+    "postal_address": {"line1": "410 Example Avenue", "city": "Austin", "region": "TX",
+                       "postal_code": "78701", "country": "US"},
+    "timezone": "America/New_York",
+}
+
+
 @pytest.fixture()
 def new_user(db_session, test_user):
     """The canonical user, marked as a post-0039 signup."""
@@ -61,7 +73,7 @@ class TestSubmitIdentity:
     def test_individual_with_matching_location(self, client, db_session, new_user, detected):
         detected["country"] = "US"
         resp = client.put("/onboarding/identity",
-                          json={"personal_country": "us", "account_type": "individual"})
+                          json={**PROFILE, "personal_country": "us", "account_type": "individual"})
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["identity_complete"] is True
@@ -76,7 +88,7 @@ class TestSubmitIdentity:
     def test_company_country_may_differ_from_personal(self, client, db_session, new_user,
                                                       detected):
         detected["country"] = "PK"
-        resp = client.put("/onboarding/identity", json={
+        resp = client.put("/onboarding/identity", json={**PROFILE, 
             "personal_country": "PK", "account_type": "company",
             "company_name": "Acme Holdings LLC", "company_country": "US"})
         assert resp.status_code == 200, resp.text
@@ -87,7 +99,7 @@ class TestSubmitIdentity:
 
     def test_company_requires_a_company_country(self, client, new_user, detected):
         resp = client.put("/onboarding/identity",
-                          json={"personal_country": "US", "account_type": "company"})
+                          json={**PROFILE, "personal_country": "US", "account_type": "company"})
         assert resp.status_code == 422
         assert "company" in resp.json()["detail"].lower()
 
@@ -97,13 +109,13 @@ class TestSubmitIdentity:
         {"personal_country": "USA", "account_type": "individual"},
     ])
     def test_invalid_answers_are_refused(self, client, new_user, detected, payload):
-        assert client.put("/onboarding/identity", json=payload).status_code == 422
+        assert client.put("/onboarding/identity", json={**PROFILE, **payload}).status_code == 422
 
     def test_a_mismatch_flags_for_review_and_does_not_block(self, client, db_session,
                                                            new_user, detected):
         detected["country"] = "NL"
         resp = client.put("/onboarding/identity",
-                          json={"personal_country": "US", "account_type": "individual"})
+                          json={**PROFILE, "personal_country": "US", "account_type": "individual"})
         assert resp.status_code == 200, "a mismatch is a signal, not a rejection"
         assert resp.json()["under_review"] is True
         # The detected country is NOT echoed to the user (VPN-tuning oracle).
@@ -120,7 +132,7 @@ class TestSubmitIdentity:
                                                          new_user, detected):
         detected["country"] = None
         client.put("/onboarding/identity",
-                   json={"personal_country": "US", "account_type": "individual"})
+                   json={**PROFILE, "personal_country": "US", "account_type": "individual"})
         db_session.refresh(new_user)
         assert new_user.geo_check_status == "unknown"
         assert new_user.geo_review_status is None
@@ -129,10 +141,10 @@ class TestSubmitIdentity:
                                                           new_user, detected):
         detected["country"] = "NL"
         client.put("/onboarding/identity",
-                   json={"personal_country": "US", "account_type": "individual"})
+                   json={**PROFILE, "personal_country": "US", "account_type": "individual"})
         detected["country"] = "US"
         client.put("/onboarding/identity",
-                   json={"personal_country": "US", "account_type": "individual"})
+                   json={**PROFILE, "personal_country": "US", "account_type": "individual"})
         db_session.refresh(new_user)
         assert new_user.geo_review_status == "pending", "only an admin clears a review"
 
@@ -199,7 +211,7 @@ class TestAdminReview:
     def flagged(self, client, new_user, detected):
         detected["country"] = "RU"
         client.put("/onboarding/identity",
-                   json={"personal_country": "GB", "account_type": "individual"})
+                   json={**PROFILE, "personal_country": "GB", "account_type": "individual"})
         return new_user
 
     def test_pending_reviews_are_listed(self, client, admin, flagged):

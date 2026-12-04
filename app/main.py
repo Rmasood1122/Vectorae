@@ -55,6 +55,7 @@ from app.api.personalization import router as personalization_router   # FG2
 from app.api.linkedin import router as linkedin_router                 # FG5
 from app.api.calls import router as calls_router                       # FG6
 from app.api.revenue_analytics import router as revenue_analytics_router  # FG3
+from app.api.analytics_overview import router as analytics_overview_router  # charts + sending-now
 from app.api.reengagement import router as reengagement_router  # Feature 5
 from app.api.recording import router as recording_router  # Feature 3 (transcripts)
 from app.api.benchmarks import router as benchmarks_router  # Feature 6
@@ -63,6 +64,8 @@ from app.api.admin_clients import router as admin_clients_router  # Admin > Clie
 from app.api.business_datasets import router as business_datasets_router  # shared business dataset
 from app.api.tracking import router as tracking_router                 # FG3
 from app.api.api_keys import router as api_keys_router                 # FG4
+from app.api.account_security import router as account_security_router  # sign-ins + activity
+from app.api.two_step import router as two_step_router                 # 2-step verification
 from app.api.crm_integrations import router as crm_integrations_router # FG4
 from app.api.slack_integration import router as slack_router           # FG4
 from app.api.tool_integrations import router as tool_integrations_router  # AegisAudit / PostIQ / SIGNALFORGE
@@ -299,8 +302,11 @@ app.include_router(personalization_router)       # /me/style-profile, /leads/{id
 app.include_router(linkedin_router)              # /leads/{id}/linkedin (L0 state)
 app.include_router(calls_router)                 # FG6: /calls, /leads/{id}/call, /webhooks/vapi|elevenlabs
 app.include_router(revenue_analytics_router)     # FG3: /analytics/revenue, /costs, funnel, send-time, sentiment
+app.include_router(analytics_overview_router)    # /analytics/overview, /analytics/sending-now
 app.include_router(tracking_router)              # FG3: /t/o/{token}.gif (public open pixel)
 app.include_router(api_keys_router)              # FG4: /me/api-keys (Zapier / Make auth)
+app.include_router(account_security_router)      # /auth/sessions, /auth/activity (Security page)
+app.include_router(two_step_router)              # /auth/two-step/*, /auth/login/2fa
 app.include_router(slack_router)                 # FG4: /integrations/slack/*
 app.include_router(tool_integrations_router)     # /integrations/tools/*
 app.include_router(website_builder_router)        # /site/* incl. public sitemap.xml + robots.txt

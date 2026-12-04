@@ -3,11 +3,13 @@
 The user may connect up to 50 custom SMTP mailboxes per workspace to send mail
 directly from their own infrastructure. These tools let them:
 
-  list_smtp_accounts         every mailbox, paused and deactivated ones included
+  list_smtp_accounts         every mailbox, paused and switched-off ones included
+                             (never a removed one)
   add_smtp_account           connect a new account (encrypts password at rest)
   test_smtp_account          verify credentials by opening a live connection
   update_smtp_account_status pause/resume an account without deleting it
-  delete_smtp_account        deactivate an account (the row is kept)
+  delete_smtp_account        remove an account: the stored password is erased
+                             and it cannot be resumed
 
 Plain `def` handlers (app/mcp/context.py: sync DB work runs in a worker
 thread; test_smtp_account also blocks on a socket). The four writes need
@@ -39,9 +41,19 @@ TARGET = "smtp_account"
 
 
 def _refusal(call, tool: str, exc: svc.SmtpServiceError, target_id, status: int):
-    """Audit a service refusal; tool_call turns the result into a ToolError."""
-    return refused(call, tool, HTTPException(status_code=status, detail=str(exc)),
-                   target_type=TARGET, target_id=target_id)
+    """Audit a service refusal; tool_call turns the result into a ToolError.
+    A REMOVED mailbox is the same 409 `smtp_account_removed` the REST routes
+    answer, whatever status the caller passed for "not found"."""
+    if isinstance(exc, svc.SmtpAccountRemoved):
+        error = HTTPException(status_code=409, detail=svc.removed_detail())
+    else:
+        error = HTTPException(status_code=status, detail=str(exc))
+    return refused(call, tool, error, target_type=TARGET, target_id=target_id)
+
+
+def _usable(call, account_id):
+    """The caller's own mailbox, refused when it was removed."""
+    return svc.ensure_usable(svc.get_account_or_404(call.db, account_id, call.user.id))
 
 
 def _out(db, a) -> dict[str, Any]:
@@ -58,13 +70,14 @@ def register(server) -> None:
         name="list_smtp_accounts",
         title="List SMTP accounts",
         description=(
-            "Lists every custom SMTP mailbox the signed-in user has connected, "
-            "INCLUDING paused and deactivated ones (is_active=false), which are "
+            "Lists the custom SMTP mailboxes the signed-in user has connected, "
+            "INCLUDING paused and switched-off ones (is_active=false), which are "
             "not used for sending. Returns id, email, host, port, display name, "
             "daily limit, is_active, sends_today and created_at; never the "
-            "password. A mailbox is deactivated by delete_smtp_account, by "
-            "update_smtp_account_status, or automatically when its login is "
-            "rejected; re-enable it with update_smtp_account_status."),
+            "password. A mailbox is switched off by update_smtp_account_status "
+            "or automatically when its login is rejected; re-enable it with "
+            "update_smtp_account_status. A mailbox removed with "
+            "delete_smtp_account is NOT listed and cannot be re-enabled."),
         annotations=read_only("List SMTP accounts"),
     )
     def list_smtp_accounts() -> dict[str, Any]:
@@ -119,7 +132,8 @@ def register(server) -> None:
             "Opens a live connection to one of the user's SMTP mailboxes and "
             "logs in with the stored credentials (up to 10 seconds). Sends no "
             "email and changes nothing on the mailbox. Returns ok=true, or a "
-            "tool error when the connection or login fails. "
+            "tool error when the connection or login fails. A removed mailbox "
+            "is refused (smtp_account_removed) and never dialled. "
             "Requires leadpilot:write scope."),
         annotations=destructive("Test SMTP account", idempotent=True),
     )
@@ -129,7 +143,7 @@ def register(server) -> None:
         aid = parse_id(account_id, "account_id")
         with tool_call(scope=scopes.WRITE) as call:
             try:
-                account = svc.get_account_or_404(call.db, aid, call.user.id)
+                account = _usable(call, aid)
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "test_smtp_account", exc, aid, 404) from None
             ok = SmtpChannel(account).health_check()
@@ -147,8 +161,10 @@ def register(server) -> None:
         description=(
             "Sets is_active on one of the user's SMTP mailboxes. false pauses it: "
             "it is no longer picked for sending and its row and credentials are "
-            "kept. true resumes it, including a mailbox that was deactivated by "
-            "delete_smtp_account or automatically after a rejected login. Does "
+            "kept. true resumes it, including a mailbox that was switched off "
+            "automatically after a rejected login. A mailbox removed with "
+            "delete_smtp_account is refused (smtp_account_removed): its "
+            "password was erased, so add it again with add_smtp_account. Does "
             "not test the credentials. Requires leadpilot:write scope."),
         annotations=destructive("Pause or resume SMTP account", idempotent=True),
     )
@@ -160,7 +176,7 @@ def register(server) -> None:
         status = "resumed" if is_active else "paused"
         with tool_call(scope=scopes.WRITE) as call:
             try:
-                account = svc.get_account_or_404(call.db, aid, call.user.id)
+                account = _usable(call, aid)
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "update_smtp_account_status", exc, aid, 404) from None
             account.is_active = is_active
@@ -172,16 +188,17 @@ def register(server) -> None:
 
     @server.tool(
         name="delete_smtp_account",
-        title="Deactivate SMTP account",
+        title="Remove SMTP account",
         description=(
-            "Deactivates one of the user's SMTP mailboxes (sets is_active=false) "
-            "-- the same effect as update_smtp_account_status with "
-            "is_active=false. The row and its stored credentials are KEPT, "
-            "nothing is erased, and it still appears in list_smtp_accounts; "
-            "update_smtp_account_status with is_active=true brings it back. "
-            "When the user has no active SMTP mailbox left, email sends from "
-            "Gmail. Requires leadpilot:write scope."),
-        annotations=destructive("Deactivate SMTP account", idempotent=True),
+            "REMOVES one of the user's SMTP mailboxes. Its stored password is "
+            "ERASED, it stops being used for sending, it no longer appears in "
+            "list_smtp_accounts, and update_smtp_account_status cannot bring it "
+            "back: to use the mailbox again, add it with add_smtp_account as a "
+            "new mailbox. Past sends from it stay counted and reported. To stop "
+            "a mailbox sending while keeping it, use update_smtp_account_status "
+            "with is_active=false instead. When the user has no active SMTP "
+            "mailbox left, email sends from Gmail. Requires leadpilot:write scope."),
+        annotations=destructive("Remove SMTP account", idempotent=True),
     )
     def delete_smtp_account(
         account_id: Annotated[str, Field(description="SMTP account id from list_smtp_accounts")],
@@ -193,6 +210,8 @@ def register(server) -> None:
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "delete_smtp_account", exc, aid, 404) from None
             audit(call, "delete_smtp_account", target_type=TARGET, target_id=aid,
-                  outcome="deactivated")
-        return {"summary": f"SMTP mailbox {aid} deactivated; its row is kept.",
-                "id": str(aid), "status": "deactivated", "is_active": False}
+                  outcome="removed")
+        return {"summary": (f"SMTP mailbox {aid} removed: its stored password was erased "
+                            "and it cannot be switched back on."),
+                "id": str(aid), "status": "removed", "is_active": False,
+                "credentials_erased": True}

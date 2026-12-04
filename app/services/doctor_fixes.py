@@ -6,7 +6,9 @@ Dispatches POST /doctor/fix/{finding_code} to the EXISTING safe primitive
 each finding's own docstring already names -- nothing here reimplements a
 write: leads_recoverable/leads_stranded -> lead_recovery.recover;
 batch_unverified_emails -> lead_batch_resume.resume_strategy; leads_unscored
--> fpta_scoring.rescore_strategy. `sequences_overlap` and
+-> fpta_scoring.rescore_strategy; lead_search_stuck (the older Doctor's own
+finding, app/services/doctor.py) -> lead_search_recovery.clear_stalled.
+`sequences_overlap` and
 `send_approval_diverged` get NO fix here (product decision, no safe
 primitive resolves either).
 
@@ -46,9 +48,12 @@ from app.core.rate_limiting import enforce_rate_limit
 from app.db.models import CustomSmtpAccount, Lead, Strategy, User
 from app.services import crm_service
 
-#: The three finding codes a real fix exists for that need a strategy_id.
+#: The finding codes a real fix exists for that need a strategy_id.
 NEEDS_STRATEGY = frozenset({"leads_recoverable", "leads_stranded",
-                           "batch_unverified_emails", "leads_unscored"})
+                           "batch_unverified_emails", "leads_unscored",
+                           # app/services/doctor.py's own finding (not one of
+                           # PR1's): docs/features/stuck-lead-search.md.
+                           "lead_search_stuck"})
 
 #: Fixable with no strategy_id -- an account-level pointer report, never a
 #: mutation (see module docstring).
@@ -164,6 +169,28 @@ def _fix_unscored(db: Session, user: User, strategy: Strategy, *,
 
 
 # --------------------------------------------------------------------------
+# 3b. lead_search_stuck -> lead_search_recovery.clear_stalled
+# --------------------------------------------------------------------------
+
+
+def _fix_stuck_search(db: Session, user: User, strategy: Strategy, *,
+                      dry_run: bool) -> dict:
+    """Clear the strategy's lead search that stopped and never finished
+    (docs/features/stuck-lead-search.md). A preview reads only; an apply is
+    rate limited under the route's own scope and writes the service's audit
+    row. Nothing is spent either way, so nothing is metered. A search that
+    moved inside the heartbeat window is never touched: the result then
+    carries it under `skipped_running` and an empty `cleared`."""
+    from app.services import lead_search_recovery  # noqa: PLC0415
+
+    if not dry_run:
+        enforce_rate_limit(str(user.id), lead_search_recovery.RATE_SCOPE,
+                           lead_search_recovery.RATE_SETTING)
+    result = lead_search_recovery.clear_stalled(db, strategy, dry_run=dry_run, actor=user)
+    return {"applied": bool(not dry_run and result["cleared"]), **result}
+
+
+# --------------------------------------------------------------------------
 # 4. smtp_pool_exhausted -> pointer report only (PR2b; no safe automatic fix)
 # --------------------------------------------------------------------------
 
@@ -240,5 +267,8 @@ def apply_fix(db: Session, user: User, finding_code: str, *,
     if finding_code == "leads_unscored":
         return {"finding_code": finding_code,
                 **_fix_unscored(db, user, strategy, dry_run=dry_run, limit=limit)}
+    if finding_code == "lead_search_stuck":
+        return {"finding_code": finding_code,
+                **_fix_stuck_search(db, user, strategy, dry_run=dry_run)}
     return {"finding_code": finding_code,  # smtp_pool_exhausted -- the only POINTER_ONLY code
             **_fix_smtp_pool(db, user)}

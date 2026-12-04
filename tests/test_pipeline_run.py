@@ -954,7 +954,15 @@ class TestAStalledBatchIsReported:
         assert body["sourcing_reason"] == "batch_in_flight"
         assert body["sourcing_batch_id"] == str(stuck.id)
         assert body["sourcing_stalled_since"] == last_moved.isoformat()
-        assert "stuck" in body["summary"] and "Stuck leads" in body["summary"]
+        # Was `"stuck" in summary and "Stuck leads" in summary`. Requirement
+        # changed (docs/features/stuck-lead-search.md): that sentence sent the
+        # owner to the Stuck leads card and then to "your administrator", and
+        # neither could clear a search that died holding no `email_found`
+        # lead. It now says what happened and names the action that clears it.
+        assert "stopped and never finished" in body["summary"]
+        assert "Clear it" in body["summary"]
+        assert "administrator" not in body["summary"]
+        assert body["sourcing_action"] == "clear_stalled"
         # Reported, never auto-failed: it may still be running (M-46).
         db_session.refresh(stuck)
         assert stuck.stage is m.BatchStage.SOURCING and stuck.error is None
