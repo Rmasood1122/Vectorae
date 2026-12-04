@@ -218,10 +218,14 @@ when an administrator asks, not at boot. The worker does not run `production_gua
   would: sign out every person and every connected assistant; make emailed and texted
   2-step and phone codes in flight stop matching; change the recipient references in the
   mail log (`email_sender.recipient_ref`); change the key the activity audit trail is
-  signed with (`audit_trail.py`); invalidate the LinkedIn consent HMAC
+  signed with, on a deployment that has not set `AUDIT_SIGNING_KEY` (only then is the
+  signing seed derived from `SECRET_KEY`: `app/services/audit_trail.py`
+  (AUDIT_SIGNING_KEY)); invalidate the LinkedIn consent HMAC
   (`linkedin_consent.py`); and break, in mail **already delivered**, the open-tracking
   pixel and -- when click tracking is on -- every tracked link, which would answer "Link
-  not found". There is no previous-key or retired-key mechanism for any of those.
+  not found". There is no previous-key or retired-key mechanism for any of those:
+  `app/services/open_tracking.py` (_key) derives one key from the current `SECRET_KEY` and
+  `parse_token` / `parse_click_token` compare against that key alone (GAP-SEC-08).
 - **It does not change provider credentials**, and it does not tell anyone a credential was
   exposed.
 - **It does not change the variables.** A person does, in the hosting dashboard, on both
@@ -231,11 +235,13 @@ when an administrator asks, not at boot. The worker does not run `production_gua
 
 - **No screen.** `frontend/src/lib/api/admin.ts` has a `rotateEncryptionKey` function that
   no page calls, and nothing calls the pre-flight. The routes are called with `curl`; an
-  administrator with 2-step on must put their code in the body.
+  administrator with 2-step on must put their code in the body (GAP-SEC-10).
 - The two-phase order in the runbook (make the new key readable on both services before
   either writes with it) depends on the operator following it. Nothing enforces that the
   API and the worker hold the same keys; a worker that lacks a key the API has fails at the
-  first decrypt, and nothing compares the two.
+  first decrypt, and nothing compares the two. `validate_production_config` is called from
+  `app/main.py` only, so the worker also starts with a key variable the API would refuse
+  (GAP-SEC-09).
 - `RATE_LIMIT_AUTH` fails open when Redis is down (ERR-D5); the 2-step step-up and
   `require_admin` do not.
 - A rotation run by a deploy still in progress (old and new instances side by side) is safe

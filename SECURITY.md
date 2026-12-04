@@ -10,6 +10,8 @@ This document covers every secret the system holds, where it is stored, how to r
 |---|---|---|---|
 | `ENCRYPTION_KEY` | `.env` file + server env | N/A — this IS the encryption key | Must never touch the DB |
 | `SECRET_KEY` | `.env` file | No | Used for JWT signing — rotate immediately if compromised |
+| `LINK_TOKEN_KEYS_RETIRED` | server env, API and worker | N/A — these are keys | Every key that used to be `ENCRYPTION_KEY`, comma-separated; reads links in delivered mail and nothing else (`app/core/crypto.py` (retired_link_keys)) |
+| `LINK_TOKEN_KEY` | server env, API and worker | N/A — this is a key | Optional; new link tokens are minted under it when set (`app/core/crypto.py` (_link_mint_fernet)) |
 | Gmail OAuth `refresh_token` | PostgreSQL `integration_tokens.encrypted_value` | Yes (Fernet) | Per user |
 | Gmail OAuth `client_secret` | `.env` file | No | Shared across all users |
 | WhatsApp `access_token` | PostgreSQL `integration_tokens.encrypted_value` | Yes (Fernet) | Expires ~60 days |
@@ -99,7 +101,7 @@ Nothing in the runbook destroys anything, so every step can be undone.
 
 - **It does not invalidate links already delivered.** That is the point of rule 1. If the old key was *stolen*, whoever has it can still read (and forge) unsubscribe, WhatsApp opt-in and video-page tokens made under it until you remove it from `LINK_TOKEN_KEYS_RETIRED` -- and removing it breaks the unsubscribe link in every email sent under it. An unsubscribe token contains a lead id and the recipient's address; forging one lets someone unsubscribe an address. Whether to remove a stolen key is therefore a legal decision (CAN-SPAM requires the mechanism to work for at least 30 days after the send; this product's rule is that it never stops), not an engineering one. **No lawyer has reviewed this.**
 - **It does not re-encrypt backups.** A database backup taken before the rotation is readable only with the old key. That is one more reason the old key is kept.
-- **It does not rotate `SECRET_KEY`**, and nothing here was built to. `SECRET_KEY` is a different key with a different blast radius. Changing it signs every person and every connected assistant out, makes emailed and texted 2-step and phone codes in flight stop matching, changes the recipient references in the mail log, changes the key the activity audit trail is signed with (`app/services/audit_trail.py`) -- and breaks two things in mail ALREADY DELIVERED, because they are signed with it and there is no retired list for them: the open-tracking pixel, and, when click tracking is on (it is off by default), every **tracked link** (`app/services/open_tracking.py` (make_click_token)), which answers "Link not found" instead of taking the reader to the booking page. Unsubscribe links are not affected by `SECRET_KEY`. Rotate it only for a compromise, and know that cost first.
+- **It does not rotate `SECRET_KEY`**, and nothing here was built to. `SECRET_KEY` is a different key with a different blast radius. Changing it signs every person and every connected assistant out, makes emailed and texted 2-step and phone codes in flight stop matching, changes the recipient references in the mail log, changes the key the activity audit trail is signed with when `AUDIT_SIGNING_KEY` is not set (`app/services/audit_trail.py` (AUDIT_SIGNING_KEY)) -- and breaks two things in mail ALREADY DELIVERED, because they are signed with it and there is no retired list for them: the open-tracking pixel, and, when click tracking is on (it is off by default), every **tracked link** (`app/services/open_tracking.py` (make_click_token)), which answers "Link not found" instead of taking the reader to the booking page. Unsubscribe links are not affected by `SECRET_KEY`. Rotate it only for a compromise, and know that cost first.
 - **It does not change any provider credential.** After a suspected compromise, also follow "Compromise Response" below: the attacker may already have decrypted the stored tokens.
 
 ### What the start-up check can and cannot see
@@ -114,7 +116,7 @@ Set `LINK_TOKEN_KEY` (a new Fernet key, both services, API first) and new unsubs
 
 ## SECRET_KEY: Rotation Procedure
 
-`SECRET_KEY` signs JWTs. Rotating it immediately invalidates all active sessions. It also keys the hash of emailed and texted 2-step codes (`app/services/two_step.py`), so a code sent before the rotation stops matching, and the recipient reference in the mail log (`app/services/email_sender.py` (recipient_ref)), so the same address logs under a different reference afterwards.
+`SECRET_KEY` signs JWTs. Rotating it immediately invalidates all active sessions. It also keys the hash of emailed and texted 2-step codes (`app/services/two_step.py`), so a code sent before the rotation stops matching, and the recipient reference in the mail log (`app/services/email_sender.py` (recipient_ref)), so the same address logs under a different reference afterwards. It also keys the open-tracking pixel and tracked-link tokens (`app/services/open_tracking.py` (_key)), which are checked against the current key only: after the rotation the pixel in mail already delivered records nothing and, where click tracking is on, a tracked link in it no longer reaches its destination. There is no previous-key setting for `SECRET_KEY` (GAP-SEC-08).
 
 1. Generate a new value: `python -c "import secrets; print(secrets.token_hex(64))"`
 2. Update `.env`: `SECRET_KEY=<NEW_VALUE>`
@@ -176,3 +178,7 @@ If you believe **any** secret has been compromised:
 - **User passwords**: stored as PBKDF2-HMAC-SHA256 hashes (`app/services/auth.py` (hash_password)). Not recoverable — users reset via email.
 - **Lead PII**: covered by GDPR procedures in `docs/compliance.md`.
 - **Backup encryption**: covered in `BACKUP.md`.
+
+## Personal data in application logs
+
+Application logs replace anything shaped like an email address with `[email]` (`app/core/logging.py` (RedactedLogRecord); `docs/features/log-redaction.md`). This does not apply to the hosting platform's own request logs, to stored error rows (`task_errors`), or to personal data that is not an email address (names, phone numbers, message text).

@@ -17,10 +17,10 @@ have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist her
 | Unknown route | 404 | `{"detail": "Not Found"}` | none | — |
 
 Defects in the error layer (reported, not fixed here):
-- **ERR-D1** `app/core/errors.py:91` `validation_exception_handler` is defined but never
+- **ERR-D1** `app/core/errors.py` (validation_exception_handler) `validation_exception_handler` is defined but never
   registered in `app/main.py`; its docstring's `validation_error` shape is never sent.
 - **ERR-D2** The `StarletteHTTPException` branch of `global_exception_handler`
-  (`app/core/errors.py:32-37`) is dead: FastAPI's default handler answers first.
+  (`app/core/errors.py` (StarletteHTTPException)) is dead: FastAPI's default handler answers first.
 - **ERR-D3** ~96% of client errors carry no stable code (559 of 584 `HTTPException` raise sites are free text, 2026-11-30); clients must not parse `detail` text.
 - **ERR-D4** Compliance codes mix `UPPER_CASE` and `snake_case`; two raises send `unspecified`.
 - **ERR-D5** The rate limiter fails **open** when Redis errors (`app/core/rate_limiting.py:166`).
@@ -48,12 +48,12 @@ User message: what the UI may show. Log event: the structlog event to search for
 
 | Code | HTTP | Shape | Retry | User message source | Log event | Owner area | Raised at |
 |---|---|---|---|---|---|---|---|
-| `internal_server_error` | 500 | top-level | GET only | fixed: "Something went wrong" + `request_id` | `unhandled_exception` | backend | `app/core/errors.py:83` |
-| `not_found` | 404 | top-level | no | `message` (app-written) | none | backend | `app/core/errors.py:60` |
+| `internal_server_error` | 500 | top-level | GET only | fixed: "Something went wrong" + `request_id` | `unhandled_exception` | backend | `app/core/errors.py` (internal_server_error) |
+| `not_found` | 404 | top-level | no | `message` (app-written) | none | backend | `app/core/errors.py` (not_found) |
 | `strategy_not_found` | 404 | `detail={error,message}` | no | `message` | none | backend | `app/api/messages_admin.py` (reschedule_messages) |
-| `forbidden` | 403 | top-level | no | `message` | none | backend | `app/core/errors.py:66` |
-| `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py:49` |
-| `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py:104` |
+| `forbidden` | 403 | top-level | no | `message` | none | backend | `app/core/errors.py` (forbidden) |
+| `compliance_error` | 422 | top-level + `compliance_code` | no | `message` + §4 | `compliance_error` | compliance | `app/core/errors.py` (compliance_error) |
+| `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py` (validation_error) |
 | `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
 | `lead_recovery_reason_not_recoverable` | 422 | `detail` (`error`, `message`) | no | `message` names the reason(s) | none | backend | `app/api/leads.py` (recover_dropped_leads) via `app/services/lead_recovery.py` |
 | `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py` (plan_limit_response) |

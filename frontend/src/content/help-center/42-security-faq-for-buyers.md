@@ -48,7 +48,7 @@ Sign-in uses signed tokens (JWT, HS256). A short-lived access token is used for 
 
 **Personal API keys.** Vectorae keeps only a SHA-256 fingerprint of each key, plus its first few characters so you can recognise it in the list. The full key is shown once when it is created and cannot be shown again, because Vectorae does not have it.
 
-**Connections to other services.** Access tokens for connected services (for example Gmail, WhatsApp, Calendly, and Apollo or Hunter keys) and the passwords of custom email accounts are encrypted before they are written to the database, using Fernet symmetric encryption with a key that is set on the server and never stored in the code. The encryption key can be rotated: during a rotation the previous key is used only to read old values, and can be removed afterwards.
+**Connections to other services.** Access tokens for connected services (for example Gmail, WhatsApp, Calendly, and Apollo or Hunter keys) and the passwords of custom email accounts are encrypted before they are written to the database, using Fernet symmetric encryption with a key that is set on the server and never stored in the code. The encryption key can be rotated: during a rotation the previous key is used only to read old values. Afterwards it is not deleted: it is kept in a separate list that is used only to check unsubscribe, opt-in and video links in email already delivered, and it no longer decrypts anything stored in the database.
 
 **Webhook signing secrets** are stored encrypted the same way. A secret starts with `whsec_` and is shown once, when you create the webhook.
 

@@ -8,7 +8,8 @@
 (Settings, Security tab) · **Client** `frontend/src/lib/api/accountSecurity.ts` ·
 **Tests** `tests/test_account_security.py`, `tests/test_device_label.py`,
 `tests/test_two_step_hardening.py` (classes `TestS1…`, `TestS2…`, `TestS3…`, `TestM3…`),
-`frontend/src/tests/accountSecurity.test.tsx`, `frontend/src/tests/accountSecurityApi.test.ts` ·
+`frontend/src/tests/accountSecurity.test.tsx`, `frontend/src/tests/accountSecurityApi.test.ts`,
+`frontend/src/tests/accountSecurityNative.test.ts` ·
 **Help** `docs/help-center/23-account-security.md` · **Schema** none (no migration)
 
 ## Why
@@ -65,7 +66,11 @@ and `exp` only. So the current sign-in is read from the **refresh** token:
 - native app, SDK, CLI: the `refresh_token` body field of
   `POST /auth/sessions/revoke-others` and of `DELETE /auth/sessions/{family_id}`, as
   `/auth/logout` takes it. The two read routes take no body, so for those clients no item is
-  marked and `current_known` is false.
+  marked and `current_known` is false. The shared client sends it on both: when the build
+  does not use the cookie transport, `revokeSignIn` and `revokeOtherSignIns` read the stored
+  refresh token and put `{"refresh_token": …}` in the body
+  (`frontend/src/lib/api/accountSecurity.ts` (revokeSignIn)); on the web the DELETE carries
+  no body and the cookie names the sign-in.
 
 The token's signature is checked and its `sub` must be the signed-in person; an expired
 token still names its session. Another account's cookie marks nothing.
@@ -75,8 +80,18 @@ sign-in is this request": the body token, else the cookie, and only when the fam
 of this person's own web or app sign-ins and is **live** -- not signed out, not ended, not
 expired, not a connector (`app/services/account_security.py` (live_sign_in)). An ended
 sign-in still holds a working access token and its dead refresh token; it is never taken
-for "this device", and the list marks no ended sign-in as current. The 2-step enrolment routes use the same function, because switching 2-step
-verification on ends every other sign-in (`docs/features/two-step-verification.md`).
+for "this device", and the list marks no ended sign-in as current. The 2-step enrolment
+routes use the same function, because switching 2-step verification on ends every other
+sign-in (`docs/features/two-step-verification.md`).
+
+Both routes that end a sign-in refuse with the same body when that function answers nothing
+(`app/api/account_security.py` (CURRENT_SESSION_UNKNOWN)): 409, `error`
+`current_session_unknown`, and the `message`
+
+> We could not tell which sign-in this request came from, or that sign-in has ended, so
+> nothing was signed out. Sign in again and retry.
+
+The screen shows that sentence as sent.
 
 ### `DELETE /auth/sessions/{family_id}` — end one sign-in
 
@@ -88,7 +103,12 @@ Uses the existing `auth_sessions.revoke_family` with the new reason `revoked_by_
   `refresh_token` in the body, or the sign-in it names has ended): **409
   `current_session_unknown`**, nothing ended. The rule is in the service
   (`account_security.end_sign_in` answers `CALLER_UNKNOWN`), so a sign-in that was itself
-  ended cannot end the others one by one with the access token it still holds.
+  ended cannot end the others one by one with the access token it still holds. The body is
+  optional (`RefreshIn | None`): a request with none is judged by the cookie alone.
+  `end_sign_in` checks "already ended" **before** it checks the caller
+  (`app/services/account_security.py` (already_ended)), so a caller with no live sign-in
+  still gets 200 `already_ended` for a sign-in of their own that is over; nothing changes
+  on that path.
 - Already ended: **200 `{"status": "already_ended"}`**, nothing changed and no second audit
   row. The call is idempotent.
 - The sign-in the request came from: allowed. The refresh cookie is cleared in the same

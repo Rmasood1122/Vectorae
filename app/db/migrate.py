@@ -50,6 +50,9 @@ import sys
 
 from sqlalchemy import create_engine, text
 
+# Imported for its effect: installs log redaction (docs/features/log-redaction.md).
+from app.core import logging as _log_redaction  # noqa: F401
+
 logger = logging.getLogger(__name__)
 
 # Stable, arbitrary 64-bit key. Any process migrating THIS database must use
@@ -124,7 +127,11 @@ def run_migrations(url: str | None = None) -> str:
         _run_alembic_upgrade(url)
         return "migrated (no lock: not postgres)"
 
-    engine = create_engine(url, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+    engine = create_engine(
+        url, isolation_level="AUTOCOMMIT", pool_pre_ping=True,
+        # As app/db/base.py: statement parameters stay out of exception text.
+        hide_parameters=True,
+    )
     connection = engine.connect()
     try:
         if _LOCK_WAIT_STATEMENT_TIMEOUT_MS:

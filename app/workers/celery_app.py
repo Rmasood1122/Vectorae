@@ -12,6 +12,12 @@ Task modules are registered via `include` as they are built:
 from celery import Celery
 
 from app.config import settings
+# Imported for its effect: it installs log redaction (no email address in a
+# log line) for the worker and for beat. Neither imports a task module before
+# its first line is logged, and Celery's own handlers and its "raised
+# unexpected" tracebacks go through the record factory this sets
+# (docs/features/log-redaction.md).
+from app.core import logging as _log_redaction  # noqa: F401
 
 celery_app = Celery(
     "leadpilot",

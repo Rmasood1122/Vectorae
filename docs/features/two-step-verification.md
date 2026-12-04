@@ -21,7 +21,10 @@ PostgreSQL, a real authenticator app, a real mailbox or a real phone (see "Unver
 **Security review, 2026-12-04: the first build FAILED an independent review** (one High, five
 Medium, six Low findings, and ten protections whose removal no test noticed). This document
 describes the feature as it is after those findings were fixed; the section "Security review"
-near the end lists each finding and what changed. The fixed build has not been reviewed again.
+near the end lists each finding and what changed. A re-review the same day found two more
+(N1 and N2 in that table; `tests/test_account_security.py` (TestAnEndedSignInEndsNothing),
+`tests/test_two_step_hardening.py` (test_n2_an_attacker_rotating_addresses_stops_at_the_base_cap)),
+fixed in commit `51f4b96`. The build after those two fixes has not been reviewed again.
 
 ## Why
 
@@ -61,7 +64,7 @@ What it does **not** protect, stated here, in the help article and on the enable
 | **SMS codes against SIM swap** | A phone number can be moved to another SIM without the phone. SMS is the weakest method and costs money per message. |
 | **Email codes against a compromised mailbox** | Whoever reads the mailbox reads the code, and can reset the password with the same mailbox. Email as a second factor is only as strong as that mailbox. |
 | **An attacker who knows the password locking the owner out of signing in for 15 minutes at a time** | Ten wrong codes **at sign-in** pause the sign-in second step for the account, the owner included. Reaching it needs the password. The pause is time-boxed, repeats only while the attacker keeps going, and the owner is emailed after the third wrong code. A stolen session or API key **cannot** cause it: wrong codes on step-ups are counted separately and an API key never gets to guess. |
-| **An attacker who knows the password spending the hourly allowance of emailed codes** | Bounded, not prevented: see "Code rules" (per-address reserve, account ceiling). An attacker using many network addresses can still reach the ceiling; the owner then uses an authenticator app or a recovery code, or waits. |
+| **An attacker who knows the password spending the hourly allowance of emailed codes** | Bounded, not prevented: see "Code rules". An attacker stops at the base allowance of 10 whatever addresses they use, because the reserve past it goes only to an address the account signed in from **with its second step** in the last 90 days (`app/services/two_step.py` (_known_address)). The owner on such an address still gets a code; the owner on an address they never signed in from uses an authenticator app or a recovery code, or waits up to an hour. |
 | **The administrator** | An admin can reset a user's 2-step verification. That is the recovery path, and it is also a way in for anyone who controls an admin account. It is audited and the user is emailed. |
 
 ## Data (migration `0123_two_step_verification`)
@@ -89,9 +92,13 @@ account's **verified** phone number, and the "is SMS configured" answer is
 **Secrets at rest.** The authenticator secret is encrypted with `app.core.crypto.encrypt`
 (MultiFernet, `ENCRYPTION_KEY`). `crypto.rotate_all_secrets`
 (`POST /admin/rotate-encryption-key`) re-encrypts every column listed in
-`app/core/crypto.py` (ENCRYPTED_COLUMNS) and then calls `two_step.rotate_secrets` for the two
-secret columns here, which that module lists under `ROTATED_ELSEWHERE`; on `master` before
-this branch it rotated `integration_tokens` only (GAP-SEC-03). Emailed and texted codes
+`app/core/crypto.py` (ENCRYPTED_COLUMNS), and the two secret columns here are in that list
+(`app/core/crypto.py` (two_step_settings)), so they get the same dry run, "already current"
+check and per-row report as every other column; `ROTATED_ELSEWHERE` in that module is empty.
+`two_step.rotate_secrets` still exists and nothing calls it
+(`grep -rn rotate_secrets app scripts tests` finds its definition and one comment). On
+`master` before this branch the rotation covered `integration_tokens` only (GAP-SEC-03).
+Emailed and texted codes
 are six digits, so a plain hash would be reversible by trying a million values; they are an
 HMAC keyed by the signing secret (`SECRET_KEY`), as phone-verification codes are. Recovery
 codes carry about 79 random bits and are stored as SHA-256, as API keys are.
@@ -258,7 +265,7 @@ suspended account's plain 403 `account suspended`.
 | Resend cool-down | 60 seconds per purpose, method and binding (a sign-in code's binding is its challenge) | `RESEND_COOLDOWN_SECONDS` |
 | Codes sent per sign-in attempt | 5 | `CHALLENGE_MAX_SENDS` |
 | Codes sent per account per hour | 10, email and SMS together | `SENDS_PER_HOUR` |
-| Reserve for sign-in codes | Past the 10, a **sign-in** code asked for from a network address that has had fewer than 2 sign-in codes this hour is still sent, up to 20 codes an hour for the account in all. Codes asked for while signed in cannot use the reserve | `SENDS_RESERVED_PER_ADDRESS`, `SENDS_PER_HOUR_CEILING` |
+| Reserve for sign-in codes | Past the 10, a **sign-in** code is still sent only when it is asked for from a **known** network address: one stored on an `auth_sessions` row (not a connector's) created in the last 90 days whose sign-in holds a `two_step_session_grants` row for this account. Each known address gets 2 sign-in codes an hour past the 10, and the account never gets more than 20 codes an hour in all. No address, the `unknown` bucket, an address that was never signed in from, and codes asked for while signed in get no reserve | `_known_address`, `KNOWN_ADDRESS_DAYS`, `SENDS_RESERVED_PER_ADDRESS`, `SENDS_PER_HOUR_CEILING`, `_send_cap_reached` |
 | Recovery code | single use (`used_at`, claimed in one `UPDATE`) | `_recovery_accept` |
 
 **Every limit is counted before the code is looked at, atomically** (security review L1). The
@@ -282,13 +289,37 @@ A personal API key never reaches either counter: with 2-step on it is refused **
 `step_up` on key creation, invitations, role changes and a password change.
 
 **The reserve, and what it does not do.** Someone who knows the password can start sign-in
-challenges and ask for codes. Without the reserve, ten such requests from one place left the
-owner with no emailed code for an hour (security review L3). With it, one network address
-can spend at most the shared ten plus its own two; the owner, asking from another address,
-still gets a code. **Residual:** the address is `request.client.host` as the proxy reports
-it, and an attacker with eight or more addresses can reach the ceiling of 20, after which
-nobody gets an emailed or texted code until the hour moves on. The authenticator app and
-recovery codes are not affected by any send cap.
+challenges and ask for codes. Without a reserve, ten such requests left the owner with no
+emailed code for an hour (security review L3). The first fix kept two codes an hour for
+*every* address with few codes this hour; the address is `request.client.host` as the proxy
+chain reports it (`app/core/rate_limiting.py` (client_ip)), so a caller who rotated addresses
+collected the whole ceiling of 20 and the owner was refused for an hour (re-review N2).
+Now `_send_cap_reached` looks at nothing but the count below `SENDS_PER_HOUR`, and past it
+sends only a **sign-in** code to an address `_known_address` accepts: an `auth_sessions.ip`
+of this account, on a non-connector row created within `KNOWN_ADDRESS_DAYS` (90), whose
+family has a `two_step_session_grants` row of this account. A grant is written only for a
+sign-in that passed the second step or for the one that switched 2-step on, so a password
+alone cannot make an address known. Asserted by the `test_n2_*` tests in
+`tests/test_two_step_hardening.py` (class `TestL3SendingCannotBeTurnedOnTheOwner`).
+
+**Residual, as the code is today:**
+
+- **A forged address that is also a known one.** The address is whatever the proxy chain
+  reports. A caller who has the password, can choose the reported address and knows an
+  address the owner signed in from can take that address's two reserved codes an hour; with
+  enough known addresses the account ceiling of 20 is reachable again. Nothing in
+  `_known_address` can tell the owner from someone presenting the owner's address.
+- **The owner on an address they never signed in from** (a new network, a new phone
+  connection) is refused once the 10 are spent, until the oldest of them is an hour old:
+  429 `two_step_send_limit` with `retry_after`, at most an hour
+  (`test_n2_the_owner_on_a_brand_new_address_is_refused_after_the_cap`).
+- **The hourly cap is not atomic.** `_send_cap_reached` counts `two_step_codes` rows and
+  `_issue_code` inserts the new row afterwards; it is not one conditional `UPDATE`, unlike
+  the guess limits below. Two requests that count at the same moment can both be sent, so
+  the 10 and the 20 can each be passed by the number of requests in flight. The per-challenge
+  send count (`CHALLENGE_MAX_SENDS`) and the resend cool-down are checked separately.
+
+The authenticator app and recovery codes are not sent, so no send cap affects them.
 
 The locks and every cap above are database rows or counters updated in SQL. The Redis
 limiter is an extra first line: `two_step_login` and `two_step_send` per network address,
@@ -341,6 +372,7 @@ Each passed or failed step-up is audited with which action it was for.
 | `PATCH /workspaces/current/members/{user_id}` | raises (or changes) what a member may do | The **changer's** 2-step. API key refused first |
 | `POST /auth/change-password` | whoever sets the password owns the account | The current password alone was enough before. API key refused first. The sealed password-**reset** test is about the emailed-link route, which is unchanged |
 | `POST /admin/users/{id}/two-step/reset` | removes someone's second factor | The **administrator's own** code when the administrator has 2-step on; rate limited per administrator inside the handler |
+| `POST /admin/rotate-encryption-key` (the dry run too) | re-encrypts every stored secret | The **administrator's own** code when the administrator has 2-step on, checked before anything is read (`app/api/admin.py` (rotate_encryption_key), action `admin_rotate_encryption_key`). `GET /admin/encryption-key/preflight` is read-only and asks for none |
 | `POST /auth/two-step/{totp,email,sms}/start` once 2-step is on, `PUT /auth/two-step/preferred`, `…/recovery-codes/regenerate`, `…/methods/{m}/disable`, `…/disable` | the second factor itself | Password **and** factor |
 
 **Routes that grant something lasting and have NO step-up, and why.** These were enumerated
@@ -351,7 +383,7 @@ what a signed-in attacker gets from it, so the gap is on the record rather than 
 |---|---|---|
 | `POST /auth/password-reset/confirm` | a new password | Unauthenticated by design: possession of the mailbox is the proof. It leaves 2-step **on**, so the reset alone signs nobody in |
 | `POST /workspaces/invitations/accept` | the **accepting** account joins a workspace | It gives the caller access to someone else's data, not the reverse; the inviter's step-up is the gate |
-| `DELETE …/members/{id}`, `DELETE …/invitations/{id}`, `DELETE /me/api-keys/{id}`, `DELETE /auth/sessions/{id}`, `POST /auth/sessions/revoke-others`, connector disconnect | removes access | Reducing access is never stepped up: it must stay easy for the owner to do in a hurry |
+| `DELETE …/members/{id}`, `DELETE …/invitations/{id}`, `DELETE /me/api-keys/{id}`, `DELETE /auth/sessions/{id}`, `POST /auth/sessions/revoke-others`, connector disconnect | removes access | Reducing access is never stepped up: it must stay easy for the owner to do in a hurry. The two `/auth/sessions` routes ask for no code, but since re-review N1 they answer 409 `current_session_unknown` unless the request names a **live** sign-in of the caller, by the refresh cookie or `refresh_token` in the body (`app/services/account_security.py` (live_sign_in)); `DELETE /auth/sessions/{id}` on a sign-in that is already over still answers 200 `already_ended` |
 | `POST /me/data-export`, `DELETE /me` | a one-off copy of the data / deletion | Password re-entered; not a standing credential. **Not** stepped up: an attacker with the password and a live session can export once. Open |
 | `POST /webhooks/targets`, `POST /webhooks/outbound/register` | events about the account's leads and replies are POSTed to a URL of the caller's choosing, with a signing secret, until removed | **Open gap.** This is standing data egress. Not changed here (`app/api/webhook_targets.py` is outside this change) |
 | `POST /share-links` | anyone with the link reads what it shares until it is revoked | **Open gap**, same reason (`app/api/share_links.py`) |
@@ -473,7 +505,7 @@ Each is one constant in `app/services/two_step.py` unless stated.
 | Sign-in lock and step-up lock are separate, one step-up counter per account | One shared lock (that was M5); a per-session step-up counter (needs a session id in the access token) |
 | Step-up on invitations, role changes, password change and admin reset | Add webhook targets, share links, sending mailboxes, device registration and data export (listed under "Step-up" as open) |
 | The owner is emailed after 3 wrong codes, at most once an hour | Other numbers; no email |
-| Per-address reserve of 2 sign-in codes, ceiling 20 an hour | Other numbers; no reserve (that was L3) |
+| A reserve of 2 sign-in codes an hour for each address the account signed in from with its second step in the last 90 days, ceiling 20 an hour (`SENDS_RESERVED_PER_ADDRESS`, `KNOWN_ADDRESS_DAYS`, `SENDS_PER_HOUR_CEILING`) | Other numbers; no reserve (that was L3); a reserve for any address (that was N2) |
 | Password on *start* of enrolment; the confirming call is bound to that start for 10 minutes | Password on both calls |
 | Step-up is a code in the request | A "verified in the last N minutes" marker |
 | Email and SMS are full second factors | Offer them only as backup to an authenticator app |
@@ -516,9 +548,10 @@ Each is one constant in `app/services/two_step.py` unless stated.
   `auth.two_step_others_signed_out` or `auth.two_step_admin_reset` row for the account. If
   audit rows are ever pruned sooner than `JWT_REFRESH_TTL_SECONDS`, a pruned row stops
   cutting off tokens. No pruning job exists today.
-- **Other articles.** Help article 24 (workspaces, "How do I invite someone?") does not yet
-  say that inviting or changing a role asks for a code; article 23 does. Handed to the
-  `help-center-fact-checker` agent on 2026-12-04, not yet changed.
+- **Other articles.** Help article 24 says that sending an invitation and changing a
+  member's role ask for a current code (`docs/help-center/24-workspaces-and-agency-mode.md:72`),
+  and article 23 states the 90-day known-address rule for sign-in codes. Help-center text is
+  owned by the `help-center-fact-checker` agent, not by this document.
 - **`ARCHITECTURE.md` §8** hard-codes a count of public operations; it was corrected to the
   generated inventory's count on 2026-12-04 and will drift again (M-64).
 
@@ -536,9 +569,11 @@ Each is what the code does today, stated plainly. None is closed by this feature
    trying.** Ten wrong codes at sign-in pause the sign-in second step for `LOCK_SECONDS`
    (900 s) and the attacker can renew the pause each time it ends; a right code is refused
    during it, and a **recovery code is refused too**, because it is a method of the same
-   second step. Separately they can use up the hour's emailed and texted codes (up to
-   `SENDS_PER_HOUR_CEILING`, 20), which leaves the authenticator app and recovery codes as
-   the only methods until the hour moves on.
+   second step. Separately they can use up the hour's base allowance of emailed and texted
+   codes (`SENDS_PER_HOUR`, 10). After that the owner gets a sign-in code only from an
+   address the account signed in from with its second step in the last 90 days
+   (`_known_address`); from any other address the authenticator app and recovery codes are
+   the only methods until the oldest code is an hour old.
 3. **Sustained guessing is slowed, not stopped.** With the password, `LOCK_THRESHOLD` (10)
    wrong codes per `LOCK_SECONDS` (900 s) is at most 10 x 96 = 960 authenticator guesses a
    day against a six-digit code, of which three are valid at any moment
@@ -548,7 +583,9 @@ Each is what the code does today, stated plainly. None is closed by this feature
    codes on step-ups count on one counter per account, so a session thief can keep the
    step-up lock running and the owner cannot change the password, add or remove a method or
    regenerate recovery codes until the thief's session is ended. "Sign out everywhere else"
-   needs no code and ends it; an access token already issued lives out its lifetime.
+   needs no code and ends it, from a sign-in of the owner's that is itself still live (409
+   `current_session_unknown` otherwise); an access token already issued lives out its
+   lifetime.
 5. **An administrator who has not switched 2-step on can reset anyone's second factor with
    no code.** The reset asks for the administrator's own code only when that administrator
    has 2-step on (`app/api/admin.py` calls `two_step.step_up` for the administrator, which
@@ -583,8 +620,8 @@ The short list; each item is detailed where named.
   PostgreSQL. Concurrency is **simulated** in `tests/test_two_step_hardening.py`
   (`TestL1LimitsAreAtomic` changes the row between one request's read and its write); two
   real connections racing have not been exercised on any database.
-- **A second review.** The fixes below were made in response to the review and have not been
-  reviewed again.
+- **A third review.** The fixes for N1 and N2 were made in response to the re-review and have
+  not been reviewed again.
 - **A real authenticator app.** The code generator is tested against the RFC 6238
   Appendix B SHA-1 vectors. No QR code from this build has been scanned with a phone.
 - **Real delivery.** No code has been sent through Resend, SMTP or Twilio; tests use the
@@ -611,12 +648,14 @@ fails (mutation by removal).
 | M5 | An API key, or a stolen session, could lock the owner out of sign-in by guessing codes on a step-up | API keys refused before `step_up`; separate sign-in and step-up locks |
 | L1 | Attempt limits were read-then-increment | One conditional `UPDATE` reserves each guess before the code is looked at |
 | L2 | Nobody was told about repeated wrong codes | Email after three, at most once an hour |
-| L3 | A password holder could expire the owner's in-flight code and spend the hourly send cap | Expiry scoped to the same challenge; per-address reserve under an account ceiling |
+| L3 | A password holder could expire the owner's in-flight code and spend the hourly send cap | Expiry scoped to the same challenge; a reserve past the cap under an account ceiling. The reserve's first form (any address with fewer than 2 sign-in codes this hour) was itself finding N2 |
 | L5 | Admin reset had no limit and no second factor | Rate limit inside the handler; the administrator's own code when they have 2-step on |
 | L6 | The lockfile diff looked larger than one package | Checked, not edited: `git diff origin/master -- frontend/package-lock.json` is 37 added lines and none removed. Ten are `qrcode.react` 4.2.0 (the dependency line and its lock entry); 27 are a `"dev": true` flag added to entries that already existed. No version, resolved URL or integrity value of an existing package changed |
 | S1 | Admin actions on a customer's account showed as "By a member of your workspace" | The activity item carries `actor`; see `docs/features/account-security-view.md` |
 | S2 | A refresh inside the 30-second rotation grace window returned an access token after the family was revoked | Refused once any session of the family was ended for a reason other than rotation |
 | S3 | "Sign out everywhere else" did not end a pre-session refresh token | Cut off by the audit row the revocation writes |
+| N1 (re-review) | A sign-in that had been ended still held a working access token and its dead refresh token, and "the family exists" was enough to name itself as the caller: it could end the live sign-ins one by one, or all at once, and be shown as "this device" | Only a **live**, non-connector sign-in of the person counts as the caller (`app/services/account_security.py` (live_sign_in)). `end_sign_in` answers `CALLER_UNKNOWN` and `end_other_sign_ins` raises before anything is ended; both routes answer 409 `current_session_unknown`, and `current_family` (shared with the 2-step enrolment routes) returns nothing for an ended sign-in. The native app names its sign-in in the DELETE body (`frontend/src/lib/api/accountSecurity.ts` (revokeSignIn)). Tests: `tests/test_account_security.py` (TestAnEndedSignInEndsNothing) |
+| N2 (re-review) | The reserve past the hourly send cap went to any address with few codes this hour, and the address is whatever the proxy chain reports: rotating addresses collected 20 codes and the owner was refused for an hour | The reserve goes only to an address on a sign-in of this account that holds a `two_step_session_grants` row and was created in the last `KNOWN_ADDRESS_DAYS` (90) (`app/services/two_step.py` (_known_address), `_send_cap_reached`). Residuals under "Code rules" |
 
 Mutants the review left alive, each now killed by a test in `TestSurvivingMutants`: the
 `typ` check on a challenge; the challenge row ↔ account binding; `totp_last_step` at

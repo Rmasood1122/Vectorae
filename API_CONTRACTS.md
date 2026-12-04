@@ -5,7 +5,9 @@ by `python3 scripts/agent/api_inventory.py` and checked by `tests/test_agent_con
 Last verified: 2026-11-30 against `5219350e`. §5 (two rate-limit rows), §7 (connector scope
 changes) and §8 re-verified 2026-12-03 against branch commit `54df2bba`. §3 (2-step verification,
 suspended accounts), §5 (the 2-step, clear-stalled and role-change scopes), §7 (behaviour changes)
-and §8 re-verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`).
+and §8 re-verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`). §3 (the
+sign-in routes' caller rule) and the two §7 rows for `/auth/sessions` and
+`/admin/rotate-encryption-key` re-verified 2026-12-04 against branch commit `51f4b96`.
 
 ## 1. Source of truth
 
@@ -76,6 +78,18 @@ not revoked), so the start and confirm calls must say which sign-in they come fr
 refresh cookie beside `X-Auth-Transport: cookie`, or `refresh_token` in the body -- and
 answer 409 `two_step_session_unknown` when they do not. The confirm answer of a first
 enrolment carries `recovery_codes` (once) and `other_sign_ins_ended`.
+
+**Ending a sign-in needs a live caller.** `DELETE /auth/sessions/{family_id}` and
+`POST /auth/sessions/revoke-others` each take an optional JSON body `{"refresh_token": "…"}`
+(`RefreshIn | None` in `app/api/account_security.py` (revoke_session)). The sign-in the
+request comes from is read from that field, else from the refresh cookie beside
+`X-Auth-Transport: cookie`, and it must be one of the caller's own web or app sign-ins that
+is still live (`app/services/account_security.py` (live_sign_in)); otherwise the answer is
+409 `current_session_unknown` and nothing is ended. A valid access token alone is not
+enough: an ended sign-in keeps one until it expires. The DELETE still answers 404
+`session_not_found` for a family that is not the caller's and 200 `already_ended` for one
+that is already over, both decided before the caller check
+(`app/services/account_security.py` (end_sign_in)).
 
 Authorization levels detected per operation: `user`, `admin` (`require_admin`),
 `admin+viewer` (`require_growth_viewer`: admin **and** on `GROWTH_DASHBOARD_VIEWERS`).
@@ -161,6 +175,7 @@ it keeps working for every account that did not opt in and breaks for one that d
 | `POST /auth/login` | 2026-12-04 (unmerged branch) | 403 `account suspended` for a suspended account with the right password (it used to answer 200 with tokens that every other route then refused) | web app, which shows a sentence | any client that treated a 200 from login as "the account is usable" |
 | `POST /auth/two-step/{method}/start`, `…/confirm`, `PUT /auth/two-step/preferred` | 2026-12-04 (unmerged branch, never released in the earlier shape) | see "Enrolment contract" (§3): a factor to add or change once 2-step is on; `refresh_token` in the body for a client without the cookie; 409 `two_step_session_unknown` | web app and the Android build | none known: these routes have no other client |
 | `GET /auth/activity` | 2026-12-04 (unmerged branch) | each item gains `actor` (`you` / `member` / `admin` / `system`); additive | web app | none needed |
+| `DELETE /auth/sessions/{family_id}`, `POST /auth/sessions/revoke-others` | 2026-12-04 (unmerged branch, `51f4b96`; neither route is on `master`) | optional body `{refresh_token}` on the DELETE; 409 `current_session_unknown` on both unless the request names a live sign-in of the caller (§3) | web app (cookie) and the Android build, which sends `refresh_token` in the body of both (`frontend/src/lib/api/accountSecurity.ts` (revokeSignIn)) | a script that ends a sign-in with an access token alone: it must send its refresh token in the body |
 
 **Behaviour changes on existing operations (2026-12-04, unmerged branch `claude/kind-darwin-kcax4y`).**
 Each is a change of the "breaking" or "tighten" class in the table above for a client written
@@ -175,6 +190,7 @@ changed and has had no major bump.
 | `POST /auth/login` | a suspended account with the right password got 200 and tokens, which every other route then refused | 403 `account suspended` once the password is right; a wrong password is still the same 401 (`app/api/auth.py` (login), security review M2). `tests/test_account_suspension.py` changed its expectation for this requirement: its login test now expects the 403 where it expected a 200 followed by a refused request (R-G2: the requirement changed, the test was not weakened) | web app, which shows a sentence | any client that treated a 200 from login as "the account is usable" |
 | `POST /strategies/{strategy_id}/leads/source` and the `source_dataset_leads` connector tool | always started a batch | 409 `lead_search_in_flight` (`detail={error,message,batch_id,action,stalled_since}`) while a lead batch of the strategy is in flight; nothing is created, metered or forecast (`app/services/pipeline_run.py` (refuse_if_search_running)) | web app shows `message` | scripts that call Find leads in a loop |
 | `GET /auth/me` and the sign-in responses of its shape | — | gain `postal_address`, `timezone`, `default_timezone`, `profile_missing`; additive | web app | none needed |
+| `POST /admin/rotate-encryption-key` | no body; always ran, whatever keys were configured, and answered `{rotated, failed, status: "ok"}` (`git show origin/master:app/api/admin.py`) | optional body `{dry_run, two_step_code, two_step_method}`; 409 `rotation_no_previous_key` / `rotation_previous_key_invalid` / `rotation_previous_key_is_current` when there is no usable, different `ENCRYPTION_KEY_PREVIOUS` (the dry run too); 403 `two_step_required` for an administrator with 2-step on and no code; the answer gains `dry_run`, `tables`, `unreadable`, `unreadable_truncated`, `errors`, `next_steps`, and `status` may be `incomplete` (`app/services/key_rotation.py` (run)). New beside it: `GET /admin/encryption-key/preflight`, read-only (`docs/features/key-rotation.md`) | none: `rotateEncryptionKey` in `frontend/src/lib/api/admin.ts` sends no body and no page calls it | an operator script that called the route with no previous key configured and read `status: "ok"` |
 
 **The Python SDK does not handle the 2-step challenge.** `sdk/src/clienthunter/client.py` posts
 to `/auth/login` and reads tokens from the answer; for an account with 2-step verification on

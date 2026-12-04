@@ -6,6 +6,8 @@ a Celery queue, a router group, a trust boundary, or an external provider.
 Partly re-verified 2026-12-03 against branch commit `54df2bba` (not yet on `master`): the §5
 enrollment node, the §6 Outreach row and three §9 rows (standing-sequence sweep, daily lead
 search without criteria, no sending account). Nothing else was re-read on that date.
+§8 items 8 and 9 (logs, encryption and link-token keys) re-verified 2026-12-04 against branch
+commit `51f4b96` (not yet on `master`).
 Re-verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`): three §6 rows (Identity, Prospects, Outreach), §8 item 7 and the §9 rows for the onboarding-email catch-up and the stalled lead search. Counts in §3 are as of 2026-11-30; the live operation count is `python3 scripts/agent/api_inventory.py --check`.
 `docs/architecture.md` is the older narrative; where it names files that no longer
 exist (`app/api/campaigns.py`, `app/services/pipeline_service.py`,
@@ -175,11 +177,28 @@ flowchart TD
 8. **Process → logs.** The account-email gateway logs a keyed reference to the recipient,
    never the address, subject or body (`app/services/email_sender.py` (recipient_ref)); the
    `console` transport, which prints the whole message, is refused when `APP_ENV` is
-   production (`app/core/production_guard.py`).
+   production (`app/core/production_guard.py`). `tests/test_no_mail_in_logs.py` fails on any
+   logger call in `app/` whose arguments are named like an address, subject, body, name or
+   phone. Exception text and tracebacks are cleaned for every
+   log line, not per call site: importing `app/core/logging.py` installs a log-record factory
+   (RedactedLogRecord) and wraps structlog's last processor, replacing anything shaped like
+   an email address with `[email]` (`docs/features/log-redaction.md`,
+   `tests/test_log_redaction.py`). `configure_logging` is not called at start-up; structlog
+   uses its default console renderer. Not covered: phone numbers, names and bodies;
+   `print()` and uncaught tracebacks in the API process; the hosting platform's own request
+   log; stored `task_errors` rows (GAP-SEC-01).
 9. **Encryption key → ciphertext that has left the system.** Rotation re-encrypts every
-   column in `app/core/crypto.py` (ENCRYPTED_COLUMNS); unsubscribe links in delivered mail
-   are ciphertext under the old key and stop working when `ENCRYPTION_KEY_PREVIOUS` is
-   removed (`SECURITY.md`, GAP-SEC-04).
+   column in `app/core/crypto.py` (ENCRYPTED_COLUMNS), read with `ENCRYPTION_KEY` then
+   `ENCRYPTION_KEY_PREVIOUS`. Tokens inside links that were delivered (unsubscribe, WhatsApp
+   opt-in, video page, OAuth state) cannot be re-encrypted, so they are link tokens: minted
+   under `LINK_TOKEN_KEY` when it is set, else `ENCRYPTION_KEY`, and verified under
+   `LINK_TOKEN_KEY`, `ENCRYPTION_KEY`, `ENCRYPTION_KEY_PREVIOUS` and every key in
+   `LINK_TOKEN_KEYS_RETIRED` (`app/core/crypto.py` (_link_verify_fernets)). After a rotation
+   the old key is moved to `LINK_TOKEN_KEYS_RETIRED`, never deleted; a deleted one cannot be
+   detected at start-up (`SECURITY.md`, `docs/features/key-rotation.md`, GAP-SEC-04). All
+   four settings must hold the same values on the API and the worker, which nothing checks
+   (GAP-SEC-09). The open pixel and tracked links are a separate HMAC under `SECRET_KEY`
+   with no previous-key list (`app/services/open_tracking.py` (_key), GAP-SEC-08).
 
 ## 9. Failure modes
 
