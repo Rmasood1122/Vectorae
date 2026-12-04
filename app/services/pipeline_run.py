@@ -76,6 +76,9 @@ REFUSED = "refused"
 QUEUED = "queued"
 OFF = "off"
 STEP_ERROR = "error"
+#: `sourcing` when the caller asked for verified leads first and some are
+#: waiting: no search was attempted, on purpose (not a refusal).
+SKIPPED = "skipped"
 
 BATCH_IN_FLIGHT = "batch_in_flight"
 PLAN_LEAD_ROOM = "plan_lead_room"
@@ -86,9 +89,7 @@ AUTOPILOT_SOURCES = "autopilot_sources"
 PUBLISH_FAILED = "publish_failed"
 FORECAST_NOT_LINKED = "forecast_not_linked"
 
-#: `sourcing` when the caller asked for verified leads first and some are
-#: waiting: no search was attempted, on purpose (not a refusal).
-SKIPPED = "skipped"
+#: Verified leads first, and some are waiting: no search, on purpose.
 VERIFIED_WAITING = "verified_leads_waiting"
 
 _SOURCING_TEXT = {
@@ -107,6 +108,8 @@ _SOURCING_TEXT = {
     NO_ICP: ("This strategy has no lead-search criteria on record yet, so no search was "
              "started. Use Find leads once; Run Pipeline reuses those criteria."),
     OWNER_NOT_FOUND: "The account that owns this strategy was not found.",
+    VERIFIED_WAITING: ("Verified leads in this strategy have not been contacted yet, so no "
+                       "new lead search was started (verified leads first)."),
 }
 
 #: `sourcing_action`: what the person can do about the sourcing answer, as a

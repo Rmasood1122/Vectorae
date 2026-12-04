@@ -33,7 +33,7 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
-from app.services import pipeline_run
+from app.services import pipeline_run, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
@@ -509,8 +509,6 @@ def run_outbound_preview(
     verified leads no sequence has enrolled yet, and whether a standing
     sequence would enrol them. Read only; 404 for a strategy that is not yours."""
     strategy = _owned_strategy(db, strategy_id, current_user)
-    from app.services import standing_enrollment  # noqa: PLC0415
-
     return {"strategy_id": str(strategy.id),
             "verified_waiting": pipeline_run.verified_waiting(db, strategy),
             "standing_sequence": standing_enrollment.has_standing_sequence(db, strategy.id)}
