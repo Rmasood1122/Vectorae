@@ -394,6 +394,32 @@ def get_strategy_lead(
     return lead
 
 
+class ApproveLeadRequest(BaseModel):
+    reason: str
+
+
+@router.post("/strategies/{strategy_id}/leads/{lead_id}/approve")
+def approve_strategy_lead(
+    strategy_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    body: ApproveLeadRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """A person approves a FLAGGED lead, making it mailable (VERIFIED).
+
+    Ownership is checked on the strategy first (404 for another account's,
+    R-C4); the service then looks the lead up by id AND strategy, so a lead
+    of any other strategy answers the same 404. 409 `lead_not_flagged` when
+    the lead is in any other status, 422 `approval_reason_required` for a
+    blank reason (lead_approval.approve_lead)."""
+    from app.services import lead_approval  # noqa: PLC0415
+
+    _owned_strategy(db, strategy_id, current_user)
+    lead = lead_approval.approve_lead(db, lead_id, strategy_id, body.reason)
+    return {"status": "approved", "lead": LeadOut.model_validate(lead).model_dump(mode="json")}
+
+
 @router.get("/leads/{lead_id}/provenance")
 def get_lead_provenance(
     lead_id: uuid.UUID,

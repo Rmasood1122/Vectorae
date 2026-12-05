@@ -584,6 +584,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/strategies/{strategy_id}/leads/source` | user | `app.api.leads` | `source_leads_for_strategy` |
 | POST | `/strategies/{strategy_id}/leads/verify/resume` | user | `app.api.leads` | `resume_lead_verification` |
 | GET | `/strategies/{strategy_id}/leads/{lead_id}` | user | `app.api.leads` | `get_strategy_lead` |
+| POST | `/strategies/{strategy_id}/leads/{lead_id}/approve` | user | `app.api.leads` | `approve_strategy_lead` |
 | PUT | `/strategies/{strategy_id}/local-business` | user | `app.api.local_business` | `set_local_context` |
 | POST | `/strategies/{strategy_id}/market-signals/refresh` | user | `app.api.ai_intelligence` | `refresh_market_signals` |
 | GET | `/strategies/{strategy_id}/model-outputs` | user | `app.api.ai_intelligence` | `strategy_model_outputs` |

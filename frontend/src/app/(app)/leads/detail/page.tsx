@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApproveLeadButton } from "@/components/leads/ApproveLeadButton";
 import { LogOutcomeDialog } from "@/components/leads/LogOutcomeDialog";
 import { MeetingPrepPanel } from "@/components/leads/MeetingPrepPanel";
 import { OutcomeHistory } from "@/components/leads/OutcomeHistory";
@@ -117,6 +118,7 @@ export default function LeadDetailPage() {
                 {/* Part 1 Feature 2: the four sub-scores, beside the single number. */}
                 <FptaBadges lead={lead} />
                 <Badge tone={statusTone(lead.status)}>{lead.status.replace(/_/g, " ")}</Badge>
+                <ApproveLeadButton lead={lead} />
                 <Button onClick={() => setLogOpen(true)}>
                   <ClipboardCheck size={16} aria-hidden="true" /> Log Meeting Outcome
                 </Button>

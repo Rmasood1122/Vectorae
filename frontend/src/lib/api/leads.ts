@@ -72,6 +72,21 @@ export function updateLeadStatus(
   return api(`/leads/${id}`, { method: "PATCH", body: { status } });
 }
 
+/** Move a FLAGGED lead to VERIFIED (a person's decision to let it be mailed).
+ *  The route refuses a blank `reason` (422 `approval_reason_required`);
+ *  409 `lead_not_flagged` = no longer flagged, 404 = not yours / not found,
+ *  403 = role refused. */
+export function approveFlaggedLead(
+  strategyId: string,
+  leadId: string,
+  reason: string,
+): Promise<{ status: string; lead: LeadOut }> {
+  return api(`/strategies/${strategyId}/leads/${leadId}/approve`, {
+    method: "POST",
+    body: { reason },
+  });
+}
+
 export function deleteLead(id: string): Promise<void> {
   return api(`/leads/${id}`, { method: "DELETE" });
 }
