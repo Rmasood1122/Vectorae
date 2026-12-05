@@ -234,13 +234,13 @@ describe("the run button on the sequences tab", () => {
     await clickRun();
     await screen.findByTestId("campaign-run-result");
     const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/run-outbound"));
-    expect(JSON.parse(post?.body ?? "{}")).toEqual({ verified_leads_first: true });
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({ verified_leads_first: true, source: "auto" });
 
     await userEvent.click(await runButton());
     await userEvent.click(await screen.findByRole("checkbox", { name: "Verified leads first" }));
     await userEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(posts().length).toBe(2));
     const second = calls.filter((c) => c.method === "POST").at(-1);
-    expect(JSON.parse(second?.body ?? "{}")).toEqual({ verified_leads_first: false });
+    expect(JSON.parse(second?.body ?? "{}")).toEqual({ verified_leads_first: false, source: "auto" });
   });
 });
