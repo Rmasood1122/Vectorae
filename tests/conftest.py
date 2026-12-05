@@ -831,6 +831,12 @@ def queued_jobs(monkeypatch):
                         lambda delivery_id, countdown=0: _record("webhooks", delivery_id,
                                                                  countdown))
 
+    # Mock run_outbound_impl task so it doesn't try to execute in test database context
+    class _MockTask:
+        def delay(self, *args, **kwargs):
+            return True
+    monkeypatch.setattr("app.workers.outreach_tasks.run_outbound_impl", _MockTask())
+
     # Autopilot launch: `advance` enqueues and its sourcing chain. Recorded
     # only when the strategy really has Autopilot on (the real helper's rule).
     jobs["autopilot"] = []
