@@ -143,6 +143,7 @@ _install_audit_trail()
 
 from app.core.errors import global_exception_handler
 from app.core.logging import RequestIDMiddleware
+from app.services.request_monitoring import RequestMonitoringMiddleware
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
@@ -197,6 +198,10 @@ app = FastAPI(
 )
 
 # ── Middleware ────────────────────────────────────────────────────────────────
+# Request monitoring (slow endpoints, auth failures, errors) — before ID so it
+# can use the request ID in logs.
+app.add_middleware(RequestMonitoringMiddleware)
+
 # Request-ID first so every log line (including CORS rejections) carries one.
 app.add_middleware(RequestIDMiddleware)
 

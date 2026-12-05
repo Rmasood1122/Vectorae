@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from typing import Literal
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -498,6 +499,9 @@ class RunOutboundIn(BaseModel):
     #: Contact the strategy's verified, not-yet-enrolled leads before any new
     #: lead search: with one or more waiting, no search is started.
     verified_leads_first: bool = False
+    #: Requested lead source for sourcing: "apollo", "hunter", "dataset", or None
+    #: for auto-selection based on strategy defaults and ICP matching.
+    source: Literal["apollo", "hunter", "dataset"] | None = None
 
 
 @router.get("/strategies/{strategy_id}/run-outbound/preview")
@@ -518,6 +522,7 @@ def run_outbound_preview(
 @router.post("/strategies/{strategy_id}/run-outbound", status_code=202)
 def run_outbound(
     strategy_id: uuid.UUID,
+    request: Request,
     body: RunOutboundIn | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -542,14 +547,23 @@ def run_outbound(
     409 for one that is not verified or whose campaign is paused. The body
     carries `ok`, `summary`, `nothing_happened` and one field per step.
     """
-    enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
-                       pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
-    strategy = _owned_strategy(db, strategy_id, current_user)
-    refused = pipeline_run.refusal(strategy, "run-outbound")
-    if refused:
-        raise HTTPException(status_code=409, detail=refused)
-    return pipeline_run.run(db, strategy, current_user,
-                           verified_leads_first=bool(body and body.verified_leads_first))
+    try:
+        enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
+                           pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
+        strategy = _owned_strategy(db, strategy_id, current_user)
+        refused = pipeline_run.refusal(strategy, "run-outbound")
+        if refused:
+            raise HTTPException(status_code=409, detail=refused)
+        return pipeline_run.run(db, strategy, current_user,
+                               verified_leads_first=bool(body and body.verified_leads_first),
+                               source_requested=body.source if body else None)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("run_outbound_error", strategy_id=str(strategy_id),
+                    user_id=str(current_user.id), error=str(exc),
+                    error_type=type(exc).__name__)
+        raise HTTPException(status_code=500, detail="run outbound failed") from exc
 
 
 class BulkDeleteLeadsIn(BaseModel):

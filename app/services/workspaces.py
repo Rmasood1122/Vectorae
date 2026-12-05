@@ -98,11 +98,31 @@ def resolve(db: Session, actor: User, workspace_id: str | None) -> Context:
     try:
         wid = uuid.UUID(str(workspace_id))
     except ValueError as exc:
+        logger.warning("workspace_resolution_invalid_uuid", workspace_id=workspace_id)
         raise HTTPException(status_code=400, detail="invalid X-Workspace-Id") from exc
-    ws = db.get(Workspace, wid)
-    role = role_in(db, wid, actor.id) if ws is not None else None
-    if ws is None or role is None:
+
+    try:
+        ws = db.get(Workspace, wid)
+    except Exception as exc:
+        logger.error("workspace_get_failed", workspace_id=str(wid),
+                    error=str(exc), error_type=type(exc).__name__)
+        raise HTTPException(status_code=500, detail="workspace lookup error") from exc
+
+    if ws is None:
+        logger.debug("workspace_not_found", workspace_id=str(wid), actor_id=str(actor.id))
         raise HTTPException(status_code=404, detail="workspace not found")
+
+    try:
+        role = role_in(db, wid, actor.id)
+    except Exception as exc:
+        logger.error("workspace_role_lookup_failed", workspace_id=str(wid),
+                    actor_id=str(actor.id), error=str(exc), error_type=type(exc).__name__)
+        raise HTTPException(status_code=500, detail="role lookup error") from exc
+
+    if role is None:
+        logger.debug("workspace_member_not_found", workspace_id=str(wid), actor_id=str(actor.id))
+        raise HTTPException(status_code=404, detail="workspace not found")
+
     return Context(ws, role, actor)
 
 

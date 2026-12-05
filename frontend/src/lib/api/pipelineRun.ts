@@ -74,11 +74,16 @@ export interface PipelineRunResult {
  *  a call can start paid lead sourcing. */
 export function runPipeline(
   strategyId: string,
-  opts?: { verifiedLeadsFirst?: boolean },
+  opts?: { verifiedLeadsFirst?: boolean; source?: string },
 ): Promise<PipelineRunResult> {
-  return api(`/strategies/${strategyId}/run-outbound`, opts
-    ? { method: "POST", body: { verified_leads_first: !!opts.verifiedLeadsFirst } }
-    : { method: "POST" });
+  const body: Record<string, unknown> = { verified_leads_first: !!opts?.verifiedLeadsFirst };
+  if (opts?.source) {
+    body.source = opts.source;
+  }
+  return api(`/strategies/${strategyId}/run-outbound`, {
+    method: "POST",
+    body,
+  });
 }
 
 /** GET /strategies/{id}/run-outbound/preview: verified leads no sequence has
