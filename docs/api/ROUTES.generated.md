@@ -282,7 +282,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/guardrails/status` | user | `app.api.guardrails` | `status` |
 | GET | `/health` | public | `app.api.health` | `health_check` |
 | GET | `/health/channels` | user | `app.api.health` | `channel_health` |
+| GET | `/health/deployment` | admin | `app.api.health` | `deployment_health` |
 | GET | `/health/learning-loop` | admin | `app.api.health` | `learning_loop_health` |
+| GET | `/health/workspace-errors` | admin | `app.api.health` | `workspace_errors` |
 | GET | `/inbox` | user | `app.api.inbox` | `list_inbox` |
 | GET | `/inbox/count` | user | `app.api.inbox` | `inbox_count` |
 | POST | `/inbox/replies/{reply_id}/handled` | user | `app.api.inbox` | `mark_reply_handled` |
@@ -582,6 +584,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/strategies/{strategy_id}/leads/source` | user | `app.api.leads` | `source_leads_for_strategy` |
 | POST | `/strategies/{strategy_id}/leads/verify/resume` | user | `app.api.leads` | `resume_lead_verification` |
 | GET | `/strategies/{strategy_id}/leads/{lead_id}` | user | `app.api.leads` | `get_strategy_lead` |
+| POST | `/strategies/{strategy_id}/leads/{lead_id}/approve` | user | `app.api.leads` | `approve_strategy_lead` |
 | PUT | `/strategies/{strategy_id}/local-business` | user | `app.api.local_business` | `set_local_context` |
 | POST | `/strategies/{strategy_id}/market-signals/refresh` | user | `app.api.ai_intelligence` | `refresh_market_signals` |
 | GET | `/strategies/{strategy_id}/model-outputs` | user | `app.api.ai_intelligence` | `strategy_model_outputs` |
