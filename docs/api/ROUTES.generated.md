@@ -282,7 +282,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/guardrails/status` | user | `app.api.guardrails` | `status` |
 | GET | `/health` | public | `app.api.health` | `health_check` |
 | GET | `/health/channels` | user | `app.api.health` | `channel_health` |
+| GET | `/health/deployment` | admin | `app.api.health` | `deployment_health` |
 | GET | `/health/learning-loop` | admin | `app.api.health` | `learning_loop_health` |
+| GET | `/health/workspace-errors` | admin | `app.api.health` | `workspace_errors` |
 | GET | `/inbox` | user | `app.api.inbox` | `list_inbox` |
 | GET | `/inbox/count` | user | `app.api.inbox` | `inbox_count` |
 | POST | `/inbox/replies/{reply_id}/handled` | user | `app.api.inbox` | `mark_reply_handled` |
