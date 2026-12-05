@@ -113,7 +113,7 @@ def register(server) -> None:
         booking_url: Annotated[str | None, Field(
             default=None, max_length=500,
             description="Optional calendar/booking link for step templates")] = None,
-    ) -> dict[str, any]:
+    ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
         # Map string channel to enum
         try:
