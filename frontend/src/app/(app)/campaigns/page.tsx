@@ -213,10 +213,10 @@ function SequencesPanel({ strategyId, strategy }: {
   // The button opens RunPipelineModal ("Verified leads first"); its Run calls this.
   const [askRun, setAskRun] = useState(false);
   const { mutate: runNow, isPending: isRunning } = useMutation({
-    mutationFn: async (verifiedLeadsFirst: boolean): Promise<PipelineRunRow> => {
+    mutationFn: async ({ verifiedLeadsFirst, source }: { verifiedLeadsFirst: boolean; source?: string }): Promise<PipelineRunRow> => {
       try {
         return rowFromResult(target,
-          await runPipeline(strategyId, { verifiedLeadsFirst }));
+          await runPipeline(strategyId, { verifiedLeadsFirst, source }));
       } catch (err) {
         return rowFromError(target, err);
       }
@@ -245,7 +245,7 @@ function SequencesPanel({ strategyId, strategy }: {
         <RunPipelineModal
           strategyId={strategyId}
           onClose={() => setAskRun(false)}
-          onRun={(verifiedFirst) => { setAskRun(false); runNow(verifiedFirst); }}
+          onRun={(verifiedFirst, source) => { setAskRun(false); runNow({ verifiedLeadsFirst: verifiedFirst, source }); }}
         />
       )}
       {enrolling && (

@@ -120,7 +120,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `verification_email_send_failed` | 502 | `detail={error,message}` | yes, by pressing again | fixed sentence, no provider text | `admin.verification_email` | backend | `app/api/admin.py` (verification_email_send_failed) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
-(`app/api/health.py:138`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
+(`app/api/health.py:145`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
 are diagnostic strings, not API codes; they are excluded by the checker (not `snake_case`).
 
 ## 4. Compliance codes (`compliance_code`, defaults to `rule`)

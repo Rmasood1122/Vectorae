@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 
-/** "Run pipeline now" with the "Verified leads first" option
+type LeadSource = "apollo" | "hunter" | "dataset" | "auto";
+
+/** "Run pipeline now" with the "Verified leads first" option and lead source selection
  *  (docs/features/run-pipeline.md, "Verified leads first").
  *
  *  The count is the server's (GET /strategies/{id}/run-outbound/preview), and
@@ -20,10 +22,11 @@ export function RunPipelineModal({
   onClose,
 }: {
   strategyId: string;
-  onRun: (verifiedLeadsFirst: boolean) => void;
+  onRun: (verifiedLeadsFirst: boolean, source?: string) => void;
   onClose: () => void;
 }) {
   const [verifiedFirst, setVerifiedFirst] = useState(true);
+  const [source, setSource] = useState<LeadSource>("auto");
   const preview = useQuery({
     queryKey: ["run-pipeline-preview", strategyId],
     queryFn: () => getPipelineRunPreview(strategyId),
@@ -70,6 +73,27 @@ export function RunPipelineModal({
             </span>
           </label>
 
+          <section aria-label="Lead source selection">
+            <p className="font-medium mb-2">Lead source for new search</p>
+            <fieldset className="space-y-2">
+              {(["apollo", "hunter", "dataset", "auto"] as LeadSource[]).map((s) => (
+                <label key={s} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="lead-source"
+                    value={s}
+                    checked={source === s}
+                    onChange={() => setSource(s)}
+                    className="cursor-pointer"
+                  />
+                  <span className="capitalize">
+                    {s === "auto" ? "Auto-select" : s}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          </section>
+
           <section aria-label="New lead search" aria-disabled={searchSkipped}
                    className={searchSkipped ? "opacity-50" : undefined}>
             <p className="font-medium">New lead search</p>
@@ -83,7 +107,7 @@ export function RunPipelineModal({
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={onClose}>Cancel</Button>
-            <Button onClick={() => onRun(verifiedFirst)}>Run</Button>
+            <Button onClick={() => onRun(verifiedFirst, source)}>Run</Button>
           </div>
         </CardContent>
       </Card>

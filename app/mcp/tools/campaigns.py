@@ -100,7 +100,7 @@ def refused(call: ToolCall, tool: str, exc: HTTPException, *, target_type: str,
     return exc
 
 
-def run_pipeline_tool(call: ToolCall, tool: str, strategy_uuid) -> dict[str, Any]:
+def run_pipeline_tool(call: ToolCall, tool: str, strategy_uuid, source: str | None = None) -> dict[str, Any]:
     """The body of `run_outbound` and `run_outbound_in_workspace`: the same
     service, rate limit and refusals as POST /strategies/{id}/run-outbound
     (app/services/pipeline_run.py), so there is one behaviour (M-93). One
@@ -118,7 +118,7 @@ def run_pipeline_tool(call: ToolCall, tool: str, strategy_uuid) -> dict[str, Any
     except HTTPException as exc:
         raise refused(call, tool, exc, target_type="strategy",
                       target_id=strategy_uuid) from None
-    result = pipeline_run.run(call.db, strategy, call.user)
+    result = pipeline_run.run(call.db, strategy, call.user, source_requested=source)
     outcome = ("failed" if not result["ok"] else
                "nothing_happened" if result["nothing_happened"] else result["sourcing"])
     audit(call, tool, target_type="strategy", target_id=strategy_uuid, outcome=outcome)
@@ -342,10 +342,13 @@ def register(server) -> None:
             "Requires leadpilot:write scope."),
         annotations=destructive("Run outbound pipeline", idempotent=False),
     )
-    def run_outbound(strategy_id: str) -> dict[str, Any]:
+    def run_outbound(
+        strategy_id: str,
+        source: Literal["apollo", "hunter", "dataset"] | None = None,
+    ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
         with tool_call(scope=scopes.WRITE) as call:
-            return run_pipeline_tool(call, "run_outbound", strategy_uuid)
+            return run_pipeline_tool(call, "run_outbound", strategy_uuid, source)
 
     @server.tool(
         name="source_dataset_leads",

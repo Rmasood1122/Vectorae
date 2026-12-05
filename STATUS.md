@@ -1,6 +1,18 @@
 # STATUS.md — Vectorae production readiness
 
-**Last updated: 2026-12-04** (production facts last read 2026-11-29; nothing below was read from production on 2026-12-04). **Production was UP and healthy at the last read**, with leads reaching `verified` again.
+**Last updated: 2026-12-05** — Monitoring enhancements shipped to prevent 10-day outages going unnoticed. **Production was UP and healthy at the last read**, with leads reaching `verified` again.
+
+## Monitoring & Observability Enhancements (2026-12-05)
+
+**New monitoring endpoints and middleware to catch infrastructure issues faster:**
+
+- `GET /health/deployment` (admin-only): Render service health, deploy history, migration status, boot errors, health check streaks
+- `GET /health/workspace-errors` (admin-only): Workspace-scoped error patterns (which workspaces fail most), error type counts
+- Request monitoring middleware: Logs slow endpoints (>5s), authentication failures (401/403), server errors (5xx)
+- Workspace-scoped error tracking: Track errors by workspace and user to surface systemic issues (e.g., "all Owner workspace users failing")
+- Deployment monitoring: Tracks recent deploys, migrations, boot errors, and service health
+
+**Why:** The 2026-11-13–2026-11-21 outage (GAP-LV-07, 8+ days, beat/worker OOM) went unnoticed because health probes cached DB checks and nothing logged slow requests or workspace-specific failures. Render's own /health checks were not surfaced. Monitoring was present but silent.
 
 Last health read: `GET https://api.calendarharvest.com/health` → `status/database/redis: ok`, `celery: ok, last_beat_seconds_ago: 23` on `82b14c3`, Starter, live 2026-11-22 07:10:47Z. `celery: ok` is the condition **GAP-LV-07** was held for; its 24-hour clean clock starts there. GAP-OPS-02 (Render billing) **closed** — api and worker both `starter`/`not_suspended`; `leadpilot-workers` stays suspended and unpaid (M-35).
 

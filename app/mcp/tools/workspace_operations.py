@@ -6,7 +6,7 @@ enabling cross-workspace campaigns from a single session.
 
 from __future__ import annotations
 
-from typing import Any, Annotated
+from typing import Any, Annotated, Literal
 
 from fastapi import HTTPException
 from pydantic import Field
@@ -46,6 +46,7 @@ def register(server) -> None:
         workspace_id: Annotated[str, Field(
             description="Workspace id from list_workplaces"
         )],
+        source: Literal["apollo", "hunter", "dataset"] | None = None,
     ) -> dict[str, Any]:
         from app.mcp.tools.campaigns import run_pipeline_tool  # noqa: PLC0415
 
@@ -53,7 +54,7 @@ def register(server) -> None:
         # scopes.WRITE: this starts paid sourcing, enrols and dispatches. It was
         # registered as a read tool while it raised for every caller.
         with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
-            result = run_pipeline_tool(call, "run_outbound_in_workspace", strategy_uuid)
+            result = run_pipeline_tool(call, "run_outbound_in_workspace", strategy_uuid, source)
         return {**result, "workspace_id": workspace_id}
 
     @server.tool(

@@ -5,6 +5,8 @@ GET /health                  — Public. DB + Redis + Celery heartbeat check.
                                Returns 200 for ok/degraded, 503 for down.
 GET /health/learning-loop    — Admin only. Last nightly aggregation run status.
 GET /health/channels         — Auth required. Per-channel integration health.
+GET /health/deployment       — Admin only. Render deployment status and history.
+GET /health/workspace-errors — Admin only. Workspace error patterns.
 
 Celery health is detected via a Redis heartbeat key that the Celery Beat task
 `beat_heartbeat.refresh_celery_heartbeat` updates every minute.
@@ -32,6 +34,11 @@ from app.services.health_checks import (
     check_database,
     check_redis,
 )
+from app.services.deployment_monitoring import (
+    check_render_service_health,
+    get_deployment_status,
+)
+from app.services.request_monitoring import get_error_tracker
 
 logger = get_logger("api.health")
 router = APIRouter(prefix="/health", tags=["health"])
@@ -229,3 +236,73 @@ async def channel_health(
             break
 
     return {"status": overall, "channels": channels}
+
+
+# ---------------------------------------------------------------------------
+# GET /health/deployment  — admin only
+# ---------------------------------------------------------------------------
+
+@router.get("/deployment")
+async def deployment_health(
+    current_user=Depends(require_admin),
+) -> dict[str, Any]:
+    """
+    Admin-only. Returns the status of the Render deployment, including:
+    - Recent deploy history
+    - Current migration status
+    - Boot errors
+    - Health check streak
+    - Service metadata (name, deployment ID)
+
+    Surfaces deployment issues that might be causing silent failures.
+    """
+    try:
+        render_health = check_render_service_health()
+        return render_health
+    except Exception as e:
+        logger.error("health.deployment_check_failed", error=str(e),
+                     error_type=type(e).__name__)
+        return {
+            "status": "unknown",
+            "error": "deployment check failed",
+        }
+
+
+# ---------------------------------------------------------------------------
+# GET /health/workspace-errors  — admin only
+# ---------------------------------------------------------------------------
+
+@router.get("/workspace-errors")
+async def workspace_errors(
+    current_user=Depends(require_admin),
+) -> dict[str, Any]:
+    """
+    Admin-only. Returns workspace-scoped error patterns:
+    - Workspaces with most errors
+    - Error counts by type
+    - Workspace-specific error trends
+
+    Use this to detect patterns like "all Owner workspace users failing"
+    vs "specific user hitting errors".
+    """
+    try:
+        tracker = get_error_tracker()
+        top_failing = tracker.get_top_failing_workspaces(limit=20)
+        return {
+            "status": "ok",
+            "summary": {
+                "total_tracked_workspaces": len(tracker.workspace_errors),
+                "total_tracked_users": len(tracker.user_errors),
+            },
+            "top_failing_workspaces": top_failing,
+            "tracked_error_types": list(tracker.workspace_errors.values())[0]
+            if tracker.workspace_errors
+            else [],
+        }
+    except Exception as e:
+        logger.error("health.workspace_errors_check_failed", error=str(e),
+                     error_type=type(e).__name__)
+        return {
+            "status": "unknown",
+            "error": "workspace error tracking check failed",
+        }

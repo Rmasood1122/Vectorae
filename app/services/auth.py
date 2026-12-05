@@ -398,12 +398,28 @@ def _workspace_principal(request: Request, db: Session, actor: User) -> User:
     header = request.headers.get(workspaces.HEADER)
     if not header or rbac.is_personal(request.url.path):
         return actor
-    ctx = workspaces.resolve(db, actor, header)
+
+    try:
+        ctx = workspaces.resolve(db, actor, header)
+    except HTTPException:
+        # Workspace not found or invalid ID - re-raise the HTTP exception
+        raise
+    except Exception as exc:
+        # Unexpected database or other error during workspace resolution
+        logger.error("workspace resolution failed", workspace_id=header,
+                    error=str(exc), error_type=type(exc).__name__)
+        raise HTTPException(status_code=500, detail="workspace resolution error") from exc
+
     request.state.workspace_id = ctx.workspace.id
     request.state.workspace_role = ctx.role
     if ctx.workspace.owner_user_id == actor.id:
         return actor
-    rbac.enforce(ctx.role, request.method, request.url.path)
+
+    try:
+        rbac.enforce(ctx.role, request.method, request.url.path)
+    except HTTPException:
+        raise
+
     owner = db.get(User, ctx.workspace.owner_user_id)
     if owner is None or getattr(owner, "is_suspended", False):
         raise HTTPException(status_code=403, detail="this workspace is unavailable")
