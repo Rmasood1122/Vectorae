@@ -7,6 +7,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 |---|---|---|---|---|
 | GET | `/` | public | `app.main` | `root` |
 | GET | `/.well-known/oauth-authorization-server` | oauth | `app.api.oauth` | `authorization_server_metadata` |
+| GET | `/account/settings` | user | `app.api.account` | `get_account_settings` |
+| PATCH | `/account/settings` | user | `app.api.account` | `patch_account_settings` |
 | POST | `/admin/billing/meetings/{meeting_id}/resolve` | admin | `app.api.billing` | `resolve` |
 | POST | `/admin/billing/users/{user_id}/adjust-credits` | admin | `app.api.billing` | `adjust_credits` |
 | GET | `/admin/celery-stats` | admin | `app.api.admin` | `celery_stats` |
