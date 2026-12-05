@@ -831,6 +831,7 @@ def queued_jobs(monkeypatch):
                         lambda delivery_id, countdown=0: _record("webhooks", delivery_id,
                                                                  countdown))
 
+
     # Autopilot launch: `advance` enqueues and its sourcing chain. Recorded
     # only when the strategy really has Autopilot on (the real helper's rule).
     jobs["autopilot"] = []

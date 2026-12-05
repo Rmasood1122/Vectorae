@@ -2866,3 +2866,18 @@ def first_touches_per_sweep() -> int | None:
     if not stagger:
         return None
     return max(settings.beat_sweep_minutes * 60 - 60, 0) // stagger + 1
+
+
+@celery_app.task(bind=True, queue="outreach", autoretry_for=(Exception,), retry_kwargs={"max_retries": 3})
+def run_outbound_impl(self, strategy_id: str, user_id: str, verified_leads_first: bool = False) -> dict:
+    from app.services import pipeline_run  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        strategy = session.get(Strategy, uuid.UUID(strategy_id))
+        user = session.get(User, uuid.UUID(user_id))
+        if strategy is None or user is None:
+            return {"error": "strategy or user not found"}
+        return pipeline_run.run(session, strategy, user, verified_leads_first=verified_leads_first)
+    finally:
+        session.close()

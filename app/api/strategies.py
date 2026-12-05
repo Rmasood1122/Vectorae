@@ -37,6 +37,7 @@ from app.services import pipeline_run, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
+from app.workers import outreach_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -548,7 +549,7 @@ def run_outbound(
     if refused:
         raise HTTPException(status_code=409, detail=refused)
     return pipeline_run.run(db, strategy, current_user,
-                            verified_leads_first=bool(body and body.verified_leads_first))
+                           verified_leads_first=bool(body and body.verified_leads_first))
 
 
 class BulkDeleteLeadsIn(BaseModel):
