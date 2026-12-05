@@ -37,6 +37,7 @@ from app.services import pipeline_run, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
+from app.workers import outreach_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -547,8 +548,8 @@ def run_outbound(
     refused = pipeline_run.refusal(strategy, "run-outbound")
     if refused:
         raise HTTPException(status_code=409, detail=refused)
-    worker_tasks.run_outbound_impl.delay(str(strategy_id), str(current_user.id),
-                                         verified_leads_first=bool(body and body.verified_leads_first))
+    outreach_tasks.run_outbound_impl.delay(str(strategy_id), str(current_user.id),
+                                            verified_leads_first=bool(body and body.verified_leads_first))
     return {"queued": True, "strategy_id": str(strategy_id), "message": "Pipeline queued for execution"}
 
 
