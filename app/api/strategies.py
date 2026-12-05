@@ -547,9 +547,9 @@ def run_outbound(
     409 for one that is not verified or whose campaign is paused. The body
     carries `ok`, `summary`, `nothing_happened` and one field per step.
     """
+    enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
+                       pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
     try:
-        enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
-                           pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
         strategy = _owned_strategy(db, strategy_id, current_user)
         refused = pipeline_run.refusal(strategy, "run-outbound")
         if refused:
