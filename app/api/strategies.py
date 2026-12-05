@@ -547,8 +547,9 @@ def run_outbound(
     refused = pipeline_run.refusal(strategy, "run-outbound")
     if refused:
         raise HTTPException(status_code=409, detail=refused)
-    return pipeline_run.run(db, strategy, current_user,
-                            verified_leads_first=bool(body and body.verified_leads_first))
+    worker_tasks.run_outbound_impl.delay(str(strategy_id), str(current_user.id),
+                                         verified_leads_first=bool(body and body.verified_leads_first))
+    return {"queued": True, "strategy_id": str(strategy_id), "message": "Pipeline queued for execution"}
 
 
 class BulkDeleteLeadsIn(BaseModel):
