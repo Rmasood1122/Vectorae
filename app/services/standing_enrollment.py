@@ -456,6 +456,20 @@ def _candidates(db: Session, strategy: Strategy) -> list[Lead]:
     ).scalars().all())
 
 
+def unenrolled_verified_leads(db: Session, strategy: Strategy) -> list[Lead]:
+    """The strategy's verified leads in no sequence of the strategy, minus
+    those enrolment would never reach (no email, suppressed, excluded, left
+    the company). Read by Run Pipeline's "verified leads first" option
+    (pipeline_run.verified_waiting): a lead that can never be enrolled must
+    not count as waiting, or it would hold off every new lead search."""
+    from app.services import autopilot, guardrails  # noqa: PLC0415
+
+    guard_owner = guardrails.active_owner(db, strategy.id)
+    return [lead for lead in _candidates(db, strategy)
+            if lead.email
+            and autopilot._unreachable_reason(db, lead, strategy, guard_owner) is None]
+
+
 def _reachable(db: Session, strategy: Strategy, sequence: Sequence,
                leads: list[Lead]) -> list[Lead]:
     """`leads` minus those enrolment would skip anyway (no address for the

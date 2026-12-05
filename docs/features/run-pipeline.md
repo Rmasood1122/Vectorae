@@ -146,6 +146,26 @@ HTTP 202. `ok`, `summary`, `nothing_happened` and one group of fields per step:
 - `nothing_happened` is `true` when no batch was started, nobody was enrolled, Autopilot was not queued and no message was dispatched. `nothing_happened_reason` joins the sourcing sentence and the enrolment sentence. An in-flight batch with nothing else to do is reported as nothing happened, with that reason.
 - `ok` is `false` only when a step raised.
 
+### Verified leads first
+
+**Requirement** (2026-12-04): before searching for new leads, contact the verified leads the strategy already has; search only when none is waiting.
+
+`POST /strategies/{strategy_id}/run-outbound` takes an optional JSON body `{"verified_leads_first": true}`. With no body, or `false`, the click is exactly as above. With `true`:
+
+1. `pipeline_run.verified_waiting` counts the strategy's leads that are `verified`, in no sequence of the strategy, not imported customers, have an email, and that enrolment could reach (not suppressed, not excluded, not departed: `standing_enrollment.unenrolled_verified_leads`, Autopilot's own predicates). A lead enrolment could never reach is not counted, or it would hold off every search for good.
+2. One or more waiting: step 1 starts **no search**. `sourcing` is `skipped`, `sourcing_reason` is `verified_leads_waiting`, and `sourcing_message` says how many. Steps 2 to 4 run as always: the standing sequence, if there is one, enrols them; due messages are dispatched.
+3. None waiting: step 1 runs as above.
+
+The result carries `verified_leads_first` (the option) and `verified_waiting` (the count, `null` when the option was off). A failure while counting is reported as `verified_waiting` in `errors`, and the search then goes ahead as if none waited.
+
+**Without a standing sequence, the click enrols nobody.** Enrolment from this button goes only through the standing sequence and its stored lawful-basis confirmation; this option adds no other enrolment path. So with automatic enrolment off and leads waiting, the run skips the search, enrols nobody, and the summary says to use Enroll leads on a sequence or switch automatic enrolment on.
+
+"Waiting" means **not enrolled**. A lead that is enrolled and whose first message is still scheduled (held by first-touch spacing, `messages_held_for_next_sweep`) is not waiting, so that backlog does not hold off a search.
+
+`GET /strategies/{strategy_id}/run-outbound/preview` returns `{"strategy_id", "verified_waiting", "standing_sequence"}` for the web dialog. Read only, owner-checked (404 for another account's strategy), not rate limited. The run counts again when it starts; the preview only explains what the click will do.
+
+The connector tools `run_outbound` and `run_outbound_in_workspace` do not take the option yet; they run without it.
+
 ### A failing step
 
 Each step runs on its own. A step that raises is logged with its traceback, the session is rolled back, the step's name is appended to `errors`, and the later steps still run: a batch that was started must not be hidden behind a 500 from the dispatch. Exception text never reaches the response. A `ComplianceError` is not caught (R-L6).
@@ -231,12 +251,17 @@ Tests: `frontend/src/tests/pipelineRunPanel.test.tsx`, `frontend/src/tests/pipel
   outcome with the same `PipelineRunOutcome`. It replaced "Send now", whose client function posted to
   `/strategies/{id}/outbound`, a path with no route (`docs/api/ROUTES.generated.md` lists only
   `/strategies/{strategy_id}/run-outbound`). The new button does not force a send.
+- **"Run pipeline now" dialog** (`frontend/src/components/campaigns/RunPipelineModal.tsx`). The Campaigns
+  page button opens a dialog first: the preview's "N verified lead(s) ready to contact", a "Verified leads
+  first" checkbox (on by default), and a "New lead search" section shown disabled while the option is on
+  and leads are waiting. Run posts `verified_leads_first` as chosen. A `skipped` search is not treated as a
+  lead-search problem (`sourcingProblem`). The Pipeline page's button is unchanged and sends no body.
 
 ## Tests
 
 `tests/test_pipeline_run.py`: one click starts one batch with the criteria on record; a second click, and every live stage, starts nothing; a `FAILED` batch does not block; plan room, spend cap and missing criteria are each refused with their reason and create nothing; the standing result is passed through, including a refusal; Autopilot off is `off` and on is `queued`; dispatch touches only this strategy's messages and leaves another account's message and paused enrollment alone; the beat's unscoped dispatch is unchanged; another account's strategy is 404; both 409s; the rate limit is per strategy; a failing step is reported by name and the rest still run.
 
-Also in `tests/test_pipeline_run.py`: the route runs every step at the service's one clock; a failed publish is `error` / `publish_failed`, leaves the batch `FAILED` and does not block the next click; a stopped batch is reported with its action and left alone by the click; the strategy row is locked before the in-flight check and a batch that appears after it is not doubled; an enabled Autopilot is `refused` / `autopilot_sources`; every standing-enrolment reason has a sentence; held first messages are counted and explained.
+Also in `tests/test_pipeline_run.py`: the route runs every step at the service's one clock; a failed publish is `error` / `publish_failed`, leaves the batch `FAILED` and does not block the next click; a stopped batch is reported with its action and left alone by the click; the strategy row is locked before the in-flight check and a batch that appears after it is not doubled; an enabled Autopilot is `refused` / `autopilot_sources`; every standing-enrolment reason has a sentence; held first messages are counted and explained; with verified leads first, waiting leads skip the search (and the standing sequence enrols them), none waiting searches, an unreachable lead does not count, no option is the old click, and the preview counts and 404s another account's strategy (`TestVerifiedLeadsFirst`).
 
 `tests/test_auto_discovery_deadlock.py`: the daily batch carries the criteria and source on record; a strategy without criteria is skipped, logged and counted as `no_icp`; `start_discovery_batch` refuses empty criteria and a second batch; a batch that could not be published is `FAILED` and the next run starts one.
 

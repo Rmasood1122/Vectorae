@@ -63,18 +63,23 @@ const RUN_OK = {
   messages_held_for_next_sweep: 0, errors: [],
 };
 
-let calls: { url: string; method: string }[] = [];
+let calls: { url: string; method: string; body?: string }[] = [];
 
 function stubApi(over: {
   overview?: object; run?: { status: number; body: unknown }; strategies?: object[];
+  preview?: object;
 } = {}) {
   calls = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const url = input.replace(/^https?:\/\/[^/]+/, "").replace(/^.*?(\/strategies)/, "$1");
-    calls.push({ url, method: init?.method ?? "GET" });
+    calls.push({ url, method: init?.method ?? "GET", body: init?.body as string | undefined });
     if (url === "/strategies") return json(200, over.strategies ?? [STRATEGY]);
     if (url === "/strategies/s1/campaign") return json(200, over.overview ?? OVERVIEW);
     if (url === "/strategies/s1/sequences") return json(200, [SEQUENCE]);
+    if (url === "/strategies/s1/run-outbound/preview") {
+      return json(200, over.preview ?? { strategy_id: "s1", verified_waiting: 0,
+                                         standing_sequence: true });
+    }
     if (url === "/strategies/s1/run-outbound") {
       return json(over.run?.status ?? 202, over.run?.body ?? RUN_OK);
     }
@@ -127,6 +132,11 @@ describe("Overview for the auto-selected strategy", () => {
 
 describe("the run button on the sequences tab", () => {
   const runButton = () => screen.findByRole("button", { name: /run pipeline now/i });
+  /** The button opens the "Run pipeline now" dialog; its Run makes the call. */
+  async function clickRun() {
+    await userEvent.click(await runButton());
+    await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+  }
 
   it("does not promise to send: it is not called Send now", async () => {
     stubApi();
@@ -138,7 +148,7 @@ describe("the run button on the sequences tab", () => {
   it("calls the real route once and shows the server's summary", async () => {
     stubApi();
     renderPage("tab=sequences");
-    await userEvent.click(await runButton());
+    await clickRun();
 
     const result = within(await screen.findByTestId("campaign-run-result"));
     expect(result.getByText(RUN_OK.summary)).toBeInTheDocument();
@@ -155,7 +165,7 @@ describe("the run button on the sequences tab", () => {
     stubApi({ run: { status: 202, body: { ...RUN_OK, nothing_happened: true, summary,
                                           messages_dispatched_now: 0 } } });
     renderPage("tab=sequences");
-    await userEvent.click(await runButton());
+    await clickRun();
 
     const result = within(await screen.findByTestId("campaign-run-result"));
     expect(result.getByText("Nothing happened")).toBeInTheDocument();
@@ -170,7 +180,7 @@ describe("the run button on the sequences tab", () => {
       run: { status: 409, body: { detail } },
     });
     renderPage("tab=sequences");
-    await userEvent.click(await runButton());
+    await clickRun();
 
     const result = within(await screen.findByTestId("campaign-run-result"));
     expect(result.getByText("Refused")).toBeInTheDocument();
@@ -182,11 +192,55 @@ describe("the run button on the sequences tab", () => {
   it("a 429 says when to try again, as the Pipeline page does", async () => {
     stubApi({ run: { status: 429, body: { detail: { error: "rate_limit_exceeded", retry_after: 720 } } } });
     renderPage("tab=sequences");
-    await userEvent.click(await runButton());
+    await clickRun();
 
     const result = within(await screen.findByTestId("campaign-run-result"));
     expect(result.getByText("Rate limited")).toBeInTheDocument();
     expect(result.getByText(/try again in about 12 minutes/i)).toBeInTheDocument();
     expect(posts()).toEqual(["/strategies/s1/run-outbound"]);   // never retried
+  });
+
+  it("opens a dialog first and posts nothing until Run is pressed", async () => {
+    stubApi();
+    renderPage("tab=sequences");
+    await userEvent.click(await runButton());
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(posts()).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("shows the waiting verified leads and that the new search is skipped", async () => {
+    stubApi({ preview: { strategy_id: "s1", verified_waiting: 7, standing_sequence: false } });
+    renderPage("tab=sequences");
+    await userEvent.click(await runButton());
+
+    expect(await screen.findByTestId("verified-waiting"))
+      .toHaveTextContent("7 verified lead(s) ready to contact");
+    expect(screen.getByText(/automatic enrolment is off/i)).toBeInTheDocument();
+    const search = screen.getByRole("region", { name: "New lead search" });
+    expect(search).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByTestId("new-search-note")).toHaveTextContent(/skipped/i);
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Verified leads first" }));
+    expect(search).toHaveAttribute("aria-disabled", "false");
+  });
+
+  it("sends the option the person chose", async () => {
+    stubApi({ preview: { strategy_id: "s1", verified_waiting: 2, standing_sequence: true } });
+    renderPage("tab=sequences");
+    await clickRun();
+    await screen.findByTestId("campaign-run-result");
+    const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/run-outbound"));
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({ verified_leads_first: true });
+
+    await userEvent.click(await runButton());
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Verified leads first" }));
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(posts().length).toBe(2));
+    const second = calls.filter((c) => c.method === "POST").at(-1);
+    expect(JSON.parse(second?.body ?? "{}")).toEqual({ verified_leads_first: false });
   });
 });

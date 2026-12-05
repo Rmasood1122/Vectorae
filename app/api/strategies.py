@@ -33,7 +33,7 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
-from app.services import pipeline_run
+from app.services import pipeline_run, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
@@ -493,9 +493,31 @@ def delete_strategy(
     return {"deleted": True, "id": str(strategy_id), "deleted_at": deleted_at.isoformat()}
 
 
+class RunOutboundIn(BaseModel):
+    #: Contact the strategy's verified, not-yet-enrolled leads before any new
+    #: lead search: with one or more waiting, no search is started.
+    verified_leads_first: bool = False
+
+
+@router.get("/strategies/{strategy_id}/run-outbound/preview")
+def run_outbound_preview(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """What "verified leads first" would find for this strategy: how many
+    verified leads no sequence has enrolled yet, and whether a standing
+    sequence would enrol them. Read only; 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return {"strategy_id": str(strategy.id),
+            "verified_waiting": pipeline_run.verified_waiting(db, strategy),
+            "standing_sequence": standing_enrollment.has_standing_sequence(db, strategy.id)}
+
+
 @router.post("/strategies/{strategy_id}/run-outbound", status_code=202)
 def run_outbound(
     strategy_id: uuid.UUID,
+    body: RunOutboundIn | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
@@ -513,7 +535,9 @@ def run_outbound(
       4. dispatches THIS strategy's due messages -- no other account's.
 
     Not idempotent in cost: a call can start paid sourcing, so it is rate
-    limited per account per strategy. 404 for a strategy that is not yours,
+    limited per account per strategy. With `verified_leads_first` and verified
+    leads still waiting, step 1 starts no search (`sourcing: "skipped"`).
+    404 for a strategy that is not yours,
     409 for one that is not verified or whose campaign is paused. The body
     carries `ok`, `summary`, `nothing_happened` and one field per step.
     """
@@ -523,7 +547,8 @@ def run_outbound(
     refused = pipeline_run.refusal(strategy, "run-outbound")
     if refused:
         raise HTTPException(status_code=409, detail=refused)
-    return pipeline_run.run(db, strategy, current_user)
+    return pipeline_run.run(db, strategy, current_user,
+                            verified_leads_first=bool(body and body.verified_leads_first))
 
 
 class BulkDeleteLeadsIn(BaseModel):

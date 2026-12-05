@@ -597,6 +597,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/roi` | user | `app.api.revenue_analytics` | `strategy_roi` |
 | GET | `/strategies/{strategy_id}/roi/card` | user | `app.api.revenue_analytics` | `strategy_roi_card` |
 | POST | `/strategies/{strategy_id}/run-outbound` | user | `app.api.strategies` | `run_outbound` |
+| GET | `/strategies/{strategy_id}/run-outbound/preview` | user | `app.api.strategies` | `run_outbound_preview` |
 | GET | `/strategies/{strategy_id}/send-diagnostics` | user | `app.api.autopilot` | `get_send_diagnostics` |
 | GET | `/strategies/{strategy_id}/send-time` | user | `app.api.revenue_analytics` | `get_send_time` |
 | PUT | `/strategies/{strategy_id}/send-time` | user | `app.api.revenue_analytics` | `set_send_time` |

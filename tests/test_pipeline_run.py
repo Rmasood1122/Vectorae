@@ -482,6 +482,98 @@ class TestEnrolment:
 
 
 # --------------------------------------------------------------------------
+# Verified leads first: contact who is waiting before searching for more
+# --------------------------------------------------------------------------
+
+
+def _run_first(client, strategy):
+    return client.post(f"/strategies/{strategy.id}/run-outbound",
+                       json={"verified_leads_first": True})
+
+
+class TestVerifiedLeadsFirst:
+    def test_waiting_leads_hold_off_the_search_and_say_how_to_enrol_them(
+            self, client, db_session, verified_strategy, with_icp, email_sequence,
+            verified_leads, chains):
+        body = _run_first(client, verified_strategy).json()
+
+        assert body["verified_leads_first"] is True
+        assert body["verified_waiting"] == 3
+        assert body["sourcing"] == "skipped"
+        assert body["sourcing_reason"] == "verified_leads_waiting"
+        assert chains == [] and len(_batches(db_session, verified_strategy)) == 1
+        # Standing sequence off: nobody is enrolled by the click, and it says so.
+        assert body["enrollment"] is None
+        assert body["nothing_happened"] is True
+        assert "3 verified lead(s)" in body["summary"]
+        assert "Enroll leads" in body["summary"]
+        assert body["summary"].count("automatic enrolment") == 1, "said once, not twice"
+
+    def test_with_a_standing_sequence_they_are_enrolled_and_nothing_is_searched(
+            self, client, db_session, test_user, verified_strategy, with_icp,
+            email_sequence, verified_leads, gmail_account, chains):
+        _stand(db_session, email_sequence, test_user)
+
+        body = _run_first(client, verified_strategy).json()
+
+        assert body["sourcing"] == "skipped"
+        assert body["enrollment"]["enrolled"] == 3
+        assert chains == []
+        assert body["nothing_happened"] is False
+        assert "Enroll leads" not in body["summary"]
+
+    def test_with_every_verified_lead_enrolled_the_search_runs(
+            self, client, db_session, verified_strategy, with_icp, email_sequence,
+            verified_leads, chains):
+        for lead in verified_leads:
+            db_session.add(m.SequenceEnrollment(sequence_id=email_sequence.id,
+                                                lead_id=lead.id))
+        db_session.commit()
+
+        body = _run_first(client, verified_strategy).json()
+
+        assert body["verified_waiting"] == 0
+        assert body["sourcing"] == "started"
+        assert len(chains) == 1
+
+    def test_a_lead_enrolment_could_never_reach_does_not_hold_off_the_search(
+            self, client, db_session, verified_strategy, with_icp, verified_leads, chains):
+        """Otherwise one suppressed lead would stop every future search."""
+        for lead in verified_leads:
+            db_session.add(m.SuppressionEntry(email=lead.email, reason="unsubscribed"))
+        db_session.commit()
+
+        body = _run_first(client, verified_strategy).json()
+
+        assert body["verified_waiting"] == 0
+        assert body["sourcing"] == "started"
+
+    def test_without_the_option_the_click_is_unchanged(
+            self, client, db_session, verified_strategy, with_icp, verified_leads, chains):
+        body = _run(client, verified_strategy).json()
+
+        assert body["verified_leads_first"] is False
+        assert body["verified_waiting"] is None
+        assert body["sourcing"] == "started"
+        assert len(chains) == 1
+
+    def test_the_preview_counts_the_waiting_leads(
+            self, client, verified_strategy, verified_leads):
+        r = client.get(f"/strategies/{verified_strategy.id}/run-outbound/preview")
+
+        assert r.status_code == 200, r.text
+        assert r.json() == {"strategy_id": str(verified_strategy.id),
+                            "verified_waiting": 3, "standing_sequence": False}
+
+    def test_another_tenants_preview_is_404(self, client, db_session):
+        _, theirs, _ = _other_tenant(db_session)
+
+        r = client.get(f"/strategies/{theirs.id}/run-outbound/preview")
+
+        assert r.status_code == 404
+
+
+# --------------------------------------------------------------------------
 # Autopilot: the true result
 # --------------------------------------------------------------------------
 

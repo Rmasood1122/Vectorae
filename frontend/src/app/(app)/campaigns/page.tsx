@@ -22,6 +22,7 @@ import { CreateSequenceModal } from "@/components/campaigns/CreateSequenceModal"
 import { PipelineRunOutcome } from "@/components/pipeline/PipelineRunPanel";
 import { DeleteSequenceDialog } from "@/components/campaigns/DeleteSequenceDialog";
 import { EnrollLeadsModal } from "@/components/campaigns/EnrollLeadsModal";
+import { RunPipelineModal } from "@/components/campaigns/RunPipelineModal";
 import { FunnelHeatmap } from "@/components/campaigns/FunnelHeatmap";
 import { ReengagementPanel } from "@/components/campaigns/ReengagementPanel";
 import { SendTimePanel } from "@/components/campaigns/SendTimePanel";
@@ -209,10 +210,13 @@ function SequencesPanel({ strategyId, strategy }: {
   // retried: the route allows 5 an hour and a call can start paid sourcing.
   const [runResult, setRunResult] = useState<{ strategyId: string; row: PipelineRunRow } | null>(null);
   const target: PipelineRunStrategy = strategy ?? { id: strategyId };
+  // The button opens RunPipelineModal ("Verified leads first"); its Run calls this.
+  const [askRun, setAskRun] = useState(false);
   const { mutate: runNow, isPending: isRunning } = useMutation({
-    mutationFn: async (): Promise<PipelineRunRow> => {
+    mutationFn: async (verifiedLeadsFirst: boolean): Promise<PipelineRunRow> => {
       try {
-        return rowFromResult(target, await runPipeline(strategyId));
+        return rowFromResult(target,
+          await runPipeline(strategyId, { verifiedLeadsFirst }));
       } catch (err) {
         return rowFromError(target, err);
       }
@@ -237,6 +241,13 @@ function SequencesPanel({ strategyId, strategy }: {
   const PRE_LAUNCH = new Set(["draft", "pending_approval"]);
   return (
     <>
+      {askRun && (
+        <RunPipelineModal
+          strategyId={strategyId}
+          onClose={() => setAskRun(false)}
+          onRun={(verifiedFirst) => { setAskRun(false); runNow(verifiedFirst); }}
+        />
+      )}
       {enrolling && (
         <EnrollLeadsModal
           strategyId={strategyId}
@@ -296,10 +307,10 @@ function SequencesPanel({ strategyId, strategy }: {
                 {seq.status === "active" && (
                   <Button
                     size="sm"
-                    onClick={() => runNow()}
+                    onClick={() => setAskRun(true)}
                     disabled={isRunning}
                     aria-busy={isRunning}
-                    title="Runs the pipeline for this campaign: starts a lead search if one is due, enrols new verified leads and hands over the messages already due. It does not force a send."
+                    title="Runs the pipeline for this campaign: contacts waiting verified leads first if you choose, starts a lead search if one is due, enrols new verified leads and hands over the messages already due. It does not force a send."
                   >
                     {isRunning ? "Running…" : "Run pipeline now"}
                   </Button>
