@@ -1614,7 +1614,8 @@ def has_search_criteria(criteria) -> bool:
 
 def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
                           icp_criteria: dict | None = None,
-                          source_provider: str | None = None) -> LeadBatch:
+                          source_provider: str | None = None,
+                          email_finder_provider: str | None = None) -> LeadBatch:
     """Create one AUTO_DISCOVERY_LEADS_PER_RUN-lead sourcing batch for the
     strategy, commit it and publish its chain. Returns the batch.
 
@@ -1634,7 +1635,10 @@ def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
 
     The plan's lead room and the monthly spend cap are enforced by the chain
     itself, per lead and per provider call (source_leads_impl, _run_stage's
-    spend_guard.batch_scope)."""
+    spend_guard.batch_scope).
+
+    email_finder_provider: optional email finder to use (e.g., "hunter") for
+    email finding. When set, emails found by this provider are marked as verified."""
     from app.services import standing_enrollment  # noqa: PLC0415
 
     if not has_search_criteria(icp_criteria):
@@ -1643,6 +1647,9 @@ def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
     running = batch_in_flight(session, strategy_id)
     if running is not None:
         raise DiscoveryInFlight(running)
+    summary = {}
+    if email_finder_provider:
+        summary["email_finder_provider"] = email_finder_provider
     batch = LeadBatch(
         strategy_id=strategy_id,
         requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
@@ -1650,6 +1657,7 @@ def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
         icp_criteria_json=dict(icp_criteria),
         source_provider=source_provider or settings.lead_source_provider,
         verifier_provider=settings.email_verifier_provider,
+        summary_json=summary if summary else None,
     )
     session.add(batch)
     session.commit()                    # releases the strategy row lock

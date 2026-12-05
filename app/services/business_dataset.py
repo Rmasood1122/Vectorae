@@ -680,10 +680,13 @@ def search(db: Session, criteria: dict, limit: int, *, strategy_id=None,
 
 
 def choose_source(db: Session, criteria: dict | None, requested: str | None = None) -> str:
-    """The lead source a batch uses: "dataset" or the configured provider key.
+    """The lead source a batch uses: "dataset", the configured provider key, or "hunter".
 
-    requested "dataset" / "provider" is honoured as given. With nothing
-    requested, settings.default_lead_source decides; when that is "dataset"
+    requested "dataset" / "provider" / "hunter" is honoured as given.
+    "hunter" is an email-finder-only mode: sources leads from the default provider
+    but uses Hunter's email_finder and marks found emails as verified.
+
+    With nothing requested, settings.default_lead_source decides; when that is "dataset"
     but no record matches the criteria (no dataset imported yet, or an ICP
     it does not cover), the provider is used instead, so a pipeline is never
     left with an empty batch just because of the default. The dataset is also
@@ -696,6 +699,11 @@ def choose_source(db: Session, criteria: dict | None, requested: str | None = No
     provider = settings.lead_source_provider
     if requested == "dataset":
         return SOURCE
+    if requested == "hunter":
+        # Hunter is an email finder, not a lead source; it needs leads from a provider
+        # Return the default provider (usually "apollo") but the caller will apply
+        # Hunter's email_finder instead of the normal email finding path
+        return provider
     if requested == "provider":
         return provider
     if settings.default_lead_source != SOURCE:

@@ -346,7 +346,8 @@ def _in_flight(db: Session, strategy: Strategy, batch_id, now: datetime) -> dict
         message=stalled_message(row.created_at, last_moved))
 
 
-def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime) -> dict:
+def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime,
+            source_requested: str | None = None) -> dict:
     """The sourcing step: decide (`_decide_sourcing`), then END THE
     TRANSACTION.
 
@@ -356,7 +357,7 @@ def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime) -
     for the strategy waited on it. Committed, not rolled back: nothing the
     session holds unflushed is lost. A started batch has committed already,
     so this is then a no-op; a raise is left to `_step`, which rolls back."""
-    answer = _decide_sourcing(db, strategy, errors, now)
+    answer = _decide_sourcing(db, strategy, errors, now, source_requested)
     try:
         db.commit()                     # releases the strategy row lock
     except Exception:  # noqa: BLE001 -- the answer above is still true; release anyway
@@ -366,13 +367,16 @@ def _source(db: Session, strategy: Strategy, errors: list[str], now: datetime) -
 
 
 def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
-                     now: datetime) -> dict:
+                     now: datetime, source_requested: str | None = None) -> dict:
     """Start one discovery batch unless one is running or it is refused.
     Cheapest check first; nothing is created before the last one passes.
 
     A failure AFTER a batch row exists is answered here, with what is true
     about that row, and recorded in `errors`; anything raised earlier is left
-    to `_step`, whose "could not be started" is then accurate."""
+    to `_step`, whose "could not be started" is then accurate.
+
+    source_requested: requested lead source ("apollo", "hunter", "dataset", or
+    None for auto-selection)."""
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
     from app.services import (  # noqa: PLC0415
         business_dataset,
@@ -421,7 +425,9 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
         # committed, which released the first lock.
         batch = lead_tasks.start_discovery_batch(
             db, strategy.id, icp_criteria=criteria,
-            source_provider=business_dataset.choose_source(db, criteria))
+            source_provider=business_dataset.choose_source(db, criteria,
+                                                            requested=source_requested),
+            email_finder_provider=source_requested if source_requested == "hunter" else None)
     except lead_tasks.DiscoveryInFlight as exc:
         return _in_flight(db, strategy, exc.batch_id, now)
     except lead_tasks.NoSearchCriteria:
@@ -599,7 +605,8 @@ def _enrollment_text(outcome: dict | None) -> str | None:
 
 
 def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = None,
-        enqueue=None, verified_leads_first: bool = False) -> dict:
+        enqueue=None, verified_leads_first: bool = False,
+        source_requested: str | None = None) -> dict:
     """Run the pipeline for ONE strategy and report every step.
 
     `strategy` is already ownership-checked and has passed `refusal`; `user`
@@ -612,7 +619,10 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
     sequence has enrolled (`verified_waiting`), no lead search is started --
     sourcing answers `skipped` / `verified_leads_waiting` -- and the run goes
     on to enrol (standing sequence only) and dispatch. With none waiting,
-    sourcing runs as usual."""
+    sourcing runs as usual.
+
+    `source_requested`: requested lead source ("apollo", "hunter", "dataset", or
+    None for auto-selection)."""
     from app.services import standing_enrollment  # noqa: PLC0415
     from app.workers import autopilot_tasks  # noqa: PLC0415
     from app.workers.outreach_tasks import dispatch_due_messages_impl  # noqa: PLC0415
@@ -639,7 +649,7 @@ def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = N
             lambda: standing_enrollment.has_standing_sequence(db, strategy_id), False))))
     else:
         result.update(_step(db, "sourcing", strategy, errors,
-                            lambda: _source(db, strategy, errors, now),
+                            lambda: _source(db, strategy, errors, now, source_requested),
                             _sourcing(STEP_ERROR, STEP_ERROR)))
 
     # 2. Enrolment into the standing sequence ---------------------------------
