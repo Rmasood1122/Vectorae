@@ -22,16 +22,16 @@ CALL_SHEET_ENABLED is set.
 DOWNGRADE drops both tables. That forgets which leads were listed: with the
 feature on, the next sheet after an upgrade lists every qualifying lead again.
 
-Revision ID: 0124_call_sheet
-Revises: 0123_two_step_verification
+Revision ID: 0126_call_sheet
+Revises: 0125_strategy_auto_run_schedule
 """
 
 import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0124_call_sheet"
-down_revision = "0123_two_step_verification"
+revision = "0126_call_sheet"
+down_revision = "0125_strategy_auto_run_schedule"
 branch_labels = None
 depends_on = None
 

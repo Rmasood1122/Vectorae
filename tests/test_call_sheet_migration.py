@@ -1,4 +1,4 @@
-"""Migration 0124 must create exactly the two tables the models declare, drop
+"""Migration 0126 must create exactly the two tables the models declare, drop
 them again on downgrade, and sit at the tip of a linear chain.
 
 Replayed ALONE on a scratch SQLite database: `users` and `leads` (with the
@@ -22,7 +22,7 @@ from app.db import models as m  # noqa: F401
 from app.db.base import Base
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MIGRATION = "0124_call_sheet.py"
+MIGRATION = "0126_call_sheet.py"
 TABLES = ("call_sheet_runs", "call_sheet_items")
 PARENTS = ("users", "leads")
 
@@ -78,15 +78,15 @@ def scratch(tmp_path):
     engine.dispose()
 
 
-def test_the_revision_follows_0123_on_a_linear_chain():
+def test_the_revision_follows_0125_on_a_linear_chain():
     module = _load()
-    assert module.revision == "0124_call_sheet"
-    assert module.down_revision == "0123_two_step_verification"
+    assert module.revision == "0126_call_sheet"
+    assert module.down_revision == "0125_strategy_auto_run_schedule"
     config = Config(os.path.join(ROOT, "alembic.ini"))
     config.set_main_option("script_location", os.path.join(ROOT, "alembic"))
     script = ScriptDirectory.from_config(config)
     assert len(script.get_heads()) == 1
-    # Linear: nothing else claims 0123 as its parent (M-67, M-68).
+    # Linear: nothing else claims 0125 as its parent (M-67, M-68).
     children = [r.revision for r in script.walk_revisions()
                 if module.down_revision in (r.down_revision if isinstance(
                     r.down_revision, tuple) else (r.down_revision,))]

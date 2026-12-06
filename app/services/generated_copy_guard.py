@@ -1,8 +1,9 @@
 """Refuse to send generated copy that is not an email, that lies about an
-attachment, that claims work on the prospect we have not done, or that is
-signed with a placeholder instead of a sender.
+attachment, that claims work on the prospect we have not done, that is signed
+with a placeholder instead of a sender, or that carries a template token
+nothing substitutes.
 
-FOUR CHECKS, TWO REMEDIES
+FIVE CHECKS, TWO REMEDIES
 -------------------------
 ``check``            the copy is an operator note or a refusal, not an email.
                      Terminal: the message is FAILED and never retried.
@@ -16,6 +17,11 @@ FOUR CHECKS, TWO REMEDIES
                      literal template default. Held: the cause is a missing
                      sender name on record, or a brief that carries the
                      placeholder, and fixing either makes the next render clean.
+``check_placeholder`` the copy carries an unrendered template placeholder
+                     ("[prospect_company]", "{{lead.company}}", "{{1}}", a
+                     "TODO"). Square brackets are not this product's merge
+                     syntax and nothing fills them. Held, for the same reason
+                     as the three above and with the same remedy.
 
 WHY THIS EXISTS
 ---------------
@@ -519,3 +525,184 @@ def check_signoff(subject: str | None, body: str | None) -> None:
     placeholders = signoff_placeholders(subject, body)
     if placeholders:
         raise GeneratedCopySignoffPlaceholder(placeholders)
+
+
+# ---------------------------------------------------------------------------
+# FIFTH CHECK: copy carrying an unrendered template placeholder.
+#
+# WHY. A live step brief on a production account carried the literal strings
+# "[prospect_company]" and "[prospect_company_type]":
+#
+#     "You run [prospect_company]. I'll keep this short: ... We've done this
+#      for 20 years for companies like [prospect_company_type]."
+#
+# SQUARE BRACKETS ARE NOT THIS PRODUCT'S MERGE SYNTAX. The only substitution
+# anywhere is numeric {{n}} on the WhatsApp approved-template path
+# (message_personalization.preview_whatsapp_body, fed by the five 'lead.*'
+# sources in message_personalization._LEAD_FIELDS). The EMAIL body is returned
+# whole by the model (render_message returns data["body"] unchanged) and
+# nothing rewrites a token in it, and `industry` is in neither field map. So a
+# bracket token in a brief is text the model is asked to work around --
+# sometimes it rewrites it, sometimes it passes it through -- and "You run
+# [prospect_company]" reaching a client's prospect is a credibility event.
+#
+# WHY THE FOUR EARLIER CHECKS DO NOT CATCH IT. `check` asks "is this an
+# email", and an email with a leaked token is an email. `check_attachment` and
+# `check_research` look for two specific lies. `check_signoff` comes closest
+# and still misses: _PLACEHOLDER_TOKEN needs a field name from _FIELD
+# immediately after the bracket and "prospect" is not in it, while
+# _SIGNOFF_BRACKETED reads the last five lines only -- so whether it fires at
+# all depends on how long the email happens to be. Measured: the shorter
+# render tripped on "[prospect_company_type]" by accident of line position and
+# never saw "[prospect_company]"; on a realistic-length body all four return
+# clean, pinned by test_the_live_brief_text_passed_every_earlier_guard.
+#
+# HOW THIS DIFFERS FROM check_signoff, which it deliberately overlaps.
+# check_signoff owns a NARROW vocabulary of person-and-company field names
+# ANYWHERE plus any bracketed word in the SIGN-OFF; this check owns the
+# STRUCTURAL shape -- a token that looks like a programmer's identifier --
+# anywhere in the copy. Called AFTER check_signoff, so "[Your Name]" keeps its
+# own, more specific remedy ("add a display name") and "[prospect_company]"
+# gets this one's ("the brief carries a token nothing fills").
+#
+# THE PRECISION PROBLEM, which is the whole job (M-85). The attachment guard
+# could not match the word "attached" because an attached garage is ordinary
+# copy for the HVAC, plumbing, electrical and fire-protection contractors this
+# product sells to. The same trap is here and it is wider: prose uses brackets
+# constantly, so a rule matching "a bracketed thing" would hold real mail for
+# "NFPA 25 [2023 edition]", "[sic]", "the checklist [PDF]", "100 Example
+# Street [Suite 4]", "a panel rated [200 A]", "jobs under <2 hours",
+# "<dana@example.com>", "<https://calendly.com/dana>" and "three of your vans
+# [the newer ones]". A false positive does not announce itself: it silently
+# stops a legitimate email.
+#
+# So the target is an UNRENDERED TEMPLATE PLACEHOLDER, not a bracket. Each
+# shape below is bounded so that prose cannot reach it:
+#
+#   1. DOTTED: <record>.<field>, where <record> is a name this product's data
+#      model uses. Bounded to a known record prefix rather than "contains a
+#      dot", because "<calendly.com>" is a host and "[v1.2]" a version.
+#   2. SNAKE: one run of word characters joined by UNDERSCORES, no spaces. The
+#      underscore is the bound that does the work: bracketed prose is several
+#      words ("[the newer ones]"), one plain word ("[sic]", "[ductless]") or
+#      hyphenated ("[walk-through]", "[AB-1042]", "[2021-2024]"), never an
+#      underscore-joined identifier. This catches "[prospect_company]".
+#   3. WORD: one bracketed word from an explicit MERGE-FIELD vocabulary,
+#      optionally behind "insert/add/enter/your/my/our/the" and before
+#      "name/type/here". Needed because "[industry]", "[company]" and "[city]"
+#      carry no underscore -- and CLOSED, not "any word", so "[sic]" and
+#      "[PDF]" stay sendable.
+#   4. NUMERIC: "{{7}}". Double braces only, the one real substitution shape
+#      in the product; "{3}" in prose is left alone.
+#   5. AUTHOR NOTE: TODO, FIXME, a run of capital X's, "lorem ipsum". "TBD" is
+#      DELIBERATELY NOT HERE: "price TBD" is ordinary business English and
+#      holding it would cost real mail for no credibility gain.
+#
+# Known bounds, stated so nobody has to rediscover them. _OPEN and _CLOSE do
+# not pair, so "[x}" matches -- a mismatched pair is itself a leak, not prose.
+# A bracketed file name with an underscore ("[invoice_2024.pdf]") is held:
+# rare in cold outbound, and an email cannot carry a file anyway. A
+# placeholder written as prose with no brackets ("your company name here") is
+# NOT caught -- nothing tells it from a sentence, and check_signoff's
+# whole-line deny-list covers the sign-off case.
+#
+# HELD, NOT FAILED (M-85), like the three checks above: the token comes from
+# the step brief, a brief edit makes the next render clean, and the status must
+# go back to SCHEDULED because send_message_impl sets SENDING before rendering
+# -- moving only scheduled_at strands the row in SENDING for ever.
+
+#: Record names this product's data model uses, for the dotted shape. The only
+#: dotted merge syntax that exists is 'lead.<field>'
+#: (message_personalization._LEAD_FIELDS); the rest are the names a brief
+#: author reaches for by analogy.
+_RECORD = (r"(?:lead|prospect|contact|company|business|sender|user|recipient|"
+           r"strategy|account|customer)")
+
+#: Merge-field words with no underscore to give them away. A CLOSED list: a
+#: bracketed word outside it ("[sic]", "[PDF]", "[ductless]", "[Suite 4]") is
+#: ordinary copy and must stay sendable. Add an entry only with a negative
+#: control in tests/test_placeholder_guard.py.
+_MERGE_WORD = (r"(?:prospect|lead|company|companies|business|industry|industries|"
+               r"city|cities|town|state|region|location|area|trade|niche|vertical|"
+               r"firstname|lastname|fullname|placeholder|product|service|services|"
+               r"offer|benefit|pain|painpoint|topic|website|domain)")
+
+#: Each entry is (pattern, why it is a leaked token and not ordinary English),
+#: kept together for the same reason as _MARKERS and _ATTACHMENT_CLAIMS.
+#: Matched case-insensitively EXCEPT where an entry says otherwise inline.
+_PLACEHOLDER_SHAPES: tuple[tuple[str, str], ...] = (
+    (rf"{_OPEN}\s*{_RECORD}\.[A-Za-z0-9_]{{1,30}}\s*{_CLOSE}",
+     "'{{lead.company}}', '[prospect.company]' -- dotted merge syntax behind a "
+     "record name this product uses; a bare host like '<calendly.com>' is not"),
+    (rf"{_OPEN}\s*[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+\s*{_CLOSE}",
+     "'[prospect_company]', '{first_name}', '<company_name>' -- an "
+     "underscore-joined identifier, which prose inside brackets never is"),
+    (rf"{_OPEN}\s*(?:(?:insert|add|enter|your|my|our|the)[ _-])?"
+     rf"{_MERGE_WORD}(?:[ _-]?(?:name|type|here))?\s*{_CLOSE}",
+     "'[industry]', '[company]', '[insert industry]' -- a word from the closed "
+     "merge-field vocabulary, so '[sic]' and '[PDF]' are untouched"),
+    (r"\{\{\s*\d{1,3}\s*\}\}",
+     "'{{1}}' -- the product's one real substitution shape, unsubstituted; "
+     "double braces only, so '{3}' in prose is left alone"),
+    (r"\bTODO\b|\bFIXME\b|(?-i:\bX{3,}\b)|\blorem ipsum\b",
+     "an author's own fill marker. 'XXX' is upper case only, so 'XXXL' is a "
+     "filter size; 'TBD' is excluded as ordinary business English"),
+)
+
+
+#: Marks a held row, like ATTACHMENT_ERROR_PREFIX and for the same reason: so
+#: it is distinguishable from a transient send failure (M-72 counts those).
+PLACEHOLDER_ERROR_PREFIX = "copy_unrendered_placeholder: "
+
+#: A day, as for the other three holds: the same brief over the same data
+#: renders the same token, so retrying sooner only spends model budget before
+#: anyone has had the chance to edit the brief.
+PLACEHOLDER_RETRY = timedelta(hours=24)
+
+
+class GeneratedCopyHasPlaceholder(Exception):
+    """The copy carries an unrendered template placeholder.
+
+    ``outreach_tasks`` catches this and HOLDS the message, exactly as it does
+    for an attachment claim, a research claim or a placeholder sign-off: the
+    token comes from the step brief, and editing the brief makes the next
+    render clean.
+    """
+
+    def __init__(self, placeholders: list[str]) -> None:
+        super().__init__(", ".join(placeholders))
+        self.placeholders = placeholders
+
+
+def unrendered_placeholders(subject: str | None, body: str | None) -> list[str]:
+    """Every unrendered template placeholder in the copy, lower case, in the
+    order found. [] when clean.
+
+    Deliberately blind to bracketed PROSE: a citation, an address fragment, a
+    measurement, "[sic]", an aside and an angle-bracketed link or address are
+    ordinary copy for this product's trade-contractor leads, and holding one
+    silently stops a legitimate email. The bound on each shape is in this
+    module's fifth-check comment.
+    """
+    haystack = re.sub(r"\s+", " ", f"{subject or ''}\n{body or ''}")
+    found: list[str] = []
+    for pattern, _why in _PLACEHOLDER_SHAPES:
+        for match in re.finditer(pattern, haystack, re.I):
+            phrase = " ".join(match.group(0).split()).lower()
+            if phrase and phrase not in found:
+                found.append(phrase)
+    return found
+
+
+def check_placeholder(subject: str | None, body: str | None) -> None:
+    """Raise ``GeneratedCopyHasPlaceholder`` when the copy carries a template
+    token nothing substitutes.
+
+    Held rather than failed, like ``check_attachment``, ``check_research`` and
+    ``check_signoff``: the brief is the root cause and one brief edit rescues
+    the lead. Called AFTER ``check_signoff`` in the send path so a sign-off
+    placeholder keeps its own, more specific remedy.
+    """
+    placeholders = unrendered_placeholders(subject, body)
+    if placeholders:
+        raise GeneratedCopyHasPlaceholder(placeholders)

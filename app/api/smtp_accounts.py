@@ -9,8 +9,14 @@ DELETE /smtp-accounts/{id}      remove an account: its stored password is ERASED
                                 kept for history (admin view: GET
                                 /admin/users/{user_id}/smtp-accounts)
 PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active,
-                                smtp_password (re-encrypted, never returned)
+                                imap_host, imap_port, smtp_password
+                                (re-encrypted, never returned)
 POST   /smtp-accounts/{id}/test verify SMTP credentials by opening a connection
+
+`imap_host` / `imap_port` are the optional IMAP endpoint the reply poll reads
+from (docs/features/smtp-inbox-reading.md); left unset, the host is derived
+from `smtp_host`. IMAP logs in with the SMTP credentials, so there is no
+second password to send.
 
 Spec for the inactive-mailbox handling: docs/features/inactive-mailboxes.md.
 """
@@ -52,6 +58,8 @@ class SmtpAccountIn(BaseModel):
     smtp_password: str = Field(min_length=1)
     use_tls: bool = True
     daily_limit: int = Field(default=25, ge=1, le=500)
+    imap_host: str | None = Field(default=None, max_length=255)
+    imap_port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class SmtpAccountPatch(BaseModel):
@@ -59,6 +67,8 @@ class SmtpAccountPatch(BaseModel):
     daily_limit: int | None = Field(default=None, ge=1, le=500)
     is_active: bool | None = None
     smtp_password: str | None = None
+    imap_host: str | None = Field(default=None, max_length=255)
+    imap_port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class SmtpAccountOut(BaseModel):
@@ -71,6 +81,8 @@ class SmtpAccountOut(BaseModel):
     use_tls: bool
     daily_limit: int
     is_active: bool
+    imap_host: str | None = None
+    imap_port: int | None = None
 
     model_config = {"from_attributes": True}
 
@@ -117,6 +129,8 @@ def create_smtp_account(
             display_name=body.display_name,
             use_tls=body.use_tls,
             daily_limit=body.daily_limit,
+            imap_host=body.imap_host,
+            imap_port=body.imap_port,
             actor_id=_actor_id(request, current_user),
             request=request,
         )
@@ -185,6 +199,12 @@ def update_smtp_account(
         account.daily_limit = sent["daily_limit"]
     if sent.get("is_active") is not None:
         account.is_active = sent["is_active"]
+    # Sent explicitly as null clears the override, so the endpoint goes back
+    # to being derived from smtp_host -- hence `in sent`, not `is not None`.
+    if "imap_host" in sent:
+        account.imap_host = (sent["imap_host"] or None)
+    if "imap_port" in sent:
+        account.imap_port = sent["imap_port"]
     if password is not None:
         svc.set_password(db, account, password)
     db.commit()

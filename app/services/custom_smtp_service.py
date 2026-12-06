@@ -83,6 +83,8 @@ def add_account(
     display_name: str | None = None,
     use_tls: bool = True,
     daily_limit: int = 25,
+    imap_host: str | None = None,
+    imap_port: int | None = None,
     *,
     actor_id: uuid.UUID | None = None,
     request=None,
@@ -114,6 +116,11 @@ def add_account(
         use_tls=use_tls,
         daily_limit=daily_limit,
         is_active=True,
+        # The optional IMAP endpoint the reply poll reads from. NULL means
+        # "derive it from smtp_host" (smtp_inbox.imap_endpoint); there is no
+        # IMAP password -- IMAP uses the SMTP credentials.
+        imap_host=(imap_host or None),
+        imap_port=imap_port,
     )
     session.add(account)
     session.flush()
@@ -182,6 +189,8 @@ def admin_view(account: CustomSmtpAccount) -> dict:
         "smtp_host": account.smtp_host,
         "smtp_port": account.smtp_port,
         "use_tls": account.use_tls,
+        "imap_host": account.imap_host,
+        "imap_port": account.imap_port,
         "daily_limit": account.daily_limit,
         "is_active": account.is_active,
         "created_at": _iso(account.created_at),

@@ -489,7 +489,10 @@ def find_missing_emails_impl(
     # The counts matter: `errors` in here is the difference between a
     # provider outage and a clean run of negatives, and this return value
     # used to be thrown away (GAP-LV-01).
-    domain_counts = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}
+    # "titled" counts the leads that gained a job title from the people the
+    # same (already paid for) domain search returned -- the title gate is what
+    # holds a dataset lead at FLAGGED (GAP-LV-16).
+    domain_counts = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0, "titled": 0}
 
     def _resolve_domain(lead: Lead) -> None:
         """Shared-dataset leads arrive with a business name but usually no
@@ -962,6 +965,23 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch, verifier: EmailVe
                 stopped = _stop_finding(session, batch.id, exc)
                 break
             raise
+
+        if result.verdict == wf.NOT_FOUND and original:
+            # The chain found no candidate at all -- but this lead ARRIVED
+            # with an address (a CSV import, Apollo's own, a recovered lead),
+            # so it never had a discovery problem and "no_email_found" is not
+            # true of it. The legacy stage skips such a lead outright (`if
+            # lead.email` above); this path dropped it and threw a mailable
+            # address away, and a drop reason the verify stage never wrote
+            # cannot be classified by lead_recovery either. Keeping it decides
+            # nothing: the address still has to pass the verify stage before
+            # anything may be sent to it. Only NOT_FOUND is treated this way;
+            # SUPPRESSED below still drops the person (R-L1).
+            # Spec: docs/features/find-emails-keeps-an-existing-address.md.
+            lead.status = LeadStatus.EMAIL_FOUND
+            session.commit()
+            already_had += 1
+            continue
 
         if result.verdict in (wf.NOT_FOUND, wf.SUPPRESSED):
             lead.status = LeadStatus.DROPPED

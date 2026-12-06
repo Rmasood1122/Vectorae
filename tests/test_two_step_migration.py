@@ -68,15 +68,33 @@ def scratch(tmp_path):
     engine.dispose()
 
 
-def test_the_revision_follows_0122_and_is_the_only_head():
+def test_the_revision_follows_0122_and_the_chain_stays_linear():
+    """REQUIREMENT CHANGED 2026-12-06 (R-G2/M-62 both want this said out loud):
+    this asserted `script.get_heads() == [module.revision]`, i.e. that 0123 is
+    the TIP of the chain. 0123 stopped being the tip when
+    0124_first_touch_race landed, so that assertion fires on every migration
+    added after it -- M-64's pattern of a test naming a revision that later
+    changes, and the same trip-wire `scripts/activate_with_keys.py`'s
+    TARGET_REVISION is designed to make deliberate.
+
+    What is asserted now is the invariant R-C5 actually states and M-67/M-68
+    actually need -- exactly ONE head, 0123 still IN the chain, and nothing
+    branching off 0122 -- not that 0123 is last. Same correction, with the same
+    reasoning, that `tests/test_send_approval_pre_auth.py` already carries for
+    0114: "0114 stopped being the head when 0115 landed, so what is asserted
+    is that 0114 is still IN the chain and that nothing has branched."
+    No coverage is lost: a second head and a fork both still fail here.
+    """
     module = _load()
     assert module.revision == "0123_two_step_verification"
     assert module.down_revision == "0122_smtp_account_removal"
     config = Config(os.path.join(ROOT, "alembic.ini"))
     config.set_main_option("script_location", os.path.join(ROOT, "alembic"))
     script = ScriptDirectory.from_config(config)
-    # 0124 is now the tip; the chain must still have one head.
-    assert len(script.get_heads()) == 1
+    heads = script.get_heads()
+    assert len(heads) == 1, f"expected exactly one head, got {heads}"
+    revisions = {r.revision for r in script.walk_revisions()}
+    assert module.revision in revisions, f"{module.revision} left the chain"
     # Linear: nothing else claims 0122 as its parent (M-67, M-68).
     children = [r.revision for r in script.walk_revisions()
                 if module.down_revision in (r.down_revision if isinstance(

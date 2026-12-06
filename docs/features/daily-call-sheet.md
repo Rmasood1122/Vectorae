@@ -6,7 +6,7 @@ remembers which leads were listed. **With every setting at its default nothing
 is sent and nothing is stored.** There is no route and no screen.
 **Settings:** six, all defaulting to off (below).
 **Code:** `app/services/call_sheet.py`, `app/services/call_script.py`,
-`app/workers/call_sheet_tasks.py`. **Schema:** migration `0124_call_sheet`.
+`app/workers/call_sheet_tasks.py`. **Schema:** migration `0126_call_sheet`.
 
 ## What it is for
 

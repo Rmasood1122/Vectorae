@@ -67,7 +67,6 @@ class TestFromLocation:
     @pytest.mark.parametrize("enrichment", [
         {"raw": {"country": "United States"}},                  # multi-zone, no state
         {"raw": {"country": "Mexico", "state": "Jalisco"}},      # no table
-        {"raw": {"state": "California"}},                       # a state without a country
         {"raw": {"time_zone": "Mars/Olympus"}},                  # not an IANA zone
         {},
     ])
@@ -241,3 +240,128 @@ class TestDiagnosticsSayWhichZone:
         assert out["timezones"]["deployment_default"] == 2
         reason = next(r for r in out["general"] if r["code"] == "timezone_fallback")
         assert "2 lead(s)" in reason["title"] and reason["blocking"] is False
+
+
+class TestABareUsStateName:
+    """A US state with NO country on the row now resolves (GAP-OUT-12).
+
+    REQUIREMENT CHANGE (R-G2 / M-62): `{"raw": {"state": "California"}}` was
+    asserted to stay unresolved in TestFromLocation.test_stays_unresolved and
+    has been moved here. The reason is the send window, not tidiness: an
+    unresolved lead is sent in the deployment default (UTC), and 09:00Z is
+    04:00 US Eastern -- the whole defect GAP-OUT-12 describes. A US state IS
+    evidence of the United States, so refusing it threw away the one signal
+    the lead carried.
+
+    Only a FULL NAME is accepted. A bare two-letter code is NOT, and that is
+    deliberate: the code space collides across the four state tables and with
+    the single-zone countries -- "ca" is California and Canada, "de" Delaware
+    and Germany, "in" Indiana and India, "wa" Washington and Western
+    Australia, "pa" Pennsylvania and Para, "ma" Massachusetts and Maranhao.
+    Guessing one of those sends mail at the wrong hour on the wrong continent,
+    which is the defect, not the fix. "Georgia" is excluded for the same
+    reason: it is also a country.
+    """
+
+    @pytest.mark.parametrize("state, zone", [
+        ("California", "America/Los_Angeles"),
+        ("Texas", "America/Chicago"),
+        ("texas", "America/Chicago"),
+        ("  New   York  ", "America/New_York"),
+        ("District of Columbia", "America/New_York"),
+        ("Arizona", "America/Phoenix"),
+        ("Hawaii", "Pacific/Honolulu"),
+    ])
+    def test_a_full_state_name_resolves(self, state, zone):
+        from app.services import lead_timezone as lt
+
+        lead = m.Lead(enrichment_json={"raw": {"state": state}})
+        assert lt.zone_from_lead(lead) == (zone, f"location: {state.strip()}")
+
+    @pytest.mark.parametrize("state", [
+        "Georgia",          # also a country (Asia/Tbilisi) -- never guessed
+        "tx", "ca", "wa", "de", "in", "pa", "ma",   # ambiguous codes
+        "Jalisco",          # not a US state
+        "",
+    ])
+    def test_an_ambiguous_or_unknown_state_stays_unresolved(self, state):
+        from app.services import lead_timezone as lt
+
+        assert lt.zone_from_lead(m.Lead(enrichment_json={"raw": {"state": state}})) is None
+
+    def test_a_country_on_the_row_still_wins(self):
+        """The bare-name rule is a LAST resort inside the lead's own data: a
+        row that names its country is read as that country's."""
+        from app.services import lead_timezone as lt
+
+        lead = m.Lead(enrichment_json={"raw": {"country": "Germany", "state": "Texas"}})
+        assert lt.zone_from_lead(lead) == ("Europe/Berlin", "location: Germany")
+
+    def test_the_state_code_still_resolves_beside_its_country(self):
+        """What the dataset path actually produces (business_dataset.normalise
+        infers country='US' from a recognised code) is unchanged."""
+        from app.services import lead_timezone as lt
+
+        lead = m.Lead(enrichment_json={"raw": {"city": "houston", "state": "tx",
+                                               "country": "US"}})
+        assert lt.zone_from_lead(lead)[0] == "America/Chicago"
+
+    def test_the_send_window_follows_it(self, db_session, verified_strategy):
+        lead = _lead(db_session, verified_strategy, {"raw": {"state": "California"}})
+        assert engine.lead_timezone(lead) == "America/Los_Angeles"
+        # 08:30 UTC is 00:30 in Los Angeles -- outside the window, as it should be.
+        assert not engine.in_send_window(WINTER, engine.lead_timezone(lead))
+
+    def test_it_is_the_leads_own_location_so_the_region_may_use_it(self, db_session,
+                                                                   verified_strategy):
+        """record() may store it (unlike a fallback) and compliance_region may
+        then read it: a US state is evidence of the US, not of the account's
+        or the strategy's whereabouts."""
+        from app.services import lead_timezone as lt
+
+        lead = _lead(db_session, verified_strategy, {"raw": {"state": "Texas"}})
+        assert lt.record(lead) is True
+        assert lead.enrichment_json["timezone"] == "America/Chicago"
+        assert compliance_region.lead_region(lead) == "us"
+
+    def test_a_lead_with_no_location_at_all_is_untouched(self, db_session, verified_strategy):
+        """The deployment-wide UTC fallback is NOT what this changes: that half
+        of GAP-OUT-12 is pinned by the sealed tests/test_compliance.py and
+        tests/test_daily_send_approval.py and needs a gate PR plus a founder
+        decision (R-G1)."""
+        from app.config import settings
+
+        lead = _lead(db_session, verified_strategy, {"company_domain": "co.test"})
+        assert engine.lead_timezone(lead) == settings.send_window_timezone
+
+
+class TestTheDatasetSourceKeepsTheState:
+    """M-52's shape: the state is produced upstream and must not be discarded
+    a layer later. `business_records.state` reaches the lead through
+    record_to_raw's `raw`, but DatasetLeadSource.enrich() built its
+    organization payload from industry/city/country only -- so the enrichment
+    the resolver reads named a multi-zone country with no state in it."""
+
+    def test_enrich_carries_the_state_and_postal_code(self):
+        import uuid
+
+        from app.db.models import BusinessRecord
+        from app.services.dataset_lead_source import DatasetLeadSource, record_to_raw
+
+        record = BusinessRecord(id=uuid.uuid4(), dataset_id=uuid.uuid4(),
+                                external_key="TACLA123", business_name="Acme AC",
+                                contact_name="SMITH, JOHN", title="Owner",
+                                industry="air conditioning", city="houston", state="tx",
+                                postal_code="77002", country="US")
+        enriched = DatasetLeadSource(require_business=False).enrich(record_to_raw(record))
+        org = enriched.enrichment["organization"]
+        assert org["state"] == "tx"
+        assert org["postal_code"] == "77002"
+
+    def test_the_organization_payload_alone_resolves(self):
+        from app.services import lead_timezone as lt
+
+        lead = m.Lead(enrichment_json={"enrichment": {"organization": {
+            "industry": "air conditioning", "city": "houston", "state": "tx",
+            "country": "US"}}})
+        assert lt.zone_from_lead(lead)[0] == "America/Chicago"

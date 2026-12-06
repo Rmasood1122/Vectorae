@@ -1029,6 +1029,21 @@ class Strategy(TimestampMixin, Base):
         ForeignKey("client_workspaces.id", ondelete="SET NULL"),
         nullable=True, index=True
     )
+    # --- Daily auto Run Pipeline (migration 0125) -------------------------
+    # NULL = OFF, which is every strategy that exists today. See
+    # docs/features/auto-run-schedule.md and app/services/pipeline_schedule.py.
+    # The zone lives here rather than on the account because there is no
+    # trustworthy account zone on master (GAP-OUT-12), and because a
+    # schedule's zone is a property of the schedule. It is an IANA NAME, never
+    # an offset: "9am EST" is UTC-5 in winter and UTC-4 in summer, so a stored
+    # offset is wrong for half the year.
+    auto_run_local_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    auto_run_timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The LOCAL date of the last fire. Claimed with one conditional UPDATE
+    # before any work, which is what stops the two beats that overlap during a
+    # Render deploy (M-37) from both paying a lead provider for the same day.
+    auto_run_last_fired_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
     # M8-C2: winning variant set by auto-promotion. Affects FUTURE message
     # rendering only — in-flight rows (sent_at IS NOT NULL) are never touched.
     default_variant: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -1683,6 +1698,16 @@ class SequenceEnrollment(TimestampMixin, Base):
     lead: Mapped["Lead"] = relationship()
 
 
+#: Migration 0124: the partial-unique-index name and predicate behind "one
+#: cold opener per person per channel in flight". Defined HERE, not in
+#: `app.services.first_touch_guard`, because that module imports from this one
+#: and the reverse import would be circular; the guard re-exports them as
+#: INDEX_NAME / INDEX_PREDICATE so the model, the migration, the send path and
+#: the pre-deploy violation query cannot drift apart.
+LIVE_FIRST_TOUCH_INDEX = "uq_messages_live_first_touch"
+LIVE_FIRST_TOUCH_PREDICATE = "step_no = 1 AND origin IS NULL AND status = 'sending'"
+
+
 class Message(TimestampMixin, Base):
     __tablename__ = "messages"
 
@@ -1767,6 +1792,20 @@ class Message(TimestampMixin, Base):
         # Migration 0087: the best-time learning refresh scans recent SENT
         # messages (status = 'sent' AND sent_at >= now - 180 days).
         Index("ix_messages_status_sent_at", "status", "sent_at"),
+        # Migration 0124: ONE cold opener per person per channel may be in
+        # flight. `first_touch_guard` decides this 400 lines before the send
+        # path claims the row, so two openers dispatched at once could both
+        # pass it and both send; this index makes the DATABASE arbitrate the
+        # claim instead of the timing. The predicate is deliberately
+        # 'sending' only and NOT ('sent','sending'): including SENT forbids a
+        # same-sequence resend, which the guard permits, and turns 6 SEALED
+        # cases red (first_touch_guard's module docstring has the measurement).
+        # Literal strings, not enum members: models._enum is VARCHAR-backed
+        # and stores the enum VALUES.
+        Index(LIVE_FIRST_TOUCH_INDEX, "lead_id", "channel", "step_no",
+              unique=True,
+              sqlite_where=text(LIVE_FIRST_TOUCH_PREDICATE),
+              postgresql_where=text(LIVE_FIRST_TOUCH_PREDICATE)),
     )
 
     sequence: Mapped["Sequence"] = relationship(back_populates="messages")
@@ -1950,6 +1989,32 @@ class CustomSmtpAccount(TimestampMixin, Base):
     removed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+
+    # --- IMAP reading state (migration 0117, docs/features/smtp-inbox-reading.md)
+    # There is NO imap password column on purpose: IMAP logs in with the SAME
+    # credentials as SMTP (smtp_username + smtp_password_ciphertext), which is
+    # what every provider this product connects to uses. A provider that wants
+    # different ones needs its own encrypted column AND an ENCRYPTED_COLUMNS
+    # entry (GAP-SEC-03) -- adding one without that makes it undecryptable
+    # after a key rotation.
+    # imap_host / imap_port override the endpoint derived from smtp_host.
+    imap_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    imap_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The UID watermark. NULL means "never polled". UIDVALIDITY is stored
+    # beside the UID because a UID only means anything within one UIDVALIDITY
+    # (RFC 3501 2.3.1.1): when the server changes it, the watermark is void.
+    imap_uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    imap_last_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # When the poll last RAN, and when it last stored something.
+    last_poll_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The last poll failure, as a COARSE reason only (smtp_inbox.ERRORS): a
+    # server's reply names the mailbox and can quote the message (R-S5).
+    imap_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class SuppressionEntry(Base):

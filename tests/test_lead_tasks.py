@@ -155,8 +155,13 @@ class TestEmailFindingAndVerification:
         # excused -- because "nothing else is returned" is worth keeping.
         assert counts == {"found": 1, "already_had": 1, "dropped": 1,
                           "dropped_by_reason": {"no_email_found": 1},
+                          # `titled` joined the breakdown on 2026-12-06 with
+                          # the Hunter domain-search people
+                          # (docs/features/hunter-domain-people.md): zero
+                          # here because these leads are not dataset leads,
+                          # so no domain lookup ran at all.
                           "domains": {"looked_up": 0, "found": 0,
-                                      "rejected": 0, "errors": 0}}
+                                      "rejected": 0, "errors": 0, "titled": 0}}
         leads = {l.external_id: l for l in batch_leads(db_session, lead_batch)}
         assert leads["p1"].status is m.LeadStatus.EMAIL_FOUND
         assert leads["p2"].status is m.LeadStatus.EMAIL_FOUND
