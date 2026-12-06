@@ -1683,6 +1683,16 @@ class SequenceEnrollment(TimestampMixin, Base):
     lead: Mapped["Lead"] = relationship()
 
 
+#: Migration 0124: the partial-unique-index name and predicate behind "one
+#: cold opener per person per channel in flight". Defined HERE, not in
+#: `app.services.first_touch_guard`, because that module imports from this one
+#: and the reverse import would be circular; the guard re-exports them as
+#: INDEX_NAME / INDEX_PREDICATE so the model, the migration, the send path and
+#: the pre-deploy violation query cannot drift apart.
+LIVE_FIRST_TOUCH_INDEX = "uq_messages_live_first_touch"
+LIVE_FIRST_TOUCH_PREDICATE = "step_no = 1 AND origin IS NULL AND status = 'sending'"
+
+
 class Message(TimestampMixin, Base):
     __tablename__ = "messages"
 
@@ -1767,6 +1777,20 @@ class Message(TimestampMixin, Base):
         # Migration 0087: the best-time learning refresh scans recent SENT
         # messages (status = 'sent' AND sent_at >= now - 180 days).
         Index("ix_messages_status_sent_at", "status", "sent_at"),
+        # Migration 0124: ONE cold opener per person per channel may be in
+        # flight. `first_touch_guard` decides this 400 lines before the send
+        # path claims the row, so two openers dispatched at once could both
+        # pass it and both send; this index makes the DATABASE arbitrate the
+        # claim instead of the timing. The predicate is deliberately
+        # 'sending' only and NOT ('sent','sending'): including SENT forbids a
+        # same-sequence resend, which the guard permits, and turns 6 SEALED
+        # cases red (first_touch_guard's module docstring has the measurement).
+        # Literal strings, not enum members: models._enum is VARCHAR-backed
+        # and stores the enum VALUES.
+        Index(LIVE_FIRST_TOUCH_INDEX, "lead_id", "channel", "step_no",
+              unique=True,
+              sqlite_where=text(LIVE_FIRST_TOUCH_PREDICATE),
+              postgresql_where=text(LIVE_FIRST_TOUCH_PREDICATE)),
     )
 
     sequence: Mapped["Sequence"] = relationship(back_populates="messages")

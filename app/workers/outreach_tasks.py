@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -495,6 +496,41 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         if enrollment.status is not EnrollmentStatus.STOPPED:
             engine.stop_enrollment(session, enrollment, reason="suppressed")
         return "cancelled_suppressed"
+    # ---- One cold opener per person per channel ----------------------------
+    # app/services/first_touch_guard.py. A lead enrolled in more than one
+    # sequence held one independently-eligible step-1 message per sequence,
+    # and nothing asked whether the person had already been cold-opened:
+    # `already_sent` and the SENDING claim below are per MESSAGE ROW. One lead
+    # received two different openers two minutes apart on 2026-12-01.
+    # CANCELLED, not held: a second opener never becomes correct to send. The
+    # enrollment is STOPPED too, or step 2 goes out as a "follow-up" to a
+    # conversation that never happened -- the defect already fixed for
+    # rejected first touches. Placed with the other cancelling gates and
+    # before every holding gate (see the plan-entitlement note below). A
+    # lookup error fails CLOSED: deferred an hour, never sent unchecked.
+    from app.services import first_touch_guard  # noqa: PLC0415
+
+    if first_touch_guard.is_first_touch(message):
+        try:
+            opened_by = first_touch_guard.earlier_first_touch(session, lead, message)
+        except Exception:
+            logger.exception("first-touch check failed for message %s -- deferred", message_id)
+            session.rollback()
+            message = session.get(Message, message_id)
+            message.scheduled_at = now + timedelta(hours=1)
+            message.error = ("first-touch check could not be run -- deferred (fails closed)")
+            session.commit()
+            return first_touch_guard.SEND_RESULT_DEFERRED
+        if opened_by is not None:
+            message.status = MessageStatus.CANCELLED
+            message.error = first_touch_guard.error_text(opened_by)[:1000]
+            _audit(session, strategy, lead, message, first_touch_guard.AUDIT_BLOCKED,
+                   extra={"opened_by_message": str(opened_by)})
+            session.commit()
+            if enrollment.status is not EnrollmentStatus.STOPPED:
+                engine.stop_enrollment(session, enrollment,
+                                       reason=first_touch_guard.STOP_REASON)
+            return first_touch_guard.SEND_RESULT
     if champion_tracker.enabled(session):
         stale = champion_tracker.staleness_hold(session, lead, now)
         if stale is not None:
@@ -888,6 +924,78 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             session.commit()
             return "deferred_cap"
 
+    # ---- one cold opener per person per channel, decided AT THE CLAIM -----
+    # The gate ~400 lines up decides correctly but decides EARLY: nothing
+    # between it and the claim below stops a sibling opener for this same
+    # person going out in the meantime, and concurrent dispatch is the normal
+    # case here (`send_time` spreads by spread_key=lead.id, so every sequence
+    # picks the same minute for the same lead). Two halves close that window,
+    # and `first_touch_guard` stays the decider for both:
+    #   (1) this re-check, for the sibling that reached SENT while this
+    #       message was being prepared -- no row is in SENDING then, so the
+    #       index below has nothing to collide with; and
+    #   (2) the unique index, for the genuinely simultaneous claim.
+    # Deliberately NOT folded into the claim's WHERE clause: a WHERE that
+    # matched 0 rows would be indistinguishable from an ordinary lost claim,
+    # and the two need OPPOSITE dispositions (see the loser branch below).
+    # Read BEFORE the rollback below can expire the object that holds it.
+    enrollment_id = enrollment.id if enrollment is not None else None
+
+    def _cancel_lost_first_touch(earlier_id: uuid.UUID | None,
+                                 *, after_integrity_error: bool) -> str:
+        """Cancel this opener and stop its enrollment, as the gate does.
+
+        CANCELLED, not deferred: a second opener never becomes correct to
+        send. The enrollment is STOPPED too, or step 2 goes out as a
+        "follow-up" to a conversation that never happened -- the same
+        disposition the gate and a rejected first touch already use.
+        """
+        if after_integrity_error:
+            # The failed statement poisoned the transaction; nothing may be
+            # read or written on it until it is given up.
+            session.rollback()
+        local = session.get(Message, message_id)
+        local.status = MessageStatus.CANCELLED
+        local.error = first_touch_guard.race_error_text(earlier_id)[:1000]
+        _audit(session, strategy, lead, local, first_touch_guard.AUDIT_RACE,
+               extra={"opened_by_message": str(earlier_id) if earlier_id else None,
+                      "refused_by": "unique_index" if after_integrity_error else "recheck"})
+        session.commit()
+        # Re-fetched by id: after a rollback the object this worker held is
+        # expired, and `enrollment` is a scalar_one_or_none() -- a message can
+        # outlive its enrollment row, and an AttributeError here would fail the
+        # Celery task instead of cancelling the send.
+        live = (session.get(SequenceEnrollment, enrollment_id)
+                if enrollment_id is not None else None)
+        if live is not None and live.status is not EnrollmentStatus.STOPPED:
+            engine.stop_enrollment(session, live, reason=first_touch_guard.STOP_REASON)
+        if is_phone:
+            # Give back what THIS worker reserved in its prepare step: it is
+            # not going to make the call.
+            from app.services import notifications, phone_calls  # noqa: PLC0415
+
+            phone_calls.release_call_slot(
+                notifications.owner_of_strategy(session, strategy), now=now)
+        logger.info("message %s lost the first-touch race to %s -- cancelled",
+                    message_id, earlier_id)
+        return first_touch_guard.SEND_RESULT_RACE
+
+    if first_touch_guard.is_first_touch(message):
+        try:
+            raced = first_touch_guard.earlier_first_touch(session, lead, message)
+        except Exception:
+            # Fails CLOSED, as the gate does: deferred, never sent unchecked.
+            logger.exception("first-touch re-check failed for message %s -- deferred",
+                             message_id)
+            session.rollback()
+            message = session.get(Message, message_id)
+            message.scheduled_at = now + timedelta(hours=1)
+            message.error = "first-touch re-check could not be run -- deferred (fails closed)"
+            session.commit()
+            return first_touch_guard.SEND_RESULT_DEFERRED
+        if raced is not None:
+            return _cancel_lost_first_touch(raced, after_integrity_error=False)
+
     # ---- claim (scheduled -> sending), render, persist BEFORE transmit ----
     # The claim is a CONDITIONAL UPDATE, never an ORM attribute write: the
     # status guards at the top of this function are reads, not locks, so two
@@ -896,13 +1004,30 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     # the worker whose UPDATE actually moved the row out of SCHEDULED may
     # transmit; the other matches 0 rows and walks away. Same at-most-once
     # pattern as meeting_prep_tasks._claim.
-    claimed = session.execute(
-        update(Message)
-        .where(Message.id == message.id,
-               Message.status == MessageStatus.SCHEDULED)
-        .values(status=MessageStatus.SENDING)
-        .execution_options(synchronize_session=False)
-    )
+    #
+    # `uq_messages_live_first_touch` (migration 0124) arbitrates a SECOND
+    # thing here, and only the database can: at most one message per
+    # (lead, channel) may sit in SENDING as a cold opener, so of two openers
+    # claiming at the same instant exactly one UPDATE can succeed. PostgreSQL
+    # makes the later one wait on the first's uncommitted index entry and
+    # then refuses it, so this is real arbitration rather than a narrower
+    # window. The flush is what surfaces that refusal HERE: an IntegrityError
+    # raised later, at the post-claim commit, would already have passed the
+    # loser branch below. Unhandled it would fail the Celery task and leave
+    # the row SCHEDULED to be retried for ever.
+    try:
+        claimed = session.execute(
+            update(Message)
+            .where(Message.id == message.id,
+                   Message.status == MessageStatus.SCHEDULED)
+            .values(status=MessageStatus.SENDING)
+            .execution_options(synchronize_session=False)
+        )
+        session.flush()
+    except IntegrityError:
+        # The sibling holds the one SENDING slot. It is not named: this
+        # worker never read the row, and the refusal is the evidence.
+        return _cancel_lost_first_touch(None, after_integrity_error=True)
     if claimed.rowcount != 1:
         session.rollback()
         # Give back what THIS worker reserved in its prepare step. The
