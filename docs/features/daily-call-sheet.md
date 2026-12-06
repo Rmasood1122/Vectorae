@@ -1,10 +1,12 @@
 # Daily call sheet
 
-**Status:** builder only (2026-12-06). This part chooses leads, screens phones
-and renders one email. **It sends nothing, stores nothing and has no route.**
-Delivery (the daily job and its two tables) is a separate change.
+**Status:** built, switched off (2026-12-06). The builder chooses leads,
+screens phones and renders one email; delivery (below) mails it once a day and
+remembers which leads were listed. **With every setting at its default nothing
+is sent and nothing is stored.** There is no route and no screen.
 **Settings:** six, all defaulting to off (below).
-**Code:** `app/services/call_sheet.py`, `app/services/call_script.py`.
+**Code:** `app/services/call_sheet.py`, `app/services/call_script.py`,
+`app/workers/call_sheet_tasks.py`. **Schema:** migration `0124_call_sheet`.
 
 ## What it is for
 
@@ -134,6 +136,71 @@ when its state is cleared; the message is internal.
 Never printed: the lead's email address, the lead's title. No link, no image,
 no tracking. Every value is cut to 200 characters, put on one line and escaped.
 
+## Delivery
+
+One beat entry, `daily-call-sheet`, runs the task
+`app.workers.call_sheet_tasks.send_daily_call_sheet` once a day at
+`CALL_SHEET_HOUR_UTC`, minute 7, on the `default` queue. The entry always
+exists; the task passes today's UTC date to `call_sheet.send_daily`, which
+works in this order:
+
+1. `CALL_SHEET_ENABLED` off: stop (`disabled`). No query is made.
+2. No usable address in `CALL_SHEET_RECIPIENTS`: stop (`no_recipients`).
+3. `CALL_SHEET_OWNER_EMAIL` empty (`no_owner`), matching no account
+   (`owner_not_found`) or matching a suspended account (`owner_suspended`):
+   stop. The match ignores case.
+4. **Claim the date.** A `call_sheet_runs` row (account, date, `claimed`) is
+   inserted and committed. If the row exists the run stops (`already_run`).
+   This row is the only lock; no database lock is held while mail is sent.
+5. Choose leads as described above, with suppression read now. A lead never
+   listed is new. A lead listed with its phone hidden, whose phone may be
+   shown now, is listed once more. Every other listed lead is skipped.
+   Re-sends come first; at most 50 are listed and the rest wait for the next
+   date.
+6. Render once and send the same message to each recipient, one message per
+   address. A refused recipient is counted and the others are still sent.
+7. If at least one message went out, write a `call_sheet_items` row per new
+   lead (date first listed, whether its phone was shown) and mark re-sent
+   leads as shown. If none went out, write no item.
+8. Finish the run row: `sent`, `empty` (mailed, no lead to list) or `failed`
+   (no message went out), with the counts in `result_json`.
+
+What follows from that order:
+
+- **A `failed` date is not tried again that date.** The leads are listed on
+  the next date, because no item was written.
+- **A recipient whose message was refused misses that day's leads** when
+  another recipient's message went out. There is no per-recipient retry.
+- **A crash after sending and before step 7** leaves the row at `claimed` and
+  the same leads are mailed again on the next date. A repeat was chosen over
+  a lead that is silently never listed.
+- **A crash before sending** leaves the row at `claimed` and that date gets no
+  sheet.
+- "Sent" means the mail provider accepted the message, not that it arrived.
+- The date is the UTC date. The hour is read when the API container starts
+  (it runs beat), so a change of hour needs a restart of that container.
+
+`call_sheet_runs` holds the account, the date, a status and counts.
+`call_sheet_items` holds the account, the lead id, two dates and one yes/no.
+Neither holds a phone, an address, a name or a recipient. Both are deleted
+with the account and are part of its data export. Log lines carry counts, the
+run id and an error class name only.
+
+## Switch-on checklist
+
+Nothing below is done by the code. All of it is the founder's to do, in order.
+
+1. The "do not call" change (`docs/features/do-not-call.md`) is merged and
+   deployed, so a request made on a call can be recorded.
+2. The sending mail domain is verified with the mail provider (GAP-007 is
+   still open).
+3. `CALL_SHEET_RECIPIENTS`, `CALL_SHEET_OWNER_EMAIL` and, if wanted,
+   `CALL_SHEET_HOUR_UTC` are set on Render, on the API and the worker.
+4. `CALL_SHEET_STATES_CLEARED` stays empty until a lawyer has answered for a
+   state. Until then every phone is hidden and the sheet still arrives.
+5. `CALL_SHEET_ENABLED` is set last. Restart the API container after a change
+   of hour.
+
 ## Limits and open questions
 
 - **Each lead once** means once per lead id. The same business sourced under
@@ -150,4 +217,5 @@ no tracking. Every value is cut to 200 characters, put on one line and escaped.
 ## Tests
 
 `tests/test_call_script.py`, `tests/test_call_sheet_selection.py`,
-`tests/test_call_sheet_render.py` — offline, no clock read, made-up data.
+`tests/test_call_sheet_render.py`, `tests/test_call_sheet_delivery.py`,
+`tests/test_call_sheet_migration.py` — offline, no clock read, made-up data.

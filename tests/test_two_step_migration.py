@@ -75,7 +75,8 @@ def test_the_revision_follows_0122_and_is_the_only_head():
     config = Config(os.path.join(ROOT, "alembic.ini"))
     config.set_main_option("script_location", os.path.join(ROOT, "alembic"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == [module.revision]
+    # 0124 is now the tip; the chain must still have one head.
+    assert len(script.get_heads()) == 1
     # Linear: nothing else claims 0122 as its parent (M-67, M-68).
     children = [r.revision for r in script.walk_revisions()
                 if module.down_revision in (r.down_revision if isinstance(

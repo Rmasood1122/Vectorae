@@ -1,9 +1,11 @@
 """The call sheet: which leads a person may phone today, and what to say.
 
-This module chooses, screens and renders. It sends nothing, writes nothing and
-reads no clock (docs/features/daily-call-sheet.md). The boundary that matters:
-a phone that must stay hidden is removed BEFORE rendering -- `SheetEntry.phone`
-is None -- so no template, however it is changed later, can print it.
+Everything above `send_daily` chooses, screens and renders: it sends nothing,
+writes nothing and reads no clock (docs/features/daily-call-sheet.md). The
+boundary that matters: a phone that must stay hidden is removed BEFORE
+rendering -- `SheetEntry.phone` is None -- so no template, however it is
+changed later, can print it. `send_daily` is the one function that mails and
+stores, and it does nothing while CALL_SHEET_ENABLED is off.
 
 A phone is shown only when all four hold: the lead came from an imported
 licence file, its US state is on record, the account owner cleared that state
@@ -15,22 +17,37 @@ from __future__ import annotations
 import html as html_lib
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
+from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import Lead, LeadStatus, Product, Strategy
+from app.config import settings
+from app.core.logging import get_logger
+from app.db.models import (
+    CallSheetItem,
+    CallSheetRun,
+    Lead,
+    LeadStatus,
+    Product,
+    Strategy,
+    User,
+)
 from app.services import (
     business_dataset,
     call_script,
     domain_lookup,
+    email_sender,
     lead_timezone,
     person_names,
     sender_identity,
 )
+
+logger = get_logger("services.call_sheet")
 
 #: Builder's constants, not founder decisions (the spec says so).
 MAX_LEADS_PER_SHEET = 50
@@ -290,3 +307,142 @@ def render(entries: Sequence[SheetEntry], *, run_date: date, threshold: int, nea
         "<p>" + "<br>\n".join(html_lib.escape(line) for line in block) + "</p>"
         for block in blocks)
     return subject, html, text
+
+
+# -- delivery -----------------------------------------------------------------
+
+RUN_CLAIMED, RUN_SENT, RUN_EMPTY, RUN_FAILED = "claimed", "sent", "empty", "failed"
+
+
+def partition(leads: Sequence[Lead], items_by_lead: Mapping[uuid.UUID, Any],
+              cleared: frozenset[str], limit: int = MAX_LEADS_PER_SHEET,
+              ) -> tuple[list[Lead], list[Lead], int]:
+    """(new, resend, held_over). Pure.
+
+    NEW is a lead never listed. RESEND is a lead listed with its phone hidden
+    whose phone may be shown now. Every other lead was listed and is skipped.
+    Re-sends come first; the total is cut to `limit` and the rest is counted
+    as held over (they qualify again on the next date)."""
+    new: list[Lead] = []
+    resend: list[Lead] = []
+    for lead in leads:
+        item = items_by_lead.get(lead.id)
+        if item is None:
+            new.append(lead)
+        elif not item.phone_shown and phone_for(lead, cleared)[0] is not None:
+            resend.append(lead)
+    limit = max(0, limit)
+    total = len(new) + len(resend)
+    resend = resend[:limit]
+    new = new[:limit - len(resend)]
+    return new, resend, total - len(new) - len(resend)
+
+
+def _owner(db: Session) -> tuple[User | None, str]:
+    """(the account whose leads are listed, "") or (None, why there is none)."""
+    wanted = (settings.call_sheet_owner_email or "").strip().lower()
+    if not wanted:
+        return None, "no_owner"
+    owner = db.execute(
+        select(User).where(func.lower(User.email) == wanted)
+    ).scalars().first()
+    if owner is None:
+        return None, "owner_not_found"
+    if owner.is_suspended:
+        return None, "owner_suspended"
+    return owner, ""
+
+
+def send_daily(db: Session, today: date, *,
+               send: Callable[..., str] | None = None) -> dict:
+    """Mail today's call sheet to every configured recipient, at most once per
+    account per date, and remember which leads were listed.
+
+    Returns `{"skipped": <reason>}` when nothing was done, else the counts
+    that are also stored on the run row. `send` is `email_sender.send_email`
+    unless a caller passes its own (tests do)."""
+    if not settings.call_sheet_enabled:
+        return {"skipped": "disabled"}
+    targets, dropped = recipients(settings.call_sheet_recipients)
+    if not targets:
+        logger.warning("call_sheet_skipped", reason="no_recipients", dropped=dropped)
+        return {"skipped": "no_recipients"}
+    owner, reason = _owner(db)
+    if owner is None:
+        logger.warning("call_sheet_skipped", reason=reason)
+        return {"skipped": reason}
+    owner_id = owner.id
+
+    # The claim. This committed row is the only lock: no row lock is held
+    # while mail is sent, and a second run on this date fails the insert.
+    run = CallSheetRun(owner_id=owner_id, run_date=today, status=RUN_CLAIMED)
+    db.add(run)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.info("call_sheet_skipped", reason="already_run")
+        return {"skipped": "already_run"}
+    run_id = run.id
+
+    from app.services import system_settings  # noqa: PLC0415
+
+    scoring_on = bool(system_settings.get(db, "lead_scoring_enabled"))
+    bar = threshold(settings.call_sheet_score_threshold)
+    cleared = cleared_states(settings.call_sheet_states_cleared)
+    leads = select_leads(db, owner_id, bar)
+    lead_ids = [lead.id for lead in leads]
+    items = {
+        item.lead_id: item for item in db.execute(
+            select(CallSheetItem).where(CallSheetItem.owner_id == owner_id,
+                                        CallSheetItem.lead_id.in_(lead_ids))).scalars()
+    } if lead_ids else {}
+    new, resend, held_over = partition(leads, items, cleared)
+    entries = build_entries(db, [*resend, *new], cleared)
+    near = near_miss_count(db, owner_id, bar)
+    subject, html, text = render(entries, run_date=today, threshold=bar, near_misses=near,
+                                 held_over=held_over, scoring_on=scoring_on)
+
+    deliver = send or email_sender.send_email
+    sent = failed = 0
+    for target in targets:
+        try:
+            deliver(to=target, subject=subject, html=html, text=text)
+            sent += 1
+        except Exception as exc:  # noqa: BLE001 -- one refusal must not stop the rest
+            failed += 1
+            # The class only: the exception text can quote the address.
+            logger.warning("call_sheet_send_failed", run_id=str(run_id),
+                           error_class=type(exc).__name__)
+
+    shown = sum(1 for entry in entries if entry.phone is not None)
+    if sent:
+        # Written only after a mail went out: when every send failed, no lead
+        # is marked as listed, so the same leads are chosen on the next date.
+        phone_by_lead = {entry.lead_id: entry.phone for entry in entries}
+        for lead in new:
+            has_phone = phone_by_lead.get(lead.id) is not None
+            db.add(CallSheetItem(owner_id=owner_id, lead_id=lead.id, first_sent_on=today,
+                                 phone_shown=has_phone,
+                                 phone_shown_on=today if has_phone else None))
+        for lead in resend:
+            items[lead.id].phone_shown = True
+            items[lead.id].phone_shown_on = today
+
+    result = {
+        "recipients": len(targets), "dropped_recipients": dropped,
+        "sent": sent, "failed": failed,
+        "leads_new": len(new), "leads_resent": len(resend),
+        "phones_shown": shown, "phones_hidden": len(entries) - shown,
+        "near_misses": near, "held_over": held_over, "scoring_on": scoring_on,
+    }
+    status = RUN_FAILED if not sent else (RUN_SENT if entries else RUN_EMPTY)
+    run.status = status
+    run.finished_at = datetime.now(timezone.utc)
+    run.result_json = dict(result)
+    db.commit()
+    logger.info("call_sheet_run_finished", run_id=str(run_id), status=status,
+                sent=sent, failed=failed, leads_new=len(new), leads_resent=len(resend),
+                phones_shown=shown, phones_hidden=len(entries) - shown,
+                near_misses=near, held_over=held_over, scoring_on=scoring_on)
+    return result
