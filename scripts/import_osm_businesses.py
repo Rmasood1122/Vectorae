@@ -299,11 +299,8 @@ def _query_overpass(query: str, dry_run: bool = False) -> list[dict]:
     if dry_run:
         print(f"[dry-run] Overpass query:\n{query}", file=sys.stderr)
         return []
-    data = ("data=" + urllib.parse.quote(query)).encode()
-
-    # Import here to avoid top-level import in --list-trades path
     import urllib.parse  # noqa: PLC0415
-
+    data = ("data=" + urllib.parse.quote(query)).encode()
     req = urllib.request.Request(
         OVERPASS_URL,
         data=data,
@@ -438,9 +435,10 @@ def main(argv: list[str] | None = None) -> int:
             count = elements_to_csv(elements, trade_label, fh)
         print(f"Wrote {count} businesses to {args.out}", file=sys.stderr)
         print(f"\nNext step: upload via the Vectorae admin API:", file=sys.stderr)
-        print(f"  curl -X POST https://api.calendarharvest.com/admin/datasets/upload \\", file=sys.stderr)
-        print(f"       -H 'Authorization: Bearer <admin-token>' \\", file=sys.stderr)
-        print(f"       -F 'name=OSM {location_label} {\" \".join(trades)}' \\", file=sys.stderr)
+        trades_str = " ".join(trades)
+        print("  curl -X POST https://api.calendarharvest.com/admin/datasets/upload \\", file=sys.stderr)
+        print("       -H 'Authorization: Bearer <admin-token>' \\", file=sys.stderr)
+        print(f"       -F 'name=OSM {location_label} {trades_str}' \\", file=sys.stderr)
         print(f"       -F 'file=@{args.out}'", file=sys.stderr)
     else:
         trade_label = trades[0] if len(trades) == 1 else "contractor"
