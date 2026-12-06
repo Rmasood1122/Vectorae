@@ -410,3 +410,85 @@ def test_the_converters_cannot_reach_the_network_or_a_search_vendor(module):
     source = Path(module.__file__).read_text().lower()
     for word in FORBIDDEN:
         assert word not in source, f"{module.__name__} mentions {word}"
+
+
+# --------------------------------------------------------------------------
+# California: a file that does not look the way the guesses expect
+# --------------------------------------------------------------------------
+
+def test_cslb_a_status_column_is_never_taken_for_the_licence_number(tmp_path, capsys):
+    """F19: 'License Status' starts with 'license', so it was bound as the
+    licence number: every row got the number 'Active' and all but one were
+    dropped as duplicates, exit 0."""
+    header = ["License Status", "License Type", "Business Name", "Business Phone", "State",
+              "Zip Code", "City", "Name Type"]
+    rows = [["Active", "C-20", f"SAMPLE AIR {n} INC", f"(916) 555-01{n:02d}", "CA", "95814",
+             "SAMPLETOWN", "Business"] for n in range(1, 3)]
+    code, out = run_cslb(tmp_path, rows, header=header)
+    assert code == 2 and not out.exists()
+    assert "license_number" in capsys.readouterr().err
+
+
+def test_cslb_headers_are_matched_whole_never_by_their_first_word():
+    headers = ["LicNo", "License Status", "Name Type", "Phone Type", "State Board", "Class Type"]
+    with pytest.raises(tdlr.ColumnError):
+        cslb.columns(headers, {})
+    found = cslb.columns(headers, {"license_number": "LicNo"})
+    assert found["license_number"] == "LicNo"
+    assert [found[f] for f in ("company", "phone", "state", "classification")] == [None] * 4
+    # the Texas script keeps its looser matching: that is its behaviour on master
+    assert tdlr.find_columns(TDLR_HEADER, {})["expires"] == "LICENSE EXPIRATION DATE (MMDDCCYY)"
+
+
+def test_cslb_licence_numbers_join_whatever_their_leading_zeros(tmp_path):
+    """E13: 0012345 in one file and 12345 in the other is one licence."""
+    row = cslb_row(1)
+    row[0] = "0012345"
+    code, out = run_cslb(tmp_path, [row, ["12345"] + cslb_row(2)[1:]],
+                         [["12345", "SAMPLE, ROBIN", "Partner"]])
+    assert code == 0
+    written = read_out(out)
+    assert len(written) == 1, "the second row is the same licence"
+    assert (written[0]["license_number"], written[0]["client_name"], written[0]["title"]) == (
+        "0012345", "Robin Sample", "Partner")
+
+
+def test_cslb_a_state_that_is_not_a_code_is_never_written_as_one(tmp_path, capsys):
+    """E14: 'California' used to be written as 'Sampletown CALIFORNIA 95814',
+    which the importer cannot read."""
+    header = CSLB_HEADER + ["State"]
+    rows = [cslb_row(1) + ["California"], cslb_row(2) + ["Calif."], cslb_row(3) + ["CA"]]
+    code, out = run_cslb(tmp_path, rows, header=header)
+    assert code == 0
+    assert [r["city_state_zip"] for r in read_out(out)] == [
+        "Sampletown CA 95814", "Sampletown", "Sampletown CA 95814"]
+    assert "1 state not a two-letter code" in capsys.readouterr().out
+
+
+def test_cslb_refuses_to_write_over_a_file_it_reads(tmp_path, capsys):
+    """E15."""
+    src = write_csv(tmp_path / "licences.csv", CSLB_HEADER, [cslb_row(1)])
+    people = write_csv(tmp_path / "people.csv", PERSONNEL_HEADER,
+                       [["900001", "SAMPLE, ROBIN", "Partner"]])
+    before = src.read_bytes(), people.read_bytes()
+    assert cslb.main([str(src), "-o", str(src)]) == 2
+    assert cslb.main([str(src), "--personnel", str(people), "-o", str(people)]) == 2
+    assert (src.read_bytes(), people.read_bytes()) == before
+    assert "would overwrite" in capsys.readouterr().err
+
+
+def test_cslb_says_when_the_file_was_not_utf8(tmp_path, capsys):
+    """E11: bytes that are not UTF-8 are replaced, which changes names. The
+    script must say so instead of writing them silently."""
+    src = tmp_path / "licences.csv"
+    body = ",".join(CSLB_HEADER) + "\n" + ",".join(
+        ["900001", "CAF\xe9 COOLING", "(916) 555-0101", "SAMPLETOWN", "95814", "SACRAMENTO",
+         "C-20 HVAC", "12/31/2028"]) + "\n"
+    src.write_bytes(body.encode("cp1252"))
+    out = tmp_path / "out.csv"
+    assert cslb.main([str(src), "-o", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "warning: 1 row holds text that was not UTF-8" in printed
+    clean = write_csv(tmp_path / "clean.csv", CSLB_HEADER, [cslb_row(1)])
+    assert cslb.main([str(clean), "-o", str(out)]) == 0
+    assert "not UTF-8" not in capsys.readouterr().out

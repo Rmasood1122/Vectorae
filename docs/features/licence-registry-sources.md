@@ -113,6 +113,12 @@ are equally unverified. The safety net:
    `license_number` in the licence file; `license_number`, `name` and `role`
    in the personnel file.
 4. An optional column that is not found is named in a `note:` line.
+5. A header matches only when it **is** one of the candidate texts, with case
+   and punctuation folded. The Texas script also accepts a header that starts
+   with a candidate; the California script does not, because a file with
+   `License Status` and no number column was read as if the status were the
+   number: every row got the number `Active` and all but one were dropped as
+   duplicates, exit 0. Such a file now stops with exit code 2.
 
 Defaults, licence file: `license_number`, `company`, `phone`, `city`,
 `state`, `zip`, `county`, `classification`, `expires`. Personnel file:
@@ -123,10 +129,28 @@ State handling: when the licence file has a state column, the row's own value
 is used, and a row with a blank state is written with no state (not guessed).
 Only when the file has **no** state column is every row written as `CA`, and
 the script prints that it did so. A CSLB licensee can have an address outside
-California, so the first real run should check this. `city_state_zip` is
+California, so the first real run should check this. A state is written
+only as a two-letter code: `California` becomes `CA`, and any other value
+that is not two letters is not written as a state (the rows are counted in a
+`note:` line). `city_state_zip` is
 written as `City ST ZIP` — the one shape the dataset import reads a state
 from (`business_dataset.split_city_state_zip`) — so a row with no zip carries
 no state either.
+
+Other California behaviour:
+
+- **The two files are joined on the licence number without leading zeros**, so
+  `0012345` in one file and `12345` in the other are one licence. The number
+  is written as the licence file has it.
+- **The output may not be a file being read.** `-o` naming the licence file
+  or the personnel file stops with exit code 2 before anything is written.
+- **Text that is not UTF-8 is replaced, and the script says so.** Both scripts
+  read with undecodable bytes replaced, which changes a name. The California
+  script prints `warning: N rows hold text that was not UTF-8`; the file is
+  still written. The Texas script prints no such warning (unchanged).
+- **A file with no rows, or with every row filtered out, is written with a
+  header only and exit code 0** (both scripts; the phone check needs at least
+  one row). The printed `fill report: 0 rows` is the only sign.
 
 ## Importing the output (not done here)
 
@@ -166,5 +190,8 @@ switch-off, the 40% case, zero matching rows. California: title only from the
 role, blank role, no personnel row, several people on a licence, same header
 as Texas, Bulk Import parser accepts the output, dataset normalising to
 `ca`/`US`, the state column, filters, duplicate licence numbers, unknown
-headers and both override flags, refusal with no phones.
+headers and both override flags, refusal with no phones, a status column
+never taken for the licence number, whole-header matching, leading zeros in
+the join, a state name, an output path that is an input, and the not-UTF-8
+warning.
 `tests/test_tdlr_to_vectorae.py` is unchanged and still passes.

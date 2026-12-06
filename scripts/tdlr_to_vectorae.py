@@ -91,11 +91,14 @@ def norm_header(text: str) -> str:
 def find_columns(headers: list[str], overrides: dict[str, str],
                  fields: dict[str, list[str]] | None = None,
                  required: tuple[str, ...] | None = None,
-                 flag: str = "--column") -> dict[str, str | None]:
+                 flag: str = "--column", prefix: bool = True) -> dict[str, str | None]:
     """Field -> the CSV header that holds it (None when absent).
 
     `fields`, `required` and `flag` default to this script's own; another
-    converter (scripts/cslb_to_vectorae.py) passes its own."""
+    converter (scripts/cslb_to_vectorae.py) passes its own. `prefix=False`
+    matches a header only when it is, in full, one of the candidate texts: a
+    header that merely starts with one ("License Status" for "license") is
+    then never taken."""
     fields = FIELDS if fields is None else fields
     required = REQUIRED if required is None else required
     by_norm = {norm_header(h): h for h in headers}
@@ -117,7 +120,7 @@ def find_columns(headers: list[str], overrides: dict[str, str],
             if exact and exact not in used:
                 match = exact
                 break
-        if match is None:
+        if match is None and prefix:
             for cand in candidates:
                 match = next((h for n, h in by_norm.items()
                               if n.startswith(cand + " ") and h not in used), None)

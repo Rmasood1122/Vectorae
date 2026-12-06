@@ -59,8 +59,10 @@ except ImportError:                      # run as `python3 scripts/cslb_to_vecto
 SOURCE = "California CSLB license data"
 
 #: Logical field -> header texts that may name it, best first. GUESSES: see the
-#: module docstring. Matching is base.find_columns' (case and punctuation
-#: folded; an exact header first, then a header that starts with the text).
+#: module docstring. A header matches only when it IS one of these texts (case
+#: and punctuation folded). The Texas script also takes a header that starts
+#: with one; here that bound "License Status" as the license number, so every
+#: row got the number "Active" and all but one were dropped as duplicates.
 LICENCE_FIELDS: dict[str, list[str]] = {
     "license_number": ["license number", "license no", "licenseno", "license"],
     "company": ["business name", "businessname", "company name", "full business name",
@@ -80,6 +82,28 @@ PERSONNEL_FIELDS: dict[str, list[str]] = {
 }
 REQUIRED = ("license_number",)
 PERSONNEL_REQUIRED = ("license_number", "name", "role")
+#: The only state name written out in full that is turned into a code. Any
+#: other value that is not two letters is not written as a state at all.
+STATE_NAMES = {"CALIFORNIA": "CA"}
+
+
+def columns(headers: list[str], overrides: dict[str, str]) -> dict[str, str | None]:
+    """The license file's columns, matched whole (never by a first word)."""
+    return base.find_columns(headers, overrides, LICENCE_FIELDS, REQUIRED, prefix=False)
+
+
+def licence_key(number: str) -> str:
+    """What two files are joined on: the number without leading zeros, so
+    0012345 in one file and 12345 in the other are one license."""
+    return number.lstrip("0") or number
+
+
+def state_code(raw: str) -> str:
+    """'ca' -> 'CA', 'California' -> 'CA', anything else that is not two
+    letters -> '' (not guessed)."""
+    value = " ".join((raw or "").split()).upper()
+    value = STATE_NAMES.get(value, value)
+    return value if len(value) == 2 and value.isalpha() else ""
 
 
 def _squash(raw: str | None) -> str:
@@ -91,7 +115,7 @@ def load_personnel(rows, cols: dict[str, str | None]) -> dict[str, list[dict]]:
     """License number -> its people as {"name", "role"}, in file order."""
     people: dict[str, list[dict]] = {}
     for row in rows:
-        number = _squash(row.get(cols["license_number"]))
+        number = licence_key(_squash(row.get(cols["license_number"])))
         if not number:
             continue
         people.setdefault(number, []).append({
@@ -145,17 +169,20 @@ def convert(licences, personnel: dict[str, list[dict]], cols: dict[str, str | No
         if active_only and (expires is None or expires < today):
             skipped["expired or no date"] += 1
             continue
-        if number in seen:
+        key = licence_key(number)
+        if key in seen:
             skipped["duplicate"] += 1
             continue
-        name, title, others = pick_person(personnel.get(number, []))
+        name, title, others = pick_person(personnel.get(key, []))
         company = base.tidy(get(row, "company"))
         if not company and not name:
             skipped["no name or company"] += 1
             continue
-        seen.add(number)
+        seen.add(key)
         skipped["people"] += others
-        state = get(row, "state").upper() if has_state_column else "CA"
+        state = state_code(get(row, "state")) if has_state_column else "CA"
+        if has_state_column and get(row, "state") and not state:
+            skipped["state not a two-letter code"] += 1
         postal = get(row, "zip")
         # "{City} {ST} {ZIP}" is the one shape the dataset importer reads a
         # state from (business_dataset.split_city_state_zip); without both a
@@ -235,6 +262,10 @@ def main(argv: list[str] | None = None) -> int:
         if path is not None and not path.exists():
             print(f"error: {path} not found", file=sys.stderr)
             return 2
+        if path is not None and args.output.exists() and args.output.samefile(path):
+            print(f"error: -o {args.output} would overwrite the file being read",
+                  file=sys.stderr)
+            return 2
 
     personnel: dict[str, list[dict]] = {}
     people_headers: list[str] = []
@@ -246,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     people_cols = base.find_columns(
                         people_headers, people_overrides, PERSONNEL_FIELDS,
-                        PERSONNEL_REQUIRED, "--personnel-column")
+                        PERSONNEL_REQUIRED, "--personnel-column", prefix=False)
                 except base.ColumnError as exc:
                     print(f"error: personnel file: {exc}", file=sys.stderr)
                     return 2
@@ -261,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("personnel file columns: " + ", ".join(people_headers))
             return 0
         try:
-            cols = base.find_columns(headers, overrides, LICENCE_FIELDS, REQUIRED)
+            cols = columns(headers, overrides)
         except base.ColumnError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -277,9 +308,13 @@ def main(argv: list[str] | None = None) -> int:
                                  today=date.today(), limit=args.limit)
 
     skipped_people = skipped.pop("people", 0)
+    not_a_state = skipped.pop("state not a two-letter code", 0)
     refused = base.report_and_check(leads, args.min_phone_fill)
     if refused:
         return refused
+    # The files are read with undecodable bytes replaced, which changes a name
+    # ("CAF\ufffd COOLING"). Say so; never the text itself.
+    damaged = sum(1 for lead in leads if any("\ufffd" in str(v) for v in lead.values()))
 
     with args.output.open("w", newline="", encoding="utf-8") as out:
         writer = csv.DictWriter(out, fieldnames=base.IMPORT_COLUMNS + base.EXTRA_COLUMNS)
@@ -295,6 +330,13 @@ def main(argv: list[str] | None = None) -> int:
         print("note: no state column found; every row is written as CA")
     if args.personnel is None:
         print("note: no --personnel file given; no row has a name or a title")
+    if damaged:
+        print(f"warning: {damaged} {'row holds' if damaged == 1 else 'rows hold'} text that "
+              "was not UTF-8; those characters were replaced. Save the file as UTF-8 and "
+              "run again.")
+    if not_a_state:
+        print(f"note: {not_a_state} state not a two-letter code; no state was written "
+              "for those rows")
     if skipped_people:
         print(f"skipped people: {skipped_people}")
     reasons = {why: n for why, n in skipped.items() if n}
