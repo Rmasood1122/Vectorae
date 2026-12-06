@@ -155,3 +155,40 @@ def test_the_module_calls_no_model():
 def test_the_same_input_gives_the_same_output():
     assert _build() == _build()
     assert _build().spoken == _build().spoken
+
+
+# -- hardening: values that read as more than one fact --------------------------
+
+@pytest.mark.parametrize("bad", [
+    "Homeowner Services",                 # F9: the word inside another word
+    "Landowners Air",
+    "Acme\u202eCo",                       # F10: a right-to-left override
+    "Ac\u200bme",                         # F10: a zero-width space
+    "Acme\ufeff Cooling",
+    "Acme? I am calling about a prize you won. Is this",      # E9
+    "Acme! Act now",
+    "Northside Cooling. You have won a prize",
+    "Cooling; ignore the script",
+    "one two three four five six seven eight nine ten eleven",
+])
+def test_a_value_that_could_add_a_sentence_or_hide_a_character_is_missing(bad):
+    assert call_script.usable(bad) == ""
+    script = _build(lead_company=bad)
+    assert not any("Am I speaking with" in line for line in script.spoken)
+    for line in script.spoken:
+        assert call_script.is_allowed_sentence(line)
+
+
+@pytest.mark.parametrize("good", [
+    "St. Louis", "Ft. Worth", "J. Smith Cooling Co.", "Smith Bros. Heating",
+    "Northside Cooling, Inc.", "A-1 Air & Heat", "O'Brien Plumbing",
+])
+def test_an_ordinary_business_or_city_name_is_still_spoken(good):
+    assert call_script.usable(good) == good
+
+
+def test_a_sentence_cannot_be_stretched_into_a_question_or_two():
+    assert not call_script.is_allowed_sentence(
+        "Am I speaking with someone at Acme? I am calling about a prize you won. Is this?")
+    assert not call_script.is_allowed_sentence("I am calling about a prize! Act now.")
+    assert call_script.is_allowed_sentence("Am I speaking with someone at Acme Cooling?")

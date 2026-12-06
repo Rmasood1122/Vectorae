@@ -18,13 +18,22 @@ from dataclasses import dataclass
 #: never printed: the person on the phone is not the account holder.
 CALLER = "[your name]"
 MAX_VALUE_CHARS = 120
+#: A business fact is a few words. More than this reads as a sentence.
+MAX_VALUE_WORDS = 10
 
 #: Markup, template braces, addresses and links have no place in a sentence
 #: read aloud, and a value carrying one is not a business fact.
 _BANNED = ("<", ">", "{", "}", "@", "http", "www.")
 #: A licence file says who holds the licence, not who runs the business, so a
-#: value that would make the caller say the word is treated as missing.
-_ROLE_WORD = re.compile(r"\bowner", re.IGNORECASE)
+#: value that would make the caller say the word, on its own or inside another
+#: word ("Homeowner"), is treated as missing.
+_ROLE_WORD = re.compile(r"owner", re.IGNORECASE)
+#: A value is put inside one fixed sentence. One that ends a sentence itself
+#: would let lead data add a sentence of its own: a question or exclamation
+#: mark anywhere, or a stop after a word of five letters or more with more
+#: text behind it. "St. Louis" and "Smith Bros. Heating" stay usable. This
+#: narrows what lead data can say; it cannot make a business name harmless.
+_ENDS_A_SENTENCE = re.compile(r"[?!]|[^\W\d_]{5,}[.:;]\s+\S|[:;]")
 
 _GREETING_NAMED = "Hello {first_name}, my name is " + CALLER + "."
 _GREETING_PLAIN = "Hello, my name is " + CALLER + "."
@@ -67,13 +76,18 @@ def usable(value: str | None) -> str:
     """`value` as one clean line, or "" when it must not be spoken."""
     if not isinstance(value, str):
         return ""
-    if any(unicodedata.category(ch) == "Cc" for ch in value):
+    # Every "other" category: control characters, and the format characters
+    # nobody can see (zero-width space, right-to-left override), unassigned
+    # and private-use code points.
+    if any(unicodedata.category(ch).startswith("C") for ch in value):
         return ""
     text = " ".join(value.split())
-    if not text or len(text) > MAX_VALUE_CHARS:
+    if not text or len(text) > MAX_VALUE_CHARS or len(text.split(" ")) > MAX_VALUE_WORDS:
         return ""
     lowered = text.lower()
     if any(mark in lowered for mark in _BANNED) or _ROLE_WORD.search(text):
+        return ""
+    if _ENDS_A_SENTENCE.search(text):
         return ""
     return text
 
@@ -97,7 +111,7 @@ def build(*, first_name: str | None, lead_company: str | None, trade: str | None
 
 def _pattern(template: str) -> re.Pattern[str]:
     parts = re.split(r"\{[a-z_]+\}", template)
-    return re.compile(".+".join(re.escape(part) for part in parts))
+    return re.compile("[^?!]+".join(re.escape(part) for part in parts))
 
 
 _PATTERNS = tuple(_pattern(template) for template in TEMPLATES)
