@@ -495,6 +495,41 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         if enrollment.status is not EnrollmentStatus.STOPPED:
             engine.stop_enrollment(session, enrollment, reason="suppressed")
         return "cancelled_suppressed"
+    # ---- One cold opener per person per channel ----------------------------
+    # app/services/first_touch_guard.py. A lead enrolled in more than one
+    # sequence held one independently-eligible step-1 message per sequence,
+    # and nothing asked whether the person had already been cold-opened:
+    # `already_sent` and the SENDING claim below are per MESSAGE ROW. One lead
+    # received two different openers two minutes apart on 2026-12-01.
+    # CANCELLED, not held: a second opener never becomes correct to send. The
+    # enrollment is STOPPED too, or step 2 goes out as a "follow-up" to a
+    # conversation that never happened -- the defect already fixed for
+    # rejected first touches. Placed with the other cancelling gates and
+    # before every holding gate (see the plan-entitlement note below). A
+    # lookup error fails CLOSED: deferred an hour, never sent unchecked.
+    from app.services import first_touch_guard  # noqa: PLC0415
+
+    if first_touch_guard.is_first_touch(message):
+        try:
+            opened_by = first_touch_guard.earlier_first_touch(session, lead, message)
+        except Exception:
+            logger.exception("first-touch check failed for message %s -- deferred", message_id)
+            session.rollback()
+            message = session.get(Message, message_id)
+            message.scheduled_at = now + timedelta(hours=1)
+            message.error = ("first-touch check could not be run -- deferred (fails closed)")
+            session.commit()
+            return first_touch_guard.SEND_RESULT_DEFERRED
+        if opened_by is not None:
+            message.status = MessageStatus.CANCELLED
+            message.error = first_touch_guard.error_text(opened_by)[:1000]
+            _audit(session, strategy, lead, message, first_touch_guard.AUDIT_BLOCKED,
+                   extra={"opened_by_message": str(opened_by)})
+            session.commit()
+            if enrollment.status is not EnrollmentStatus.STOPPED:
+                engine.stop_enrollment(session, enrollment,
+                                       reason=first_touch_guard.STOP_REASON)
+            return first_touch_guard.SEND_RESULT
     if champion_tracker.enabled(session):
         stale = champion_tracker.staleness_hold(session, lead, now)
         if stale is not None:
