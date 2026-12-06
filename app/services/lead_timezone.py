@@ -189,6 +189,27 @@ _BR_STATES: dict[tuple[str, str], str] = {
 }
 
 
+#: US state NAMES whose zone may be read with NO country beside them
+#: (GAP-OUT-12). Two-letter codes are deliberately absent: the code space
+#: collides across the four state tables and with the single-zone countries --
+#: "ca" is California and Canada, "de" Delaware and Germany, "in" Indiana and
+#: India, "wa" Washington and Western Australia, "pa" Pennsylvania and Para,
+#: "ma" Massachusetts and Maranhao -- and guessing one sends mail at the wrong
+#: hour on the wrong continent, which is the defect, not the fix. "georgia" is
+#: left out because it is also a country (Asia/Tbilisi).
+_BARE_US_STATE_NAMES: dict[str, str] = {
+    full: zone for (_code, full), zone in _US_STATES.items() if full != "georgia"
+}
+
+
+def us_state_zone(state) -> str | None:
+    """Primary zone for a FULL US state name standing on its own; None for a
+    bare two-letter code, for "Georgia", and for anything else."""
+    if not isinstance(state, str):
+        return None
+    return _BARE_US_STATE_NAMES.get(_norm(state))
+
+
 def _index(table: dict[tuple[str, str], str]) -> dict[str, str]:
     out = {}
     for (code, name), zone in table.items():
@@ -250,12 +271,7 @@ def zone_for_place(text: str) -> str | None:
     if zone:
         return zone
     # A bare US state name ("Texas") -- "georgia" is also a country, so not it.
-    name = _norm(parts[0])
-    if name != "georgia":
-        for (_code, full), zone in _US_STATES.items():
-            if name == full:
-                return zone
-    return None
+    return us_state_zone(parts[0])
 
 
 # --------------------------------------------------------------------------
@@ -288,6 +304,14 @@ def _from_dict(d: dict) -> tuple[str, str] | None:
     zone = zone_for(country, state)
     if zone:
         return zone, f"location: {str(state).strip()}, {str(country).strip()}"
+    # Last resort inside the lead's own data: a full US state name with no
+    # country beside it. A US state IS evidence of the United States, and
+    # refusing it left the lead in the deployment default -- UTC, whose 09:00
+    # send window opens at 04:00 US Eastern (GAP-OUT-12). A row that names a
+    # country is never overridden here, even one we hold no table for.
+    bare = us_state_zone(state)
+    if bare and not _norm(country):
+        return bare, f"location: {str(state).strip()}"
     return None
 
 

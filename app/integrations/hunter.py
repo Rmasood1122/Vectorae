@@ -16,8 +16,10 @@ import logging
 
 from app.config import settings
 from app.integrations.base import (
+    DomainMatch,
     EmailVerificationStatus,
     EmailVerifier,
+    PersonCandidate,
     VerificationResult,
     register_email_verifier,
 )
@@ -36,6 +38,45 @@ _STATUS_MAP = {
     "webmail": EmailVerificationStatus.RISKY,
     "unknown": EmailVerificationStatus.UNKNOWN,
 }
+#: How many people to ask a domain search for. Free: see find_domain's
+#: docstring for the measurement. Imported by app/services/domain_lookup.py
+#: so the spec, the test and the request all name one number.
+DOMAIN_SEARCH_LIMIT = 10
+
+
+def _candidates(emails) -> tuple[PersonCandidate, ...]:
+    """Hunter's `emails[]` -> PersonCandidate rows, keeping the provider's
+    order (the filter and the ranking are the caller's job, deliberately: a
+    title is evidence about a person, and only the caller knows which person
+    the lead is about).
+
+    A row that is not a dict is SKIPPED rather than raised on: a provider
+    shape change must cost the people, never the domain the same response
+    carries.
+    """
+    out: list[PersonCandidate] = []
+    for row in emails or []:
+        if not isinstance(row, dict):
+            continue
+        out.append(PersonCandidate(
+            email=(row.get("value") or "").strip() or None,
+            first_name=(row.get("first_name") or "").strip() or None,
+            last_name=(row.get("last_name") or "").strip() or None,
+            # `position` is Hunter's normalised title; `position_raw` is what
+            # the page said. Prefer the normalised one and fall back.
+            position=((row.get("position") or "").strip()
+                      or (row.get("position_raw") or "").strip() or None),
+            seniority=(row.get("seniority") or "").strip().lower() or None,
+            department=(row.get("department") or "").strip().lower() or None,
+            decision_maker=row.get("decision_maker") is True,
+            confidence=(int(row["confidence"])
+                        if isinstance(row.get("confidence"), (int, float)) else None),
+            type=(row.get("type") or "").strip().lower() or None,
+            linkedin=(row.get("linkedin") or "").strip() or None,
+        ))
+    return tuple(out)
+
+
 _RESULT_MAP = {
     "deliverable": EmailVerificationStatus.DELIVERABLE,
     "risky": EmailVerificationStatus.RISKY,
@@ -98,18 +139,37 @@ class HunterAdapter(BaseHttpAdapter, EmailVerifier):
         data = self._get("/email-finder", {"domain": domain, "full_name": full_name})
         return (data.get("data") or {}).get("email")
 
-    def find_domain(self, company: str) -> tuple[str | None, str | None]:
+    def find_domain(self, company: str) -> DomainMatch:
         """A company's web domain from its NAME (Hunter Domain Search with
-        `company` instead of `domain`): (domain, the organisation name Hunter
-        matched). Used for registry records that carry no website. Cached like
-        every other call; limit=1 keeps the payload small. The caller decides
-        whether the matched organisation is really this business."""
+        `company` instead of `domain`), plus the PEOPLE the same response
+        carries: (domain, the organisation Hunter matched, candidates).
+
+        Used for registry records that carry no website. Cached like every
+        other call. The caller decides whether the matched organisation is
+        really this business, and whether any named person is this lead's
+        person -- see app/services/domain_lookup.py.
+
+        `limit` is DOMAIN_SEARCH_LIMIT, not 1. Measured on this account on
+        2026-12-06: 50 domains attempted, 29 resolved, 136 emails returned,
+        and the credit counter moved exactly 29, with `X-Credits-Used: 1` per
+        call. The unit is therefore ONE CREDIT PER DOMAIN THAT RESOLVES --
+        not per email and not per request -- so asking for ten people costs
+        exactly what asking for one cost, and a domain that resolves to
+        nothing costs nothing. Hunter's own published credit models say
+        otherwise; the counter is the measurement. No `type` filter is sent:
+        the response shape stays byte-identical to the call this replaces, so
+        the change cannot move which domains resolve, and the
+        personal/generic split is applied locally where it is testable
+        offline.
+        """
         if not company or not company.strip():
-            return None, None
-        data = self._get("/domain-search", {"company": company.strip(), "limit": 1})
+            return DomainMatch()
+        data = self._get("/domain-search",
+                         {"company": company.strip(), "limit": DOMAIN_SEARCH_LIMIT})
         payload = data.get("data") or {}
         domain = (payload.get("domain") or "").strip().lower() or None
-        return domain, payload.get("organization")
+        return DomainMatch(domain, payload.get("organization"),
+                           _candidates(payload.get("emails")))
 
     def verify(self, email: str) -> VerificationResult:
         """Deliverability verification — the mandatory gate."""
