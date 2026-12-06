@@ -274,6 +274,22 @@ class TestWhoseTitleItIs:
         record = lead.enrichment_json["domain_lookup"]["people"]
         assert record["replaced_name"] == "Texadia Home Technologies LLC"
 
+    def test_a_first_name_only_candidate_cannot_be_matched_to_a_named_lead(self):
+        """No surname means no identity to compare, so it can never be said to
+        be THIS lead's person -- only a lead with nobody on file may adopt
+        it (the greeting and the title both work off a first name)."""
+        only_first = person(last_name=None)
+        assert dl.candidate_usable(only_first) is True
+
+        class Named:
+            full_name, title, company = "John A Smith", None, COMPANY
+
+        class Nameless:
+            full_name, title, company = None, None, COMPANY
+
+        assert dl.choose_person(Named, [only_first])[:2] == (None, "another_person")
+        assert dl.choose_person(Nameless, [only_first])[0] is only_first
+
     def test_an_existing_title_is_never_overwritten(self, db_session, verified_strategy):
         batch, lead = _batch_with(db_session, verified_strategy, full_name="John A Smith",
                                   title="Owner")
