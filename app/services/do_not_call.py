@@ -4,10 +4,13 @@ Spec: docs/features/do-not-call.md.
 
 One press does three things in ONE transaction:
 
-1. adds the lead's phone to `suppression_list` in the canonical form
-   (`lead_tasks.suppression_phone`). The list is deployment-wide and nothing
-   in the product deletes a row, so the number is never sourced, called or
-   messaged again by any account;
+1. adds the lead's phone to `suppression_list` in every form `phone_forms`
+   gives: '+digits' as written and, for a US-shaped number, the same number
+   with and without the leading 1. `is_suppressed` compares digits, so both
+   spellings must be on the list for a lead that stores the other one to be
+   blocked. The list is deployment-wide and nothing in the product deletes a
+   row, so the number is never sourced, called or messaged again by any
+   account;
 2. appends one `consent_events` row (kind `suppressed`, channel `phone`), the
    dated record of who pressed and when. It is kept when the account is erased;
 3. stops outreach to this lead: the lead moves to DROPPED where the transition
@@ -30,6 +33,7 @@ ResourceNotFoundError (404).
 
 from __future__ import annotations
 
+import re
 import uuid
 
 from fastapi import HTTPException
@@ -56,6 +60,48 @@ STOP_KEPT = "suppressed_do_not_call"
 
 LEDGER_DETAIL = "do not call request recorded by a caller"
 
+#: Builder's bounds, not a numbering-plan check: fewer digits than any
+#: subscriber number, or more than E.164 allows, is not a phone number. A value
+#: outside them ("N/A", "call office", "12345") must never reach the shared
+#: list, where it would match every lead of every account carrying that text.
+MIN_DIGITS, MAX_DIGITS = 7, 15
+_EXTENSION = re.compile(r"\s*(?:extension|ext\.?|x|#)\s*\d{1,8}\s*$", re.IGNORECASE)
+_BETWEEN_NUMBERS = re.compile(r"\s*(?:[/;,|]|\bor\b)\s*", re.IGNORECASE)
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"[^0-9]", "", _EXTENSION.sub("", text))
+
+
+def phone_forms(phone: str | None) -> list[str]:
+    """Every '+digits' form `phone` is listed under, the number as written
+    first; [] when the value holds no phone number.
+
+    * an extension ("x12", "ext 4") is dropped: the base number is the phone;
+    * two numbers in one value ("A / B") are both listed, but only when each
+      part is a whole number on its own -- "512/555-0142" is one number;
+    * ten digits, and eleven that start with 1, are the same US number, so
+      each gives both spellings. A ten-digit number of another country gains
+      a '+1' twin it does not need; that errs towards not calling.
+    """
+    raw = (phone or "").strip()
+    if not raw:
+        return []
+    parts = [_digits(part) for part in _BETWEEN_NUMBERS.split(raw) if part.strip()]
+    if len(parts) < 2 or not all(10 <= len(part) <= MAX_DIGITS for part in parts):
+        parts = [_digits(raw)]
+    forms: list[str] = []
+    for digits in parts:
+        if not MIN_DIGITS <= len(digits) <= MAX_DIGITS:
+            continue
+        twins = [digits]
+        if len(digits) == 10:
+            twins.append("1" + digits)
+        elif len(digits) == 11 and digits.startswith("1"):
+            twins.append(digits[1:])
+        forms += [f"+{twin}" for twin in twins if f"+{twin}" not in forms]
+    return forms
+
 
 def _recorded() -> dict:
     return {"status": "recorded"}
@@ -73,25 +119,30 @@ def _owned_lead(db: Session, owner: User, lead_id: uuid.UUID) -> Lead:
     return lead
 
 
-def _suppress_phone(db: Session, lead: Lead, phone: str) -> bool:
-    """Add the suppression row unless the number is already listed in any
-    format. Returns whether THIS call added it.
+def _suppress_phone(db: Session, forms: list[str]) -> bool:
+    """Add a suppression row for each form that is not already listed in any
+    format. Returns whether THIS call added the first one, the number as the
+    lead writes it; a form added only to cover the other spelling is not a
+    new request.
 
-    The insert sits in a savepoint: two presses racing on the unique `phone`
+    Each insert sits in a savepoint: two presses racing on the unique `phone`
     column must not lose the status change that follows, so only the savepoint
     is rolled back and the loser is treated as already listed.
     """
     from app.workers.lead_tasks import is_suppressed  # noqa: PLC0415 - worker module
 
-    if is_suppressed(db, phone=lead.phone):
-        return False
-    try:
-        with db.begin_nested():
-            db.add(SuppressionEntry(phone=phone, reason=REASON))
-            db.flush()
-    except IntegrityError:
-        return False
-    return True
+    added_as_written = False
+    for index, form in enumerate(forms):
+        if is_suppressed(db, phone=form):
+            continue
+        try:
+            with db.begin_nested():
+                db.add(SuppressionEntry(phone=form, reason=REASON))
+                db.flush()
+        except IntegrityError:
+            continue
+        added_as_written = added_as_written or index == 0
+    return added_as_written
 
 
 def _stop_outreach(db: Session, lead: Lead) -> str:
@@ -116,21 +167,20 @@ def mark(db: Session, *, owner: User, actor: User | None, lead_id: uuid.UUID) ->
 
     Raises ResourceNotFoundError (404) for a lead that is missing or belongs
     to another account, and HTTPException 422 `lead_has_no_phone` when there
-    is no number to stop calling; neither writes anything. Otherwise commits
+    is no number to stop calling (none on record, or a value that is not a
+    phone number); neither writes anything. Otherwise commits
     once and returns `{"status": "recorded"}`, whether or not the number was
     already listed.
     """
-    from app.workers.lead_tasks import suppression_phone  # noqa: PLC0415 - worker module
-
     lead = _owned_lead(db, owner, lead_id)
-    phone = suppression_phone(lead.phone)
-    if phone is None:
+    forms = phone_forms(lead.phone)
+    if not forms:
         raise HTTPException(status_code=422, detail={
             "error": "lead_has_no_phone",
-            "message": "This lead has no phone number on record, so there is "
+            "message": "This lead has no usable phone number on record, so there is "
                        "nothing to stop calling."})
 
-    added = _suppress_phone(db, lead, phone)
+    added = _suppress_phone(db, forms)
     if added:
         consent.record(db, lead=lead, kind=consent.SUPPRESSED, channel=consent.PHONE,
                        source=SOURCE, identifier=lead.phone, actor=actor,

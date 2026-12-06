@@ -26,6 +26,9 @@ from app.services import sequence_completion
 
 PHONE = "+1 (512) 555-0142"
 CANONICAL = "+15125550142"
+#: The same US number written with no country code. Both spellings are listed
+#: by one press (F4: a lead that stores the other spelling must be blocked too).
+TWIN = "+5125550142"
 DIGITS = "15125550142"
 
 
@@ -97,10 +100,10 @@ def test_a_press_records_one_suppression_row_and_one_ledger_row(
     assert response.status_code == 200, response.text
     assert response.json() == {"status": "recorded"}
     rows = _suppressions(db_session)
-    assert len(rows) == 1
-    assert rows[0].phone == CANONICAL, "written in the one canonical form"
-    assert rows[0].email is None
-    assert rows[0].reason == "do_not_call_request"
+    assert [row.phone for row in rows] == [CANONICAL, TWIN], \
+        "the number as written, then its other US spelling (requirement changed: F4)"
+    assert all(row.email is None for row in rows)
+    assert {row.reason for row in rows} == {"do_not_call_request"}
     events = _ledger(db_session)
     assert len(events) == 1
     assert (events[0].kind, events[0].channel) == ("suppressed", "phone")
@@ -122,7 +125,7 @@ def test_a_second_press_is_not_an_error_and_writes_nothing_more(
 
     assert (first.status_code, second.status_code) == (200, 200)
     assert second.json() == {"status": "recorded"}
-    assert len(_suppressions(db_session)) == 1
+    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL, TWIN]
     assert len(_ledger(db_session)) == 1
 
 
@@ -141,7 +144,10 @@ def test_a_number_already_listed_in_another_format_gets_the_same_answer(
     assert response.json() == {"status": "recorded"}, \
         "the same body as a new number: one account must not learn another listed it"
     rows = _suppressions(db_session)
-    assert len(rows) == 1 and rows[0].reason == "unsubscribed"
+    # The listed row is untouched; only the spelling it does not cover is
+    # added (requirement changed: F4).
+    assert [(row.phone, row.reason) for row in rows] == [
+        ("1-512-555-0142", "unsubscribed"), (TWIN, "do_not_call_request")]
     assert _ledger(db_session) == []
     db_session.expire_all()
     assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.DROPPED, \
@@ -219,7 +225,7 @@ def test_a_contacted_lead_keeps_its_status_and_its_enrollment_is_stopped(
     stopped = db_session.get(m.SequenceEnrollment, enrollment.id)
     assert stopped.status is m.EnrollmentStatus.STOPPED
     assert sequence_completion.categorize(stopped.stop_reason) in sequence_completion.AUTHORISED
-    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL]
+    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL, TWIN]
 
 
 # --- 8. proposal_sent has no transitions at all (M-45) ------------------------
@@ -231,7 +237,7 @@ def test_a_proposal_sent_lead_is_still_recorded(client, db_session, make_lead) -
     response = _press(client, lead.id)
 
     assert response.status_code == 200, response.text
-    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL]
+    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL, TWIN]
     db_session.expire_all()
     assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.PROPOSAL_SENT
 
@@ -240,7 +246,7 @@ def test_an_already_dropped_lead_is_still_recorded(client, db_session, make_lead
     lead = make_lead(m.LeadStatus.DROPPED)
 
     assert _press(client, lead.id).status_code == 200
-    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL]
+    assert [row.phone for row in _suppressions(db_session)] == [CANONICAL, TWIN]
 
 
 # --- 9. phone only ----------------------------------------------------------
@@ -332,8 +338,89 @@ def test_losing_a_race_on_the_unique_phone_still_stops_outreach(
 
     assert result == {"status": "recorded"}
     db_session.expire_all()
-    assert len(_suppressions(db_session)) == 1
-    assert _ledger(db_session) == [], "the row was not added by this press"
+    assert sorted(row.phone for row in _suppressions(db_session)) == sorted([CANONICAL, TWIN])
+    assert _ledger(db_session) == [], "the number as written was not added by this press"
     assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.DROPPED
     assert db_session.get(m.SequenceEnrollment, enrollment.id).status \
         is m.EnrollmentStatus.STOPPED
+
+
+# --- 13. one US number, however it is written (F4, E1, E2) -------------------
+
+
+def _is_suppressed(db_session, phone: str) -> bool:
+    from app.workers.lead_tasks import is_suppressed  # noqa: PLC0415
+
+    return is_suppressed(db_session, phone=phone)
+
+
+@pytest.mark.parametrize("pressed, other", [
+    ("512-555-0142", "+1 512 555 0142"),
+    ("+1 512 555 0142", "(512) 555-0142"),
+    ("512-555-0142", "1-512-555-0142"),
+    ("512-555-0142 ext 4", "512-555-0142"),
+    ("(512) 555-0142 x12", "+1 512 555 0142"),
+    ("512-555-0142 / 512-555-0143", "+1 (512) 555-0143"),
+])
+def test_a_press_blocks_the_other_spellings_of_the_number_on_every_send_path(
+        client, db_session, make_lead, pressed, other) -> None:
+    """`is_suppressed` is what every send path asks. It compares digits, so
+    the press lists the number with and without the US country code, and
+    without an extension."""
+    lead = make_lead(phone=pressed)
+    assert not _is_suppressed(db_session, other)
+
+    assert _press(client, lead.id).status_code == 200
+
+    assert _is_suppressed(db_session, other)
+    assert not _is_suppressed(db_session, "512-555-0199"), "another number stays callable"
+
+
+def test_phone_forms() -> None:
+    from app.services.do_not_call import phone_forms  # noqa: PLC0415
+
+    assert phone_forms("512-555-0142") == ["+5125550142", "+15125550142"]
+    assert phone_forms("+1 (512) 555-0142") == ["+15125550142", "+5125550142"]
+    assert phone_forms("512-555-0142 ext. 4") == ["+5125550142", "+15125550142"]
+    assert phone_forms("+44 20 7946 0958") == ["+442079460958"], "no US twin for a foreign number"
+    assert phone_forms("512/555-0142") == ["+5125550142", "+15125550142"], \
+        "a slash inside one number does not split it"
+    for junk in (None, "", "N/A", "call office", "12345", "5" * 50):
+        assert phone_forms(junk) == []
+
+
+# --- 14. a value that is not a phone number (E3, E10) ------------------------
+
+
+@pytest.mark.parametrize("junk", ["N/A", "none", "-", "unknown", "x", "call office",
+                                  "12345", "5" * 50])
+def test_a_value_that_is_not_a_number_is_refused_and_lists_nothing(
+        client, db_session, make_lead, other_account_lead, junk) -> None:
+    """The list is shared by every account. A press on `N/A` used to store
+    `N/A`, which then matched every lead of every account carrying that text
+    and blocked its email too."""
+    lead = make_lead(phone=junk)
+    other_account_lead.phone = junk
+    db_session.commit()
+
+    response = _press(client, lead.id)
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "lead_has_no_phone"
+    assert junk not in response.text
+    assert _suppressions(db_session) == []
+    assert _ledger(db_session) == []
+    assert not _is_suppressed(db_session, junk)
+    db_session.expire_all()
+    assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.VERIFIED
+
+
+def test_no_listed_form_is_longer_than_the_column(client, db_session, make_lead) -> None:
+    """suppression_list.phone is String(50); SQLite does not enforce it (M-100)."""
+    lead = make_lead(phone="+1 512 555 0142 / +1 512 555 0143 / 512 555 0144")
+
+    assert _press(client, lead.id).status_code == 200
+
+    rows = _suppressions(db_session)
+    assert len(rows) == 6
+    assert all(len(row.phone) <= 16 for row in rows)
