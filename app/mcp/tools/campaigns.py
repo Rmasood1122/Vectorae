@@ -46,7 +46,8 @@ from mcp.types import ToolAnnotations
 
 WRITE_TOOLS = frozenset({"create_strategy", "pause_campaign", "resume_campaign",
                          "update_icp", "run_outbound", "update_spend_cap",
-                         "rescore_leads", "recover_leads", "source_dataset_leads"})
+                         "rescore_leads", "recover_leads", "source_dataset_leads",
+                         "set_auto_run_schedule", "clear_auto_run_schedule"})
 
 
 def _metered_ai(call: ToolCall, limit_key: str) -> None:
@@ -324,6 +325,102 @@ def register(server) -> None:
                         "Call run_outbound to source new leads with these criteria."),
             "strategy_id": str(strategy_uuid),
             "icp": updated,
+        }
+
+    @server.tool(
+        name="set_auto_run_schedule",
+        title="Run the pipeline daily at a chosen local time",
+        description=(
+            "Switches ON a DAILY automatic Run Pipeline for ONE strategy, at a local "
+            "time in a time zone you give, and reports the schedule. It runs "
+            "server-side on the hourly sweep, so no browser, phone or computer has to "
+            "be on. It does exactly what run_outbound does, with 'verified leads "
+            "first' ALWAYS on, so an unattended run never pays for new leads while "
+            "verified leads it already has sit uncontacted. `timezone` must be an IANA "
+            "region name such as America/New_York -- an abbreviation like 'EST' is "
+            "refused because it cannot follow daylight saving, so it would send an "
+            "hour late all summer. `local_time` is 24-hour HH:MM. Calling it again "
+            "MOVES the schedule. Off by default on every strategy. This causes real "
+            "mail to be sent unattended: check the strategy's sequences do not enrol "
+            "one lead more than once first. Requires leadpilot:write scope."),
+        annotations=destructive("Set daily pipeline schedule", idempotent=True),
+    )
+    def set_auto_run_schedule(
+        strategy_id: str,
+        local_time: Annotated[str, Field(
+            description="24-hour local time of day, HH:MM, e.g. 09:00")],
+        timezone: Annotated[str, Field(
+            description=("IANA zone NAME, e.g. America/New_York. Not an abbreviation "
+                         "(EST) and not an offset (UTC-5)."))],
+    ) -> dict[str, Any]:
+        from datetime import datetime  # noqa: PLC0415
+
+        from app.services import pipeline_schedule  # noqa: PLC0415
+
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        try:
+            parsed = datetime.strptime(local_time.strip(), "%H:%M").time()
+        except ValueError:
+            raise ToolError(
+                "local_time must be a 24-hour HH:MM time, for example 09:00") from None
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "set_auto_run_schedule", exc,
+                              target_type="strategy", target_id=strategy_uuid) from None
+            try:
+                pipeline_schedule.set_schedule(call.db, strategy, local_time=parsed,
+                                               timezone_name=timezone)
+            except pipeline_schedule.InvalidSchedule as bad:
+                raise ToolError(str(bad)) from None
+            described = pipeline_schedule.describe(strategy)
+            # Flush first, then let audit() commit both, so a mis-called
+            # audit cannot leave the schedule saved with no audit row (M-91).
+            call.db.flush()
+            audit(call, "set_auto_run_schedule", target_type="strategy",
+                  target_id=strategy_uuid, outcome="scheduled",
+                  detail=f"{described['local_time']} {described['timezone']}")
+        return {
+            "summary": (f"The pipeline will run daily at {described['local_time']} "
+                        f"{described['timezone']}, starting with the next one due."),
+            "strategy_id": str(strategy_uuid),
+            **described,
+        }
+
+    @server.tool(
+        name="clear_auto_run_schedule",
+        title="Stop running the pipeline daily",
+        description=(
+            "Switches OFF the daily automatic Run Pipeline for ONE strategy. Nothing "
+            "else about the strategy changes and messages already scheduled are left "
+            "alone -- this stops the daily RUN, not the sending of what is already "
+            "queued (use pause_campaign for that). Succeeds whether or not a schedule "
+            "was set. Requires leadpilot:write scope."),
+        annotations=destructive("Clear daily pipeline schedule", idempotent=True),
+    )
+    def clear_auto_run_schedule(strategy_id: str) -> dict[str, Any]:
+        from app.services import pipeline_schedule  # noqa: PLC0415
+
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            except HTTPException as exc:
+                raise refused(call, "clear_auto_run_schedule", exc,
+                              target_type="strategy", target_id=strategy_uuid) from None
+            was_on = pipeline_schedule.describe(strategy)["enabled"]
+            pipeline_schedule.clear_schedule(call.db, strategy)
+            call.db.flush()
+            audit(call, "clear_auto_run_schedule", target_type="strategy",
+                  target_id=strategy_uuid,
+                  outcome="cleared" if was_on else "already_off")
+        return {
+            "summary": ("The daily pipeline run is switched off." if was_on
+                        else "This strategy had no daily run scheduled."),
+            "strategy_id": str(strategy_uuid),
+            "enabled": False,
+            "was_enabled": was_on,
         }
 
     @server.tool(

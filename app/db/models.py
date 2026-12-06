@@ -1029,6 +1029,21 @@ class Strategy(TimestampMixin, Base):
         ForeignKey("client_workspaces.id", ondelete="SET NULL"),
         nullable=True, index=True
     )
+    # --- Daily auto Run Pipeline (migration 0125) -------------------------
+    # NULL = OFF, which is every strategy that exists today. See
+    # docs/features/auto-run-schedule.md and app/services/pipeline_schedule.py.
+    # The zone lives here rather than on the account because there is no
+    # trustworthy account zone on master (GAP-OUT-12), and because a
+    # schedule's zone is a property of the schedule. It is an IANA NAME, never
+    # an offset: "9am EST" is UTC-5 in winter and UTC-4 in summer, so a stored
+    # offset is wrong for half the year.
+    auto_run_local_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    auto_run_timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The LOCAL date of the last fire. Claimed with one conditional UPDATE
+    # before any work, which is what stops the two beats that overlap during a
+    # Render deploy (M-37) from both paying a lead provider for the same day.
+    auto_run_last_fired_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
     # M8-C2: winning variant set by auto-promotion. Affects FUTURE message
     # rendering only — in-flight rows (sent_at IS NOT NULL) are never touched.
     default_variant: Mapped[str | None] = mapped_column(String(20), nullable=True)

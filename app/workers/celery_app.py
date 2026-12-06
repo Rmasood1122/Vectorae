@@ -100,6 +100,10 @@ celery_app = Celery(
         # sequence-campaign-duration: hourly sweep that stops a sequence past
         # its campaign end date (app/services/sequence_admin.py).
         "app.workers.sequence_tasks",
+        # auto-run-schedule: hourly clock that runs the whole pipeline for a
+        # strategy at the local time its owner chose
+        # (app/services/pipeline_schedule.py).
+        "app.workers.pipeline_schedule_tasks",
     ],
 )
 
@@ -123,6 +127,10 @@ celery_app.conf.task_routes = {
     "leadpilot.run_pipeline": {"queue": "pipeline"},
     "leadpilot.run_verification": {"queue": "pipeline"},
     "leadpilot.leads.*": {"queue": "pipeline"},
+    # auto-run-schedule: the sweep itself is a tick, but it calls
+    # pipeline_run.run inline, which is the same work as leadpilot.run_pipeline
+    # -- so it belongs on the pipeline queue, not with the short default jobs.
+    "leadpilot.pipeline.*": {"queue": "pipeline"},
     # Outreach: dispatch, sending, reply polling.
     "leadpilot.outreach.*": {"queue": "outreach"},
     # Nightly learning loop.
@@ -603,5 +611,16 @@ celery_app.conf.beat_schedule = {
     "auto-lead-discovery": {
         "task": "leadpilot.leads.auto_discover",
         "schedule": crontab(hour=3, minute=15),
+    },
+    # Daily auto Run Pipeline (docs/features/auto-run-schedule.md). HOURLY on
+    # purpose, though each strategy runs at most once a day: the schedule is a
+    # LOCAL time in the strategy's own zone, so there is no single UTC hour to
+    # put here -- 09:00 is a different UTC hour in New York, Karachi and
+    # London, and a different one again across daylight saving. The task
+    # resolves each zone itself and claims the day, so an hourly tick is what
+    # makes one crontab serve every zone.
+    "scheduled-pipeline-run": {
+        "task": "leadpilot.pipeline.scheduled_run",
+        "schedule": _hourly(),
     },
 }

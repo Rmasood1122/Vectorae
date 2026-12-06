@@ -553,6 +553,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | DELETE | `/strategies/{strategy_id}` | user | `app.api.strategies` | `delete_strategy` |
 | GET | `/strategies/{strategy_id}` | user | `app.api.strategies` | `get_strategy` |
 | GET | `/strategies/{strategy_id}/analytics` | user | `app.api.analytics` | `analytics` |
+| DELETE | `/strategies/{strategy_id}/auto-run` | user | `app.api.strategies` | `clear_auto_run` |
+| GET | `/strategies/{strategy_id}/auto-run` | user | `app.api.strategies` | `get_auto_run` |
+| PUT | `/strategies/{strategy_id}/auto-run` | user | `app.api.strategies` | `set_auto_run` |
 | GET | `/strategies/{strategy_id}/autopilot` | user | `app.api.autopilot` | `get_autopilot` |
 | PUT | `/strategies/{strategy_id}/autopilot` | user | `app.api.autopilot` | `put_autopilot` |
 | PUT | `/strategies/{strategy_id}/autopilot/whatsapp-template` | user | `app.api.autopilot` | `put_autopilot_template` |

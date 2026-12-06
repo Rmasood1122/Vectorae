@@ -62,8 +62,19 @@ def test_write_tools_are_destructive_and_titled(world):
         assert annotations.read_only_hint is False, name
     assert tools["list_products"].annotations.read_only_hint is True
     # v2: approve_send, decline_send, get_send_approval_state now exist.
-    # reschedule_messages is allowed (reschedules pending messages).
-    assert not {n for n in tools if "schedule" in n and n != "reschedule_messages"}
+    # This guard refuses any tool whose NAME says it schedules something,
+    # except the ones deliberately added. REQUIREMENT CHANGED 2026-12-06
+    # (R-G2/M-62 both want this said out loud, not absorbed): until today the
+    # connector could not put anything on a clock at all, and the only
+    # exception was `reschedule_messages`, which only moves messages that
+    # already exist. `set_auto_run_schedule` / `clear_auto_run_schedule` give
+    # it a real one -- a DAILY unattended run_outbound at a local time
+    # (docs/features/auto-run-schedule.md) -- so they are named here rather
+    # than the assertion being dropped. Its teeth are unchanged: a fourth
+    # tool with "schedule" in its name still fails here.
+    SCHEDULING_TOOLS = {"reschedule_messages", "set_auto_run_schedule",
+                        "clear_auto_run_schedule"}
+    assert not {n for n in tools if "schedule" in n and n not in SCHEDULING_TOOLS}
 
 
 # ---------------------------------------------------------------------------
