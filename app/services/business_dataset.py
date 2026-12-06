@@ -76,9 +76,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                       "organization_name", "dba", "dba_name", "legal_name", "business"),
     "contact_name": ("owner_name", "contact_name", "name", "full_name", "licensee_name",
                      "principal", "owner"),
-    # The contact's role. Registry exports rarely carry one, but our own TDLR
-    # converter writes "Owner" (scripts/tdlr_to_vectorae.py) and a hand-built
-    # CSV usually has a column for it. Never guessed when absent.
+    # The contact's role. Registry exports rarely carry one; the converters
+    # (scripts/tdlr_to_vectorae.py, scripts/cslb_to_vectorae.py) pass on the
+    # file's own role text and no longer write "Owner" themselves. A
+    # hand-built CSV usually has a column for it. Never guessed when absent.
     "title": ("title", "job_title", "contact_title", "owner_title", "position"),
     "industry": ("license_type", "licence_type", "industry", "category", "naics_description",
                  "sic_description", "business_type", "sector", "license_subtype"),

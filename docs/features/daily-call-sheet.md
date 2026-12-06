@@ -79,6 +79,20 @@ not blanked by the template.
    1, where neither the area code nor the exchange starts with 0 or 1. This
    is a shape check only; it does not show the number is in service.
 
+**Where the number comes from.** By founder decision (2026-12-06) only a
+business phone may be given to callers. The two licence-file converters now
+read the phone only from a column headed as a business phone; an owner,
+personal, home, mobile or cell phone column is never read, and a bare `Phone`
+column is read only when the operator names it with `--phone-column`
+(`docs/features/licence-registry-sources.md`, "Business phones only"). The
+call sheet itself does not and cannot check this: `leads.phone` carries no
+record of which column it came from. So the rule holds for files converted
+after this change and imported through those scripts. It does not hold for a
+record imported before it, or for a CSV given to the dataset importer
+directly, which still accepts any `phone` / `telephone` / `contact_phone`
+column. A sole trader's personal mobile entered as the business phone is not
+detected by anything.
+
 **Hiding the phone in the mail does not hide it in the product.** The lead page
 prints the phone to every role, viewers included, and the connector's
 `get_lead` returns it (`app/mcp/tools/leads.py`). Neither is changed here.
@@ -251,6 +265,15 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
   a scan of stored phones in old formats (`lead_tasks._phone_suppressed`).
   The run is bounded at 200 never-listed leads plus 50 re-sends, not made
   cheap. A normalised phone column would remove the scan.
+- **A Texas licence lead will usually not be listed at all.** The Texas
+  converter no longer writes the title `Owner` (founder decision, 2026-12-06);
+  it writes a title only when the file has a role column, and the one TDLR
+  file read has none. A lead with no title is held at `FLAGGED`, and rule 1
+  lists `verified` leads only; scored with an unknown title it also sits
+  under the default bar (60 by hand calculation, not run). It reaches the
+  sheet only if a person moves it to `verified` and its score then passes.
+  The email gate that holds it was not changed. Leads imported earlier keep
+  the `Owner` they were given.
 - **Each lead once** means once per lead id. The same business sourced under
   two strategies is two leads and is listed twice.
 - An agency account's client workspaces are mixed in one sheet.

@@ -24,6 +24,12 @@ What the script will not make up:
     person to review; that is the intended result, not a fault.)
   * Who is senior. When a license lists several people the first one named in
     the file is written and the others are counted as "skipped people".
+  * A phone that is not a business phone. Only a column headed as a business
+    phone is read. An owner, personal, home, mobile or cell phone column is
+    never used. A bare "Phone" header does not say whose phone it is: it is
+    not used unless you name it with --phone-column "Phone", which you should
+    do only when you know it is the business line. The fill report prints
+    which column was used. (Same rule and code as the Texas script.)
   * An email. The CSLB files are not known to carry one; `email` is blank.
   * A state, when the file has a state column and the row's is blank. Only
     when the file has NO state column is every row written as CA, and the
@@ -67,7 +73,9 @@ LICENCE_FIELDS: dict[str, list[str]] = {
     "license_number": ["license number", "license no", "licenseno", "license"],
     "company": ["business name", "businessname", "company name", "full business name",
                 "name"],
-    "phone": ["business phone", "businessphone", "phone number", "phone"],
+    # No candidate texts: base.pick_phone_column takes only a column headed as
+    # a business phone, or the one named with --phone-column.
+    "phone": [],
     "city": ["city"],
     "state": ["state"],
     "zip": ["zip code", "zipcode", "zip"],
@@ -244,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
                     metavar='FIELD="Header"',
                     help="name a personnel-file column yourself; FIELD is one of "
                          f"{', '.join(PERSONNEL_FIELDS)}")
+    ap.add_argument("--phone-column", default=None, metavar="HEADER",
+                    help="read the phone from this license-file column. Needed only when no "
+                         "column is headed as a business phone; name one only if you know it "
+                         "is the business line. An owner or personal phone column is refused")
     ap.add_argument("--list-columns", action="store_true",
                     help="print the header names of the file(s), then stop")
     ap.add_argument("--list-classifications", action="store_true",
@@ -255,6 +267,10 @@ def main(argv: list[str] | None = None) -> int:
                          f"(default {base.DEFAULT_MIN_PHONE_FILL:g})")
     args = ap.parse_args(argv)
     overrides = _overrides(ap, args.column, LICENCE_FIELDS, "--column")
+    if args.phone_column:
+        if overrides.get("phone", args.phone_column) != args.phone_column:
+            ap.error("--phone-column and --column phone= name different columns")
+        overrides["phone"] = args.phone_column
     people_overrides = _overrides(ap, args.personnel_column, PERSONNEL_FIELDS,
                                   "--personnel-column")
 
@@ -293,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         try:
             cols = columns(headers, overrides)
+            phone = base.pick_phone_column(headers, overrides.get("phone"))
         except base.ColumnError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -309,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
 
     skipped_people = skipped.pop("people", 0)
     not_a_state = skipped.pop("state not a two-letter code", 0)
-    refused = base.report_and_check(leads, args.min_phone_fill)
+    refused = base.report_and_check(leads, args.min_phone_fill, phone)
     if refused:
         return refused
     # The files are read with undecodable bytes replaced, which changes a name
@@ -322,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         writer.writerows(leads)
 
     print(f"wrote {len(leads)} leads to {args.output}")
-    for field in ("company", "phone", "city", "zip", "county", "classification", "expires"):
+    for field in ("company", "city", "zip", "county", "classification", "expires"):
         if not cols.get(field):
             print(f"note: no {field} column found; use --column {field}=\"Header\" "
                   "if the file has one")

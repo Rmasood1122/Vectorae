@@ -51,6 +51,54 @@ with code 3.
   re-measured for this change). It is therefore refused by default. "About
   99% phone" was measured for some other Texas licence types only, not all.
 
+## Business phones only
+
+Founder decision, 2026-12-06: only a business phone may ever be given to
+callers. Both scripts choose the phone column with one function
+(`pick_phone_column` in `scripts/tdlr_to_vectorae.py`), by what the header
+says:
+
+| The header says | Examples | What happens |
+|---|---|---|
+| business phone | `BUSINESS PHONE`, `Business Phone Number`, `BusinessPhone`, `Business Telephone` | used |
+| owner or personal phone | `OWNER PHONE NUMBER`, `Home Phone`, `Mobile`, `Cell Phone`, `Personal Phone`, `Residence Phone`, `Business Owner Phone`, `Business Mobile` | **never used**, whatever flag is given; naming it with `--phone-column` or `--column phone=` stops with exit code 2 |
+| a phone, not whose | `PHONE`, `Phone Number`, `Telephone`, `Contact Phone`, `Office Phone`, `Company Phone`, `Work Phone` | **not used by default**; used only when the operator names it: `--phone-column "PHONE NUMBER"` |
+| not a number to call | `Phone Type`, `Business Phone Ext`, `Business Fax` | ignored |
+
+- A personal word wins over a business word (`Business Mobile` is personal).
+- A blank business phone is left blank. It is never filled from another
+  column.
+- `--phone-column HEADER` is the operator's own statement that the column is
+  the business line. The script cannot check that statement. `--column
+  phone="HEADER"`, the older spelling, goes through the same check.
+- The fill report prints, under the percentages, which column was used and
+  why (`phone column: "BUSINESS PHONE" (headed as a business phone)`, or
+  `named with --phone-column`, or `phone column: none`), and one `not used:`
+  line per phone column that was left out. Header names only, never a value.
+- When no column is used every row has no phone, so the file is refused by
+  the low-phone check (exit 3) unless that check is switched off.
+
+What this is based on, and what it is not:
+
+- Texas: the TDLR A/C Contractor file's header has both `BUSINESS PHONE` and
+  a bare `PHONE NUMBER` (read from a downloaded file on 2026-12-06, recorded
+  in the project's memory notes; not re-read for this change). Nothing read
+  says what `PHONE NUMBER` holds, so it is not used by default. The headers
+  of other TDLR files are NOT VERIFIED.
+- California: the CSLB licence file is reported to include a telephone
+  (secondary source). Its real header is NOT VERIFIED. If it is a bare
+  `Phone`, the script uses no phone until the operator passes
+  `--phone-column`, and whether that column is a business line is then the
+  operator's call, not something the script established.
+- **The rule reads headers, not numbers.** A sole trader may give a personal
+  mobile as the business phone, and a column headed `BUSINESS PHONE` will
+  carry it. No line-type check exists. This change cannot detect that.
+- **Only the two converters are changed.** The dataset importer
+  (`business_dataset.COLUMN_ALIASES["phone"]`) still accepts `phone`,
+  `phone_number`, `telephone` and `contact_phone` from any CSV handed to it
+  directly, and leads from other sources keep whatever phone the source gave.
+  Rows imported before this change are not touched.
+
 ### A behaviour change to the Texas script
 
 Before this change `scripts/tdlr_to_vectorae.py` wrote its file whatever the
@@ -84,10 +132,34 @@ needed. None is built.
   licence lists several named people, the first in file order is written and
   the rest are counted and printed as `skipped people: N`; the script makes no
   guess about who is senior.
-- **Texas**: unchanged. The script still writes the title `Owner` for every
-  row that has a name. Whether that is acceptable is an open founder question;
-  by decision the converter line was left alone and the call script does not
-  call the person "the owner".
+- **Texas** (changed 2026-12-06, founder decision "no invented title"): the
+  script no longer writes `Owner`. `title` is the row's own value in a role
+  column — a header that is exactly `TITLE`, `JOB TITLE`, `CONTACT TITLE`,
+  `ROLE` or `POSITION` — whitespace tidied and otherwise unchanged; a file
+  with no such column, or a row whose value is blank, gets an empty title.
+  A header `OWNER NAME` is **not** taken as a stated role: it names a column,
+  and on a company licence the value can be the company. The TDLR A/C
+  Contractor file has no role column (read 2026-12-06, memory notes), so
+  every row from it has an empty title. Whether any TDLR file has one is NOT
+  VERIFIED.
+
+**What the Texas change costs.** A Texas lead from a file with no role column
+now has no title, so:
+
+- it is held at `FLAGGED` instead of reaching `VERIFIED` automatically, and
+  only a `verified` lead can be enrolled in an email sequence — no email goes
+  to it unless a person moves it to `verified` by hand;
+- it is scored with an unknown title, which by the hand calculation in the
+  call-sheet design gives 60, under the call sheet's bar of 80; and the call
+  sheet lists `verified` leads only. So such a lead does not reach the call
+  sheet either, unless a person verifies it and its score passes the bar;
+- this is the state GAP-LV-16 described ("every dataset lead held at
+  `FLAGGED`") returning for Texas files, this time because the source really
+  has no title rather than because one was dropped. The earlier way out was
+  the invented `Owner`, which is the thing removed.
+- Rows already imported keep the `Owner` they were given, in
+  `business_records.title`, in `raw_json` and on any lead made from them.
+  Nothing here changes stored data.
 
 A lead with an empty title is held at `FLAGGED` by
 `gate_automatic_verification` in `app/services/lead_status.py` for a person
@@ -194,4 +266,13 @@ headers and both override flags, refusal with no phones, a status column
 never taken for the licence number, whole-header matching, leading zeros in
 the join, a state name, an output path that is an input, and the not-UTF-8
 warning.
-`tests/test_tdlr_to_vectorae.py` is unchanged and still passes.
+`tests/test_business_phone_only.py` — both scripts: how a header is classed
+(business, personal, unknown, not a number), the business column taken and
+named in the report, a blank business phone never filled from another column,
+owner and personal columns never written and refused when named, a bare phone
+column unused until `--phone-column`, a missing named column; Texas: no title
+without a role column, `OWNER NAME` not a role, the role column's own text,
+whole-header matching for the role column.
+`tests/test_tdlr_to_vectorae.py`: one assertion changed on 2026-12-06 (the
+title of a named row is now empty, by the founder decision above); likewise
+the Texas report's title line in `tests/test_licence_converters.py`.

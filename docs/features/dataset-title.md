@@ -23,7 +23,7 @@ The dataset path could not satisfy that rule at all:
 
 | Step | Before |
 |---|---|
-| `scripts/tdlr_to_vectorae.py` | *writes* `"title": "Owner"` into the CSV |
+| `scripts/tdlr_to_vectorae.py` | *writes* `"title": "Owner"` into the CSV (it no longer does; see the last section) |
 | `business_dataset.COLUMN_ALIASES` | no `title` field — the column was dropped |
 | `business_records` | no `title` column — it survived only inside `raw_json` |
 | `dataset_lead_source.record_to_raw` | `title=None`, hard-coded |
@@ -69,6 +69,32 @@ never guesses one.
 deliberately manual (`ALLOWED_TRANSITIONS`). Re-deriving a title onto
 existing lead rows, and what should then happen to their status, is a
 separate decision and is not done here.
+
+## 2026-12-06: the Texas converter stopped writing "Owner"
+
+The title this change carried through for Texas licence files was not in the
+licence file. `scripts/tdlr_to_vectorae.py` wrote `Owner` for every row that
+had a name; the TDLR A/C Contractor file has no title, owner or role column
+(read from a downloaded file on 2026-12-06, recorded in the project's memory
+notes). By founder decision the converter now writes a title only from a role
+column in the file itself (`docs/features/licence-registry-sources.md`).
+
+Effect, stated plainly:
+
+- The plumbing described above is unchanged and still correct: a title in
+  the source reaches the lead.
+- A Texas file with no role column now supplies no title, so its leads hold
+  at `FLAGGED` and are not enrolled in an email sequence unless a person
+  moves each one to `verified`. For those files this is the situation
+  GAP-LV-16 described, back again — the email gate was not relaxed, and the
+  evidence it asks for does not exist in the file.
+- "The dataset source could mail nothing" was resolved, for Texas, by an
+  invented value. Leads verified on the strength of that `Owner` title before
+  this change were verified on a title the source never stated.
+- Rows imported earlier keep `Owner` in `business_records.title` and in
+  `raw_json`, and `scripts/backfill_business_record_title.py` would still
+  copy an `Owner` out of `raw_json`. Finding and clearing those is not done
+  here and needs a founder decision (it changes stored data, R-S7).
 
 ## Schema
 

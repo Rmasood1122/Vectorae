@@ -84,7 +84,10 @@ def test_tdlr_good_file_prints_the_fill_report(tmp_path, capsys):
     assert "fill report: 4 rows" in printed
     assert "phone: 100.0% (4)" in printed
     assert "name: 75.0% (3)" in printed
-    assert "title: 75.0% (3)" in printed
+    # Founder decision 2026-12-06: the Texas script no longer writes "Owner"
+    # for a named row; this file states no role, so no row has a title.
+    assert "title: 0.0% (0)" in printed
+    assert 'phone column: "BUSINESS PHONE" (headed as a business phone)' in printed
     assert "state: 100.0% (4)" in printed
     assert "email: 0.0% (0)" in printed
     assert "       3  Electrical Contractor" in printed

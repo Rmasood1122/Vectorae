@@ -75,7 +75,9 @@ def test_filters_dedupe_and_tidy(tmp_path):
     assert [lead["company"] for lead in leads] == ["Cool Air Llc", "Spark Co"]
     first = leads[0]
     assert first["client_name"] == "John A Smith"
-    assert first["title"] == "Owner"
+    # Founder decision 2026-12-06: no invented title. This file has no role
+    # column, so no title is written (it used to be "Owner" for every name).
+    assert first["title"] == ""
     assert first["phone"] == "+17135550101"
     assert first["city"] == "Houston"
     assert first["license_expires"] == "2027-12-31"
