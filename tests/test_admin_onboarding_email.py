@@ -9,7 +9,6 @@ Every success is read back from the mailbox and from its one audit row (M-91).
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -138,7 +137,16 @@ class TestSendOnboardingEmail:
         (row,) = _audit(db_session, ob.AUDIT_ADMIN_SEND)
         assert row.details_json == {"result": "failed"}
 
-    @pytest.mark.parametrize("user_id", [str(uuid.uuid4()), "not-a-uuid"])
+    # A FIXED id, never uuid4(): pytest-xdist compares the test ids each
+    # worker collected, and a parametrize argument generated at import time
+    # differs per worker, so every worker disagrees and the WHOLE run is
+    # abandoned with "Different tests were collected between gw1 and gw0" --
+    # at exit code 0, which evals/run_evals.py reads as a valid measurement
+    # of an empty suite. The id only has to be absent from the database;
+    # being constant tests exactly the same refusal (R-G6).
+    @pytest.mark.parametrize(
+        "user_id", ["00000000-0000-4000-8000-00000000dead", "not-a-uuid"]
+    )
     def test_an_unknown_account_is_404(self, client, admin, mailbox, user_id):
         assert _send(client, admin, user_id).status_code == 404
         assert mailbox == []
