@@ -179,7 +179,7 @@ def test_the_body_lists_each_lead_with_its_fields_and_script(db_session, strateg
     assert (entry.trade, entry.city, entry.state, entry.score) == (
         TX_RAW["industry"], "Austin", "tx", 93)
     for line in (
-        "Call sheet for 2026-12-07. 1 new leads scored above 80. Each lead is listed once.",
+        "Call sheet for 2026-12-07. 1 new lead scored above 80. Each lead is listed once.",
         "Lead 1 of 1", "Name: Dana Rivers", "Company: Northside Cooling LLC",
         "Trade: Air conditioning contractor", "Place: Austin, TX", "Score: 93",
         "Phone: 512-555-0101", "What to say:",

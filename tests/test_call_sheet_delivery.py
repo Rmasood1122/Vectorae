@@ -323,7 +323,9 @@ def test_no_address_name_or_number_reaches_a_log(db_session, strategy, switched_
     logged = "\n".join([record.getMessage() for record in caplog.records]
                        + [repr(record.__dict__) for record in caplog.records]
                        + [repr(event) for event in events])
-    assert events or caplog.records, "the run must log something to be checked"
+    seen = {event.get("event") for event in events}
+    assert {"call_sheet_send_failed", "call_sheet_run_finished", "call_sheet_skipped"} <= seen, \
+        "the capture must be seeing this module's log lines, or the scan proves nothing"
     for secret in (*FIVE, "dana@example.com", "Dana", "Rivers", "example.com"):
         assert secret not in logged
     assert "5125550142" not in digits(logged)

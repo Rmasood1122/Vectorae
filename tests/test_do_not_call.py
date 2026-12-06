@@ -345,6 +345,35 @@ def test_losing_a_race_on_the_unique_phone_still_stops_outreach(
         is m.EnrollmentStatus.STOPPED
 
 
+# --- 12. the daily call sheet (added after the call-sheet builder, WP1) -------
+
+
+def test_the_call_sheet_no_longer_selects_the_lead_or_the_same_number(
+        client, db_session, test_user, make_lead) -> None:
+    """B13: after a press, the next call sheet holds neither the lead nor
+    another lead of the account that carries the same number written another
+    way. A lead with a different number is still selected."""
+    from app.services import call_sheet  # noqa: PLC0415
+
+    pressed = make_lead()
+    same_number = make_lead(phone="1.512.555.0142")
+    no_country_code = make_lead(phone="(512) 555-0142")
+    with_extension = make_lead(phone="512-555-0142 x12")
+    other_number = make_lead(phone="+1 512 555 0199")
+    everyone = (pressed, same_number, no_country_code, with_extension, other_number)
+    for lead in everyone:
+        lead.ai_booking_likelihood = 90
+    db_session.commit()
+    before = {lead.id for lead in call_sheet.select_leads(db_session, test_user.id, 80)}
+    assert before == {lead.id for lead in everyone}
+
+    assert _press(client, pressed.id).status_code == 200
+
+    db_session.expire_all()
+    after = {lead.id for lead in call_sheet.select_leads(db_session, test_user.id, 80)}
+    assert after == {other_number.id}
+
+
 # --- 13. one US number, however it is written (F4, E1, E2) -------------------
 
 

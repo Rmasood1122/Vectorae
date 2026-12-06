@@ -610,6 +610,29 @@ class Settings(BaseSettings):
     call_sheet_hour_utc: int = 13
     call_sheet_states_cleared: str = ""
     call_sheet_score_threshold: int = 80
+
+    @field_validator("call_sheet_enabled", mode="before")
+    @classmethod
+    def _call_sheet_switch(cls, v: object) -> object:
+        # render.yaml declares the name with no value, and a blank or mistyped
+        # value would otherwise stop the API and the worker at import. Only a
+        # clear "on" switches the feature on; anything else leaves it off.
+        if isinstance(v, str):
+            return v.strip().lower() in {"1", "true", "yes", "on"}
+        return v
+
+    @field_validator("call_sheet_hour_utc", "call_sheet_score_threshold", mode="before")
+    @classmethod
+    def _call_sheet_whole_number(cls, v: object, info) -> object:
+        # Same reason: a value that is not a whole number falls back to the
+        # default instead of stopping the process. The range is checked where
+        # the value is used (celery_app._call_sheet_hour, call_sheet.threshold).
+        if isinstance(v, str):
+            text = v.strip()
+            if not text.lstrip("-").isascii() or not text.lstrip("-").isdigit():
+                return cls.model_fields[info.field_name].default
+            return int(text)
+        return v
     # Admin > Growth (GET /admin/growth): live sign-ups and subscription
     # purchases. Visible ONLY to these addresses, and only while the account is
     # also an admin (is_admin), verified and not suspended -- a listed address

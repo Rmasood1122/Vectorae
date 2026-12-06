@@ -28,6 +28,11 @@ calls anybody, and no model writes a word of the script.
 With every default in place the feature is off, mails nobody and hides every
 phone. The names are declared on both Render services with no value.
 
+A blank or mistyped value never stops the API or the worker from starting and
+never switches the feature on: `CALL_SHEET_ENABLED` is on only for `1`,
+`true`, `yes` or `on`; an hour or a threshold that is not a whole number
+falls back to its default (`app/config.py`).
+
 `CALL_SHEET_STATES_CLEARED` accepts state codes only. `*`, `all`, a state name
 such as `texas` and an unknown code are dropped, so no single value can clear
 every state. Clearing a state is the account owner's decision; no state should
@@ -49,7 +54,9 @@ when all of these hold:
 3. it has a phone number that is not blank;
 4. none of its email address, phone or LinkedIn profile is on the suppression
    list, read at the moment the sheet is built. A phone stored in another
-   format is still matched.
+   format is still matched, and so is the same US number written with or
+   without the leading 1 or with an extension (`do_not_call.phone_forms`),
+   which is what a "do not call" press lists.
 
 Order: score, highest first; then the older lead; then the id.
 
@@ -68,7 +75,9 @@ not blanked by the template.
 2. The record itself places it in a US state: the stored row has a state that
    is a real state code and its country is the US.
 3. That state code is in `CALL_SHEET_STATES_CLEARED`.
-4. The number has 10 digits, or 11 starting with 1.
+4. The number has the North American shape: 10 digits, or 11 starting with
+   1, where neither the area code nor the exchange starts with 0 or 1. This
+   is a shape check only; it does not show the number is in service.
 
 **Hiding the phone in the mail does not hide it in the product.** The lead page
 prints the phone to every role, viewers included, and the connector's
@@ -112,15 +121,23 @@ Rules the code enforces:
 
 - `[your name]` is printed as written. The account holder's name is never
   used, because the caller is a different person.
-- The first name comes from `person_names.greeting_name`, which gives nothing
-  for a company, so a company is never greeted as a person.
+- The first name comes from `call_sheet.greeting_name`. It gives nothing for
+  a company, for a name that still holds a comma (`Rivers, Dana`), and for a
+  first word that does not look like a given name: capitals only (`DANA`),
+  one letter (`J`), a form of address (`Dr.`), or a placeholder (`N/A`,
+  `None`). Those leads get the plain greeting.
 - The lead's job title is never read. The word "owner" is in no sentence, and
-  a value containing it removes its sentence: a licence file says who holds
-  the licence, not who runs the business.
-- A value is unusable when it is longer than 120 characters or contains
-  markup, braces, an `@`, a link or a control character.
-- A lead whose company field only repeats the person's name is not asked
-  "someone at {company}".
+  a value containing it, on its own or inside another word (`Homeowner`),
+  removes its sentence: a licence file says who holds the licence, not who
+  runs the business. A city such as Downers Grove loses its sentence too.
+- A value is unusable when it is longer than 120 characters or 10 words, or
+  contains markup, braces, an `@`, a link, a control or invisible character
+  (zero-width space, right-to-left override), a question or exclamation
+  mark, a colon or semicolon, or a full stop after a word of five letters or
+  more with text behind it. The last four stop lead data from adding a
+  sentence of its own.
+- A lead whose company field only repeats the person's name, in any case or
+  spacing, is not asked "someone at {company}".
 - Sentences about trade and city repeat the licence file. A stale record makes
   the caller repeat it.
 
@@ -152,11 +169,14 @@ works in this order:
 4. **Claim the date.** A `call_sheet_runs` row (account, date, `claimed`) is
    inserted and committed. If the row exists the run stops (`already_run`).
    This row is the only lock; no database lock is held while mail is sent.
-5. Choose leads as described above, with suppression read now. A lead never
-   listed is new. A lead listed with its phone hidden, whose phone may be
-   shown now, is listed once more. Every other listed lead is skipped.
-   Re-sends come first; at most 50 are listed and the rest wait for the next
-   date.
+5. Choose leads as described above, with suppression read now
+   (`call_sheet.sheet_candidates`). A lead never listed is new. A lead listed
+   with its phone hidden, whose phone may be shown now, is listed once more.
+   A lead whose phone was already shown is left out by the query itself, so
+   it costs later runs nothing. Re-sends come first; at most 50 are listed
+   and the rest wait for the next date. At most 200 never-listed leads are
+   read and screened in one run, best first; when there are more, the mail
+   says "at least" for the number waiting.
 6. Render once and send the same message to each recipient, one message per
    address. A refused recipient is counted and the others are still sent.
 7. If at least one message went out, write a `call_sheet_items` row per new
@@ -171,11 +191,22 @@ What follows from that order:
   the next date, because no item was written.
 - **A recipient whose message was refused misses that day's leads** when
   another recipient's message went out. There is no per-recipient retry.
-- **A crash after sending and before step 7** leaves the row at `claimed` and
-  the same leads are mailed again on the next date. A repeat was chosen over
-  a lead that is silently never listed.
-- **A crash before sending** leaves the row at `claimed` and that date gets no
-  sheet.
+- **An error in step 5, before any mail** closes the run as `failed` with
+  `{"stage": "build", "error_class": ...}`, logs `call_sheet_run_failed` at
+  error level and raises. That date gets no sheet; the leads are listed on
+  the next date.
+- **The task running out of time while sending** stops the sending. What went
+  out is stored (steps 7 and 8), `call_sheet_run_out_of_time` is logged at
+  error level, and the time-out is raised again so the task is reported as
+  failed. Addresses not reached are counted as failed.
+- **A killed process** (the worker has been killed for memory before) cannot
+  close its own run, so the row stays at `claimed`. The next run on a later
+  date marks it `failed` with `{"stage": "interrupted"}` and logs
+  `call_sheet_run_interrupted` at error level. If it was killed after sending
+  and before step 7, the same leads are mailed again on the next date: a
+  repeat was chosen over a lead that is silently never listed. If it was
+  killed before sending, that date gets no sheet. **Nothing pages anyone:**
+  an error log line is the only report, and it comes a day late.
 - "Sent" means the mail provider accepted the message, not that it arrived.
 - The date is the UTC date. The hour is read when the API container starts
   (it runs beat), so a change of hour needs a restart of that container.
@@ -184,7 +215,14 @@ What follows from that order:
 `call_sheet_items` holds the account, the lead id, two dates and one yes/no.
 Neither holds a phone, an address, a name or a recipient. Both are deleted
 with the account and are part of its data export. Log lines carry counts, the
-run id and an error class name only.
+run id, a run date and an error class name only.
+
+**A local or development setup prints the whole sheet to the log.** The
+account-mail gateway's `console` provider (`email_sender._send_console`, the
+local default for `EMAIL_PROVIDER`) logs the recipient, the subject and the
+full text body, which here means every listed lead's name and any shown
+phone. Do not switch the call sheet on with real leads where the provider is
+`console`.
 
 ## Switch-on checklist
 
@@ -203,6 +241,16 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
 
 ## Limits and open questions
 
+- **A name written family name first with no comma** (`Smith John`) is
+  greeted by the first word. After import the order cannot be told apart
+  from a name in the usual order.
+- **The script screen narrows what lead data can say; it cannot make a
+  business name harmless.** A short company name of ordinary words is spoken
+  as written.
+- **The suppression screen costs two or three queries per lead**, one of them
+  a scan of stored phones in old formats (`lead_tasks._phone_suppressed`).
+  The run is bounded at 200 never-listed leads plus 50 re-sends, not made
+  cheap. A normalised phone column would remove the scan.
 - **Each lead once** means once per lead id. The same business sourced under
   two strategies is two leads and is listed twice.
 - An agency account's client workspaces are mixed in one sheet.

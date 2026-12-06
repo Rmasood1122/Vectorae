@@ -1,8 +1,9 @@
 """Celery task for the daily call sheet (docs/features/daily-call-sheet.md).
 
-One beat entry, once a day. The task is the only place in the feature that
-reads the clock: it passes today's UTC date to `call_sheet.send_daily`, which
-does nothing while CALL_SHEET_ENABLED is off.
+One beat entry, once a day. The task decides what "today" is: it passes
+today's UTC date to `call_sheet.send_daily`, which does nothing while
+CALL_SHEET_ENABLED is off. `send_daily` reads the clock only to stamp
+`finished_at` on a run row; no choice it makes depends on the time.
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ def send_daily_call_sheet(self) -> dict:
     """Daily: mail today's call sheet, at most once per date.
 
     Not retried: the run row is claimed before the first send, so a retry
-    would find the date taken and send nothing. A run that fails is reported
-    by its row and its log line; the leads are listed on the next date."""
+    would find the date taken and send nothing. A run that fails is closed as
+    `failed` by `send_daily` and reported by its row and an error log line;
+    a run that was killed is reported by the next date's run. The leads are
+    listed on the next date."""
     from app.db.base import SessionLocal  # noqa: PLC0415
     from app.services import call_sheet  # noqa: PLC0415
 

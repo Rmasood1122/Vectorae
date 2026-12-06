@@ -1,7 +1,7 @@
 """The call sheet: which leads a person may phone today, and what to say.
 
-Everything above `send_daily` chooses, screens and renders: it sends nothing,
-writes nothing and reads no clock (docs/features/daily-call-sheet.md). The
+Everything above the "delivery" section chooses, screens and renders: it sends
+nothing, writes nothing and reads no clock (docs/features/daily-call-sheet.md). The
 boundary that matters: a phone that must stay hidden is removed BEFORE
 rendering -- `SheetEntry.phone` is None -- so no template, however it is
 changed later, can print it. `send_daily` is the one function that mails and
@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -35,11 +36,13 @@ from app.db.models import (
     LeadStatus,
     Product,
     Strategy,
+    SuppressionEntry,
     User,
 )
 from app.services import (
     business_dataset,
     call_script,
+    do_not_call,
     domain_lookup,
     email_sender,
     lead_timezone,
@@ -54,6 +57,10 @@ MAX_LEADS_PER_SHEET = 50
 MAX_RECIPIENTS = 10
 NEAR_MISS_SPAN = 10
 MAX_PRINTED_CHARS = 200
+#: Most never-listed leads one run reads and screens. Suppression is asked per
+#: lead (two or three queries each), so the run's work is bounded by this, not
+#: by how many leads the account has above the bar.
+CANDIDATE_CAP = 200
 
 HIDDEN_NOT_CLEARED = "Phone hidden: calling in this state is not cleared yet."
 HIDDEN_STATE_UNKNOWN = "Phone hidden: this lead's state is not on record."
@@ -132,23 +139,76 @@ def _candidates(owner_id: uuid.UUID):
     )
 
 
-def select_leads(db: Session, owner_id: uuid.UUID, threshold: int) -> list[Lead]:
-    """This account's verified leads scored strictly above `threshold`, best
-    first. Suppression is read now, at call time, for every identifier the
-    lead has. No limit: the cut to one sheet is the delivery step's."""
+def _above(owner_id: uuid.UUID, threshold: int):
+    return (_candidates(owner_id)
+            .where(Lead.ai_booking_likelihood > threshold)
+            .order_by(Lead.ai_booking_likelihood.desc(), Lead.created_at, Lead.id))
+
+
+def _not_suppressed(db: Session, leads: Sequence[Lead]) -> list[Lead]:
+    """`leads` without the suppressed ones. Suppression is read now, at call
+    time, for every identifier the lead has.
+
+    The phone is asked twice. First in one query for every lead, under every
+    form `do_not_call.phone_forms` gives: a "do not call" number is one number
+    with or without the US country code or an extension, and `is_suppressed`
+    alone compares the digits as written. Then `is_suppressed`, which also
+    reads the email, the LinkedIn profile and rows stored in an old format."""
     from app.workers.lead_tasks import is_suppressed  # noqa: PLC0415
 
-    rows = db.execute(
-        _candidates(owner_id)
-        .where(Lead.ai_booking_likelihood > threshold)
-        .order_by(Lead.ai_booking_likelihood.desc(), Lead.created_at, Lead.id)
-    ).scalars().all()
+    forms = {lead.id: set(do_not_call.phone_forms(lead.phone)) for lead in leads}
+    wanted = sorted(set().union(*forms.values())) if forms else []
+    listed: set[str] = set()
+    for start in range(0, len(wanted), 500):
+        listed.update(db.execute(
+            select(SuppressionEntry.phone)
+            .where(SuppressionEntry.phone.in_(wanted[start:start + 500]))).scalars())
     return [
-        lead for lead in rows
+        lead for lead in leads
         if (lead.phone or "").strip()
+        and not forms[lead.id] & listed
         and not is_suppressed(db, email=lead.email, phone=lead.phone,
                               linkedin=lead.linkedin_url)
     ]
+
+
+def select_leads(db: Session, owner_id: uuid.UUID, threshold: int) -> list[Lead]:
+    """This account's verified leads scored strictly above `threshold`, best
+    first, suppressed leads left out. No limit and no memory of what was
+    listed before: the daily run uses `sheet_candidates`, which has both."""
+    return _not_suppressed(db, db.execute(_above(owner_id, threshold)).scalars().all())
+
+
+def sheet_candidates(db: Session, owner_id: uuid.UUID, threshold: int,
+                     cleared: frozenset[str], cap: int | None = None,
+                     ) -> tuple[list[Lead], dict[uuid.UUID, CallSheetItem], bool]:
+    """(leads the next sheet may list, the item row of each lead listed
+    before, whether more never-listed leads exist than were read).
+
+    A lead whose phone was already shown is never read again: the exclusion is
+    part of the query, so a year of listed leads costs a run nothing. A lead
+    listed with its phone hidden is read back only to see whether its phone
+    may be shown now; that check makes no query. At most `cap` never-listed
+    leads are read, best first, and only what is left is screened for
+    suppression."""
+    cap = CANDIDATE_CAP if cap is None else max(0, cap)
+    listed_before = select(CallSheetItem.lead_id).where(CallSheetItem.owner_id == owner_id)
+    unlisted = db.execute(
+        _above(owner_id, threshold).where(Lead.id.notin_(listed_before)).limit(cap + 1)
+    ).scalars().all()
+    capped = len(unlisted) > cap
+    hidden = db.execute(
+        _above(owner_id, threshold)
+        .join(CallSheetItem, and_(CallSheetItem.lead_id == Lead.id,
+                                  CallSheetItem.owner_id == owner_id))
+        .where(CallSheetItem.phone_shown.is_(False))
+        .add_columns(CallSheetItem)
+    ).all()
+    items = {lead.id: item for lead, item in hidden
+             if phone_for(lead, cleared)[0] is not None}
+    resend = [lead for lead, _ in hidden if lead.id in items][:MAX_LEADS_PER_SHEET]
+    items = {lead.id: items[lead.id] for lead in resend}
+    return _not_suppressed(db, [*resend, *unlisted[:cap]]), items, capped
 
 
 def near_miss_count(db: Session, owner_id: uuid.UUID, threshold: int) -> int:
@@ -182,6 +242,12 @@ def lead_state(lead: Lead) -> str | None:
     return state if domain_lookup.lead_country(lead) == "us" else None
 
 
+#: Ten digits, or eleven starting with 1, in the North American shape: the
+#: area code and the exchange never start with 0 or 1. ASCII digits only. A
+#: shape check, not a check that the number is in service.
+_US_NUMBER = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
+
+
 def phone_for(lead: Lead, cleared: frozenset[str]) -> tuple[str | None, str]:
     """(phone, "") when it may be shown, else (None, why it is hidden)."""
     state = lead_state(lead)
@@ -189,8 +255,7 @@ def phone_for(lead: Lead, cleared: frozenset[str]) -> tuple[str | None, str]:
         return None, HIDDEN_STATE_UNKNOWN
     if state not in cleared:
         return None, HIDDEN_NOT_CLEARED
-    digits = re.sub(r"\D", "", lead.phone or "")
-    if not (len(digits) == 10 or (len(digits) == 11 and digits.startswith("1"))):
+    if not _US_NUMBER.fullmatch(re.sub(r"[^0-9]", "", lead.phone or "")):
         return None, HIDDEN_NOT_US_NUMBER
     return (lead.phone or "").strip(), ""
 
@@ -208,6 +273,38 @@ def call_window(state: str | None) -> str:
 
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+#: First words of a name field that are not a given name.
+_NOT_A_GIVEN_NAME = frozenset({
+    "none", "unknown", "null", "na", "not", "no", "test", "the", "mr", "mrs", "ms", "miss",
+    "dr", "sir", "attn", "owner", "manager", "office", "admin", "contact"})
+
+
+def greeting_name(full_name: str | None) -> str:
+    """The first name the caller may greet by, or "" for the plain greeting.
+
+    Stricter than `person_names.greeting_name`, because a person reads this
+    aloud to a stranger: a name still holding a comma ("Rivers, Dana") has an
+    order nobody settled, and the first word must look like a given name --
+    letters only, written "Dana" or "Mary-Ann", at least two letters, and not
+    a placeholder or a form of address. A name the licence file wrote family
+    name first with no comma cannot be told apart and is still greeted."""
+    name = " ".join((full_name or "").split())
+    if "," in name:
+        return ""
+    first = person_names.greeting_name(name)
+    parts = re.split(r"[-']", first)
+    looks_given = len(first) >= 2 and all(
+        part.isalpha() and part[:1].isupper() and (part[1:].islower() or len(part) == 1)
+        for part in parts) and len(parts[0]) >= 2
+    if not looks_given or first.lower() in _NOT_A_GIVEN_NAME:
+        return ""
+    return first
+
+
+def _same_words(one: str, other: str) -> bool:
+    return " ".join(one.split()).casefold() == " ".join(other.split()).casefold()
 
 
 def build_entries(db: Session, leads: Sequence[Lead],
@@ -237,10 +334,10 @@ def build_entries(db: Session, leads: Sequence[Lead],
             score=int(lead.ai_booking_likelihood or 0),
             phone=phone, hidden_reason=hidden, call_window=call_window(state),
             script=call_script.build(
-                first_name=person_names.greeting_name(lead.full_name),
+                first_name=greeting_name(lead.full_name),
                 # a dataset lead with no business name carries the person's
                 # name in `company`; that is not a company to ask for
-                lead_company="" if company == name else company,
+                lead_company="" if _same_words(company, name) else company,
                 trade=trade, city=city,
                 product=seller.product, seller_company=seller.company),
         ))
@@ -278,22 +375,34 @@ def _entry_lines(entry: SheetEntry, index: int, total: int) -> list[str]:
     return lines
 
 
+def _count(number: int, one: str, many: str) -> str:
+    return f"{number} {one if number == 1 else many}"
+
+
 def render(entries: Sequence[SheetEntry], *, run_date: date, threshold: int, near_misses: int,
-           held_over: int = 0, scoring_on: bool = True) -> tuple[str, str, str]:
+           held_over: int = 0, scoring_on: bool = True,
+           held_over_is_floor: bool = False) -> tuple[str, str, str]:
     """(subject, html, text). Pure. The subject carries the date and a count
-    only; the body has no link, no image and nothing that tracks."""
+    only; the body has no link, no image and nothing that tracks.
+    `held_over_is_floor` says the run did not read every waiting lead, so the
+    number is printed as "at least"."""
     day = run_date.isoformat()
     total = len(entries)
     if total:
-        subject = f"Vectorae call sheet {day}: {total} new leads"
-        head = [f"Call sheet for {day}. {total} new leads scored above {threshold}. "
+        new = _count(total, "new lead", "new leads")
+        subject = f"Vectorae call sheet {day}: {new}"
+        head = [f"Call sheet for {day}. {new} scored above {threshold}. "
                 "Each lead is listed once."]
         if held_over > 0:
-            head.append(f"{held_over} more leads are waiting and will be listed tomorrow.")
+            waiting = _count(held_over, "more lead is", "more leads are")
+            head.append(("At least " if held_over_is_floor else "")
+                        + f"{waiting} waiting and will be listed tomorrow.")
+        elif held_over_is_floor:
+            head.append("More leads are waiting and will be listed tomorrow.")
     else:
         subject = f"Vectorae call sheet {day}: no new leads"
         head = [f"No new leads above {threshold} today.",
-                f"{near_misses} verified leads scored from "
+                f"{_count(near_misses, 'verified lead', 'verified leads')} scored from "
                 f"{max(0, threshold - NEAR_MISS_SPAN)} to {threshold}."]
     if not scoring_on:
         head.append(_SCORING_OFF)
@@ -353,6 +462,43 @@ def _owner(db: Session) -> tuple[User | None, str]:
     return owner, ""
 
 
+def _flag_interrupted_runs(db: Session, owner_id: uuid.UUID, today: date) -> None:
+    """A run of an earlier date still at `claimed` was killed part-way (the
+    worker has been killed for memory before). Nothing else would ever say
+    so: mark it failed and log an error for each."""
+    stale = db.execute(
+        select(CallSheetRun).where(CallSheetRun.owner_id == owner_id,
+                                   CallSheetRun.status == RUN_CLAIMED,
+                                   CallSheetRun.run_date < today)).scalars().all()
+    for row in stale:
+        row.status = RUN_FAILED
+        row.finished_at = datetime.now(timezone.utc)
+        row.result_json = {"stage": "interrupted"}
+        logger.error("call_sheet_run_interrupted", run_id=str(row.id),
+                     run_date=row.run_date.isoformat())
+    if stale:
+        db.commit()
+
+
+def _fail_run(db: Session, run_id: uuid.UUID, stage: str, exc: BaseException) -> None:
+    """Close a claimed run that raised before any mail went out, so the row
+    does not sit at `claimed` for good. The class only: exception text can
+    quote a row."""
+    logger.error("call_sheet_run_failed", run_id=str(run_id), stage=stage,
+                 error_class=type(exc).__name__)
+    try:
+        db.rollback()
+        run = db.get(CallSheetRun, run_id)
+        if run is not None:
+            run.status = RUN_FAILED
+            run.finished_at = datetime.now(timezone.utc)
+            run.result_json = {"stage": stage, "error_class": type(exc).__name__}
+            db.commit()
+    except Exception as closing:  # noqa: BLE001 -- the first error is the one to raise
+        logger.error("call_sheet_run_not_closed", run_id=str(run_id),
+                     error_class=type(closing).__name__)
+
+
 def send_daily(db: Session, today: date, *,
                send: Callable[..., str] | None = None) -> dict:
     """Mail today's call sheet to every configured recipient, at most once per
@@ -372,6 +518,7 @@ def send_daily(db: Session, today: date, *,
         logger.warning("call_sheet_skipped", reason=reason)
         return {"skipped": reason}
     owner_id = owner.id
+    _flag_interrupted_runs(db, owner_id, today)
 
     # The claim. This committed row is the only lock: no row lock is held
     # while mail is sent, and a second run on this date fails the insert.
@@ -387,28 +534,36 @@ def send_daily(db: Session, today: date, *,
 
     from app.services import system_settings  # noqa: PLC0415
 
-    scoring_on = bool(system_settings.get(db, "lead_scoring_enabled"))
-    bar = threshold(settings.call_sheet_score_threshold)
-    cleared = cleared_states(settings.call_sheet_states_cleared)
-    leads = select_leads(db, owner_id, bar)
-    lead_ids = [lead.id for lead in leads]
-    items = {
-        item.lead_id: item for item in db.execute(
-            select(CallSheetItem).where(CallSheetItem.owner_id == owner_id,
-                                        CallSheetItem.lead_id.in_(lead_ids))).scalars()
-    } if lead_ids else {}
-    new, resend, held_over = partition(leads, items, cleared)
-    entries = build_entries(db, [*resend, *new], cleared)
-    near = near_miss_count(db, owner_id, bar)
-    subject, html, text = render(entries, run_date=today, threshold=bar, near_misses=near,
-                                 held_over=held_over, scoring_on=scoring_on)
+    try:
+        scoring_on = bool(system_settings.get(db, "lead_scoring_enabled"))
+        bar = threshold(settings.call_sheet_score_threshold)
+        cleared = cleared_states(settings.call_sheet_states_cleared)
+        leads, items, capped = sheet_candidates(db, owner_id, bar, cleared)
+        new, resend, held_over = partition(leads, items, cleared)
+        entries = build_entries(db, [*resend, *new], cleared)
+        near = near_miss_count(db, owner_id, bar)
+        subject, html, text = render(entries, run_date=today, threshold=bar,
+                                     near_misses=near, held_over=held_over,
+                                     scoring_on=scoring_on, held_over_is_floor=capped)
+    except Exception as exc:
+        # Nothing was mailed. Without this the row stays `claimed` and the
+        # date is lost with no status that says why.
+        _fail_run(db, run_id, "build", exc)
+        raise
 
     deliver = send or email_sender.send_email
     sent = failed = 0
+    out_of_time: SoftTimeLimitExceeded | None = None
     for target in targets:
         try:
             deliver(to=target, subject=subject, html=html, text=text)
             sent += 1
+        except SoftTimeLimitExceeded as exc:
+            # The task is out of time: stop sending, store what went out,
+            # then raise it again below. It is not one recipient's refusal.
+            out_of_time = exc
+            failed = len(targets) - sent
+            break
         except Exception as exc:  # noqa: BLE001 -- one refusal must not stop the rest
             failed += 1
             # The class only: the exception text can quote the address.
@@ -445,4 +600,8 @@ def send_daily(db: Session, today: date, *,
                 sent=sent, failed=failed, leads_new=len(new), leads_resent=len(resend),
                 phones_shown=shown, phones_hidden=len(entries) - shown,
                 near_misses=near, held_over=held_over, scoring_on=scoring_on)
+    if out_of_time is not None:
+        logger.error("call_sheet_run_out_of_time", run_id=str(run_id), sent=sent,
+                     not_sent=failed)
+        raise out_of_time
     return result
