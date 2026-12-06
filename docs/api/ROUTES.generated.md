@@ -345,6 +345,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/leads/{lead_id}/conversation` | user | `app.api.conversations` | `lead_conversation` |
 | GET | `/leads/{lead_id}/conversion` | user | `app.api.conversion` | `lead_conversion` |
 | POST | `/leads/{lead_id}/conversion/reactivate` | user | `app.api.conversion` | `reactivate_lead` |
+| POST | `/leads/{lead_id}/do-not-call` | user | `app.api.leads` | `mark_do_not_call` |
 | DELETE | `/leads/{lead_id}/email-override` | user | `app.api.bounce_shield` | `delete_email_override` |
 | POST | `/leads/{lead_id}/email-override` | user | `app.api.bounce_shield` | `set_email_override` |
 | GET | `/leads/{lead_id}/email-verdict` | user | `app.api.bounce_shield` | `get_email_verdict` |
