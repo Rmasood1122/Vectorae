@@ -938,6 +938,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     # Deliberately NOT folded into the claim's WHERE clause: a WHERE that
     # matched 0 rows would be indistinguishable from an ordinary lost claim,
     # and the two need OPPOSITE dispositions (see the loser branch below).
+    # Read BEFORE the rollback below can expire the object that holds it.
+    enrollment_id = enrollment.id if enrollment is not None else None
+
     def _cancel_lost_first_touch(earlier_id: uuid.UUID | None,
                                  *, after_integrity_error: bool) -> str:
         """Cancel this opener and stop its enrollment, as the gate does.
@@ -958,7 +961,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                extra={"opened_by_message": str(earlier_id) if earlier_id else None,
                       "refused_by": "unique_index" if after_integrity_error else "recheck"})
         session.commit()
-        live = session.get(SequenceEnrollment, enrollment.id)
+        # Re-fetched by id: after a rollback the object this worker held is
+        # expired, and `enrollment` is a scalar_one_or_none() -- a message can
+        # outlive its enrollment row, and an AttributeError here would fail the
+        # Celery task instead of cancelling the send.
+        live = (session.get(SequenceEnrollment, enrollment_id)
+                if enrollment_id is not None else None)
         if live is not None and live.status is not EnrollmentStatus.STOPPED:
             engine.stop_enrollment(session, live, reason=first_touch_guard.STOP_REASON)
         if is_phone:
