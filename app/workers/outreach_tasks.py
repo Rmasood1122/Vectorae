@@ -1979,8 +1979,11 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         # conversation is identified the way RFC 5322 does -- the reply's
         # References / In-Reply-To naming a Message-ID we recorded when we
         # sent (`SendResult.rfc_message_id`). Same ownership scope: another
-        # tenant's send can never be matched. Gmail sets `thread_ref`, so this
-        # only runs for a mailbox that has none and changes nothing for it.
+        # tenant's send can never be matched. It is reached for Gmail too,
+        # but only when its threadId matched NO row of ours -- i.e. where the
+        # old code gave up and fell back to the sender's address -- so a
+        # Gmail reply that already matched by thread is unaffected, and one
+        # that did not can now be matched more precisely than by address.
         from app.services import email_threading  # noqa: PLC0415
 
         referenced = email_threading.message_ids(inbound.rfc_references)
