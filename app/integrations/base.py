@@ -10,7 +10,7 @@ core code (project knowledge, section E: adapter pattern).
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from app.db.models import LeadStatus
 
@@ -58,6 +58,64 @@ class EnrichedLead(RawLead):
             raw=lead.raw,
             enrichment=enrichment,
         )
+
+
+@dataclass(frozen=True)
+class PersonCandidate:
+    """One person a provider's DOMAIN search returned, provider-agnostic.
+
+    Hunter's domain-search `emails[]` carries a name, a position, a seniority
+    band and a decision-maker flag per person; the fields below are the ones
+    any decision is allowed to rest on. `type` is "personal" or "generic" --
+    a generic mailbox (info@, sales@) has no human behind it, so it can never
+    supply a role to address (see app/services/domain_lookup.py).
+
+    Nothing here is trusted as a FACT about the lead: a position returned for
+    a company's domain is INFERRED evidence about whoever Hunter named, and
+    only the caller knows whether that is this lead's person.
+    """
+
+    email: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    position: str | None = None
+    seniority: str | None = None          # executive | senior | junior | None
+    department: str | None = None
+    decision_maker: bool = False
+    confidence: int | None = None         # provider confidence 0-100
+    type: str | None = None               # personal | generic
+    linkedin: str | None = None
+
+    @property
+    def full_name(self) -> str | None:
+        name = " ".join(p for p in ((self.first_name or "").strip(),
+                                    (self.last_name or "").strip()) if p)
+        return name or None
+
+
+class DomainMatch(NamedTuple):
+    """What a domain lookup by COMPANY NAME answered.
+
+    A NamedTuple so the two fields the lookup has always returned keep their
+    positions, and the people it used to discard are a third field rather
+    than a second call. `coerce` accepts a bare ``(domain, organization)``
+    pair, because an adapter (or an injected fake) that predates the people
+    is still a valid implementation -- the domain path must never depend on
+    them.
+    """
+
+    domain: str | None = None
+    organization: str | None = None
+    candidates: tuple[PersonCandidate, ...] = ()
+
+    @classmethod
+    def coerce(cls, result) -> "DomainMatch":
+        if isinstance(result, cls):
+            return result
+        if result is None:
+            return cls()
+        domain, organization, candidates = (list(result) + [None, None, None])[:3]
+        return cls(domain, organization, tuple(candidates or ()))
 
 
 class EmailVerificationStatus(str, Enum):

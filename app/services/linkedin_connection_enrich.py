@@ -44,7 +44,7 @@ from app.db.models import (
     Strategy,
     User,
 )
-from app.integrations.base import RawLead
+from app.integrations.base import DomainMatch, RawLead
 from app.services import email_network_filter as flt
 from app.services import provenance
 from app.services.email_network_messages import country_for_domain
@@ -127,7 +127,9 @@ def find_email(conn: LinkedInConnection, *, apollo, hunter) -> dict:
     try:
         domain = out["domain"]
         if not domain:
-            domain, _ = hunter.find_domain(raw.company)
+            # find_domain also returns the people the same response carried;
+            # this path only needs the domain (it already has a person).
+            domain = DomainMatch.coerce(hunter.find_domain(raw.company)).domain
         if not domain:
             out["reason"] = NO_DOMAIN
             return out

@@ -489,7 +489,10 @@ def find_missing_emails_impl(
     # The counts matter: `errors` in here is the difference between a
     # provider outage and a clean run of negatives, and this return value
     # used to be thrown away (GAP-LV-01).
-    domain_counts = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}
+    # "titled" counts the leads that gained a job title from the people the
+    # same (already paid for) domain search returned -- the title gate is what
+    # holds a dataset lead at FLAGGED (GAP-LV-16).
+    domain_counts = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0, "titled": 0}
 
     def _resolve_domain(lead: Lead) -> None:
         """Shared-dataset leads arrive with a business name but usually no

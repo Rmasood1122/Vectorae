@@ -196,6 +196,17 @@ class TestHunterAdapter:
         monkeypatch.setattr(hunter, "_get", lambda endpoint, params: calls.append(
             (endpoint, params)) or {"data": {"domain": "CoolAir.com",
                                              "organization": "Cool Air"}})
-        assert hunter.find_domain(" Cool Air Services LLC ") == ("coolair.com", "Cool Air")
-        assert calls == [("/domain-search", {"company": "Cool Air Services LLC", "limit": 1})]
-        assert hunter.find_domain("") == (None, None)
+        # REQUIREMENT CHANGED (2026-12-06): find_domain now also returns the
+        # people the same response carried, and asks for ten of them instead
+        # of one. The credit is per RESOLVING DOMAIN whatever `limit` is
+        # (measured; see app/integrations/hunter.py find_domain), and a lead
+        # needs a non-empty title to reach an automatic VERIFIED (GAP-LV-16).
+        # The first two fields keep their positions, so this assertion is
+        # widened to the third rather than changed.
+        # Filter and attribution rules: tests/test_hunter_people_candidates.py.
+        assert hunter.find_domain(" Cool Air Services LLC ") == (
+            "coolair.com", "Cool Air", ())
+        assert calls == [("/domain-search", {"company": "Cool Air Services LLC",
+                                             "limit": dl.PEOPLE_LIMIT})]
+        assert dl.PEOPLE_LIMIT == 10
+        assert hunter.find_domain("") == (None, None, ())
