@@ -63,7 +63,7 @@ that number. So the body is the same in both cases.
 
 One press blocks the number for **every** account on the deployment: no
 account can source, call or message it again. A wrong press cannot be undone
-in the product. The web button, when it is built, must ask for confirmation.
+in the product, so the web button asks for confirmation first.
 
 ### Phone only
 
@@ -76,6 +76,15 @@ In practice outreach to **this lead** stops on every channel all the same:
 each send path passes the lead's phone to `is_suppressed`
 (`app/services/recipient_guards.py`), so an email to a lead whose phone is
 listed is refused.
+
+## Web button
+
+`frontend/src/components/leads/DoNotCallButton.tsx`, on the lead detail page
+beside "Approve & Verify". It is shown only when the lead has a phone. A click
+opens a dialog: "This is permanent. This number will never be called or
+messaged again, and outreach to this lead stops." Nothing is sent until the
+person presses "Mark do not call", and the button is disabled while the
+request is in flight. Test: `frontend/src/tests/doNotCallButton.test.tsx`.
 
 ## What is stored, and for how long
 
@@ -103,9 +112,8 @@ the lead id, whether a row was added and what was done to outreach.
   listing one does not block the other.
 - **A lead in `proposal_sent` cannot be moved anywhere** (GAP-LV-11). Its
   phone is listed and its enrollments are stopped; its status stays.
-- **No web button yet** unless this change also carries
-  `frontend/src/components/leads/DoNotCallButton.tsx`. Without it the route is
-  reachable by API only.
+- **The web button is on the lead detail page only.** The pipeline board, the
+  leads table and the CRM grid have none.
 - **No connector tool.** The service takes the owner and the lead id, so a
   tool can call it later (CONN-SERVICES).
 - **The guard test is not sealed.** `tests/test_do_not_call.py` joins
