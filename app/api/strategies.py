@@ -1,7 +1,6 @@
 """Strategies — creation (enqueues the pipeline), status/progress, and
 password-confirmed deletion."""
 
-import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -12,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.api.metering import refuse_if_daily_limit_reached
+from app.core.logging import get_logger
 from app.core.plans import PlanLimitExceeded, check_plan_limit, plan_limit_response
 from app.core.rate_limiting import AUTH_WINDOW_SECONDS, enforce_rate_limit
 from app.api.schemas import (
@@ -40,7 +40,7 @@ from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
 from app.workers import outreach_tasks
 
-logger = logging.getLogger(__name__)
+logger = get_logger("api.strategies")
 
 router = APIRouter(tags=["strategies"])
 
@@ -547,9 +547,12 @@ def run_outbound(
     409 for one that is not verified or whose campaign is paused. The body
     carries `ok`, `summary`, `nothing_happened` and one field per step.
     """
+    # FIRST statement, outside the try: the limit must be consumed before any
+    # side effect, and `except Exception` below would otherwise turn a limiter
+    # failure into a 500 instead of letting the refusal through.
+    enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
+                       pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
     try:
-        enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
-                           pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
         strategy = _owned_strategy(db, strategy_id, current_user)
         refused = pipeline_run.refusal(strategy, "run-outbound")
         if refused:
