@@ -47,8 +47,8 @@ import argparse
 import csv
 import io
 import json
+import re
 import sys
-import time
 import urllib.request
 from typing import Iterator
 
@@ -197,9 +197,15 @@ def _extract_row(element: dict, trade_label: str) -> dict | None:
     lat = element.get("lat") or (element.get("center") or {}).get("lat")
     lon = element.get("lon") or (element.get("center") or {}).get("lon")
 
-    # OSM element id as external_key — stable and unique within OSM.
+    # Stable unique id within OSM. The column MUST be named `record_id`:
+    # business_dataset.COLUMN_ALIASES maps the external_key FIELD from
+    # ("license_number", ..., "id", "record_id") and "external_key" is not
+    # among them, so a column called external_key is never mapped and
+    # normalise() falls back to a sha256 of the whole row — which changes
+    # whenever any upstream OSM tag changes, so re-importing would insert a
+    # duplicate instead of upserting.
     osm_type = element.get("type", "node")[0]  # n/w/r
-    external_key = f"osm:{osm_type}{element['id']}"
+    record_id = f"osm:{osm_type}{element['id']}"
 
     city = (
         tags.get("addr:city")
@@ -211,7 +217,7 @@ def _extract_row(element: dict, trade_label: str) -> dict | None:
     country = tags.get("addr:country") or "US"
     street = tags.get("addr:street") or ""
     housenumber = tags.get("addr:housenumber") or ""
-    phone = (
+    phone = _us_phone_digits(
         tags.get("phone")
         or tags.get("contact:phone")
         or tags.get("mobile")
@@ -236,7 +242,7 @@ def _extract_row(element: dict, trade_label: str) -> dict | None:
     industry = _osm_trade_to_industry(tags, trade_label)
 
     return {
-        "external_key": external_key,
+        "record_id": record_id,
         "business_name": business_name,
         "title": "Owner",        # OSM rarely carries contact name; default to Owner
         "industry": industry,
@@ -256,6 +262,26 @@ def _extract_row(element: dict, trade_label: str) -> dict | None:
         "_osm_tags": json.dumps({k: v for k, v in tags.items()
                                  if not k.startswith("addr:")}),
     }
+
+
+def _us_phone_digits(value: str) -> str:
+    """A US OSM phone tag as bare digits, so the importer can build E.164.
+
+    business_dataset.normalise_phone returns any value that already starts
+    with "+" UNCHANGED, and OSM writes phones in international style
+    ("+1 713-555-0101"). Left as-is every OSM phone would be stored in a
+    non-E.164 form and would never match the suppression list. Stripping the
+    US country code and punctuation lets normalise_phone produce
+    "+17135550101". A non-US number is handed over untouched.
+    """
+    if not value:
+        return ""
+    first = value.split(";")[0].strip()          # OSM allows "a;b" lists
+    digits = re.sub(r"\D", "", first)
+    if first.startswith("+") and not digits.startswith("1"):
+        return first                              # not US/CA: leave it alone
+    digits = digits.removeprefix("1") if len(digits) == 11 else digits
+    return digits if len(digits) == 10 else first
 
 
 def _osm_trade_to_industry(tags: dict, trade_label: str) -> str:
@@ -318,7 +344,7 @@ def _query_overpass(query: str, dry_run: bool = False) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 CSV_COLUMNS = [
-    "external_key", "business_name", "title", "industry",
+    "record_id", "business_name", "title", "industry",
     "phone", "email", "domain",
     "city", "state", "postal_code", "country", "city_state_zip",
     "_osm_lat", "_osm_lon", "_osm_housenumber", "_osm_street", "_osm_tags",
@@ -336,7 +362,7 @@ def elements_to_csv(elements: list[dict], trade_label: str,
         row = _extract_row(el, trade_label)
         if row is None:
             continue
-        key = row["external_key"]
+        key = row["record_id"]
         if key in seen_keys:
             continue
         seen_keys.add(key)
