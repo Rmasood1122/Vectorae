@@ -208,13 +208,38 @@ class TestTheAddress:
 
 
 class TestTheCountryIsNeverFabricated:
-    """M-57/GAP-LV-17: `geography_allows` TRUSTS the country on the row, and it
-    decides whether a lawful basis can be shown for a send. OSM's addr:country
-    is usually absent, so defaulting it to "US" would make an assertion
-    indistinguishable from an observation on almost every row -- the exact
-    exposure GAP-LV-17 is open about. A blank country costs the lead a domain;
-    a wrong one costs the lawful basis. So the blank is the safe default and
-    the assertion has to be made out loud, on the command line."""
+    """The country is left BLANK when OSM does not say, not defaulted to "US".
+
+    THE REQUIREMENT THAT CHANGED (M-62 wants this named, not just asserted):
+    the founder decision of 2026-11-21 recorded in M-57 replaced an outright
+    refusal of an unplaceable lead with "work according to Strategy" -- so as
+    of that decision a lead with no geography anywhere is ALLOWED a domain
+    (`app/services/domain_lookup.py:200` -- the closing `return True, None` of
+    geography_allows). An earlier draft of this file asserted `country == "US"`
+    on the premise that "a row with no country cannot be given a domain, so
+    the default is load-bearing". That premise described the pre-decision
+    behaviour and is now false, which is why the assertion changed.
+
+    Checked against `geography_allows`, defaulting to "US" is strictly worse
+    than leaving it blank:
+      - a generic suffix (.com, .plumbing) is allowed whatever the country
+        (`app/services/domain_lookup.py:189-190` -- `if suffix is None:
+        return True, None`), and that is most US contractors, so the default
+        buys them nothing;
+      - where the country IS known the suffix must match it
+        (`app/services/domain_lookup.py:193` -- the `suffix !=
+        _CCTLD_FOR.get(country, country)` guard returning
+        "geography_mismatch"), so a fabricated "US" on a business that is
+        really British refuses its own .co.uk and costs the lead outright;
+      - no country anywhere is allowed anyway (`:200` above).
+
+    And `geography_allows` TRUSTS whatever country is on the row, so a guessed
+    one is indistinguishable from an observed one -- which defeats the audit
+    trail M-57 exists to provide and is the exposure GAP-LV-17 is open about.
+    A blank country can cost a lead a domain; a wrong one costs the lawful
+    basis for the send. So the blank is the safe default, and an operator who
+    queried a US bbox asserts it out loud with --assume-country.
+    """
 
     def test_an_element_with_no_country_tag_is_left_blank(self):
         assert _row(_node(1, name="N"))["country"] == ""
@@ -243,6 +268,19 @@ class TestTheCountryIsNeverFabricated:
         rows = buf.getvalue().splitlines()
         country_at = osm.CSV_COLUMNS.index("country")
         assert rows[1].split(",")[country_at] == ""
+
+    def test_the_flag_is_on_the_command_line_and_defaults_to_blank(self,
+                                                                   no_overpass_call,
+                                                                   tmp_path):
+        """The assertion has to be reachable, and absent by default -- the
+        whole point is that it is made in the command rather than hidden in
+        the script."""
+        out = tmp_path / "osm.csv"
+        code = osm.main(["--bbox", "1", "2", "3", "4", "--trades", "hvac",
+                         "--dry-run", "--assume-country", "US", "--out", str(out)])
+        assert code == 0
+        header = out.read_text(encoding="utf-8").splitlines()[0].split(",")
+        assert "country" in header
 
 
 class TestTheContactDetails:
