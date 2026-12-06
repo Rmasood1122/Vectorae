@@ -147,6 +147,9 @@ COPY_GUARD_REASONS: dict[str, str] = {
         "The copy claims research on this prospect that was not done",
     generated_copy_guard.SIGNOFF_ERROR_PREFIX:
         "The email was written with a placeholder where a name or company should be",
+    generated_copy_guard.PLACEHOLDER_ERROR_PREFIX:
+        "The copy carries a template placeholder, such as [prospect_company], that "
+        "nothing fills",
 }
 
 #: What to do about a copy-guard hold, where it is NOT "edit the brief" alone.

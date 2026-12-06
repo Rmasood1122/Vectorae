@@ -1016,6 +1016,15 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             # A fourth, same remedy: copy signed with a placeholder ("[Your
             # Name]") instead of the sender. Held; see _hold_signoff_placeholder.
             generated_copy_guard.check_signoff(outbound.subject, outbound.body)
+            # A fifth, same remedy: copy carrying a template token nothing
+            # substitutes ("You run [prospect_company]"). Square brackets are
+            # not this product's merge syntax -- the only substitution is
+            # numeric {{n}} on the WhatsApp path, and the email body comes
+            # back from the model whole -- so the token reaches the prospect
+            # as written. AFTER check_signoff deliberately, so "[Your Name]"
+            # keeps that check's more specific remedy. Held; see
+            # _hold_unrendered_placeholder.
+            generated_copy_guard.check_placeholder(outbound.subject, outbound.body)
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -1190,6 +1199,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return "held_copy_claims_research"
 
         held = _hold_signoff_placeholder(session, strategy, lead, message, exc, now)
+        if held is not None:
+            return held
+
+        held = _hold_unrendered_placeholder(session, strategy, lead, message, exc, now)
         if held is not None:
             return held
 
@@ -2851,6 +2864,43 @@ def _hold_signoff_placeholder(session: Session, strategy: Strategy, lead: Lead,
            extra={"placeholders": exc.placeholders[:20]})
     session.commit()
     return "held_copy_signoff_placeholder"
+
+
+def _hold_unrendered_placeholder(session: Session, strategy: Strategy, lead: Lead,
+                                 message: Message, exc: Exception,
+                                 now: datetime) -> str | None:
+    """HOLD a model-written email carrying a template token nothing fills;
+    None for any other exception.
+
+    Same disposition as the three claims above, for the same reasons: the step
+    brief is the root cause, one edit makes the next render clean, and failing
+    it would discard a lead one edit rescues. Status goes back to SCHEDULED --
+    send_message_impl sets SENDING before rendering, so moving only
+    scheduled_at strands the row in SENDING for ever (M-85).
+
+    The audit decision is 21 characters: compliance_audit_log.decision is
+    String(30) and SQLite does not enforce it, so a longer name would pass the
+    offline suite and fail on PostgreSQL at the first insert (M-100)."""
+    from app.services.generated_copy_guard import (  # noqa: PLC0415
+        PLACEHOLDER_ERROR_PREFIX,
+        PLACEHOLDER_RETRY,
+        GeneratedCopyHasPlaceholder,
+    )
+
+    if not isinstance(exc, GeneratedCopyHasPlaceholder):
+        return None
+    message.status = MessageStatus.SCHEDULED
+    message.scheduled_at = now + PLACEHOLDER_RETRY
+    message.error = (
+        f"{PLACEHOLDER_ERROR_PREFIX}the copy carries a template placeholder nothing "
+        f"fills, so it would reach the prospect as written "
+        f"({', '.join(exc.placeholders)}). Edit the step brief to say what to write "
+        "instead of carrying a bracketed token."
+    )[:2000]
+    _audit(session, strategy, lead, message, "held_copy_placeholder",
+           extra={"placeholders": exc.placeholders[:20]})
+    session.commit()
+    return "held_copy_placeholder"
 
 
 def first_touches_per_sweep() -> int | None:
