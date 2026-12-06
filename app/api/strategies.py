@@ -34,7 +34,7 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
-from app.services import pipeline_run, standing_enrollment
+from app.services import pipeline_run, pipeline_schedule, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
@@ -517,6 +517,88 @@ def run_outbound_preview(
     return {"strategy_id": str(strategy.id),
             "verified_waiting": pipeline_run.verified_waiting(db, strategy),
             "standing_sequence": standing_enrollment.has_standing_sequence(db, strategy.id)}
+
+
+class AutoRunIn(BaseModel):
+    """A daily Run Pipeline at a local time, in an IANA zone.
+
+    `timezone` is a NAME ("America/New_York"), never an abbreviation or an
+    offset: "9am EST" is UTC-5 in winter and UTC-4 in summer, so an offset is
+    wrong for half the year (docs/features/auto-run-schedule.md).
+    """
+    local_time: str = Field(description="Local wall-clock time, HH:MM, e.g. 09:00")
+    timezone: str = Field(max_length=64,
+                          description="IANA zone name, e.g. America/New_York")
+
+
+@router.get("/strategies/{strategy_id}/auto-run")
+def get_auto_run(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """This strategy's daily auto Run Pipeline schedule, if it has one.
+
+    `enabled` false means nothing runs on a schedule, which is the default for
+    every strategy. Read only; 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
+
+
+@router.put("/strategies/{strategy_id}/auto-run")
+def set_auto_run(
+    strategy_id: uuid.UUID,
+    body: AutoRunIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Switch on (or move) the daily Run Pipeline for ONE strategy.
+
+    The run happens server-side on the hourly beat burst, so it needs no
+    browser, phone or computer to be on. It calls exactly what the "Run
+    Pipeline" button calls, with "verified leads first" ON -- an unattended
+    run never pays a provider for new leads while leads it already has sit
+    uncontacted.
+
+    404 for a strategy that is not yours; 422 `invalid_schedule` for a time
+    that is not HH:MM or a zone that is not an IANA name."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    try:
+        parsed = datetime.strptime(body.local_time.strip(), "%H:%M").time()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_schedule",
+                    "message": "local_time must be a 24-hour HH:MM time, for example 09:00"},
+        ) from exc
+    try:
+        pipeline_schedule.set_schedule(db, strategy, local_time=parsed,
+                                       timezone_name=body.timezone)
+    except pipeline_schedule.InvalidSchedule as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_schedule", "message": str(exc)},
+        ) from exc
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
+
+
+@router.delete("/strategies/{strategy_id}/auto-run")
+def clear_auto_run(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Switch the daily Run Pipeline off. Nothing else about the strategy
+    changes, and messages already scheduled are untouched. Idempotent:
+    clearing a strategy that has no schedule succeeds and reports
+    `enabled: false`. 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    pipeline_schedule.clear_schedule(db, strategy)
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
 
 
 @router.post("/strategies/{strategy_id}/run-outbound", status_code=202)
