@@ -372,6 +372,22 @@ class TestWhatItMustNotTouch:
         assert lead.email is None
         assert lead.status is LeadStatus.ENRICHED
 
+    def test_a_broken_candidate_costs_the_title_not_the_domain(self, db_session,
+                                                               verified_strategy):
+        """resolve_domains has never let one lead's provider trouble end the
+        stage. A title is a bonus, so a candidate shape it cannot read must
+        leave the accepted domain standing."""
+        batch, lead = _batch_with(db_session, verified_strategy, full_name="John A Smith")
+        finder = FakeFinder({COMPANY: DomainMatch(DOMAIN, "J and M Electrical",
+                                                  ({"not": "a candidate"},))})
+
+        counts = dl.resolve_domains(db_session, batch, finder)
+
+        db_session.refresh(lead)
+        assert counts["found"] == 1 and counts["titled"] == 0
+        assert lead.enrichment_json["company_domain"] == DOMAIN
+        assert lead.title is None
+
     def test_an_adapter_that_returns_the_old_pair_still_works(self, db_session,
                                                               verified_strategy):
         """Another caller and several fakes return a bare (domain,

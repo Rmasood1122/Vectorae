@@ -502,7 +502,11 @@ def resolve_domains(session: Session, batch: LeadBatch, verifier, *,
             # behind a domain we refused is a person at somebody else's
             # company. A title is a bonus, never a precondition -- nothing
             # below can un-accept the domain.
-            people = apply_person(session, lead, match.candidates)
+            try:
+                people = apply_person(session, lead, match.candidates)
+            except Exception:  # noqa: BLE001 -- a title is never worth a stage
+                logger.warning("people parsing failed for lead %s", lead.id, exc_info=True)
+                people = {"refused": "people_error"}
             stored["domain_lookup"]["people"] = people
             if people.get("chosen"):
                 counts["titled"] += 1
