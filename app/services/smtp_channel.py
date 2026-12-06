@@ -52,8 +52,13 @@ class SmtpChannel(OutreachChannel):
     channel = "email"
     provider = "smtp"
 
-    def __init__(self, account: CustomSmtpAccount) -> None:
+    def __init__(self, account: CustomSmtpAccount, session: Session | None = None) -> None:
         self._account = account
+        # Reading replies needs the database: only the owner's own leads and
+        # sent messages decide which inbox mail is ours (R-C4, privacy policy
+        # section 3). Sending needs none, so this stays optional and every
+        # existing caller is unchanged.
+        self._session = session
 
     # ------------------------------------------------------------------
     # OutreachChannel interface
@@ -148,8 +153,25 @@ class SmtpChannel(OutreachChannel):
         return SendResult(ok=False, error=str(exc))   # the server answered, or never got DATA
 
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
-        # Custom SMTP accounts do not poll for replies in this version.
-        return []
+        """Inbound mail for this mailbox, read over IMAP (app/services/smtp_inbox.py).
+
+        Returns `[]` rather than raising when the mailbox cannot be read, or
+        when no session was supplied: a reply poll that cannot reach one
+        mailbox must not stop the others. The stateful poll that advances the
+        UID watermark and records the reason is `smtp_inbox.poll_account`.
+        """
+        if self._session is None:
+            logger.warning("smtp: fetch_replies without a session for account %s "
+                           "- no replies read", self._account.id)
+            return []
+        from app.services import smtp_inbox  # noqa: PLC0415
+
+        try:
+            return smtp_inbox.fetch_replies(self._session, self._account, since=since)
+        except smtp_inbox.ImapUnavailable as exc:
+            logger.warning("smtp: inbox unreadable for account %s: %s",
+                           self._account.id, exc.reason)
+            return []
 
     def status(self, provider_message_id: str) -> dict:
         return {}

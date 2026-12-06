@@ -1951,6 +1951,32 @@ class CustomSmtpAccount(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
+    # --- IMAP reading state (migration 0117, docs/features/smtp-inbox-reading.md)
+    # There is NO imap password column on purpose: IMAP logs in with the SAME
+    # credentials as SMTP (smtp_username + smtp_password_ciphertext), which is
+    # what every provider this product connects to uses. A provider that wants
+    # different ones needs its own encrypted column AND an ENCRYPTED_COLUMNS
+    # entry (GAP-SEC-03) -- adding one without that makes it undecryptable
+    # after a key rotation.
+    # imap_host / imap_port override the endpoint derived from smtp_host.
+    imap_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    imap_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The UID watermark. NULL means "never polled". UIDVALIDITY is stored
+    # beside the UID because a UID only means anything within one UIDVALIDITY
+    # (RFC 3501 2.3.1.1): when the server changes it, the watermark is void.
+    imap_uidvalidity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    imap_last_uid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # When the poll last RAN, and when it last stored something.
+    last_poll_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The last poll failure, as a COARSE reason only (smtp_inbox.ERRORS): a
+    # server's reply names the mailbox and can quote the message (R-S5).
+    imap_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
 
 class SuppressionEntry(Base):
     """Contacts who must NEVER be messaged again. Checked at sourcing time

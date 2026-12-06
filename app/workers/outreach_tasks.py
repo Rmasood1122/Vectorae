@@ -122,7 +122,9 @@ def _get_channel(
 ) -> OutreachChannel:
     if isinstance(account, CustomSmtpAccount):
         from app.services.smtp_channel import SmtpChannel
-        return SmtpChannel(account=account)
+        # The session is what `fetch_replies` needs (GAP-OUT-19): only the
+        # owner's own leads and sent messages decide which inbox mail is ours.
+        return SmtpChannel(account=account, session=session)
     from app.integrations.gmail import GmailChannel
     return GmailChannel(account=account, session=session)
 
@@ -1972,6 +1974,23 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
                    Message.lead_id.in_(owned_lead_ids))
             .order_by(Message.step_no.desc())
         ).scalars().first()
+    if matched_message is None:
+        # GAP-OUT-19: a custom SMTP mailbox has no provider thread id, so the
+        # conversation is identified the way RFC 5322 does -- the reply's
+        # References / In-Reply-To naming a Message-ID we recorded when we
+        # sent (`SendResult.rfc_message_id`). Same ownership scope: another
+        # tenant's send can never be matched. Gmail sets `thread_ref`, so this
+        # only runs for a mailbox that has none and changes nothing for it.
+        from app.services import email_threading  # noqa: PLC0415
+
+        referenced = email_threading.message_ids(inbound.rfc_references)
+        if referenced:
+            matched_message = session.execute(
+                select(Message)
+                .where(Message.rfc_message_id.in_(referenced),
+                       Message.lead_id.in_(owned_lead_ids))
+                .order_by(Message.step_no.desc())
+            ).scalars().first()
 
     lead: Lead | None = None
     if matched_message is not None:
@@ -1985,6 +2004,21 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
             select(Lead).where(Lead.email == inbound.from_address,
                                Lead.id.in_(owned_lead_ids))
         ).scalars().first()
+
+    if lead is None:
+        # GAP-OUT-19: a bounce notice comes FROM a mail daemon, so neither
+        # branch above can match it. Who it is ABOUT is in the notice's own
+        # delivery-status part, parsed by smtp_inbox into raw["bounce"]. Only
+        # an address the notice itself NAMES is looked up, and only among this
+        # owner's leads (R-C4) -- nothing is guessed. Gmail never sets this
+        # key, so its routing is unchanged.
+        bounced_for = ((inbound.raw or {}).get("bounce") or {}).get("recipient") \
+            if isinstance(getattr(inbound, "raw", None), dict) else None
+        if bounced_for:
+            lead = session.execute(
+                select(Lead).where(Lead.email == str(bounced_for).strip().lower(),
+                                   Lead.id.in_(owned_lead_ids))
+            ).scalars().first()
 
     classification = classify_reply(inbound.from_address, inbound.subject, inbound.body,
                                     session=session)
@@ -2257,6 +2291,17 @@ def send_message(self, message_id: str) -> str:
 
 @celery_app.task(name="leadpilot.outreach.poll_replies")
 def poll_replies() -> int:
+    """Read every mailbox's inbound mail: Gmail accounts AND custom SMTP
+    mailboxes (GAP-OUT-19 -- custom SMTP is the first-choice sender, M-70,
+    and used to be polled by nothing at all).
+
+    One beat entry (`poll-gmail-replies`), one task, because beat runs in
+    exactly one container (M-37) and a second schedule entry would be a
+    second place to get that wrong. A failure on one mailbox is logged and
+    the next mailbox is still read.
+    """
+    from app.services import smtp_inbox  # noqa: PLC0415
+
     session = SessionLocal()
     try:
         total = 0
@@ -2265,6 +2310,12 @@ def poll_replies() -> int:
                 total += poll_account_replies_impl(session, account)
             except Exception:
                 logger.exception("reply polling failed for account %s", account.id)
+        for mailbox in smtp_inbox.pollable(session):
+            try:
+                total += smtp_inbox.poll_account(session, mailbox)
+            except Exception:
+                session.rollback()
+                logger.exception("reply polling failed for SMTP mailbox %s", mailbox.id)
         return total
     finally:
         session.close()
