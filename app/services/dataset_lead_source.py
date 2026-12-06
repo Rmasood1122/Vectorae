@@ -86,9 +86,17 @@ class DatasetLeadSource(LeadSource):
         return [record_to_raw(r) for r in records]
 
     def enrich(self, lead: RawLead) -> EnrichedLead:
+        # state and postal_code travel with the city: the United States is a
+        # multi-zone country, so a payload naming only the country cannot give
+        # the lead a timezone and the send window falls back to UTC, whose
+        # 09:00 opens at 04:00 US Eastern (GAP-OUT-12). The state is produced
+        # upstream (business_dataset.normalise) and was being discarded here --
+        # M-52's shape.
         return EnrichedLead.from_raw(lead, {"organization": {
             "industry": lead.raw.get("industry"),
             "city": lead.raw.get("city"),
+            "state": lead.raw.get("state"),
+            "postal_code": lead.raw.get("postal_code"),
             "country": lead.raw.get("country"),
         }})
 
