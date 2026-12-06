@@ -31,14 +31,15 @@ BOUNDING BOX MODE (more precise, faster):
       --bbox 29.5 -95.9 30.1 -95.1 \\
       --trades hvac plumbing electrical roofing
 
-The bbox is: south north west east (Overpass order: south,west,north,east internally).
+The bbox argument order is: south west north east (the same order Overpass uses).
 
 WHAT TRADES ARE AVAILABLE
   Run with --list-trades to see all supported trade keywords.
   Custom tags: --tag "craft=hvac" --tag "trade=plumber"
 
 No network is required for --dry-run --list-trades.
-No secrets or production connections needed. Data is CC0 / ODbL licensed.
+No secrets or production connections needed. OpenStreetMap data is ODbL licensed
+(NOT CC0): a derived database carries share-alike obligations.
 Check the OpenStreetMap attribution requirements before publishing a contact list.
 """
 from __future__ import annotations
@@ -59,69 +60,74 @@ REQUEST_TIMEOUT = 60  # seconds
 # Trade keyword → Overpass tags to query
 # ---------------------------------------------------------------------------
 
+# `craft=*` is the tag OSM actually uses for a trade business; `trade=*` is
+# not an established key and is all but unused. Global object counts read from
+# the Taginfo API on 2026-12-06 (taginfo.openstreetmap.org/api/4/tag/stats),
+# which is why each list below leads with craft and the dead singular
+# `trade=*` forms were dropped:
+#   craft=carpenter 21699   craft=electrician 15091  craft=hvac     12911
+#   craft=plumber   12546   craft=roofer      6201    craft=painter   6587
+#   craft=cleaning   4988   craft=locksmith   2062    craft=pest_control 204
+#   shop=car_repair 299425  trade=plumbing    1601    trade=electrical 524
+#   trade=heating     115   trade=roofing       71    trade=hvac        61
+#   trade=air_conditioning 7  trade=plumber 11  trade=roofer 4
+#   trade=electrician 1   trade=contractor 3   trade=general_contractor 1
+# The `trade=*` values kept are only those measured above ~70 objects.
 TRADE_TAGS: dict[str, list[tuple[str, str]]] = {
     "hvac": [
-        ("trade", "hvac"),
         ("craft", "hvac"),
         ("shop", "hvac"),
-        ("trade", "air_conditioning"),
+        ("craft", "heating"),
         ("trade", "heating"),
+        ("trade", "hvac"),
     ],
     "plumbing": [
-        ("trade", "plumber"),
-        ("trade", "plumbing"),
         ("craft", "plumber"),
-        ("craft", "plumbing"),
+        ("trade", "plumbing"),
     ],
     "electrical": [
-        ("trade", "electrician"),
-        ("trade", "electrical"),
         ("craft", "electrician"),
-        ("trade", "electronics"),
+        ("trade", "electrical"),
     ],
     "roofing": [
-        ("trade", "roofer"),
-        ("trade", "roofing"),
         ("craft", "roofer"),
+        ("trade", "roofing"),
     ],
     "painting": [
-        ("trade", "painter"),
-        ("trade", "painting"),
         ("craft", "painter"),
     ],
+    "carpentry": [
+        ("craft", "carpenter"),
+        ("craft", "joiner"),
+    ],
     "flooring": [
-        ("trade", "flooring"),
-        ("trade", "carpet_layer"),
+        ("craft", "floorer"),
         ("craft", "flooring"),
+        ("craft", "tiler"),
     ],
     "landscaping": [
-        ("trade", "landscaping"),
-        ("trade", "garden"),
-        ("craft", "landscaping"),
-        ("leisure", "garden_centre"),
+        ("craft", "gardener"),
+        ("landuse", "plant_nursery"),
+        ("shop", "garden_centre"),
     ],
     "pest_control": [
-        ("trade", "pest_control"),
         ("craft", "pest_control"),
     ],
     "cleaning": [
-        ("trade", "cleaning"),
         ("craft", "cleaning"),
+        ("shop", "dry_cleaning"),
         ("office", "cleaning_service"),
     ],
     "contractor": [
-        ("trade", "general_contractor"),
-        ("trade", "contractor"),
+        ("craft", "builder"),
         ("craft", "construction"),
-        ("trade", "construction"),
+        ("office", "construction_company"),
     ],
     "auto": [
         ("shop", "car_repair"),
         ("shop", "tyres"),
-        ("trade", "automotive"),
     ],
     "locksmith": [
-        ("trade", "locksmith"),
         ("craft", "locksmith"),
     ],
 }
@@ -176,7 +182,8 @@ def _build_query_city(tags: list[tuple[str, str]], city: str, state: str,
 # Row normalisation: OSM element → CSV row
 # ---------------------------------------------------------------------------
 
-def _extract_row(element: dict, trade_label: str) -> dict | None:
+def _extract_row(element: dict, trade_label: str,
+                 assume_country: str = "") -> dict | None:
     """Convert one OSM node/way/relation to a CSV row dict.
 
     Returns None if the element has no business name (required by
@@ -214,7 +221,13 @@ def _extract_row(element: dict, trade_label: str) -> dict | None:
     )
     state = tags.get("addr:state") or tags.get("addr:province") or ""
     postal_code = tags.get("addr:postcode") or ""
-    country = tags.get("addr:country") or "US"
+    # Never fabricate a country. OSM's addr:country is usually absent, and an
+    # asserted "US" would be indistinguishable from an observed one -- which
+    # geography_allows then trusts, and which decides whether a lawful basis
+    # can be shown for the send (M-57, GAP-LV-17). An operator who queried a
+    # US bbox may assert it with --assume-country; that assertion is then in
+    # the command, not hidden in this file.
+    country = tags.get("addr:country") or assume_country
     street = tags.get("addr:street") or ""
     housenumber = tags.get("addr:housenumber") or ""
     phone = _us_phone_digits(
@@ -352,14 +365,14 @@ CSV_COLUMNS = [
 
 
 def elements_to_csv(elements: list[dict], trade_label: str,
-                    out: io.TextIOBase) -> int:
+                    out: io.TextIOBase, assume_country: str = "") -> int:
     """Write OSM elements as CSV rows, return count written."""
     writer = csv.DictWriter(out, fieldnames=CSV_COLUMNS, extrasaction="ignore")
     writer.writeheader()
     written = 0
     seen_keys: set[str] = set()
     for el in elements:
-        row = _extract_row(el, trade_label)
+        row = _extract_row(el, trade_label, assume_country)
         if row is None:
             continue
         key = row["record_id"]
@@ -398,6 +411,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print the Overpass query but do not hit the API")
     parser.add_argument("--list-trades", action="store_true",
                         help="List supported trade keywords and exit")
+    parser.add_argument("--assume-country", default="", metavar="CC",
+                        help="Two-letter country code to record for a business whose "
+                             "OSM tags do not say (e.g. US when querying a US bbox). "
+                             "Left empty the country is blank rather than guessed, "
+                             "because a fabricated one cannot be told from an "
+                             "observed one and geography checks trust it.")
     parser.add_argument("--timeout", type=int, default=30,
                         help="Overpass timeout in seconds (default: 30)")
 
@@ -458,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         with open(args.out, "w", newline="", encoding="utf-8") as fh:
             trade_label = trades[0] if len(trades) == 1 else "contractor"
-            count = elements_to_csv(elements, trade_label, fh)
+            count = elements_to_csv(elements, trade_label, fh, args.assume_country)
         print(f"Wrote {count} businesses to {args.out}", file=sys.stderr)
         print(f"\nNext step: upload via the Vectorae admin API:", file=sys.stderr)
         trades_str = " ".join(trades)
@@ -468,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"       -F 'file=@{args.out}'", file=sys.stderr)
     else:
         trade_label = trades[0] if len(trades) == 1 else "contractor"
-        count = elements_to_csv(elements, trade_label, sys.stdout)
+        count = elements_to_csv(elements, trade_label, sys.stdout, args.assume_country)
         print(f"Wrote {count} rows to stdout.", file=sys.stderr)
 
     return 0
