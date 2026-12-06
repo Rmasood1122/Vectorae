@@ -596,6 +596,20 @@ class Settings(BaseSettings):
     # address and country). Off: sign-ups are still logged and listed under
     # Admin > Sign-ups, nobody is messaged. app/services/signup_watch.py
     signup_alerts_enabled: bool = True
+    # --- Daily call sheet (docs/features/daily-call-sheet.md) ---------------
+    # One internal email a day listing verified leads scored ABOVE the
+    # threshold, with a fixed call script. Every default keeps it off: nothing
+    # is sent while CALL_SHEET_ENABLED is false or the recipient list is empty,
+    # and every phone stays hidden until its US state code is listed in
+    # CALL_SHEET_STATES_CLEARED (two-letter codes, comma-separated; "*" and
+    # "all" are ignored on purpose). CALL_SHEET_OWNER_EMAIL names the ONE
+    # account whose leads are listed. app/services/call_sheet.py
+    call_sheet_enabled: bool = False
+    call_sheet_recipients: str = ""
+    call_sheet_owner_email: str = ""
+    call_sheet_hour_utc: int = 13
+    call_sheet_states_cleared: str = ""
+    call_sheet_score_threshold: int = 80
     # Admin > Growth (GET /admin/growth): live sign-ups and subscription
     # purchases. Visible ONLY to these addresses, and only while the account is
     # also an admin (is_admin), verified and not suspended -- a listed address

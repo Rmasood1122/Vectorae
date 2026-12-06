@@ -161,6 +161,23 @@ services:
       # which is not a valid envVar entry.
       - key: FRONTEND_URL
         sync: false
+      # --- Daily call sheet (docs/features/daily-call-sheet.md) -----------
+      # Names only: the founder sets the values on the dashboard. Left unset,
+      # the code defaults apply -- off, no recipients, every phone hidden.
+      # Needed on BOTH services: beat reads the hour in the API container and
+      # the task runs in the worker.
+      - key: CALL_SHEET_ENABLED
+        sync: false
+      - key: CALL_SHEET_RECIPIENTS
+        sync: false
+      - key: CALL_SHEET_OWNER_EMAIL
+        sync: false
+      - key: CALL_SHEET_HOUR_UTC
+        sync: false
+      - key: CALL_SHEET_STATES_CLEARED
+        sync: false
+      - key: CALL_SHEET_SCORE_THRESHOLD
+        sync: false
       # --- Email delivery, signup verification (Feature 1) ---------------
       # NOT `console`/`memory` in production: both accept the send and deliver
       # nothing, so signup keeps returning 201 while no user ever gets a link.
@@ -282,6 +299,23 @@ services:
       # It was previously declared here with a key and NO value source at all,
       # which is not a valid envVar entry.
       - key: FRONTEND_URL
+        sync: false
+      # --- Daily call sheet (docs/features/daily-call-sheet.md) -----------
+      # Names only: the founder sets the values on the dashboard. Left unset,
+      # the code defaults apply -- off, no recipients, every phone hidden.
+      # Needed on BOTH services: beat reads the hour in the API container and
+      # the task runs in the worker.
+      - key: CALL_SHEET_ENABLED
+        sync: false
+      - key: CALL_SHEET_RECIPIENTS
+        sync: false
+      - key: CALL_SHEET_OWNER_EMAIL
+        sync: false
+      - key: CALL_SHEET_HOUR_UTC
+        sync: false
+      - key: CALL_SHEET_STATES_CLEARED
+        sync: false
+      - key: CALL_SHEET_SCORE_THRESHOLD
         sync: false
       # --- Email delivery, signup verification (Feature 1) ---------------
       # NOT `console`/`memory` in production: both accept the send and deliver
