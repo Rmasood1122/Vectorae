@@ -508,6 +508,8 @@ SAFE_FOR_CUSTOMERS = {
     "/leads/{lead_id}/email-override": "a manager's manual decision, no provider",
     "/leads/{lead_id}/role-check/confirm": "a person confirms a role; no lookup",
     "/leads/{lead_id}/consent/withdraw": "stops contact -- must always work",
+    "/leads/{lead_id}/do-not-call": ("stops contact -- must always work; lists the phone "
+                                     "locally, calls no provider"),
     "/leads/{lead_id}/conversion/reactivate": "local state change",
     "/leads/{lead_id}/notes": "CRM note typed by the owner",
     "/leads/{lead_id}/tags/{tag_id}": "CRM tag",
