@@ -32,6 +32,14 @@ from app.workers.lead_tasks import (
 )
 from tests.conftest import FakeVerifier, make_raw
 
+#: The stage's domain-lookup counters when no lookup ran (these leads come
+#: from a provider, not the shared dataset). Named rather than spelled out
+#: four times: a new counter is additive, and inlining the dict makes every
+#: assertion here fail for a reason that has nothing to do with the
+#: waterfall. `titled` was added on 2026-12-06 with the Hunter domain-search
+#: people (docs/features/hunter-domain-people.md).
+NO_DOMAIN_LOOKUPS = {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0, "titled": 0}
+
 D = EmailVerificationStatus.DELIVERABLE
 R = EmailVerificationStatus.RISKY
 U = EmailVerificationStatus.UNDELIVERABLE
@@ -131,7 +139,7 @@ class TestFlagOff:
         found, verified = run_chain(db_session, lead_batch, fake_source, fake_verifier)
         # GAP-LV-01 adds the domain-lookup counts to this stage's return.
         assert found == {"found": 1, "already_had": 1, "dropped": 0,
-                         "dropped_by_reason": {}, "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
+                         "dropped_by_reason": {}, "domains": NO_DOMAIN_LOOKUPS}
         assert verified == {"verified": 1, "flagged": 0, "dropped": 1}
         assert fake_verifier.find_calls == 1          # only for the lead with no email
         leads = leads_of(db_session, lead_batch)
@@ -154,7 +162,7 @@ class TestChain:
         found, verified = run_chain(db_session, lead_batch, fake_source, verifier)
 
         assert found == {"found": 0, "already_had": 1, "dropped": 0,
-                         "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
+                         "domains": NO_DOMAIN_LOOKUPS}
         assert verified == {"verified": 1, "flagged": 0, "dropped": 0}
         assert verifier.find_calls == 0, "Hunter's finder is never paid for"
         assert verifier.verified == ["good@acme1.com"]
@@ -181,7 +189,7 @@ class TestChain:
         assert lead.email == "person.1@acme1.com", "Hunter's address replaced the dead one"
         assert lead.status is m.LeadStatus.VERIFIED
         assert found == {"found": 1, "already_had": 0, "dropped": 0,
-                         "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
+                         "domains": NO_DOMAIN_LOOKUPS}
         assert verified["verified"] == 1
         assert verifier.verified == ["old@acme1.com", "person.1@acme1.com"]
         assert lead.enrichment_json["email_verdict"]["provider"] == "hunter"
@@ -222,7 +230,7 @@ class TestChain:
         verifier.findable[("Person 1", "acme1.com")] = None
         found, _ = run_chain(db_session, lead_batch, fake_source, verifier)
         assert found == {"found": 0, "already_had": 0, "dropped": 1,
-                         "domains": {"looked_up": 0, "found": 0, "rejected": 0, "errors": 0}}
+                         "domains": NO_DOMAIN_LOOKUPS}
         lead = leads_of(db_session, lead_batch)["p1"]
         assert lead.status is m.LeadStatus.DROPPED
         assert lead.enrichment_json["dropped_reason"] == "no_email_found"
