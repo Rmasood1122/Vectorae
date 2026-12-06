@@ -47,7 +47,8 @@ One query, filtered by the owning account (`Lead` to `Strategy` to `Product`,
 `Product.user_id`), so one account never sees another's lead. A lead is listed
 when all of these hold:
 
-1. its status is `verified`;
+1. its status is `verified`, or it is a call-only lead: `flagged`, no email
+   address, held as `call_only` (`docs/features/call-only-leads.md`);
 2. `ai_booking_likelihood` is **strictly above** the threshold (80 is out, 81
    is in, an unscored lead is out). This is the 0-100 score the lead-scoring
    step writes; F-P-T-A scores are not read;
@@ -274,6 +275,9 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
   sheet only if a person moves it to `verified` and its score then passes.
   The email gate that holds it was not changed. Leads imported earlier keep
   the `Owner` they were given.
+  Since the call-only change a licence lead with a phone and no findable
+  email is selectable without that move, but its score is still under the
+  default bar (`docs/features/call-only-leads.md`, limits).
 - **Each lead once** means once per lead id. The same business sourced under
   two strategies is two leads and is listed twice.
 - An agency account's client workspaces are mixed in one sheet.

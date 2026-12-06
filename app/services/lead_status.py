@@ -81,6 +81,24 @@ def has_named_role(lead: Lead) -> bool:
 #: records our own decision not to act on it.
 STATUS_HOLD = "status_hold"
 NO_NAMED_ROLE = "no_named_role"
+#: The lead has a phone number and no email address, and the find-emails
+#: stage kept it for the daily call sheet instead of dropping it
+#: (docs/features/call-only-leads.md). Written by
+#: app/workers/lead_tasks.py (_keep_for_calling) and nowhere else.
+CALL_ONLY = "call_only"
+
+
+def is_call_only(lead: Lead) -> bool:
+    """Whether `lead` is kept for calling only: flagged with the CALL_ONLY
+    hold and still without an email address.
+
+    All three parts are read every time. A lead a person later gives an
+    address to is an ordinary flagged lead again, and one that has left
+    FLAGGED (dropped by a "do not call" press) is no longer on the sheet.
+    """
+    return (lead.status is LeadStatus.FLAGGED
+            and not (lead.email or "").strip()
+            and (lead.enrichment_json or {}).get(STATUS_HOLD) == CALL_ONLY)
 
 
 def hold_reason(raw: LeadStatus, gated: LeadStatus) -> str | None:
@@ -137,6 +155,32 @@ class InvalidTransition(ValueError):
         super().__init__(f"cannot move a lead from {current.value} to {target.value}")
 
 
+class CallOnlyLead(InvalidTransition):
+    """A call-only lead was asked to become VERIFIED.
+
+    VERIFIED is the send gate, and the manual flagged -> verified move is
+    deliberately open for a person who accepts a risky ADDRESS. This lead has
+    no address at all, so there is nothing to accept: verified, it could be
+    enrolled in a sequence that opens on WhatsApp or a call. An
+    InvalidTransition so every caller that already answers a refused move
+    answers this one the same way.
+    """
+
+    def __init__(self, current: LeadStatus, target: LeadStatus) -> None:
+        super().__init__(current, target)
+        self.args = (CALL_ONLY_REFUSAL,)
+
+
+CALL_ONLY_REFUSAL = ("this lead has a phone number and no email address, so it is kept "
+                     "for calling only and cannot be moved to verified")
+
+
+def promotion_refused(lead: Lead, target: LeadStatus) -> bool:
+    """True when `target` is VERIFIED and `lead` is call-only. For the two CRM
+    routes that write a status without `set_status`."""
+    return target is LeadStatus.VERIFIED and is_call_only(lead)
+
+
 def can_move(current: LeadStatus, target: LeadStatus) -> bool:
     """True if `target` is the current status (a no-op) or an allowed move."""
     return target is current or target in ALLOWED_TRANSITIONS.get(current, set())
@@ -158,6 +202,8 @@ def set_status(db: Session, lead: Lead, target: LeadStatus, *,
         raise InvalidTransition(lead.status, target)
     if target is lead.status:
         return False
+    if promotion_refused(lead, target):
+        raise CallOnlyLead(lead.status, target)
 
     from app.services import sequence_engine  # noqa: PLC0415 - cycle at import time
 

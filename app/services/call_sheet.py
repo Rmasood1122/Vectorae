@@ -23,7 +23,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -45,6 +45,7 @@ from app.services import (
     do_not_call,
     domain_lookup,
     email_sender,
+    lead_status,
     lead_timezone,
     person_names,
     sender_identity,
@@ -126,15 +127,28 @@ def threshold(value: int) -> int:
 
 # -- selection ----------------------------------------------------------------
 
+def _call_only():
+    """A lead the find-emails stage kept for calling: flagged, no email, and
+    the `call_only` hold (docs/features/call-only-leads.md). The same three
+    facts as `lead_status.is_call_only`, in SQL so the row limits count only
+    leads the sheet may list. A flagged lead held for any other reason, or
+    one that has an address, is not selected."""
+    return and_(
+        Lead.status == LeadStatus.FLAGGED,
+        or_(Lead.email.is_(None), Lead.email == ""),
+        Lead.enrichment_json[lead_status.STATUS_HOLD].as_string() == lead_status.CALL_ONLY,
+    )
+
+
 def _candidates(owner_id: uuid.UUID):
-    """Verified leads of ONE account that have a phone (R-C4: the owner filter
-    is part of the query, never a later check)."""
+    """Verified leads and call-only leads of ONE account that have a phone
+    (R-C4: the owner filter is part of the query, never a later check)."""
     return (
         select(Lead)
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
         .where(Product.user_id == owner_id,
-               Lead.status == LeadStatus.VERIFIED,
+               or_(Lead.status == LeadStatus.VERIFIED, _call_only()),
                Lead.phone.isnot(None), Lead.phone != "")
     )
 
