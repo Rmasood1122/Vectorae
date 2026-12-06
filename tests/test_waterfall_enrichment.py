@@ -451,3 +451,114 @@ class TestProviders:
 ])
 def test_classification(status, raw, expected):
     assert wf.classify(VerificationResult(email="a@b.com", status=status, raw=raw)) == expected
+
+
+# --------------------------------------------------------------------------
+# A lead that ALREADY has an address is never dropped as "no_email_found"
+# (docs/features/find-emails-keeps-an-existing-address.md)
+# --------------------------------------------------------------------------
+#
+# The legacy find stage skips such a lead outright (`if lead.email:` ->
+# EMAIL_FOUND, lead_tasks.py find_missing_emails_impl). The waterfall path has
+# no such guard: it runs the chain for every lead, and a chain that produced
+# no candidate at all returns NOT_FOUND, which dropped the lead and threw
+# away a mailable address. "no_email_found" is a DISCOVERY failure, and a
+# lead that arrived with an address never had a discovery problem.
+#
+# Reachable without a deploy: `waterfall_provider_order` is an operator
+# setting (/admin/settings), and the `apollo` step -- the one that offers the
+# address the lead already carries -- is only in the chain while that string
+# names it. With an order of "hunter" alone, a lead whose domain is unknown
+# gets no candidate from any step.
+
+
+def _imported_lead(db, batch, *, email="owner@roofco.example.com", status=None):
+    """An imported lead in the shape production reported: a full name, a
+    title and an address, so no stage has anything left to discover."""
+    lead = m.Lead(strategy_id=batch.strategy_id, batch_id=batch.id,
+                  source="bulk_import", full_name="Dana Example",
+                  title="Co-Owner", company="Roof Co Example", email=email,
+                  status=status or m.LeadStatus.ENRICHED)
+    db.add(lead)
+    db.commit()
+    return lead
+
+
+@pytest.mark.usefixtures("waterfall_on")
+class TestAnExistingAddressSurvivesTheFindStage:
+    def test_a_chain_that_finds_nothing_keeps_the_address_it_was_given(
+            self, db_session, lead_batch, verifier):
+        # Only Hunter in the chain, and nothing to search with: no step
+        # returns a candidate, so the run's verdict is NOT_FOUND.
+        system_settings.set(db_session, "waterfall_provider_order", "hunter")
+        lead = _imported_lead(db_session, lead_batch)
+
+        counts = find_missing_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        db_session.refresh(lead)
+        assert lead.email == "owner@roofco.example.com", "the address must not be thrown away"
+        assert lead.status is m.LeadStatus.EMAIL_FOUND
+        assert "dropped_reason" not in (lead.enrichment_json or {})
+        assert counts["dropped"] == 0 and counts["already_had"] == 1
+        assert verifier.find_calls == 0, "no domain, so nothing was searched for"
+
+    def test_the_kept_lead_is_still_verified_before_it_can_be_mailed(
+            self, db_session, lead_batch, verifier):
+        """Keeping the lead must not promote it: VERIFIED is the send gate,
+        so the verify stage still has to ask the provider."""
+        system_settings.set(db_session, "waterfall_provider_order", "hunter")
+        lead = _imported_lead(db_session, lead_batch)
+        find_missing_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        verified = verify_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        db_session.refresh(lead)
+        assert verifier.verified == ["owner@roofco.example.com"]
+        assert verified == {"verified": 1, "flagged": 0, "dropped": 0}
+        assert lead.status is m.LeadStatus.VERIFIED
+
+    def test_an_undeliverable_address_is_still_dropped_by_the_verify_stage(
+            self, db_session, lead_batch, verifier):
+        """The find stage keeping the address does not make it good: the
+        verifier's own verdict still decides."""
+        system_settings.set(db_session, "waterfall_provider_order", "hunter")
+        lead = _imported_lead(db_session, lead_batch)
+        verifier.verdicts["owner@roofco.example.com"] = U
+        find_missing_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        verified = verify_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        db_session.refresh(lead)
+        assert verified == {"verified": 0, "flagged": 0, "dropped": 1}
+        assert lead.status is m.LeadStatus.DROPPED
+        # The drop a verification verdict writes carries no `dropped_reason`,
+        # which is why lead_recovery cannot classify it (see the spec).
+        assert "dropped_reason" not in (lead.enrichment_json or {})
+
+    def test_a_suppressed_address_still_drops_the_person(
+            self, db_session, lead_batch, verifier):
+        """R-L1: one opted-out address is the person opting out. Unchanged."""
+        db_session.add(m.SuppressionEntry(email="owner@roofco.example.com",
+                                          reason="unsubscribed"))
+        db_session.commit()
+        lead = _imported_lead(db_session, lead_batch)
+
+        counts = find_missing_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        db_session.refresh(lead)
+        assert lead.status is m.LeadStatus.DROPPED
+        assert lead.enrichment_json["dropped_reason"] == "suppressed"
+        assert counts["dropped"] == 1
+
+    def test_the_default_order_already_kept_it(self, db_session, lead_batch, verifier):
+        """Under the shipped order the `apollo` step offers the lead's own
+        address, so this was never the default-configuration behaviour -- the
+        regression needed the operator setting."""
+        assert system_settings.get(db_session, "waterfall_provider_order") == "apollo,hunter"
+        lead = _imported_lead(db_session, lead_batch)
+
+        find_missing_emails_impl(db_session, lead_batch.id, verifier=verifier)
+
+        db_session.refresh(lead)
+        assert lead.status is m.LeadStatus.EMAIL_FOUND
+        assert lead.email == "owner@roofco.example.com"
