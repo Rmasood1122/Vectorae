@@ -166,7 +166,8 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 8. A message that stays `scheduled` and never sends is not an API error: read the prefix of its
    `messages.error`. `no sending account: ` and `daily sending limit: ` are sender deferrals
    (`app/services/send_holds.py` (SENDER_DEFERRAL_PREFIXES)); `copy_claims_attachment: `,
-   `copy_claims_research: ` and `copy_signoff_placeholder: ` are copy-guard holds
+   `copy_claims_research: `, `copy_signoff_placeholder: ` and
+   `copy_unrendered_placeholder: ` are copy-guard holds
    (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `daily_send_approval: ` waits for the owner
    (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.
 9. "No new leads" with a batch listed as running: read `lead_batches.error` and `updated_at`. An
