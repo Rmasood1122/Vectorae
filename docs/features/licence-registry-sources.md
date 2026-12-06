@@ -1,0 +1,170 @@
+# Licence registry files as a lead source (converters only)
+
+## What it does
+
+Two command-line scripts turn a state contractor-licence file, downloaded by a
+person, into one CSV layout:
+
+| Script | State | Input |
+|---|---|---|
+| `scripts/tdlr_to_vectorae.py` | Texas (TDLR) | one licence CSV |
+| `scripts/cslb_to_vectorae.py` | California (CSLB) | one licence CSV, plus an optional personnel CSV joined by licence number |
+
+Both write the same columns, in the same order: `client_name`, `email`,
+`company`, `title`, `phone`, `license_type`, `license_number`,
+`license_expires`, `city`, `city_state_zip`, `county`, `source`.
+
+Both are standard library only. Neither opens a network connection, downloads
+a file, calls a paid service, or imports anything into Vectorae: the output
+is a file on the operator's disk. `tests/test_licence_converters.py` scans
+both sources for network modules and search-vendor names.
+
+## Fill report and refusal
+
+Before any file is written, each script prints a fill report: the number of
+converted rows; the percentage (and count) that have a phone, a name, a
+title, a state and an email; and each licence type with its count. The report
+holds counts, percentages and licence-type names only — never a phone, a name
+or an address from a row.
+
+If fewer than `--min-phone-fill` percent of the converted rows have a phone,
+the script **refuses**: it prints
+`refused: only X% of rows have a phone (minimum Y%). No file was written.` to
+stderr, writes no file, leaves an existing output file untouched, and exits
+with code 3.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | file written (also when no row matched the filters, as before) |
+| 2 | usage error, missing input file, or a required column not found |
+| 3 | refused for too few phones; nothing written |
+
+- The default minimum is **50**. That is a builder's number, not a founder
+  decision: the decision says only that a file with "low" phone fill is
+  refused. It is `DEFAULT_MIN_PHONE_FILL` in `scripts/tdlr_to_vectorae.py`.
+- `--min-phone-fill 0` switches the check off and prints
+  `warning: phone check switched off`. It exists because the Texas script's
+  older documented use — filling in emails by hand for Bulk Import — does not
+  need phones. It is a choice a person types, never a default.
+- The Texas A/C Contractor file was measured at 0% phone (measured on a
+  downloaded file on 2026-12-06, recorded in the project's memory notes; not
+  re-measured for this change). It is therefore refused by default. "About
+  99% phone" was measured for some other Texas licence types only, not all.
+
+### A behaviour change to the Texas script
+
+Before this change `scripts/tdlr_to_vectorae.py` wrote its file whatever the
+phone fill. Now a low-phone file exits 3 unless `--min-phone-fill` is lowered.
+For a file that passes the check the output file is byte-for-byte what it was
+(compared on a made-up five-row file, old script against new); only the
+printed text gains the report above the existing `wrote N leads` line.
+
+## Licence types and the strategy's industry words
+
+The dataset import reads `license_type` as the record's **industry**
+(`business_dataset.COLUMN_ALIASES["industry"]`), lower-cased. The fill report
+prints the distinct licence types so a person can compare them with the
+strategy's industry words **before** any import. If they do not match, the
+industry is matched only through the company name; by the program's own
+calculation from the scoring code (not run on real leads) such a lead scores
+79 instead of 85 and does not pass an "above 80" cut.
+
+For California this needs particular care: `license_type` is the
+classification text exactly as the file has it. If the real file carries
+classification **codes** rather than words (NOT VERIFIED — no real file was
+read), no strategy industry word will match them and a mapping step would be
+needed. None is built.
+
+## Titles
+
+- **California**: `title` is the personnel row's own role text, whitespace
+  tidied and otherwise unchanged. A licence with no personnel row, a run with
+  no `--personnel` file, or a person whose role is blank gets an empty title.
+  The script never writes "Owner" unless the role field says so. When a
+  licence lists several named people, the first in file order is written and
+  the rest are counted and printed as `skipped people: N`; the script makes no
+  guess about who is senior.
+- **Texas**: unchanged. The script still writes the title `Owner` for every
+  row that has a name. Whether that is acceptable is an open founder question;
+  by decision the converter line was left alone and the call script does not
+  call the person "the owner".
+
+A lead with an empty title is held at `FLAGGED` by
+`gate_automatic_verification` in `app/services/lead_status.py` for a person
+to review. That gate is not changed here, and must not be relaxed to let
+titleless registry rows through (MEMORY.md M-52): the fix for a missing title
+is a source that carries one.
+
+## California column names are NOT VERIFIED
+
+No CSLB download was available offline when `scripts/cslb_to_vectorae.py` was
+written, and the script may not fetch one. **The default header names in
+`LICENCE_FIELDS` and `PERSONNEL_FIELDS` are guesses and have not been checked
+against a real file.** Whether the real download is CSV at all, whether it has
+a state column, how its dates are written and what its role field contains
+are equally unverified. The safety net:
+
+1. `--list-columns` prints the headers the given files really have (headers
+   only, no rows) and stops.
+2. `--column FIELD="Header"` names a licence-file column;
+   `--personnel-column FIELD="Header"` names a personnel-file column.
+3. A required column that is not found stops the script with exit code 2 and
+   the list of the file's columns, before anything is written. Required:
+   `license_number` in the licence file; `license_number`, `name` and `role`
+   in the personnel file.
+4. An optional column that is not found is named in a `note:` line.
+
+Defaults, licence file: `license_number`, `company`, `phone`, `city`,
+`state`, `zip`, `county`, `classification`, `expires`. Personnel file:
+`license_number`, `name`, `role`. The candidate header texts for each are in
+the script.
+
+State handling: when the licence file has a state column, the row's own value
+is used, and a row with a blank state is written with no state (not guessed).
+Only when the file has **no** state column is every row written as `CA`, and
+the script prints that it did so. A CSLB licensee can have an address outside
+California, so the first real run should check this. `city_state_zip` is
+written as `City ST ZIP` — the one shape the dataset import reads a state
+from (`business_dataset.split_city_state_zip`) — so a row with no zip carries
+no state either.
+
+## Importing the output (not done here)
+
+Nothing in this change runs an import. For whoever does:
+
+- `scripts/import_business_dataset.py` changes data. It needs the founder's
+  go-ahead and a dry run first (rule R-S7). The script as it stands has no
+  dry-run option of its own.
+- **The import needs `--mapping '{"contact_name": "client_name"}'`.**
+  `client_name` is not one of `business_dataset.COLUMN_ALIASES["contact_name"]`,
+  so without the mapping the record has no person name and the lead has no
+  name to greet. The mapping functions were exercised on a made-up row in
+  `tests/test_licence_converters.py`; the import script itself was not run
+  (NOT VERIFIED by execution).
+- A made-up California row passed through `business_dataset.map_columns` and
+  `normalise` comes out with state `ca`, country `US` and a `+1` phone (same
+  test).
+
+## Not decided, not built
+
+- Whether Texas or California licence-file terms of use allow sales calls is
+  an open question for a lawyer. Nothing here answers it.
+- No do-not-call list check, no state calling-rule check: those are other
+  parts of the call-sheet work.
+- No download, no scheduled refresh, no provenance columns on
+  `business_records` (licence number, status and source reach a record only
+  inside `raw_json`).
+- No other state.
+- No header alias was added to the Texas script: no real file was read for
+  this change.
+
+## Tests
+
+`tests/test_licence_converters.py` — made-up rows only. Texas: refusal with no
+phones (exit 3, no file, existing file untouched), the report's contents, the
+switch-off, the 40% case, zero matching rows. California: title only from the
+role, blank role, no personnel row, several people on a licence, same header
+as Texas, Bulk Import parser accepts the output, dataset normalising to
+`ca`/`US`, the state column, filters, duplicate licence numbers, unknown
+headers and both override flags, refusal with no phones.
+`tests/test_tdlr_to_vectorae.py` is unchanged and still passes.

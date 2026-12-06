@@ -22,6 +22,13 @@ Usage (stdlib only, no network):
   python3 scripts/tdlr_to_vectorae.py TDLR.csv -o hvac_houston.csv \\
       --license-type "air conditioning" --city houston --city dallas --active-only
 
+Before anything is written the script prints a fill report (how many rows
+have a phone, a name, a title, a state and an email, and each license type
+with its count) and REFUSES a file where fewer than --min-phone-fill percent
+of the rows have a phone: exit code 3, no file written. The leads are for
+phone calls, and a registry file with no phones cannot supply them.
+--min-phone-fill 0 switches the check off, for the email-fill use above.
+
 Check the data's terms of use before contacting anyone from it. Every message
 still goes through Vectorae's compliance checks and daily send approval.
 """
@@ -65,6 +72,11 @@ FIELDS: dict[str, list[str]] = {
     "email": ["email", "e mail", "business email", "email address"],
 }
 REQUIRED = ("license_type",)
+#: Exit code when the file is refused for too few phones (2 is a usage error).
+EXIT_REFUSED = 3
+#: Percent of rows that must carry a phone. A builder's number: the decision
+#: behind it says only that a file with "low" phone fill is refused.
+DEFAULT_MIN_PHONE_FILL = 50.0
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 
 
@@ -76,17 +88,25 @@ def norm_header(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split())
 
 
-def find_columns(headers: list[str], overrides: dict[str, str]) -> dict[str, str | None]:
-    """Field -> the CSV header that holds it (None when absent)."""
+def find_columns(headers: list[str], overrides: dict[str, str],
+                 fields: dict[str, list[str]] | None = None,
+                 required: tuple[str, ...] | None = None,
+                 flag: str = "--column") -> dict[str, str | None]:
+    """Field -> the CSV header that holds it (None when absent).
+
+    `fields`, `required` and `flag` default to this script's own; another
+    converter (scripts/cslb_to_vectorae.py) passes its own."""
+    fields = FIELDS if fields is None else fields
+    required = REQUIRED if required is None else required
     by_norm = {norm_header(h): h for h in headers}
     found: dict[str, str | None] = {}
     used: set[str] = set()
-    for field, candidates in FIELDS.items():
+    for field, candidates in fields.items():
         if field in overrides:
             want = overrides[field]
             match = want if want in headers else by_norm.get(norm_header(want))
             if match is None:
-                raise ColumnError(f'--column {field}="{want}": no such column. '
+                raise ColumnError(f'{flag} {field}="{want}": no such column. '
                                   f"Columns are: {', '.join(headers)}")
             found[field] = match
             used.add(match)
@@ -106,11 +126,11 @@ def find_columns(headers: list[str], overrides: dict[str, str]) -> dict[str, str
         found[field] = match
         if match:
             used.add(match)
-    missing = [f for f in REQUIRED if not found.get(f)]
+    missing = [f for f in required if not found.get(f)]
     if missing:
         raise ColumnError(
             f"Could not find the {', '.join(missing)} column. Columns are: "
-            f"{', '.join(headers)}. Name it with --column FIELD=\"Header\".")
+            f"{', '.join(headers)}. Name it with {flag} FIELD=\"Header\".")
     return found
 
 
@@ -154,6 +174,78 @@ def city_of(raw: str) -> str:
     raw = " ".join((raw or "").split())
     raw = re.sub(r",?\s+[A-Z]{2}\s+\d{5}(-\d{4})?$", "", raw)
     return tidy(raw.rstrip(","))
+
+
+_STATE_ZIP_RE = re.compile(r"[,\s]+([A-Za-z]{2})\s+\d{5}(-\d{4})?$")
+
+
+def state_of(city_state_zip: str) -> str:
+    """'Houston Tx 77002' -> 'TX'; '' when the text does not end in a state and a zip."""
+    match = _STATE_ZIP_RE.search(" ".join((city_state_zip or "").split()))
+    return match.group(1).upper() if match else ""
+
+
+def fill_report(leads: list[dict]) -> dict:
+    """How full the converted rows are: counts and percentages only."""
+    rows = len(leads)
+
+    def pct(test) -> float:
+        return 100.0 * sum(1 for lead in leads if test(lead)) / rows if rows else 0.0
+
+    return {
+        "rows": rows,
+        "phone": pct(lambda lead: lead.get("phone")),
+        "name": pct(lambda lead: lead.get("client_name")),
+        "title": pct(lambda lead: lead.get("title")),
+        "state": pct(lambda lead: state_of(lead.get("city_state_zip", ""))),
+        "email": pct(lambda lead: lead.get("email")),
+        "license_types": Counter(lead.get("license_type", "") for lead in leads),
+    }
+
+
+def format_report(report: dict) -> str:
+    """The report as text: counts, percentages and license-type names. Never a
+    phone, a name or an address from a row."""
+    rows = report["rows"]
+    lines = [f"fill report: {rows} rows"]
+    for field in ("phone", "name", "title", "state", "email"):
+        lines.append(f"  {field}: {report[field]:.1f}% ({round(report[field] * rows / 100)})")
+    lines.append("license types:")
+    for ltype, n in report["license_types"].most_common():
+        lines.append(f"{n:>8}  {ltype or '(blank)'}")
+    return "\n".join(lines)
+
+
+def refusal(report: dict, min_phone_fill: float) -> str | None:
+    """The sentence to refuse with, or None when the file may be written."""
+    if not report["rows"] or min_phone_fill <= 0 or report["phone"] >= min_phone_fill:
+        return None
+    return (f"refused: only {report['phone']:.1f}% of rows have a phone "
+            f"(minimum {min_phone_fill:.1f}%). No file was written.")
+
+
+def min_phone_fill_arg(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number from 0 to 100") from None
+    if not 0 <= value <= 100:
+        raise argparse.ArgumentTypeError("must be a number from 0 to 100")
+    return value
+
+
+def report_and_check(leads: list[dict], min_phone_fill: float) -> int:
+    """Print the fill report; 0 when the file may be written, EXIT_REFUSED when not."""
+    report = fill_report(leads)
+    print(format_report(report))
+    print("Compare these licence types with the strategy's industry words before any import.")
+    if min_phone_fill <= 0:
+        print("warning: phone check switched off")
+    problem = refusal(report, min_phone_fill)
+    if problem:
+        print(problem, file=sys.stderr)
+        return EXIT_REFUSED
+    return 0
 
 
 def _matches_any(value: str, wanted: list[str]) -> bool:
@@ -243,6 +335,11 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"name a column yourself; FIELD is one of {', '.join(FIELDS)}")
     ap.add_argument("--list-license-types", action="store_true",
                     help="print each license type with its count, then stop")
+    ap.add_argument("--min-phone-fill", type=min_phone_fill_arg,
+                    default=DEFAULT_MIN_PHONE_FILL, metavar="PCT",
+                    help="refuse the file (exit 3, nothing written) when fewer than this "
+                         "percent of rows have a phone; 0 switches the check off "
+                         f"(default {DEFAULT_MIN_PHONE_FILL:g})")
     args = ap.parse_args(argv)
 
     overrides = {}
@@ -271,6 +368,10 @@ def main(argv: list[str] | None = None) -> int:
                                  cities=args.city, counties=args.county,
                                  active_only=args.active_only, today=date.today(),
                                  limit=args.limit)
+
+    refused = report_and_check(leads, args.min_phone_fill)
+    if refused:
+        return refused
 
     with args.output.open("w", newline="", encoding="utf-8") as out:
         writer = csv.DictWriter(out, fieldnames=IMPORT_COLUMNS + EXTRA_COLUMNS)
