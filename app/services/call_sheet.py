@@ -670,6 +670,96 @@ def _fail_run(db: Session, run_id: uuid.UUID, stage: str, exc: BaseException) ->
                      error_class=type(closing).__name__)
 
 
+@dataclass(frozen=True)
+class Sheet:
+    """One date's sheet for one account, composed and not yet mailed."""
+
+    subject: str
+    html: str
+    text: str
+    entries: list[SheetEntry]
+    new: list[Lead]
+    resend: list[Lead]
+    items: dict[uuid.UUID, CallSheetItem]
+    threshold: int
+    cleared: frozenset[str]
+    near_misses: int
+    held_over: int
+    capped: bool
+
+
+def compose(db: Session, owner_id: uuid.UUID, today: date) -> Sheet:
+    """Choose, screen and render `today`'s sheet for one account. Reads only:
+    no mail, no row. The run and the preview both call this, so the preview
+    cannot show a text the run would not mail."""
+    bar = threshold(settings.call_sheet_score_threshold)
+    cleared = cleared_states(settings.call_sheet_states_cleared)
+    found = scan(db, owner_id, bar, cleared)
+    new, resend, held_over = partition(found.leads, found.items, cleared)
+    entries = build_entries(db, [*resend, *new], cleared)
+    subject, html, text = render(entries, run_date=today, threshold=bar,
+                                 near_misses=found.near_misses, held_over=held_over,
+                                 held_over_is_floor=found.capped)
+    return Sheet(subject=subject, html=html, text=text, entries=entries, new=new,
+                 resend=resend, items=found.items, threshold=bar, cleared=cleared,
+                 near_misses=found.near_misses, held_over=held_over, capped=found.capped)
+
+
+class NotConfigured(Exception):
+    """The preview has no account to read. `reason` is one of `_owner`'s."""
+
+    code = "call_sheet_not_configured"
+    _MESSAGES = {
+        "no_owner": "CALL_SHEET_OWNER_EMAIL is not set, so there is no account whose "
+                    "leads the call sheet lists.",
+        "owner_not_found": "CALL_SHEET_OWNER_EMAIL does not match any account.",
+        "owner_suspended": "The account named by CALL_SHEET_OWNER_EMAIL is suspended.",
+    }
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.message = self._MESSAGES.get(reason, self._MESSAGES["no_owner"])
+
+
+def local_date(now: datetime, zone_name: object) -> date:
+    """The date the clock of CALL_SHEET_TIMEZONE shows at `now`. Pure."""
+    if now.tzinfo is None:
+        raise ValueError("local_date needs a time with a zone")
+    return now.astimezone(zone(zone_name)).date()
+
+
+def preview(db: Session, today: date) -> dict:
+    """The sheet a run on `today` would mail, for a person to read first.
+
+    Sends nothing and writes nothing: no run row, no item row, so the date is
+    not claimed and no lead is marked as listed. It works with the switch off
+    and with no recipient set; it needs only the owner account
+    (`NotConfigured` otherwise). The body is lead data, shown phones included:
+    return it to an administrator only and never log it."""
+    owner, reason = _owner(db)
+    if owner is None:
+        raise NotConfigured(reason)
+    sheet = compose(db, owner.id, today)
+    targets, dropped = recipients(settings.call_sheet_recipients)
+    already_run = db.execute(
+        select(CallSheetRun.id).where(CallSheetRun.owner_id == owner.id,
+                                      CallSheetRun.run_date == today)).first() is not None
+    shown = sum(1 for entry in sheet.entries if entry.phone is not None)
+    return {
+        "run_date": today.isoformat(),
+        "subject": sheet.subject, "text": sheet.text, "html": sheet.html,
+        "leads_new": len(sheet.new), "leads_resent": len(sheet.resend),
+        "phones_shown": shown, "phones_hidden": len(sheet.entries) - shown,
+        "near_misses": sheet.near_misses, "held_over": sheet.held_over,
+        "held_over_is_floor": sheet.capped,
+        "threshold": sheet.threshold, "states_cleared": sorted(sheet.cleared),
+        "enabled": bool(settings.call_sheet_enabled),
+        "recipients": len(targets), "dropped_recipients": dropped,
+        "already_run": already_run,
+    }
+
+
 def send_daily(db: Session, today: date, *,
                send: Callable[..., str] | None = None) -> dict:
     """Mail today's call sheet to every configured recipient, at most once per
@@ -704,21 +794,16 @@ def send_daily(db: Session, today: date, *,
     run_id = run.id
 
     try:
-        bar = threshold(settings.call_sheet_score_threshold)
-        cleared = cleared_states(settings.call_sheet_states_cleared)
-        found = scan(db, owner_id, bar, cleared)
-        leads, items, capped, near = found.leads, found.items, found.capped, found.near_misses
-        new, resend, held_over = partition(leads, items, cleared)
-        entries = build_entries(db, [*resend, *new], cleared)
-        subject, html, text = render(entries, run_date=today, threshold=bar,
-                                     near_misses=near, held_over=held_over,
-                                     held_over_is_floor=capped)
+        sheet = compose(db, owner_id, today)
     except Exception as exc:
         # Nothing was mailed. Without this the row stays `claimed` and the
         # date is lost with no status that says why.
         _fail_run(db, run_id, "build", exc)
         raise
 
+    new, resend, items, entries = sheet.new, sheet.resend, sheet.items, sheet.entries
+    subject, html, text = sheet.subject, sheet.html, sheet.text
+    near, held_over = sheet.near_misses, sheet.held_over
     deliver = send or email_sender.send_email
     sent = failed = 0
     out_of_time: SoftTimeLimitExceeded | None = None

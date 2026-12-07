@@ -341,6 +341,50 @@ full text body, which here means every listed lead's name and any shown
 phone. Do not switch the call sheet on with real leads where the provider is
 `console`.
 
+## Preview
+
+`GET /admin/call-sheet/preview` returns the sheet a run would mail now, so a
+person can read it before the switch is set. Code: `call_sheet.preview`,
+`app/api/admin.py` (call_sheet_preview).
+
+- **Who:** an administrator signed in to the web app. A personal API key is
+  refused, as on every admin route. Anyone else gets 403.
+- **Whose leads:** the account named by `CALL_SHEET_OWNER_EMAIL`, the same
+  account the run lists. The administrator therefore reads another account's
+  lead names and any shown phone; that is the point of the route.
+- **What it needs:** only that owner account. It works with
+  `CALL_SHEET_ENABLED` off and with no recipient set. With no owner set, no
+  account with that address, or a suspended one, it answers 409
+  `call_sheet_not_configured`; the message names the variable and does not
+  repeat the address.
+- **What it does not do:** it sends no mail and writes no row. The date is
+  not claimed, so the run still sends, and no lead is marked as listed.
+- **Same text:** the preview and the run both call `call_sheet.compose`, so
+  the subject, text and HTML are the ones the run would mail at that moment.
+  A phone is shown only for a state in `CALL_SHEET_STATES_CLEARED`; with that
+  empty every phone is hidden, here as in the mail.
+- **Date:** the local date of `CALL_SHEET_TIMEZONE` at the time of the
+  request, whatever the hour.
+- **Limit:** `RATE_LIMIT_AUTH` calls per administrator per 15 minutes
+  (`admin_call_sheet_preview`), checked inside the handler. Like every limit
+  here it lets the call through when Redis cannot be reached.
+- **Log:** one line, `admin.call_sheet_previewed`, with the administrator's
+  id, the date and five counts. No security-audit row is written.
+
+Response fields: `run_date`, `subject`, `text`, `html`, `leads_new`,
+`leads_resent`, `phones_shown`, `phones_hidden`, `near_misses`, `held_over`,
+`held_over_is_floor`, `threshold`, `states_cleared`, `enabled`, `recipients`
+(a count, never the addresses), `dropped_recipients`, `already_run`.
+
+What the preview can differ on from the mail that is sent later:
+
+- It is a reading at one moment. A lead that arrives, is suppressed or is
+  dropped before the run changes the mail.
+- `already_run: true` means today's run has happened. The preview then shows
+  what a further run would list, which is nothing that was already mailed.
+- There is no screen for it in the web app. It is called with an
+  administrator's session token.
+
 ## Switch-on checklist
 
 Nothing below is done by the code. All of it is the founder's to do, in order.
@@ -354,7 +398,9 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
    Render, on the API and the worker.
 4. `CALL_SHEET_STATES_CLEARED` stays empty until a lawyer has answered for a
    state. Until then every phone is hidden and the sheet still arrives.
-5. `CALL_SHEET_ENABLED` is set last. Restart the worker after a change of
+5. An administrator reads the preview ("Preview") once the owner address is
+   set, and again after a state is cleared.
+6. `CALL_SHEET_ENABLED` is set last. Restart the worker after a change of
    hour or time zone.
 
 ## Limits and open questions
@@ -405,6 +451,7 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
 `tests/test_call_script.py`, `tests/test_call_score.py`,
 `tests/test_call_sheet_selection.py`, `tests/test_call_sheet_render.py`,
 `tests/test_call_sheet_delivery.py`, `tests/test_call_sheet_schedule.py`,
-`tests/test_call_sheet_migration.py` — offline, no clock read, made-up data.
+`tests/test_call_sheet_migration.py`, `tests/test_call_sheet_preview.py` —
+offline, no clock read, made-up data.
 The schedule tests pin the clock for a winter date, a summer date and both
 changeover days of 2027.
