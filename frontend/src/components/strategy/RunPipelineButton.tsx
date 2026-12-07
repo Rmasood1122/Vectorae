@@ -32,6 +32,8 @@ export function RunPipelineButton({ strategyId, disabled }: RunPipelineButtonPro
         toast.success(result.summary || result.sourcing_message || "Pipeline started");
       }
       queryClient.invalidateQueries({ queryKey: ["strategy-lead-target", strategyId] });
+      queryClient.invalidateQueries({ queryKey: ["strategy-leads", strategyId] });
+      queryClient.invalidateQueries({ queryKey: ["strategy", strategyId] });
     },
     onError: (err: unknown) => {
       const message = err instanceof Error ? err.message : "Failed to run pipeline";
