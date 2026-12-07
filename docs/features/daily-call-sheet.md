@@ -24,7 +24,7 @@ calls anybody, and no model writes a word of the script.
 | `CALL_SHEET_HOUR_LOCAL` | `8` | Hour of the day (0 to 23) the sheet is sent, on the clock of `CALL_SHEET_TIMEZONE`. |
 | `CALL_SHEET_TIMEZONE` | `America/New_York` | IANA time zone name for that hour. Daylight saving is followed. |
 | `CALL_SHEET_STATES_CLEARED` | empty | Two-letter US state codes whose phones may be shown. Empty: every phone hidden. |
-| `CALL_SHEET_SCORE_THRESHOLD` | `77` | A lead is listed when its call score is this number **or more**. Clamped to 0..100. |
+| `CALL_SHEET_SCORE_THRESHOLD` | `77` | A lead is listed when its call score is this number **or more**, from 0 to 100. A value outside that range gives 77 and a warning in the log (`call_sheet_threshold_unusable`); before 2026-12-07 it was clamped, so `-5` became 0 and every lead was listed. A decimal is rounded **up** (`80.5` is 81); a value that is not a number gives 77 with no warning. |
 
 With every default in place the feature is off, mails nobody and hides every
 phone. The names are declared on both Render services with no value.
@@ -260,8 +260,11 @@ summer.
 The scheduler (beat) runs on UTC, so it does not choose the hour. It starts
 the task every hour, at minute 4. The task reads the clock once and asks
 `call_sheet.due_date` whether the clock of `CALL_SHEET_TIMEZONE` reads
-`CALL_SHEET_HOUR_LOCAL`. If not, it returns `not_the_hour` and opens no
-database session. If so, it runs the delivery below for that **local** date.
+`CALL_SHEET_HOUR_LOCAL`. If so, it runs the delivery below for that
+**local** date. If the wanted hour of that local date has already passed
+(`call_sheet.late_date`), it runs the delivery too: see "A late start" below.
+Before the wanted hour it returns `not_the_hour` and opens no database
+session.
 
 - With the defaults the sheet is sent at 8:04 a.m. New York time: 13:04 UTC
   in winter, 12:04 UTC in summer, and on both changeover days.
@@ -271,10 +274,24 @@ database session. If so, it runs the delivery below for that **local** date.
   next hour, so that day still gets a sheet.
 - An hour the clocks repeat (1 a.m. on the day they go back) is due twice for
   the same date; the run row stops the second.
-- **A start that arrives after the hour has passed sends nothing that day.**
-  If the worker is down or the queue is more than about 55 minutes behind at
-  the wanted hour, that date gets no sheet and no error is logged. The leads
-  are listed on the next date. Before this change a late task still sent.
+- **A late start still sends that day's sheet, once** (changed 2026-12-07).
+  If the worker was down or the queue was behind at the wanted hour, the
+  first start that gets through later on the same local date sends the sheet
+  and logs one warning, `call_sheet_sent_late`, with the date and the whole
+  hours late and nothing else. Until then such a date got no sheet and no
+  log line. What follows:
+  - every start after the wanted hour makes one read to ask whether the date
+    has its run row. It has on a normal day; the start then ends with
+    `already_run` and no log line;
+  - a date with no start at all between the wanted hour and local midnight
+    still gets no sheet, and nothing says so;
+  - switching the feature on after the wanted hour sends that day's sheet
+    within the hour, not the next morning;
+  - a sheet can arrive late in the evening. The "When to call" line in each
+    entry still gives the hours; nothing stops a person calling outside them;
+  - while it is switched on with no usable recipient or owner, the
+    `call_sheet_skipped` warning is logged every hour after the wanted hour,
+    not once a day.
 - The hour and the zone are read by the worker when it starts. A change of
   either needs a restart of the worker, not of the API container.
 
@@ -282,8 +299,9 @@ database session. If so, it runs the delivery below for that **local** date.
 
 One beat entry, `daily-call-sheet`, starts the task
 `app.workers.call_sheet_tasks.send_daily_call_sheet` every hour on the
-`default` queue. The entry always exists. In the due hour the task passes the
-local date to `call_sheet.send_daily`, which works in this order:
+`default` queue. The entry always exists. In the due hour, or a later hour of
+the same local date, the task passes the local date to
+`call_sheet.send_daily`, which works in this order:
 
 1. `CALL_SHEET_ENABLED` off: stop (`disabled`). No query is made.
 2. No usable address in `CALL_SHEET_RECIPIENTS`: stop (`no_recipients`).
@@ -306,11 +324,14 @@ local date to `call_sheet.send_daily`, which works in this order:
    the mail says "at least" for the number waiting. When the run stopped
    before it had scored every waiting lead, the mail says "Not every lead
    was read today" and promises nothing about the rest.
-6. Render once and send the same message to each recipient, one message per
+6. **Mark the leads, before any mail.** Write a `call_sheet_items` row per
+   new lead (date first listed, whether its phone is shown) and mark re-sent
+   leads as shown, and commit. An error here closes the run as `failed`
+   (stage `mark`).
+7. Render once and send the same message to each recipient, one message per
    address. A refused recipient is counted and the others are still sent.
-7. If at least one message went out, write a `call_sheet_items` row per new
-   lead (date first listed, whether its phone was shown) and mark re-sent
-   leads as shown. If none went out, write no item.
+   If no message went out, the marks of step 6 are taken back in the commit
+   that closes the run.
 8. Finish the run row: `sent`, `empty` (mailed, no lead to list) or `failed`
    (no message went out), with the counts in `result_json`, and
    `scan_resume`: where the read stopped (a time and a lead id), or null.
@@ -340,6 +361,17 @@ split in half is the builder's.
 
 What follows from that order:
 
+- **A run that dies after step 6 never lists those leads again** (changed
+  2026-12-07). Until then the item rows were written after the last send, so
+  a run killed in between, or one whose last commit failed, left no row and
+  the next date mailed the same lead and phone a second time. Now the next
+  run closes the dead one as `failed` and logs `call_sheet_run_interrupted`
+  with `leads_marked`, the number of leads it had marked. The price: if the
+  run died before the first message left, those leads were never mailed and
+  will not be. Find them with `call_sheet_items.first_sent_on` (or
+  `phone_shown_on`) equal to that date and hand them over by hand. Nothing
+  tells which of the two happened.
+
 - **A `failed` date is not tried again that date.** The leads are listed on
   the next date, because no item was written.
 - **A recipient whose message was refused misses that day's leads** when
@@ -349,16 +381,17 @@ What follows from that order:
   error level and raises. That date gets no sheet; the leads are listed on
   the next date.
 - **The task running out of time while sending** stops the sending. What went
-  out is stored (steps 7 and 8), `call_sheet_run_out_of_time` is logged at
+  out is stored (step 8), `call_sheet_run_out_of_time` is logged at
   error level, and the time-out is raised again so the task is reported as
   failed. Addresses not reached are counted as failed.
 - **A killed process** (the worker has been killed for memory before) cannot
   close its own run, so the row stays at `claimed`. The next run on a later
-  date marks it `failed` with `{"stage": "interrupted"}` and logs
-  `call_sheet_run_interrupted` at error level. If it was killed after sending
-  and before step 7, the same leads are mailed again on the next date: a
-  repeat was chosen over a lead that is silently never listed. If it was
-  killed before sending, that date gets no sheet. **Nothing pages anyone:**
+  date marks it `failed` with `{"stage": "interrupted", "leads_marked": N}`
+  and logs `call_sheet_run_interrupted` at error level. If it was killed
+  after step 6, its leads stay marked and are not mailed again (first bullet
+  above): until 2026-12-07 a repeat was chosen instead, which could put one
+  person on two sheets. If it was killed before step 6, that date gets no
+  sheet and the leads are listed on the next date. **Nothing pages anyone:**
   an error log line is the only report, and it comes a day late.
 - "Sent" means the mail provider accepted the message, not that it arrived.
 - The date is the local date in `CALL_SHEET_TIMEZONE` ("When it is sent").
@@ -392,8 +425,9 @@ person can read it before the switch is set. Code: `call_sheet.preview`,
   account with that address, or a suspended one, it answers 409
   `call_sheet_not_configured`; the message names the variable and does not
   repeat the address.
-- **What it does not do:** it sends no mail and writes no row. The date is
-  not claimed, so the run still sends, and no lead is marked as listed.
+- **What it does not do:** it sends no mail and writes no call-sheet row.
+  The date is not claimed, so the run still sends, and no lead is marked as
+  listed.
 - **Same text:** the preview and the run both call `call_sheet.compose`, so
   the subject, text and HTML are the ones the run would mail at that moment.
   A phone is shown only for a state in `CALL_SHEET_STATES_CLEARED`; with that
@@ -404,7 +438,16 @@ person can read it before the switch is set. Code: `call_sheet.preview`,
   (`admin_call_sheet_preview`), checked inside the handler. Like every limit
   here it lets the call through when Redis cannot be reached.
 - **Log:** one line, `admin.call_sheet_previewed`, with the administrator's
-  id, the date and five counts. No security-audit row is written.
+  id, the date and five counts.
+- **Audit row** (added 2026-12-07): each preview that returns a sheet writes
+  one `security_audit_events` row, action `admin.call_sheet_previewed`:
+  the administrator (`user_id`), the account whose leads were shown
+  (`owner_user_id`, and the target), the request's IP and user agent as for
+  every audit row, and in `details` the date and four counts (`leads_new`,
+  `leads_resent`, `phones_shown`, `phones_hidden`). No name, number or lead
+  id. A refused preview (409, 403, 429) writes none. The owner sees the row
+  in their own activity list as "An administrator read a preview of the
+  account's call sheet".
 
 Response fields: `run_date`, `subject`, `text`, `html`, `leads_new`,
 `leads_resent`, `phones_shown`, `phones_hidden`, `near_misses`, `held_over`,

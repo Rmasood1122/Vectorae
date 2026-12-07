@@ -191,10 +191,12 @@ def test_the_order_is_score_then_age_then_id(db_session, strategy, test_user):
     assert got[3:] == ids(call_sheet.select_leads(db_session, test_user.id, BAR))[3:]
 
 
-def test_the_threshold_is_clamped():
+def test_a_threshold_out_of_range_is_the_default():
+    # Requirement changed 2026-12-07 (was "clamped"): -5 became a bar of 0,
+    # which lists every lead. A value outside 0..100 is now the default.
     assert call_sheet.threshold(77) == 77
-    assert call_sheet.threshold(-5) == 0
-    assert call_sheet.threshold(250) == 100
+    assert call_sheet.threshold(-5) == 77
+    assert call_sheet.threshold(250) == 77
 
 
 # -- near misses (B9) --------------------------------------------------------

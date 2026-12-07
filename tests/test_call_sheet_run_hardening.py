@@ -80,7 +80,10 @@ def test_a_run_killed_on_an_earlier_date_is_reported_on_the_next_run(
         call_sheet.send_daily(db_session, DAY2)
 
     day1, day2 = runs(db_session)
-    assert (day1.status, day1.result_json) == ("failed", {"stage": "interrupted"})
+    # `leads_marked` added 2026-12-07: leads are now marked before the send,
+    # so an interrupted run says how many it had marked (none here).
+    assert (day1.status, day1.result_json) == ("failed", {"stage": "interrupted",
+                                                          "leads_marked": 0})
     assert day1.finished_at is not None
     assert day2.status == "empty"
     flagged = [event for event in events if event.get("event") == "call_sheet_run_interrupted"]

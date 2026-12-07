@@ -1102,14 +1102,21 @@ def _call_sheet_clock() -> datetime:
     return datetime.now(datetime_timezone.utc)
 
 
+#: security_audit_events.action for a preview (String(60)).
+AUDIT_CALL_SHEET_PREVIEWED = "admin.call_sheet_previewed"
+
+
 @router.get("/call-sheet/preview")
 def call_sheet_preview(
+    request: Request,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> dict:
     """Today's call sheet for the account named by CALL_SHEET_OWNER_EMAIL, to
     read before it is switched on (docs/features/daily-call-sheet.md,
-    "Preview"). Sends no mail and writes no row; works with CALL_SHEET_ENABLED
+    "Preview"). Sends no mail and writes no call-sheet row -- only one
+    security-audit row saying which administrator read which account's sheet,
+    with counts and no lead data; works with CALL_SHEET_ENABLED
     off and no recipient set. The body is the text the run would mail: a
     phone is shown only for a state in CALL_SHEET_STATES_CLEARED. 409
     `call_sheet_not_configured` when there is no usable owner account. Admin
@@ -1127,7 +1134,20 @@ def call_sheet_preview(
                                                      "message": exc.message}) from None
     # Counts only, bound to plain names first: the body is lead data.
     shown, hidden = result["phones_shown"], result["phones_hidden"]
-    logger.info("admin.call_sheet_previewed", admin_id=str(admin.id),
+    # The body shows another account's leads to this administrator: leave a
+    # row that says so. Ids, the date and counts; never a name or a number.
+    from app.services import security_audit  # noqa: PLC0415
+
+    owner_id = result.pop("owner_id")
+    security_audit.record(db, action=AUDIT_CALL_SHEET_PREVIEWED, request=request,
+                          user_id=admin.id, owner_user_id=owner_id,
+                          target_type="user", target_id=owner_id,
+                          details={"run_date": result["run_date"],
+                                   "leads_new": result["leads_new"],
+                                   "leads_resent": result["leads_resent"],
+                                   "phones_shown": shown, "phones_hidden": hidden})
+    db.commit()
+    logger.info(AUDIT_CALL_SHEET_PREVIEWED, admin_id=str(admin.id),
                 run_date=result["run_date"], leads_new=result["leads_new"],
                 leads_resent=result["leads_resent"], shown=shown, hidden=hidden)
     return result

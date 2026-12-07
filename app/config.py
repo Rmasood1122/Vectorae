@@ -635,6 +635,13 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             text = v.strip()
             if not text.lstrip("-").isascii() or not text.lstrip("-").isdigit():
+                if info.field_name == "call_sheet_score_threshold":
+                    # "80.5" asks for a bar above 80: round UP, never fall
+                    # back to a default that is lower than what was asked.
+                    whole, dot, rest = text.partition(".")
+                    if dot and whole.isascii() and whole.isdigit() and rest.isascii() \
+                            and rest.isdigit():
+                        return int(whole) + (1 if int(rest) else 0)
                 return cls.model_fields[info.field_name].default
             return int(text)
         return v

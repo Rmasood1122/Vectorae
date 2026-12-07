@@ -186,10 +186,13 @@ def test_the_task_sends_at_eight_new_york_in_winter_and_in_summer(db_session, st
     assert task(utc(2027, 1, 15, 12)) == {"skipped": "not_the_hour"}
     assert mailbox == [] and run_dates(db_session) == []
     assert task(utc(2027, 1, 15, 13))["sent"] == 1
-    assert task(utc(2027, 1, 15, 14)) == {"skipped": "not_the_hour"}
+    # Requirement changed 2026-12-07: an hour after the wanted one is no
+    # longer `not_the_hour`. It asks whether the date has its run; it has.
+    assert task(utc(2027, 1, 15, 14)) == {"skipped": "already_run"}
 
-    assert task(utc(2027, 7, 15, 13)) == {"skipped": "not_the_hour"}
+    assert task(utc(2027, 7, 15, 11)) == {"skipped": "not_the_hour"}
     assert task(utc(2027, 7, 15, 12))["sent"] == 1
+    assert task(utc(2027, 7, 15, 13)) == {"skipped": "already_run"}
     assert run_dates(db_session) == [date(2027, 1, 15), date(2027, 7, 15)]
     assert len(mailbox) == 2
 
@@ -226,12 +229,15 @@ def test_a_repeated_local_hour_sends_once(db_session, strategy, task, mailbox, m
 def test_each_changeover_day_gets_one_sheet(db_session, strategy, task, mailbox):
     make_lead(db_session, strategy)
     sent = []
+    # Each loop starts at 05:00 UTC, which is local midnight or 1 a.m.: since
+    # 2026-12-07 a start after the wanted hour sends a date that has no run,
+    # so starting at 00:00 UTC would send the evening before as a late run.
     for day in (13, 14, 15):                       # clocks go forward on the 14th
-        for hour in range(24):
+        for hour in range(5, 24):
             if "sent" in task(utc(2027, 3, day, hour)):
                 sent.append((3, day, hour))
     for day in (6, 7, 8):                          # clocks go back on the 7th
-        for hour in range(24):
+        for hour in range(5, 24):
             if "sent" in task(utc(2027, 11, day, hour)):
                 sent.append((11, day, hour))
 

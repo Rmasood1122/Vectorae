@@ -143,8 +143,19 @@ def recipients(raw: str | None) -> tuple[list[str], int]:
     return kept, dropped
 
 
-def threshold(value: int) -> int:
-    return max(0, min(100, int(value)))
+DEFAULT_THRESHOLD = 77
+
+
+def threshold(value: object) -> int:
+    """CALL_SHEET_SCORE_THRESHOLD as a whole number from 0 to 100, else 77.
+
+    A value outside that range is a mistake, not a wish: "-5" used to become
+    0, which lists every lead the account has. It gives the default and a
+    warning instead. 0 itself stays allowed; it has to be typed on purpose."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100:
+        logger.warning("call_sheet_threshold_unusable", fallback=DEFAULT_THRESHOLD)
+        return DEFAULT_THRESHOLD
+    return value
 
 
 # -- when it is due -----------------------------------------------------------
@@ -192,6 +203,27 @@ def due_date(now: datetime, hour: object, zone_name: object) -> date | None:
     if local.hour == wanted.hour and local.date() == wanted.date():
         return local.date()
     return None
+
+
+def late_date(now: datetime, hour: object, zone_name: object) -> tuple[date, int] | None:
+    """(the local date, whole hours late) when the wanted hour of that local
+    date has already passed at `now`, else None. Pure.
+
+    The task asks this only when `due_date` said no: a start that was held up
+    (worker down, queue behind) past the wanted hour still sends that date's
+    sheet, once -- the run row refuses every later start of the same date.
+    Before the wanted hour it is None, so nothing is sent early. The hours are
+    counted on the real clock, so they stay right on a changeover day."""
+    if now.tzinfo is None:
+        raise ValueError("late_date needs a time with a zone")
+    tz = zone(zone_name)
+    local = now.astimezone(tz)
+    wanted = (datetime(local.year, local.month, local.day, local_hour(hour), tzinfo=tz)
+              .astimezone(timezone.utc))
+    behind = now.astimezone(timezone.utc) - wanted
+    if behind.total_seconds() < 3600:
+        return None
+    return local.date(), int(behind.total_seconds() // 3600)
 
 
 # -- selection ----------------------------------------------------------------
@@ -749,11 +781,20 @@ def _flag_interrupted_runs(db: Session, owner_id: uuid.UUID, today: date) -> Non
                                    CallSheetRun.status == RUN_CLAIMED,
                                    CallSheetRun.run_date < today)).scalars().all()
     for row in stale:
+        # Leads are marked as listed BEFORE the mail goes out, so a run killed
+        # part-way may have marked leads nobody was mailed about. They are not
+        # listed again (a second mail could put one person on two sheets);
+        # the count says how many to look for, by `first_sent_on`.
+        marked = db.execute(
+            select(func.count()).select_from(CallSheetItem).where(
+                CallSheetItem.owner_id == owner_id,
+                or_(CallSheetItem.first_sent_on == row.run_date,
+                    CallSheetItem.phone_shown_on == row.run_date))).scalar_one()
         row.status = RUN_FAILED
         row.finished_at = datetime.now(timezone.utc)
-        row.result_json = {"stage": "interrupted"}
+        row.result_json = {"stage": "interrupted", "leads_marked": marked}
         logger.error("call_sheet_run_interrupted", run_id=str(row.id),
-                     run_date=row.run_date.isoformat())
+                     run_date=row.run_date.isoformat(), leads_marked=marked)
     if stale:
         db.commit()
 
@@ -857,6 +898,8 @@ def preview(db: Session, today: date) -> dict:
                                       CallSheetRun.run_date == today)).first() is not None
     shown = sum(1 for entry in sheet.entries if entry.phone is not None)
     return {
+        # For the route's audit row; the route removes it from the answer.
+        "owner_id": owner.id,
         "run_date": today.isoformat(),
         "subject": sheet.subject, "text": sheet.text, "html": sheet.html,
         "leads_new": len(sheet.new), "leads_resent": len(sheet.resend),
@@ -871,13 +914,16 @@ def preview(db: Session, today: date) -> dict:
 
 
 def send_daily(db: Session, today: date, *,
-               send: Callable[..., str] | None = None) -> dict:
+               send: Callable[..., str] | None = None,
+               quiet_if_done: bool = False) -> dict:
     """Mail today's call sheet to every configured recipient, at most once per
     account per date, and remember which leads were listed.
 
     Returns `{"skipped": <reason>}` when nothing was done, else the counts
     that are also stored on the run row. `send` is `email_sender.send_email`
-    unless a caller passes its own (tests do)."""
+    unless a caller passes its own (tests do). `quiet_if_done` is set by the
+    task for a start after the wanted hour: a date that already has its run
+    is then answered from one read, with no log line."""
     if not settings.call_sheet_enabled:
         return {"skipped": "disabled"}
     targets, dropped = recipients(settings.call_sheet_recipients)
@@ -889,6 +935,12 @@ def send_daily(db: Session, today: date, *,
         logger.warning("call_sheet_skipped", reason=reason)
         return {"skipped": reason}
     owner_id = owner.id
+    if quiet_if_done and db.execute(
+            select(CallSheetRun.id).where(CallSheetRun.owner_id == owner_id,
+                                          CallSheetRun.run_date == today)).first() is not None:
+        # A start after the wanted hour, on a date that has its run: the
+        # usual case for every later hour of the day. One read, no log line.
+        return {"skipped": "already_run"}
     _flag_interrupted_runs(db, owner_id, today)
 
     # The claim. This committed row is the only lock: no row lock is held
@@ -914,6 +966,33 @@ def send_daily(db: Session, today: date, *,
     new, resend, items, entries = sheet.new, sheet.resend, sheet.items, sheet.entries
     subject, html, text = sheet.subject, sheet.html, sheet.text
     near, held_over = sheet.near_misses, sheet.held_over
+
+    # Mark the leads as listed BEFORE the first send, in its own commit. The
+    # rows used to be written in the last commit, after every send, so a run
+    # that died in between (worker killed, database gone) left no trace and
+    # the next date mailed the same lead and phone again. Now a run that dies
+    # after this commit never lists them twice; it is reported by the next
+    # run (`_flag_interrupted_runs`) with the number of leads it had marked.
+    phone_by_lead = {entry.lead_id: entry.phone for entry in entries}
+    added: list[CallSheetItem] = []
+    before = {lead.id: (items[lead.id].phone_shown, items[lead.id].phone_shown_on)
+              for lead in resend}
+    try:
+        for lead in new:
+            has_phone = phone_by_lead.get(lead.id) is not None
+            item = CallSheetItem(owner_id=owner_id, lead_id=lead.id, first_sent_on=today,
+                                 phone_shown=has_phone,
+                                 phone_shown_on=today if has_phone else None)
+            db.add(item)
+            added.append(item)
+        for lead in resend:
+            items[lead.id].phone_shown = True
+            items[lead.id].phone_shown_on = today
+        db.commit()
+    except Exception as exc:
+        _fail_run(db, run_id, "mark", exc)
+        raise
+
     deliver = send or email_sender.send_email
     sent = failed = 0
     out_of_time: SoftTimeLimitExceeded | None = None
@@ -934,18 +1013,14 @@ def send_daily(db: Session, today: date, *,
                            error_class=type(exc).__name__)
 
     shown = sum(1 for entry in entries if entry.phone is not None)
-    if sent:
-        # Written only after a mail went out: when every send failed, no lead
-        # is marked as listed, so the same leads are chosen on the next date.
-        phone_by_lead = {entry.lead_id: entry.phone for entry in entries}
-        for lead in new:
-            has_phone = phone_by_lead.get(lead.id) is not None
-            db.add(CallSheetItem(owner_id=owner_id, lead_id=lead.id, first_sent_on=today,
-                                 phone_shown=has_phone,
-                                 phone_shown_on=today if has_phone else None))
+    if not sent:
+        # Every send was refused, so nobody was mailed: take the marks back,
+        # in the same commit that closes the run, so the same leads are
+        # chosen on the next date.
+        for item in added:
+            db.delete(item)
         for lead in resend:
-            items[lead.id].phone_shown = True
-            items[lead.id].phone_shown_on = today
+            items[lead.id].phone_shown, items[lead.id].phone_shown_on = before[lead.id]
 
     result = {
         "recipients": len(targets), "dropped_recipients": dropped,
