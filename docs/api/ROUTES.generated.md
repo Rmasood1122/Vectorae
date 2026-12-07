@@ -578,6 +578,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/funnel` | user | `app.api.revenue_analytics` | `strategy_funnel` |
 | GET | `/strategies/{strategy_id}/health` | user | `app.api.analytics` | `pipeline_health_score` |
 | GET | `/strategies/{strategy_id}/intelligence` | user | `app.api.ai_intelligence` | `strategy_intelligence` |
+| DELETE | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `clear_lead_target` |
+| GET | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `get_lead_target` |
+| PUT | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `set_lead_target` |
 | GET | `/strategies/{strategy_id}/leads` | user | `app.api.leads` | `list_leads` |
 | POST | `/strategies/{strategy_id}/leads/bulk-delete` | user | `app.api.strategies` | `bulk_delete_leads` |
 | POST | `/strategies/{strategy_id}/leads/dataset-preview` | user | `app.api.business_datasets` | `dataset_preview` |

@@ -653,4 +653,12 @@ celery_app.conf.beat_schedule = {
         "task": "leadpilot.pipeline.scheduled_run",
         "schedule": _hourly(),
     },
+    # Monthly lead target (docs/features/monthly-lead-target.md). Hourly, on
+    # the pipeline queue (leadpilot.leads.*). Considers only active strategies
+    # whose owner set a target, and does nothing while lead_target_enabled is
+    # off, which is the default.
+    "lead-target-top-up": {
+        "task": "leadpilot.leads.lead_target_top_up",
+        "schedule": _hourly(),
+    },
 }

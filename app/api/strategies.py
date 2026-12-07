@@ -4,7 +4,7 @@ password-confirmed deletion."""
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 from typing import Literal
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -34,7 +34,7 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
-from app.services import pipeline_run, pipeline_schedule, standing_enrollment
+from app.services import lead_target, pipeline_run, pipeline_schedule, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
@@ -599,6 +599,90 @@ def clear_auto_run(
     db.commit()
     db.refresh(strategy)
     return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
+
+
+class LeadTargetIn(BaseModel):
+    """How many leads the owner wants sourced for this strategy in a calendar
+    month (docs/features/monthly-lead-target.md). The range is checked by the
+    service, which names the plan's limit in its refusal."""
+    monthly_lead_target: StrictInt = Field(
+        description="Leads wanted this calendar month (UTC), from 1 to the plan's "
+                    "lead limit for one strategy")
+
+
+#: Both writes share one bucket, sized like the other small per-row writes.
+_LEAD_TARGET_RATE = ("lead_target_write", "RATE_LIMIT_CRM_WRITE")
+
+
+@router.get("/strategies/{strategy_id}/lead-target")
+def get_lead_target(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """This strategy's monthly lead target and how it is being paced: sourced
+    this month, remaining, days left, today's quota, the next search's size,
+    and a plain `reason` when nothing is being sourced or the target cannot
+    be reached. `monthly_lead_target` null means none is set, the default.
+    Read only; 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return {"strategy_id": str(strategy.id), **lead_target.describe(db, strategy)}
+
+
+@router.put("/strategies/{strategy_id}/lead-target")
+def set_lead_target(
+    strategy_id: uuid.UUID,
+    body: LeadTargetIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Set (or change) the monthly lead target of ONE strategy.
+
+    Lead sourcing is then spread over the days left in the month toward that
+    number, server-side, and only while the deployment setting
+    `lead_target_enabled` is on. It never goes past the plan's lead limit or
+    the account's spend cap, and it starts nothing by itself here.
+
+    404 for a strategy that is not yours; 422 `lead_target_invalid` for a
+    number below 1; 422 `lead_target_above_plan` for a number above the
+    plan's lead limit for one strategy -- refused, never clamped."""
+    enforce_rate_limit(str(current_user.id), *_LEAD_TARGET_RATE)
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    try:
+        lead_target.set_target(db, strategy, body.monthly_lead_target)
+    except lead_target.TargetAbovePlan as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "lead_target_above_plan", "message": str(exc),
+                    "limit": exc.limit},
+        ) from exc
+    except lead_target.InvalidTarget as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "lead_target_invalid", "message": str(exc)},
+        ) from exc
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **lead_target.describe(db, strategy)}
+
+
+@router.delete("/strategies/{strategy_id}/lead-target")
+def clear_lead_target(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Remove the monthly lead target. Lead sourcing returns to its usual
+    fixed size; leads already sourced and batches already running are
+    untouched. Idempotent. 404 for a strategy that is not yours."""
+    enforce_rate_limit(str(current_user.id), *_LEAD_TARGET_RATE)
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    lead_target.clear_target(db, strategy)
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **lead_target.describe(db, strategy)}
 
 
 @router.post("/strategies/{strategy_id}/run-outbound", status_code=202)
