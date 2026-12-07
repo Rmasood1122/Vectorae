@@ -61,7 +61,7 @@ says:
 | The header says | Examples | What happens |
 |---|---|---|
 | business phone and nothing else | `BUSINESS PHONE`, `Business Phone Number`, `BusinessPhone`, `Business Telephone`, `Business Main Phone`, `Business Office Phone` | used |
-| owner or personal phone | `OWNER PHONE NUMBER`, `Home Phone`, `Mobile`, `Cell Phone`, `Personal Phone`, `Residence Phone`, `Business Owner Phone`, `Business Mobile`, `Business Wireless Phone`, `Business Qualifier Phone`, `Business Hm Phone`, `Business After Hours Phone` | **never used**, whatever flag is given; naming it with `--phone-column` or `--column phone=` stops with exit code 2 |
+| owner or personal phone | `OWNER PHONE NUMBER`, `Home Phone`, `Mobile`, `Cell Phone`, `Personal Phone`, `Residence Phone`, `Business Owner Phone`, `Business Mobile`, `Business Wireless Phone`, `Business Qualifier Phone`, `Business Hm Phone`, `Business After Hours Phone`, `Business Spouse Phone`, `Business Principal Phone`, `Business Mbl Phone`, `RMO Phone`, `Business Handy` | **never used**, whatever flag is given; naming it with `--phone-column` or `--column phone=` stops with exit code 2 |
 | a phone, not whose | `PHONE`, `Phone Number`, `Telephone`, `Contact Phone`, `Office Phone`, `Company Phone`, `Work Phone`, `Business Contact Phone`, `Business Phone Alt` | **not used by default**; used only when the operator names it: `--phone-column "PHONE NUMBER"` |
 | not a number to call | `Phone Type`, `Business Phone Ext`, `BusinessPhoneExt`, `Business Fax` | ignored |
 
@@ -110,11 +110,33 @@ What this is based on, and what it is not:
 - **The rule reads headers, not numbers.** A sole trader may give a personal
   mobile as the business phone, and a column headed `BUSINESS PHONE` will
   carry it. No line-type check exists. This change cannot detect that.
-- **Only the two converters are changed.** The dataset importer
-  (`business_dataset.COLUMN_ALIASES["phone"]`) still accepts `phone`,
-  `phone_number`, `telephone` and `contact_phone` from any CSV handed to it
-  directly, and leads from other sources keep whatever phone the source gave.
-  Rows imported before this change are not touched.
+- **The personal-word list has holes by nature.** On 2026-12-07 these words
+  were added after a column headed with one of them could still be named:
+  spouse, husband, wife, licensee, principal, partner, officer, member,
+  applicant, guardian, relative, family, kin, handy, responsible, `mbl`,
+  `rmo`, `rme`; and `ph` now counts as a phone word. A header that names a
+  person's line in a word not on the list can still be named with
+  `--phone-column`. None is ever taken without that flag. The words are
+  looked for anywhere in the header, so `Business Membership Phone` is
+  refused too: that errs towards not taking a column.
+- **The dataset importer, changed 2026-12-07** (`app/services/business_dataset.py`):
+  - a column headed as an owner's or a personal phone
+    (`is_personal_phone_column`, the same word lists) is no longer kept in
+    `business_records.raw_json`. Before, a CSV handed straight to the
+    importer had its `Owner Phone` and `Owner Mobile` values stored there,
+    though nothing read them as the lead's phone;
+  - a column mapping that names such a column as the phone is refused
+    (`DatasetError`);
+  - `contact_phone` is no longer taken as the phone by itself; a mapping can
+    still name it.
+  It still takes `business_phone`, `phone`, `phone_number` and `telephone`
+  with nobody naming them: `phone` is the column the converters write. So a
+  raw registry file with a bare `Phone` column, given to the importer without
+  a converter, is still read as the business phone. **Rows imported before
+  this change keep what they stored**; nothing rewrites `raw_json`. A header
+  made of a phone word and a personal word that is not a phone column at all
+  (`Mobile Home Installer`) is dropped from `raw_json` too. Leads from other
+  sources keep whatever phone the source gave.
 
 ### A behaviour change to the Texas script
 
@@ -134,11 +156,16 @@ industry is matched only through the company name; by the program's own
 calculation from the scoring code (not run on real leads) such a lead scores
 79 instead of 85 and does not pass an "above 80" cut.
 
-For California this needs particular care: `license_type` is the
-classification text exactly as the file has it. If the real file carries
-classification **codes** rather than words (NOT VERIFIED — no real file was
-read), no strategy industry word will match them and a mapping step would be
-needed. None is built.
+For California this needs particular care. The real License Master file
+(read 2026-12-07) carries classification **codes**, several in one field:
+`C20`, `B| C20| C36`. No strategy industry word matches a code, so a
+California lead would get the industry floor of the call score and never
+reach the bar. The script has no table of what a code means. Two things were
+added: `--license-type-as "Air conditioning contractor"` writes the
+operator's own words as every row's `license_type`, and without it the script
+prints a note that the codes will match no industry word. Which words to use
+for which code is the operator's decision, to be checked against the
+strategy's industry words.
 
 ## Titles
 
@@ -184,14 +211,40 @@ to review. That gate is not changed here, and must not be relaxed to let
 titleless registry rows through (MEMORY.md M-52): the fix for a missing title
 is a source that carries one.
 
-## California column names are NOT VERIFIED
+## California: what was checked against the real file
 
-No CSLB download was available offline when `scripts/cslb_to_vectorae.py` was
-written, and the script may not fetch one. **The default header names in
-`LICENCE_FIELDS` and `PERSONNEL_FIELDS` are guesses and have not been checked
-against a real file.** Whether the real download is CSV at all, whether it has
-a state column, how its dates are written and what its role field contains
-are equally unverified. The safety net:
+**Checked (2026-12-07): the header of the License Master file.** Its 52
+column names were read from the file the board publishes, and every column
+the script uses is now matched with no flag: `LicenseNo`, `BusinessName`,
+`BusinessPhone`, `City`, `State`, `ZIPCode`, `County`, `country`,
+`Classifications(s)`, `ExpirationDate`, `PrimaryStatus`, `BusinessType`
+(`tests/test_cslb_real_header.py` holds the header and made-up rows). The
+script was also run over a partial copy of the file, written to a scratch
+folder only; nothing was imported. On 90,965 rows, `--classification C20
+--active-only` wrote 4,579 rows, 99.9% with a phone; 246 more were dropped
+as not `CLEAR`.
+
+**NOT VERIFIED:** no complete copy of the file exists (each download was cut
+short), so every count is an undercount. The personnel file could not be
+downloaded: **the names in `PERSONNEL_FIELDS` are still guesses**, and what
+its role field contains is unknown. The script never fetches a file.
+
+What the real file changed in the script:
+
+| Found | Before | Now |
+|---|---|---|
+| The header is `Classifications(s)` | not matched: `--classification C20` dropped every row and still exited 0 | matched |
+| Codes are written `C20` but `C-6`, several per field, split by a bar | a substring test: the documented `c-20` matched nothing, and `B` kept `ASB` and `B-2` | a code is matched whole (a piece, or the first word of a piece); the dash and the case are ignored |
+| A filter can keep nothing | an empty file, exit 0 | exit code 4, nothing written; `--classification` with no classification column is exit code 2 |
+| `PrimaryStatus` says whether the licence is suspended | `--active-only` read the expiry date only; a suspended licence passed | `--active-only` also drops a status that is not `CLEAR` when the file has the column; `--active-status TEXT` adds one to keep; with no status column the script says the date alone was read |
+| `BusinessType` is `Sole Owner` for about 4 rows in 10 | not read | written in the output column `entity_type` (not `business_type`, which the importer would read as an industry); the report counts the sole owners; `--exclude-business-type "Sole Owner"` leaves them out |
+| A few rows have a `country` of another country | not read | such a row is left out and counted |
+
+Whether to leave sole owners out is not decided. The phone a sole owner
+registers as the business phone may be a personal mobile; the header cannot
+tell and no line-type check exists.
+
+The safety net for a file whose headers differ:
 
 1. `--list-columns` prints the headers the given files really have (headers
    only, no rows) and stops.
@@ -239,7 +292,9 @@ Other California behaviour:
   still written. The Texas script prints no such warning (unchanged).
 - **A file with no rows, or with every row filtered out, is written with a
   header only and exit code 0** (both scripts; the phone check needs at least
-  one row). The printed `fill report: 0 rows` is the only sign.
+  one row). The printed `fill report: 0 rows` is the only sign. The one
+  exception is California's `--classification`: when no licence holds the
+  code, nothing is written and the exit code is 4.
 
 ## Importing the output (not done here)
 
@@ -285,7 +340,16 @@ the join, a state name, an output path that is an input, and the not-UTF-8
 warning.
 `tests/test_phone_column_strictness.py` — the two holes closed on 2026-12-07
 (a personal column named without a phone word; a business header with
-another word in it).
+another word in it), and the personal words added the same day.
+`tests/test_cslb_real_header.py` — the real header with made-up rows: every
+column found with no flag, whole-code classification matching, the exit
+code when a filter keeps nothing, the status read by `--active-only`, the
+business type counted, written and excluded, a row abroad left out, and the
+trade written in words.
+`tests/test_dataset_importer_phone_columns.py` — the importer: a personal
+phone column not stored in `raw_json`, refused in a mapping, `contact_phone`
+only when named, and the importer and the converters agreeing on what is
+personal.
 
 `tests/test_business_phone_only.py` — both scripts: how a header is classed
 (business, personal, unknown, not a number), the business column taken and

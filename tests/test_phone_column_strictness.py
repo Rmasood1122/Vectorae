@@ -99,3 +99,25 @@ def test_cslb_writes_no_phone_from_a_business_wireless_column(tmp_path):
     with out.open(newline="") as f:
         assert [row["phone"] for row in csv.DictReader(f)] == [""]
     assert "5550142" not in out.read_text() and "5550111" not in out.read_text()
+
+
+# -- a personal column whose word was not on the list (found 2026-12-07) ------
+
+@pytest.mark.parametrize("header", [
+    "Business Spouse Phone", "Business Licensee Phone", "Business Principal Phone",
+    "Business Mbl Phone", "Spouse Number", "Licensee Number", "Principal Ph", "Mbl",
+    "Business Handy", "RMO Phone", "Partner Phone", "Officer Tel", "Member Phone",
+    "Applicant Phone", "Responsible Managing Officer Phone", "Wife Phone",
+])
+def test_more_personal_columns_cannot_be_named(header):
+    with pytest.raises(tdlr.ColumnError, match="never used"):
+        tdlr.pick_phone_column(["Business Name", header], header)
+    with pytest.raises(tdlr.ColumnError, match="never used"):
+        cslb.base.pick_phone_column(["Business Name", header], header)
+
+
+@pytest.mark.parametrize("header", ["Business Membership Phone", "Business Partner Phone"])
+def test_a_word_that_holds_a_personal_word_errs_towards_refusing(header):
+    # "member" is inside "membership". Refusing a business line costs one
+    # column an operator must rename; taking a personal one cannot be undone.
+    assert tdlr.phone_kind(header) == "personal"

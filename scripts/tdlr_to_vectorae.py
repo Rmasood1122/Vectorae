@@ -108,16 +108,22 @@ def norm_header(text: str) -> str:
 
 
 #: Words that make a header a phone-number column at all.
-_PHONE_WORDS = ("phone", "telephone", "tel", "mobile", "cell", "cellular")
+_PHONE_WORDS = ("phone", "telephone", "tel", "mobile", "cell", "cellular", "ph")
 #: Words that make it somebody's OWN phone, found anywhere in the header
 #: ("HomePhone", "BUSINESSOWNERPHONE"). Any of these wins over "business":
 #: "Business Owner Phone" and "Business Mobile" are personal.
 _PERSONAL_WORDS = ("owner", "personal", "home", "mobile", "cell", "cellular", "residence",
                    "residential", "private", "wireless", "proprietor", "qualifier",
-                   "individual", "emergency")
+                   "individual", "emergency",
+                   # added 2026-12-07: a named person's line, or a mobile by
+                   # another name ("Business Spouse Phone", "Business Handy")
+                   "spouse", "husband", "licensee", "principal", "partner", "officer",
+                   "member", "applicant", "guardian", "relative", "family", "handy",
+                   "responsible")
 #: The same, for words short enough to sit inside another word: these count
 #: only as a word of their own ("Business Hm Phone", not "Business Name").
-_PERSONAL_TOKENS = ("mob", "cel", "hm", "res", "direct", "after", "afterhours")
+_PERSONAL_TOKENS = ("mob", "cel", "hm", "res", "direct", "after", "afterhours",
+                    "mbl", "rmo", "rme", "wife", "kin")
 #: Words that mean the column is not a number to call.
 _NOT_A_NUMBER = ("type", "ext", "extension", "fax", "code")
 #: Every word a header may hold and still be taken BY ITSELF as the business

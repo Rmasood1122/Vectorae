@@ -199,8 +199,9 @@ call sheet itself does not and cannot check this: `leads.phone` carries no
 record of which column it came from. So the rule holds for files converted
 after this change and imported through those scripts. It does not hold for a
 record imported before it, or for a CSV given to the dataset importer
-directly, which still accepts any `phone` / `telephone` / `contact_phone`
-column. A sole trader's personal mobile entered as the business phone is not
+directly, which still accepts a bare `phone` / `phone_number` / `telephone`
+column (since 2026-12-07 it no longer takes `contact_phone` by itself, never
+takes an owner's or personal phone column, and does not store one). A sole trader's personal mobile entered as the business phone is not
 detected by anything.
 
 **Hiding the phone in the mail does not hide it in the product.** The lead page

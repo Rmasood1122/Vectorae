@@ -282,7 +282,9 @@ def test_cslb_output_has_the_texas_columns_and_parses_as_a_bulk_import(tmp_path)
     assert code == 0
     with out.open(newline="") as f:
         header = next(csv.reader(f))
-    assert header == tdlr.IMPORT_COLUMNS + tdlr.EXTRA_COLUMNS
+    # Requirement changed 2026-12-07: one CSLB-only column after the Texas
+    # ones, the row's business type, so a sole owner can be told apart.
+    assert header == tdlr.IMPORT_COLUMNS + tdlr.EXTRA_COLUMNS + ["entity_type"]
     parsed = parse_csv_file(io.StringIO(out.read_text()))
     assert len(parsed.rows) == 1
     assert parsed.rows[0]["client_name"] == "Robin Sample"
