@@ -160,7 +160,8 @@ def create_strategy(
     strategy = strategy_write.create(
         db, current_user, product_id, flow_type=body.flow_type,
         max_budget_usd=body.max_budget_usd, service_area=body.service_area,
-        local_offer=body.local_offer, autopilot=body.autopilot, request=request)
+        local_offer=body.local_offer, autopilot=body.autopilot, request=request,
+        icp_criteria_json=body.icp)
     return _strategy_out(db, strategy)
 
 
