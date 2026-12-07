@@ -227,6 +227,9 @@ export async function runPipeline(
   messages_dispatched_total: number;
   error?: string;
   errors?: Record<string, unknown>;
+  nothing_happened: boolean;
+  nothing_happened_reason?: string;
+  summary?: string;
 }> {
   return api(`/strategies/${id}/run-outbound`, {
     method: "POST",
