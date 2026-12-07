@@ -155,7 +155,7 @@ export async function updateIcp(
 ): Promise<{ icp: IcpCriteria; summary: string; strategy_id: string }> {
   return api(`/strategies/${id}/icp`, {
     method: "PATCH",
-    body: criteria,
+    body: { icp: criteria },
   });
 }
 
