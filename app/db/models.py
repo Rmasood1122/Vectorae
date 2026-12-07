@@ -1050,6 +1050,10 @@ class Strategy(TimestampMixin, Base):
     # deployment setting `lead_target_enabled` is on
     # (docs/features/monthly-lead-target.md).
     monthly_lead_target: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # --- ICP criteria (migration b4b2cacc45d6) --------------------------------
+    # Optional ICP criteria stored as JSON for the strategy. Used by the ICP
+    # endpoints to retrieve and update strategy-specific ICP configurations.
+    icp_criteria_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # M8-C2: winning variant set by auto-promotion. Affects FUTURE message
     # rendering only — in-flight rows (sent_at IS NOT NULL) are never touched.
