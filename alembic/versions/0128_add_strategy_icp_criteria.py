@@ -1,6 +1,6 @@
 """add_strategy_icp_criteria
 
-Revision ID: b4b2cacc45d6
+Revision ID: 0128_add_strategy_icp_criteria
 Revises: 0127_strategy_lead_target
 Create Date: 2026-12-07 15:17:34.039316
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = 'b4b2cacc45d6'
+revision: str = '0128_add_strategy_icp_criteria'
 down_revision: Union[str, None] = '0127_strategy_lead_target'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
