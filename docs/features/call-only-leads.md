@@ -90,7 +90,9 @@ any other reason is still not listed.
 
 `flagged` is already a scorable status (`lead_scoring.SCORABLE`), so the
 finalize stage scores a call-only lead with the same score every lead gets.
-No separate call score was built.
+The call sheet no longer reads that score: since 2026-12-06 it chooses by a
+separate call score that needs neither an email nor a title
+(`docs/features/daily-call-sheet.md`, "The call score").
 
 ### Looked up once
 
@@ -102,13 +104,15 @@ leads; it does not re-run old ones.
 
 ## Limits and what is not done
 
-- **A call-only lead will usually score under the default bar.** Measured
-  with the heuristic scorer on a made-up lead: 48 with no title, 62 with the
-  title `Owner`; the model may move a score by a bounded amount. The call
-  sheet lists leads strictly above `CALL_SHEET_SCORE_THRESHOLD` (default 80).
-  So the lead is kept and selectable, and whether it is listed depends on the
-  bar or on a call score. What a call-only lead should score is a product
-  decision and was not made here.
+- **A call-only lead is listed only when its call score reaches the bar.**
+  On the existing score it measured 48 with no title and 62 with the title
+  `Owner` (heuristic scorer, made-up lead), so it could not be listed. The
+  call sheet now uses the call score and lists a lead at
+  `CALL_SHEET_SCORE_THRESHOLD` (default 77) or more. A call-only lead with a
+  US-shaped number, a US state on record and an industry the strategy names
+  scores 86 with no title. One with no industry on record scores 52 and is
+  not listed. The call score is unproven against real results
+  (`docs/features/daily-call-sheet.md`, "The call score").
 - **Leads dropped before this change are not moved.** A lead recovery run
   (dry run first) sends recoverable drops through the stage again, and those
   with a phone are kept then. That run pays for the lookups once more.

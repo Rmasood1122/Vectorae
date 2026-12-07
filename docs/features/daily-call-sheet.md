@@ -4,14 +4,14 @@
 screens phones and renders one email; delivery (below) mails it once a day and
 remembers which leads were listed. **With every setting at its default nothing
 is sent and nothing is stored.** There is no route and no screen.
-**Settings:** six, all defaulting to off (below).
-**Code:** `app/services/call_sheet.py`, `app/services/call_script.py`,
-`app/workers/call_sheet_tasks.py`. **Schema:** migration `0126_call_sheet`.
+**Settings:** seven, all defaulting to off (below).
+**Code:** `app/services/call_sheet.py`, `app/services/call_score.py`,
+`app/services/call_script.py`, `app/workers/call_sheet_tasks.py`. **Schema:** migration `0126_call_sheet`.
 
 ## What it is for
 
 A person phones the best leads by hand. Once a day they get one internal email:
-the verified leads that scored above a bar, each with a fixed script. No machine
+the leads whose call score is at or above a bar, each with a fixed script. No machine
 calls anybody, and no model writes a word of the script.
 
 ## Settings
@@ -21,9 +21,10 @@ calls anybody, and no model writes a word of the script.
 | `CALL_SHEET_ENABLED` | `false` | Master switch. Off: nothing is built or sent. |
 | `CALL_SHEET_RECIPIENTS` | empty | Comma-separated addresses that get the mail. Empty: nothing is sent. |
 | `CALL_SHEET_OWNER_EMAIL` | empty | Sign-in address of the one account whose leads are listed. |
-| `CALL_SHEET_HOUR_UTC` | `13` | Hour of the day (UTC) the sheet is built. |
+| `CALL_SHEET_HOUR_LOCAL` | `8` | Hour of the day (0 to 23) the sheet is sent, on the clock of `CALL_SHEET_TIMEZONE`. |
+| `CALL_SHEET_TIMEZONE` | `America/New_York` | IANA time zone name for that hour. Daylight saving is followed. |
 | `CALL_SHEET_STATES_CLEARED` | empty | Two-letter US state codes whose phones may be shown. Empty: every phone hidden. |
-| `CALL_SHEET_SCORE_THRESHOLD` | `80` | A lead is listed only when its score is above this. Clamped to 0..100. |
+| `CALL_SHEET_SCORE_THRESHOLD` | `77` | A lead is listed when its call score is this number **or more**. Clamped to 0..100. |
 
 With every default in place the feature is off, mails nobody and hides every
 phone. The names are declared on both Render services with no value.
@@ -31,7 +32,10 @@ phone. The names are declared on both Render services with no value.
 A blank or mistyped value never stops the API or the worker from starting and
 never switches the feature on: `CALL_SHEET_ENABLED` is on only for `1`,
 `true`, `yes` or `on`; an hour or a threshold that is not a whole number
-falls back to its default (`app/config.py`).
+falls back to its default (`app/config.py`); an hour outside 0 to 23 is read
+as 8 and a blank or unknown time zone name as `America/New_York`
+(`call_sheet.local_hour`, `call_sheet.zone`). `CALL_SHEET_HOUR_UTC`, the
+setting this replaced, is no longer read.
 
 `CALL_SHEET_STATES_CLEARED` accepts state codes only. `*`, `all`, a state name
 such as `texas` and an unknown code are dropped, so no single value can clear
@@ -49,9 +53,10 @@ when all of these hold:
 
 1. its status is `verified`, or it is a call-only lead: `flagged`, no email
    address, held as `call_only` (`docs/features/call-only-leads.md`);
-2. `ai_booking_likelihood` is **strictly above** the threshold (80 is out, 81
-   is in, an unscored lead is out). This is the 0-100 score the lead-scoring
-   step writes; F-P-T-A scores are not read;
+2. its **call score** (next section) is the threshold **or more**: with the
+   default, 77 is in and 76 is out (founder decision, 2026-12-06: "more than
+   or equal to 77"). `ai_booking_likelihood` and the F-P-T-A scores are not
+   read, so a lead that step never scored can be listed;
 3. it has a phone number that is not blank;
 4. none of its email address, phone or LinkedIn profile is on the suppression
    list, read at the moment the sheet is built. A phone stored in another
@@ -59,11 +64,80 @@ when all of these hold:
    without the leading 1 or with an extension (`do_not_call.phone_forms`),
    which is what a "do not call" press lists.
 
-Order: score, highest first; then the older lead; then the id.
+Order: call score, highest first; then the older lead; then the id.
 
-On a day with no lead, the mail says how many verified leads scored in the ten
-points at or under the bar (a number, no names), so a bar set too high is
+On a day with no lead, the mail says how many never-listed leads scored in the
+ten points under the bar (a number, no names), so a bar set too high is
 visible.
+
+## The call score
+
+A score from 0 to 100 used by the call sheet and by nothing else
+(`app/services/call_score.py`). It exists because the existing score,
+`ai_booking_likelihood`, gives a fifth of its weight to a verified email
+address and a quarter to a job title, so a lead kept for calling, which has
+neither, cannot score high on it (measured by the call-only change: 48 with no
+title).
+
+**It is unproven.** The four weights below are the builder's. No call has
+been made from this score, and no result has been compared with it. Whether
+a lead at 86 is a better call than a lead at 76 is not known. The founder's
+bar of 77 was set before this formula existed; with this formula it falls
+between "the industry matches" and "only the company name matches" for a
+lead with no title (see the table of examples).
+
+It is worked out from the record each time the sheet is built. No model is
+called, no paid service is called, nothing is stored, and nothing on the lead
+is written. The existing score, the email send gate and enrollment are not
+touched and do not read it.
+
+The score is the sum of four parts:
+
+| Part | Points | What gives the points |
+|---|---|---|
+| Industry | up to 40 | 40 when the lead's industry on record is one the strategy names. 30 when only its company name or description uses the strategy's words. 6 when its industry is on record and is not one the strategy names. |
+| Phone | up to 25 | 25 when the number has the North American shape (the same check that decides whether a phone may be shown). 0 otherwise. |
+| Place | up to 15 | 15 when the record itself proves a US state. 0 otherwise. |
+| Role | up to 20 | 20 for a title such as owner, founder, president or partner; 16 for director, head of, vice president or general manager; 11 for manager, lead or senior; 6 for any other title. |
+
+The industry and role values are the ones the existing score already uses
+(`lead_scoring.industry_match`, `lead_scoring.seniority`); only the weights
+and the floors are new.
+
+**Evidence or floor.** Each part records whether its points come from the
+record ("on record") or stand in for something missing ("floor"). The mail
+prints this for every lead, on the line `Score parts:`. The floors:
+
+| Missing | Points given | Same as |
+|---|---|---|
+| No industry on record, or the strategy names none | 6 of 40 | an industry known to be wrong |
+| No US state on record | 0 of 15 | a record that places the lead outside the US |
+| No title | 6 of 20 | a title that names no senior role |
+
+A floor is never higher than the lowest value real evidence can give for that
+part. So a lead with missing data never scores above a lead whose data is
+known and bad. The existing score does not follow this rule: it gives an
+unknown title more than a known junior one, and an unknown industry more than
+a known wrong one. That was left as it is.
+
+Examples, all with a US-shaped number and a US state on record:
+
+| Lead | Industry | Role | Call score | At the default bar of 77 |
+|---|---|---|---|---|
+| Industry matches, no title | 40 | 6 (floor) | 86 | listed |
+| Industry matches, title "Owner" | 40 | 20 | 100 | listed |
+| Only the company name matches, no title | 30 | 6 (floor) | 76 | not listed |
+| Only the company name matches, title "Service Manager" | 30 | 11 | 81 | listed |
+| No industry on record, no title | 6 (floor) | 6 (floor) | 52 | not listed |
+| Industry matches, no title, **no state on record** | 40 | 6 (floor) | 71 | not listed |
+
+What the score does not use: the email address and whether it was verified,
+the existing score, company size, funding, and past campaign results.
+Nothing checks that the number is in service or that the person named still
+works there.
+
+The score is not saved. It is recorded in the mail (total and parts) and
+nowhere else; `call_sheet_items` has no column for it.
 
 ## When a phone is shown
 
@@ -160,7 +234,8 @@ Rules the code enforces:
 
 Subject: `Vectorae call sheet {date}: {n} new leads`, or `... no new leads`.
 No lead data in the subject. The body has, per lead: name, company, trade,
-place, score, phone (or why it is hidden), when to call, the script, the notes.
+place, call score and its four parts (each marked "on record" or "floor"),
+phone (or why it is hidden), when to call, the script, the notes.
 It ends with four fixed lines: the numbers are unchecked; a shown phone means
 only that the state was switched on; a hidden-phone lead is listed once more
 when its state is cleared; the message is internal.
@@ -168,13 +243,39 @@ when its state is cleared; the message is internal.
 Never printed: the lead's email address, the lead's title. No link, no image,
 no tracking. Every value is cut to 200 characters, put on one line and escaped.
 
+## When it is sent
+
+Founder decision (2026-12-06): 8 a.m. New York time, all year. A fixed UTC
+hour cannot do that: 13:00 UTC is 8 a.m. in New York in winter and 9 a.m. in
+summer.
+
+The scheduler (beat) runs on UTC, so it does not choose the hour. It starts
+the task every hour, at minute 4. The task reads the clock once and asks
+`call_sheet.due_date` whether the clock of `CALL_SHEET_TIMEZONE` reads
+`CALL_SHEET_HOUR_LOCAL`. If not, it returns `not_the_hour` and opens no
+database session. If so, it runs the delivery below for that **local** date.
+
+- With the defaults the sheet is sent at 8:04 a.m. New York time: 13:04 UTC
+  in winter, 12:04 UTC in summer, and on both changeover days.
+- One sheet per local date. The run row (step 4 below) is keyed on the local
+  date, so a second start in the same hour sends nothing.
+- An hour the clocks skip (2 a.m. on the day they go forward) is sent in the
+  next hour, so that day still gets a sheet.
+- An hour the clocks repeat (1 a.m. on the day they go back) is due twice for
+  the same date; the run row stops the second.
+- **A start that arrives after the hour has passed sends nothing that day.**
+  If the worker is down or the queue is more than about 55 minutes behind at
+  the wanted hour, that date gets no sheet and no error is logged. The leads
+  are listed on the next date. Before this change a late task still sent.
+- The hour and the zone are read by the worker when it starts. A change of
+  either needs a restart of the worker, not of the API container.
+
 ## Delivery
 
-One beat entry, `daily-call-sheet`, runs the task
-`app.workers.call_sheet_tasks.send_daily_call_sheet` once a day at
-`CALL_SHEET_HOUR_UTC`, minute 7, on the `default` queue. The entry always
-exists; the task passes today's UTC date to `call_sheet.send_daily`, which
-works in this order:
+One beat entry, `daily-call-sheet`, starts the task
+`app.workers.call_sheet_tasks.send_daily_call_sheet` every hour on the
+`default` queue. The entry always exists. In the due hour the task passes the
+local date to `call_sheet.send_daily`, which works in this order:
 
 1. `CALL_SHEET_ENABLED` off: stop (`disabled`). No query is made.
 2. No usable address in `CALL_SHEET_RECIPIENTS`: stop (`no_recipients`).
@@ -184,14 +285,16 @@ works in this order:
 4. **Claim the date.** A `call_sheet_runs` row (account, date, `claimed`) is
    inserted and committed. If the row exists the run stops (`already_run`).
    This row is the only lock; no database lock is held while mail is sent.
-5. Choose leads as described above, with suppression read now
-   (`call_sheet.sheet_candidates`). A lead never listed is new. A lead listed
+5. Score and choose leads as described above, with suppression read now
+   (`call_sheet.scan`). A lead never listed is new. A lead listed
    with its phone hidden, whose phone may be shown now, is listed once more.
    A lead whose phone was already shown is left out by the query itself, so
    it costs later runs nothing. Re-sends come first; at most 50 are listed
-   and the rest wait for the next date. At most 200 never-listed leads are
-   read and screened in one run, best first; when there are more, the mail
-   says "at least" for the number waiting.
+   and the rest wait for the next date. The call score is not stored, so it
+   cannot be a filter in the query: one run scores at most 2,000 never-listed
+   leads, newest first, 200 at a time. Of those at or above the bar at most
+   200, best first, are screened for suppression. When more exist than were
+   read, the mail says "at least" for the number waiting.
 6. Render once and send the same message to each recipient, one message per
    address. A refused recipient is counted and the others are still sent.
 7. If at least one message went out, write a `call_sheet_items` row per new
@@ -223,8 +326,7 @@ What follows from that order:
   killed before sending, that date gets no sheet. **Nothing pages anyone:**
   an error log line is the only report, and it comes a day late.
 - "Sent" means the mail provider accepted the message, not that it arrived.
-- The date is the UTC date. The hour is read when the API container starts
-  (it runs beat), so a change of hour needs a restart of that container.
+- The date is the local date in `CALL_SHEET_TIMEZONE` ("When it is sent").
 
 `call_sheet_runs` holds the account, the date, a status and counts.
 `call_sheet_items` holds the account, the lead id, two dates and one yes/no.
@@ -247,12 +349,13 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
    deployed, so a request made on a call can be recorded.
 2. The sending mail domain is verified with the mail provider (GAP-007 is
    still open).
-3. `CALL_SHEET_RECIPIENTS`, `CALL_SHEET_OWNER_EMAIL` and, if wanted,
-   `CALL_SHEET_HOUR_UTC` are set on Render, on the API and the worker.
+3. `CALL_SHEET_RECIPIENTS`, `CALL_SHEET_OWNER_EMAIL` and, if 8 a.m. New York
+   is not wanted, `CALL_SHEET_HOUR_LOCAL` and `CALL_SHEET_TIMEZONE` are set on
+   Render, on the API and the worker.
 4. `CALL_SHEET_STATES_CLEARED` stays empty until a lawyer has answered for a
    state. Until then every phone is hidden and the sheet still arrives.
-5. `CALL_SHEET_ENABLED` is set last. Restart the API container after a change
-   of hour.
+5. `CALL_SHEET_ENABLED` is set last. Restart the worker after a change of
+   hour or time zone.
 
 ## Limits and open questions
 
@@ -266,31 +369,42 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
   a scan of stored phones in old formats (`lead_tasks._phone_suppressed`).
   The run is bounded at 200 never-listed leads plus 50 re-sends, not made
   cheap. A normalised phone column would remove the scan.
-- **A Texas licence lead will usually not be listed at all.** The Texas
-  converter no longer writes the title `Owner` (founder decision, 2026-12-06);
-  it writes a title only when the file has a role column, and the one TDLR
-  file read has none. A lead with no title is held at `FLAGGED`, and rule 1
-  lists `verified` leads only; scored with an unknown title it also sits
-  under the default bar (60 by hand calculation, not run). It reaches the
-  sheet only if a person moves it to `verified` and its score then passes.
-  The email gate that holds it was not changed. Leads imported earlier keep
-  the `Owner` they were given.
-  Since the call-only change a licence lead with a phone and no findable
-  email is selectable without that move, but its score is still under the
-  default bar (`docs/features/call-only-leads.md`, limits).
+- **The call score is unproven** ("The call score"). Its weights were not
+  fitted to any result, and the bar of 77 was chosen before the formula.
+- **A licence lead with no title is listed only on an industry match.** The
+  Texas converter no longer writes the title `Owner` (founder decision,
+  2026-12-06), and the one TDLR file read has no role column. Such a lead
+  scores 86 when the industry on its record is one the strategy names, and 76
+  (not listed) when only its company name matches. So the industry wording in
+  the imported file must match the strategy's wording, or the lead is not
+  listed.
+- **A licence lead that has an email address and no title is still not
+  selectable.** It is held at `flagged` for the title (`no_named_role`), and
+  rule 1 takes `verified` and call-only leads only. The call score does not
+  change who is selectable. The email gate that holds it was not changed.
+- **One run scores at most 2,000 never-listed leads, newest first.** A lead
+  older than the newest 2,000 never-listed ones is not scored on that run.
+  Every lead under the bar is scored again on every run, because no score is
+  stored. This was not timed against a large account.
+- **A late start sends nothing that day** ("When it is sent").
 - **Each lead once** means once per lead id. The same business sourced under
   two strategies is two leads and is listed twice.
 - An agency account's client workspaces are mixed in one sheet.
 - The mail has no unsubscribe link; it is treated as internal mail. Whether
   the unsubscribe rule (R-L2) applies when a recipient works for another
   company is a question for the founders and a lawyer.
-- Three numbers are the builder's, not founder decisions: 50 leads per mail,
-  10 recipients, and a near-miss span of 10 points.
+- These numbers are the builder's, not founder decisions: 50 leads per mail,
+  10 recipients, a near-miss span of 10 points, 2,000 leads scored per run,
+  and the four weights and three floors of the call score. The bar of 77
+  and the hour (8 a.m. New York) are the founder's.
 - The script names the seller company from the account profile; when it is
   not on record the caller is told only their own name to give.
 
 ## Tests
 
-`tests/test_call_script.py`, `tests/test_call_sheet_selection.py`,
-`tests/test_call_sheet_render.py`, `tests/test_call_sheet_delivery.py`,
+`tests/test_call_script.py`, `tests/test_call_score.py`,
+`tests/test_call_sheet_selection.py`, `tests/test_call_sheet_render.py`,
+`tests/test_call_sheet_delivery.py`, `tests/test_call_sheet_schedule.py`,
 `tests/test_call_sheet_migration.py` — offline, no clock read, made-up data.
+The schedule tests pin the clock for a winter date, a summer date and both
+changeover days of 2027.

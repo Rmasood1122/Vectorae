@@ -101,11 +101,19 @@ def _lead(db, strategy, batch=None, *, phone=PHONE, email=None, key="A",
     return lead
 
 
-def _call_only(db, strategy, batch=None, **kwargs):
-    """A lead already in the kept state, as the stage leaves it."""
+TRADE = "Air conditioning contractor"
+
+
+def _call_only(db, strategy, batch=None, *, industry=TRADE, **kwargs):
+    """A lead already in the kept state, as the stage leaves it. With the
+    default `industry` its record matches the strategy's (set here), so its
+    call score is 86: industry 40, phone 25, place 15, no title 6."""
+    if not strategy.pattern_inputs_json:
+        strategy.pattern_inputs_json = {"icp": {"industries": [TRADE]}, "tactics": {}}
     kwargs.setdefault("status", LeadStatus.FLAGGED)
     kwargs.setdefault("enrichment", {
         "raw": {"state": "tx", "city": "Austin", "country": "US"},
+        **({"enrichment": {"organization": {"industry": industry}}} if industry else {}),
         lead_status.STATUS_HOLD: lead_status.CALL_ONLY,
         "call_only_reason": "no_email_found"})
     return _lead(db, strategy, batch, **kwargs)
@@ -352,28 +360,38 @@ class TestNeverEmailed:
 # -- 6. the call sheet ---------------------------------------------------------
 
 class TestCallSheetSelection:
-    def test_a_scored_call_only_lead_is_selected(self, db_session, strategy, test_user):
-        lead = _call_only(db_session, strategy, score=90)
-        assert [x.id for x in call_sheet.select_leads(db_session, test_user.id, 80)] \
+    # Founder decision 2026-12-06: the sheet is chosen by the call score
+    # (app/services/call_score.py), at the bar or above (default 77), and no
+    # longer by `ai_booking_likelihood` strictly above 80. `BAR` is that 77.
+    BAR = 77
+
+    def test_a_call_only_lead_is_selected_without_a_title_an_email_or_the_old_score(
+            self, db_session, strategy, test_user):
+        lead = _call_only(db_session, strategy)
+        assert (lead.title, lead.email, lead.ai_booking_likelihood) == (None, None, None)
+        assert [x.id for x in call_sheet.select_leads(db_session, test_user.id, self.BAR)] \
             == [lead.id]
-        leads, _, _ = call_sheet.sheet_candidates(db_session, test_user.id, 80, frozenset())
+        leads, _, _ = call_sheet.sheet_candidates(db_session, test_user.id, self.BAR,
+                                                  frozenset())
         assert [x.id for x in leads] == [lead.id]
 
     def test_another_account_never_gets_it(self, db_session, strategy, test_user):
-        mine = _call_only(db_session, strategy, score=90)
+        mine = _call_only(db_session, strategy)
         other_user, other_strategy = _other_account(db_session)
-        theirs = _call_only(db_session, other_strategy, score=90, phone="512-555-0102",
-                            key="B")
-        assert [x.id for x in call_sheet.select_leads(db_session, test_user.id, 80)] \
+        theirs = _call_only(db_session, other_strategy, phone="512-555-0102", key="B")
+        assert [x.id for x in call_sheet.select_leads(db_session, test_user.id, self.BAR)] \
             == [mine.id]
-        assert [x.id for x in call_sheet.select_leads(db_session, other_user.id, 80)] \
+        assert [x.id for x in call_sheet.select_leads(db_session, other_user.id, self.BAR)] \
             == [theirs.id]
 
     def test_the_bar_applies_to_it(self, db_session, strategy, test_user):
-        _call_only(db_session, strategy, score=80)
-        _call_only(db_session, strategy, score=None, key="B", phone="512-555-0102")
-        assert call_sheet.select_leads(db_session, test_user.id, 80) == []
-        assert call_sheet.near_miss_count(db_session, test_user.id, 80) == 1
+        # no industry on record: 6 (floor) + 25 + 15 + 6 (floor) = 52
+        low = _call_only(db_session, strategy, industry=None)
+        assert call_sheet.select_leads(db_session, test_user.id, self.BAR) == []
+        assert call_sheet.near_miss_count(db_session, test_user.id, 60) == 1
+        assert [x.id for x in call_sheet.select_leads(db_session, test_user.id, 52)] \
+            == [low.id]
+        assert call_sheet.select_leads(db_session, test_user.id, 53) == []
 
     def test_a_flagged_lead_held_for_another_reason_is_not_selected(
             self, db_session, strategy, test_user):
@@ -384,14 +402,16 @@ class TestCallSheetSelection:
               email="risky@example.com", phone="512-555-0102",
               enrichment={"raw": {"state": "tx"},
                           lead_status.STATUS_HOLD: lead_status.CALL_ONLY})
-        assert call_sheet.select_leads(db_session, test_user.id, 80) == []
+        # bar 0: neither may be selected whatever it scores
+        assert call_sheet.select_leads(db_session, test_user.id, 0) == []
 
     def test_a_number_suppressed_later_takes_it_off(self, db_session, strategy, test_user):
-        _call_only(db_session, strategy, score=90)
+        _call_only(db_session, strategy)
+        assert len(call_sheet.select_leads(db_session, test_user.id, self.BAR)) == 1
         db_session.add(m.SuppressionEntry(phone="+15125550101",
                                           reason="do_not_call_request"))
         db_session.commit()
-        assert call_sheet.select_leads(db_session, test_user.id, 80) == []
+        assert call_sheet.select_leads(db_session, test_user.id, self.BAR) == []
 
     def test_the_stage_output_is_scored_and_then_selected(self, db_session, strategy,
                                                           batch, test_user, path):

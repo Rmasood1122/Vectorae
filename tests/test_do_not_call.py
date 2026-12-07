@@ -361,16 +361,15 @@ def test_the_call_sheet_no_longer_selects_the_lead_or_the_same_number(
     with_extension = make_lead(phone="512-555-0142 x12")
     other_number = make_lead(phone="+1 512 555 0199")
     everyone = (pressed, same_number, no_country_code, with_extension, other_number)
-    for lead in everyone:
-        lead.ai_booking_likelihood = 90
-    db_session.commit()
-    before = {lead.id for lead in call_sheet.select_leads(db_session, test_user.id, 80)}
+    # Bar 0: this test is about suppression, and since 2026-12-06 the sheet
+    # is chosen by the call score, which these made-up leads score low on.
+    before = {lead.id for lead in call_sheet.select_leads(db_session, test_user.id, 0)}
     assert before == {lead.id for lead in everyone}
 
     assert _press(client, pressed.id).status_code == 200
 
     db_session.expire_all()
-    after = {lead.id for lead in call_sheet.select_leads(db_session, test_user.id, 80)}
+    after = {lead.id for lead in call_sheet.select_leads(db_session, test_user.id, 0)}
     assert after == {other_number.id}
 
 

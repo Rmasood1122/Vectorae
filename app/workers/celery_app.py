@@ -294,19 +294,6 @@ def _aggregation_hour() -> int:
         return 2
 
 
-def _call_sheet_hour() -> int:
-    """CALL_SHEET_HOUR_UTC (default 13:00 UTC). Read when beat starts, so a
-    change needs a restart of the container that runs beat. A value that is
-    not a whole hour from 0 to 23 falls back to 13 instead of stopping beat."""
-    try:
-        hour = settings.call_sheet_hour_utc
-        if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
-            return 13
-        return hour
-    except Exception:
-        return 13
-
-
 # The database sweeps below that run more than once a day are grouped into
 # bursts: every settings.beat_sweep_minutes (30 by default), at the same
 # minutes of the hour, each job at its own offset of 0-4 minutes into the
@@ -615,13 +602,16 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.sequence_tasks.standing_enrollment_sweep",
         "schedule": _hourly(),
     },
-    # Daily call sheet (docs/features/daily-call-sheet.md): once a day at
-    # CALL_SHEET_HOUR_UTC. The entry always exists; the task returns
-    # `disabled` while CALL_SHEET_ENABLED is off, and a second run on the
-    # same date finds the run row taken and sends nothing.
+    # Daily call sheet (docs/features/daily-call-sheet.md): started every
+    # hour, in the burst. Beat runs on UTC and cannot follow daylight saving,
+    # so the TASK decides: it sends only in the hour that is
+    # CALL_SHEET_HOUR_LOCAL on the clock of CALL_SHEET_TIMEZONE and opens no
+    # database session in any other hour. The entry always exists; the task
+    # returns `disabled` while CALL_SHEET_ENABLED is off, and a second run on
+    # the same local date finds the run row taken and sends nothing.
     "daily-call-sheet": {
         "task": "app.workers.call_sheet_tasks.send_daily_call_sheet",
-        "schedule": crontab(hour=_call_sheet_hour(), minute=7),
+        "schedule": _hourly(),
     },
     # Onboarding email catch-up (docs/features/onboarding-email.md): hourly, in
     # the same burst. Sends the one-time onboarding email to recently verified

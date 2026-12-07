@@ -46,7 +46,7 @@ def switched_on(monkeypatch, test_user):
     monkeypatch.setattr(settings, "call_sheet_recipients", ", ".join(FIVE))
     monkeypatch.setattr(settings, "call_sheet_owner_email", test_user.email)
     monkeypatch.setattr(settings, "call_sheet_states_cleared", "")
-    monkeypatch.setattr(settings, "call_sheet_score_threshold", 80)
+    monkeypatch.setattr(settings, "call_sheet_score_threshold", 77)
     return monkeypatch
 
 
@@ -257,7 +257,7 @@ def test_a_hidden_phone_lead_suppressed_in_between_is_not_re_sent(db_session, st
 
 def test_a_day_with_no_lead_sends_one_short_mail_each(db_session, strategy, switched_on,
                                                       mailbox):
-    make_lead(db_session, strategy, score=75, name="Near Miss")
+    make_lead(db_session, strategy, score=76, name="Near Miss")
 
     result = call_sheet.send_daily(db_session, DAY1)
 
@@ -289,7 +289,8 @@ def test_another_accounts_lead_is_never_mailed_or_remembered(db_session, strateg
 def test_the_fifty_first_lead_waits_for_the_next_date(db_session, strategy, switched_on,
                                                       mailbox):
     for n in range(51):
-        make_lead(db_session, strategy, score=99 - (n // 3), name=f"Lead Number{n:02d}",
+        make_lead(db_session, strategy, score=(100, 96, 91, 86)[n % 4],
+                  name=f"Lead Number{n:02d}",
                   phone=f"512-555-{1000 + n}")
 
     day1 = call_sheet.send_daily(db_session, DAY1)
@@ -339,20 +340,26 @@ def test_the_stored_result_holds_only_counts(db_session, strategy, switched_on):
 
     assert set(result) == {"recipients", "dropped_recipients", "sent", "failed", "leads_new",
                            "leads_resent", "phones_shown", "phones_hidden", "near_misses",
-                           "held_over", "scoring_on"}
-    assert result.pop("scoring_on") is True
+                           "held_over"}
     assert all(type(value) is int for value in result.values())
-    assert set(runs(db_session)[0].result_json) == set(result) | {"scoring_on"}
+    assert set(runs(db_session)[0].result_json) == set(result)
 
 
-def test_scoring_switched_off_is_said_in_the_mail(db_session, strategy, switched_on, mailbox):
+def test_lead_scoring_switched_off_does_not_change_the_sheet(db_session, strategy,
+                                                             switched_on, mailbox):
+    """Until 2026-12-06 the sheet read `ai_booking_likelihood`, so the mail
+    said when lead scoring was off. The call score is worked out when the
+    sheet is built and does not use that step: the lead is still listed and
+    the line is gone."""
+    make_lead(db_session, strategy, name="Dana Rivers")
     db_session.add(m.SystemSetting(key="lead_scoring_enabled", value_json={"v": False}))
     db_session.commit()
 
     result = call_sheet.send_daily(db_session, DAY1)
 
-    assert result["scoring_on"] is False
-    assert "Lead scoring is switched off" in mailbox[0]["text"]
+    assert result["leads_new"] == 1 and "scoring_on" not in result
+    assert "Dana Rivers" in mailbox[0]["text"]
+    assert "Lead scoring" not in mailbox[0]["text"]
 
 
 # -- partition is pure -------------------------------------------------------
@@ -390,7 +397,9 @@ def test_partition_puts_re_sends_first_and_counts_what_is_held_over():
 
 # -- the task and its schedule -----------------------------------------------
 
-def test_the_task_is_scheduled_once_a_day_on_a_consumed_queue():
+def test_the_task_is_registered_on_a_consumed_queue():
+    """When it fires and at which hour it sends: tests/test_call_sheet_schedule.py
+    (the fixed UTC hour was replaced by a local hour on 2026-12-06)."""
     from app.workers import call_sheet_tasks
     from app.workers.celery_app import celery_app
 
@@ -400,17 +409,6 @@ def test_the_task_is_scheduled_once_a_day_on_a_consumed_queue():
     assert celery_app.amqp.router.route({}, name)["queue"].name == "default"
     entries = [e for e in celery_app.conf.beat_schedule.values() if e["task"] == name]
     assert len(entries) == 1
-    schedule = entries[0]["schedule"]
-    assert schedule.hour == {13} and schedule.minute == {7}
-
-
-@pytest.mark.parametrize("value, hour", [(0, 0), (23, 23), (24, 13), (-1, 13), ("x", 13),
-                                         (None, 13)])
-def test_an_unusable_hour_falls_back_to_thirteen(monkeypatch, value, hour):
-    from app.workers import celery_app as module
-
-    monkeypatch.setattr(settings, "call_sheet_hour_utc", value)
-    assert module._call_sheet_hour() == hour
 
 
 def test_the_task_does_nothing_while_the_switch_is_off(db_session, monkeypatch, mailbox):

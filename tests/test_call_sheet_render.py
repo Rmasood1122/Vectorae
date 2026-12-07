@@ -31,7 +31,7 @@ def digits(text: str) -> str:
 
 def sheet(db, leads, cleared=frozenset(), **kwargs):
     entries = call_sheet.build_entries(db, leads, cleared)
-    kwargs = {"run_date": DAY, "threshold": 80, "near_misses": 0, **kwargs}
+    kwargs = {"run_date": DAY, "threshold": 77, "near_misses": 0, **kwargs}
     return entries, call_sheet.render(entries, **kwargs)
 
 
@@ -127,7 +127,7 @@ def test_a_long_value_is_cut_and_a_line_break_cannot_forge_a_line(db_session, st
     assert "\nPhone: 512-555-0199" not in text
     assert text.count("\nPhone: ") == 1
     hand = hand_entry(company="B" * 500)
-    _, _, long_text = call_sheet.render([hand], run_date=DAY, threshold=80, near_misses=0)
+    _, _, long_text = call_sheet.render([hand], run_date=DAY, threshold=77, near_misses=0)
     assert "B" * 200 in long_text and "B" * 201 not in long_text
 
 
@@ -170,18 +170,23 @@ def test_the_call_window_names_the_zone_only_when_the_state_is_known(db_session,
 def test_the_body_lists_each_lead_with_its_fields_and_script(db_session, strategy, test_user):
     test_user.company_name = "Example Growth Co"
     db_session.commit()
-    lead = make_lead(db_session, strategy, score=93)
+    lead = make_lead(db_session, strategy, score=91)
     entries, (_, html, text) = sheet(db_session, [lead], frozenset({"tx"}))
 
     entry = entries[0]
     assert (entry.lead_id, entry.display_name, entry.company) == (
         lead.id, "Dana Rivers", "Northside Cooling LLC")
     assert (entry.trade, entry.city, entry.state, entry.score) == (
-        TX_RAW["industry"], "Austin", "tx", 93)
+        TX_RAW["industry"], "Austin", "tx", 91)
     for line in (
-        "Call sheet for 2026-12-07. 1 new lead scored above 80. Each lead is listed once.",
+        "Call sheet for 2026-12-07. 1 new lead with a call score of 77 or more. "
+        "Each lead is listed once.",
         "Lead 1 of 1", "Name: Dana Rivers", "Company: Northside Cooling LLC",
-        "Trade: Air conditioning contractor", "Place: Austin, TX", "Score: 93",
+        "Trade: Air conditioning contractor", "Place: Austin, TX", "Call score: 91",
+        "Score parts: industry 40 of 40 (on record: its industry is one the strategy names); "
+        "phone 25 of 25 (on record: a US-shaped number); "
+        "place 15 of 15 (on record: a US state); "
+        "role 11 of 20 (on record: a senior title)",
         "Phone: 512-555-0101", "What to say:",
         "  1. Hello Dana, my name is [your name].",
         "  2. I am calling from Example Growth Co.",
@@ -225,34 +230,46 @@ def test_the_callers_own_account_name_is_never_printed(db_session, strategy, tes
 # -- B9: the zero-lead mail --------------------------------------------------
 
 def test_the_zero_lead_mail_is_short_and_names_nobody():
-    subject, html, text = call_sheet.render([], run_date=DAY, threshold=80, near_misses=4)
+    subject, html, text = call_sheet.render([], run_date=DAY, threshold=77, near_misses=4)
     assert subject == "Vectorae call sheet 2026-12-07: no new leads"
-    assert text.splitlines()[:2] == ["No new leads above 80 today.",
-                                     "4 verified leads scored from 70 to 80."]
+    assert text.splitlines()[:2] == ["No new leads with a call score of 77 or more today.",
+                                     "4 leads scored from 67 to 76."]
     assert "Lead 1" not in text and "Phone:" not in text and "Name:" not in text
-    assert "No new leads above 80 today." in html
+    assert "No new leads with a call score of 77 or more today." in html
+    _, _, zero_bar = call_sheet.render([], run_date=DAY, threshold=0, near_misses=0)
+    assert "scored from" not in zero_bar, "nothing can score under a bar of 0"
     for line in FOOTER:
         assert line in text and line in html.replace("&#x27;", "'")
 
 
-def test_the_held_over_and_scoring_off_lines():
-    plain = call_sheet.render([hand_entry()], run_date=DAY, threshold=80, near_misses=0)
+def test_the_held_over_line():
+    """The "lead scoring is switched off" line went on 2026-12-06: the sheet
+    no longer reads the score that switch controls
+    (tests/test_call_sheet_delivery.py,
+    test_lead_scoring_switched_off_does_not_change_the_sheet)."""
+    plain = call_sheet.render([hand_entry()], run_date=DAY, threshold=77, near_misses=0)
     assert "waiting" not in plain[2] and "switched off" not in plain[2]
 
-    _, html, text = call_sheet.render([hand_entry()], run_date=DAY, threshold=80,
-                                      near_misses=0, held_over=3, scoring_on=False)
-    for line in ("3 more leads are waiting and will be listed tomorrow.",
-                 "Lead scoring is switched off, so new leads are not being scored."):
-        assert line in text.splitlines() and line in html
+    _, html, text = call_sheet.render([hand_entry()], run_date=DAY, threshold=77,
+                                      near_misses=0, held_over=3)
+    line = "3 more leads are waiting and will be listed tomorrow."
+    assert line in text.splitlines() and line in html
 
-    _, _, empty = call_sheet.render([], run_date=DAY, threshold=80, near_misses=0,
-                                    scoring_on=False)
-    assert "Lead scoring is switched off, so new leads are not being scored." in empty
+
+def test_a_floor_is_printed_as_a_floor(db_session, strategy):
+    lead = make_lead(db_session, strategy, score=86)          # no title on record
+    entries, (_, html, text) = sheet(db_session, [lead], frozenset({"tx"}))
+
+    assert entries[0].score == 86
+    assert "role 6 of 20 (floor: no title)" in text
+    assert "role 6 of 20 (floor: no title)" in html
+    hand = call_sheet.render([hand_entry()], run_date=DAY, threshold=77, near_misses=0)[2]
+    assert "Call score: 91" in hand and "Score parts" not in hand
 
 
 def test_the_four_footer_lines_close_every_mail():
     for entries in ([], [hand_entry()]):
-        _, html, text = call_sheet.render(entries, run_date=DAY, threshold=80, near_misses=0)
+        _, html, text = call_sheet.render(entries, run_date=DAY, threshold=77, near_misses=0)
         assert tuple(text.splitlines()[-4:]) == FOOTER
         for line in FOOTER:
             assert line in html
@@ -260,6 +277,6 @@ def test_the_four_footer_lines_close_every_mail():
 
 def test_render_is_pure_and_repeatable():
     entry = hand_entry()
-    first = call_sheet.render([entry], run_date=DAY, threshold=80, near_misses=1)
-    assert first == call_sheet.render([entry], run_date=DAY, threshold=80, near_misses=1)
+    first = call_sheet.render([entry], run_date=DAY, threshold=77, near_misses=1)
+    assert first == call_sheet.render([entry], run_date=DAY, threshold=77, near_misses=1)
     assert call_sheet.MAX_LEADS_PER_SHEET == 50

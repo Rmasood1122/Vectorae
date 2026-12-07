@@ -164,15 +164,17 @@ services:
       # --- Daily call sheet (docs/features/daily-call-sheet.md) -----------
       # Names only: the founder sets the values on the dashboard. Left unset,
       # the code defaults apply -- off, no recipients, every phone hidden.
-      # Needed on BOTH services: beat reads the hour in the API container and
-      # the task runs in the worker.
+      # Needed on BOTH services: beat starts the task every hour from the API
+      # container and the worker, which runs it, reads the hour and the zone.
       - key: CALL_SHEET_ENABLED
         sync: false
       - key: CALL_SHEET_RECIPIENTS
         sync: false
       - key: CALL_SHEET_OWNER_EMAIL
         sync: false
-      - key: CALL_SHEET_HOUR_UTC
+      - key: CALL_SHEET_HOUR_LOCAL
+        sync: false
+      - key: CALL_SHEET_TIMEZONE
         sync: false
       - key: CALL_SHEET_STATES_CLEARED
         sync: false
@@ -303,15 +305,17 @@ services:
       # --- Daily call sheet (docs/features/daily-call-sheet.md) -----------
       # Names only: the founder sets the values on the dashboard. Left unset,
       # the code defaults apply -- off, no recipients, every phone hidden.
-      # Needed on BOTH services: beat reads the hour in the API container and
-      # the task runs in the worker.
+      # Needed on BOTH services: beat starts the task every hour from the API
+      # container and the worker, which runs it, reads the hour and the zone.
       - key: CALL_SHEET_ENABLED
         sync: false
       - key: CALL_SHEET_RECIPIENTS
         sync: false
       - key: CALL_SHEET_OWNER_EMAIL
         sync: false
-      - key: CALL_SHEET_HOUR_UTC
+      - key: CALL_SHEET_HOUR_LOCAL
+        sync: false
+      - key: CALL_SHEET_TIMEZONE
         sync: false
       - key: CALL_SHEET_STATES_CLEARED
         sync: false

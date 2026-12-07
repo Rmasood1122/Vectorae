@@ -597,8 +597,11 @@ class Settings(BaseSettings):
     # Admin > Sign-ups, nobody is messaged. app/services/signup_watch.py
     signup_alerts_enabled: bool = True
     # --- Daily call sheet (docs/features/daily-call-sheet.md) ---------------
-    # One internal email a day listing verified leads scored ABOVE the
-    # threshold, with a fixed call script. Every default keeps it off: nothing
+    # One internal email a day listing leads whose CALL SCORE
+    # (app/services/call_score.py) is the threshold OR MORE, with a fixed
+    # call script. Sent once per local day at CALL_SHEET_HOUR_LOCAL (0-23) on
+    # the clock of CALL_SHEET_TIMEZONE (an IANA name), so daylight saving
+    # does not move it. Every default keeps it off: nothing
     # is sent while CALL_SHEET_ENABLED is false or the recipient list is empty,
     # and every phone stays hidden until its US state code is listed in
     # CALL_SHEET_STATES_CLEARED (two-letter codes, comma-separated; "*" and
@@ -607,9 +610,10 @@ class Settings(BaseSettings):
     call_sheet_enabled: bool = False
     call_sheet_recipients: str = ""
     call_sheet_owner_email: str = ""
-    call_sheet_hour_utc: int = 13
+    call_sheet_hour_local: int = 8
+    call_sheet_timezone: str = "America/New_York"
     call_sheet_states_cleared: str = ""
-    call_sheet_score_threshold: int = 80
+    call_sheet_score_threshold: int = 77
 
     @field_validator("call_sheet_enabled", mode="before")
     @classmethod
@@ -621,12 +625,13 @@ class Settings(BaseSettings):
             return v.strip().lower() in {"1", "true", "yes", "on"}
         return v
 
-    @field_validator("call_sheet_hour_utc", "call_sheet_score_threshold", mode="before")
+    @field_validator("call_sheet_hour_local", "call_sheet_score_threshold", mode="before")
     @classmethod
     def _call_sheet_whole_number(cls, v: object, info) -> object:
         # Same reason: a value that is not a whole number falls back to the
         # default instead of stopping the process. The range is checked where
-        # the value is used (celery_app._call_sheet_hour, call_sheet.threshold).
+        # the value is used (call_sheet.local_hour, call_sheet.threshold). An
+        # unknown CALL_SHEET_TIMEZONE is handled there too (call_sheet.zone).
         if isinstance(v, str):
             text = v.strip()
             if not text.lstrip("-").isascii() or not text.lstrip("-").isdigit():

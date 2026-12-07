@@ -36,7 +36,7 @@ def switched_on(monkeypatch, test_user):
     monkeypatch.setattr(settings, "call_sheet_recipients", ", ".join(FIVE))
     monkeypatch.setattr(settings, "call_sheet_owner_email", test_user.email)
     monkeypatch.setattr(settings, "call_sheet_states_cleared", "")
-    monkeypatch.setattr(settings, "call_sheet_score_threshold", 80)
+    monkeypatch.setattr(settings, "call_sheet_score_threshold", 77)
     return monkeypatch
 
 
@@ -167,7 +167,8 @@ def test_no_more_than_the_cap_is_read_and_the_mail_says_at_least(
         db_session, strategy, switched_on, suppression_calls, mailbox, monkeypatch):
     monkeypatch.setattr(call_sheet, "CANDIDATE_CAP", 3)
     for n in range(6):
-        make_lead(db_session, strategy, score=99 - n, phone=f"512-555-01{n:02d}")
+        make_lead(db_session, strategy, score=(100, 96, 91, 90, 86, 81)[n],
+                  phone=f"512-555-01{n:02d}")
 
     day1 = call_sheet.send_daily(db_session, DAY1)
 

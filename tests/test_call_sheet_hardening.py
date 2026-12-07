@@ -75,14 +75,14 @@ def test_a_company_that_is_the_persons_name_is_not_asked_for(db_session, strateg
 def test_one_is_singular_everywhere():
     from tests.test_call_sheet_render import DAY, hand_entry
 
-    subject, _, text = call_sheet.render([hand_entry()], run_date=DAY, threshold=80,
+    subject, _, text = call_sheet.render([hand_entry()], run_date=DAY, threshold=77,
                                          near_misses=0, held_over=1)
     assert subject.endswith(": 1 new lead")
-    assert "1 new lead scored above 80." in text
+    assert "1 new lead with a call score of 77 or more." in text
     assert "1 more lead is waiting and will be listed tomorrow." in text
-    _, _, empty = call_sheet.render([], run_date=DAY, threshold=80, near_misses=1)
-    assert "1 verified lead scored from 70 to 80." in empty
-    _, _, floor = call_sheet.render([hand_entry()], run_date=DAY, threshold=80,
+    _, _, empty = call_sheet.render([], run_date=DAY, threshold=77, near_misses=1)
+    assert "1 lead scored from 67 to 76." in empty
+    _, _, floor = call_sheet.render([hand_entry()], run_date=DAY, threshold=77,
                                     near_misses=0, held_over=3, held_over_is_floor=True)
     assert "At least 3 more leads are waiting and will be listed tomorrow." in floor
 
@@ -95,12 +95,14 @@ def test_one_is_singular_everywhere():
     ("CALL_SHEET_ENABLED", "maybe", "call_sheet_enabled", False),
     ("CALL_SHEET_ENABLED", "TRUE ", "call_sheet_enabled", True),
     ("CALL_SHEET_ENABLED", "0", "call_sheet_enabled", False),
-    ("CALL_SHEET_HOUR_UTC", "", "call_sheet_hour_utc", 13),
-    ("CALL_SHEET_HOUR_UTC", "abc", "call_sheet_hour_utc", 13),
-    ("CALL_SHEET_HOUR_UTC", "13.5", "call_sheet_hour_utc", 13),
-    ("CALL_SHEET_HOUR_UTC", " 9 ", "call_sheet_hour_utc", 9),
-    ("CALL_SHEET_SCORE_THRESHOLD", "", "call_sheet_score_threshold", 80),
-    ("CALL_SHEET_SCORE_THRESHOLD", "high", "call_sheet_score_threshold", 80),
+    ("CALL_SHEET_HOUR_LOCAL", "", "call_sheet_hour_local", 8),
+    ("CALL_SHEET_HOUR_LOCAL", "abc", "call_sheet_hour_local", 8),
+    ("CALL_SHEET_HOUR_LOCAL", "13.5", "call_sheet_hour_local", 8),
+    ("CALL_SHEET_HOUR_LOCAL", " 9 ", "call_sheet_hour_local", 9),
+    ("CALL_SHEET_TIMEZONE", "", "call_sheet_timezone", ""),
+    ("CALL_SHEET_TIMEZONE", "Not/AZone", "call_sheet_timezone", "Not/AZone"),
+    ("CALL_SHEET_SCORE_THRESHOLD", "", "call_sheet_score_threshold", 77),
+    ("CALL_SHEET_SCORE_THRESHOLD", "high", "call_sheet_score_threshold", 77),
     ("CALL_SHEET_SCORE_THRESHOLD", "70", "call_sheet_score_threshold", 70),
 ])
 def test_a_blank_or_mistyped_setting_falls_back_to_the_off_default(
