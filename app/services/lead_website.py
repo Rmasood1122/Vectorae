@@ -14,9 +14,14 @@ WHAT THIS DOES NOT DO
     exported for a later caller and is used by nothing this round.
   * No URL from page content is ever requested as given: the host is always
     the lead's own, only a PATH is taken from the home page's anchors.
-  * No social platform is ever fetched (R-L3). Links to them are kept as text.
-  * No email address is stored, from any part of a page. No form contents.
-    No JSON-LD field about a person.
+  * No social platform is ever fetched (R-L3). Links to them are kept as text,
+    and a lead whose OWN domain is one of them (a place that lists its
+    Facebook or Yelp page as its website) is refused before any request.
+  * No email address is stored on purpose, from any part of a page: the
+    written shapes `_EMAIL` knows (plain, spaced, full-width @, "(at)",
+    "[at]", "[dot]") are removed. An address spelled out in words, and a
+    person's name in running text, are NOT recognised and stay in
+    `text_excerpt`. No form contents. No JSON-LD field about a person.
   * A phone found here is NEVER copied to `Lead.phone` and is not cleared for
     any call (GAP-CALL-01): the record says so itself.
 
@@ -39,6 +44,7 @@ from html.parser import HTMLParser
 from urllib import robotparser
 from urllib.parse import unquote, urljoin, urlparse
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -64,15 +70,30 @@ OK = "ok"
 REASONS = frozenset({
     "", "no_domain", "unsafe_url", "robots_disallowed", "robots_unreadable",
     "redirected_offsite", "login_page", "not_html", "http_4xx", "http_5xx",
-    "network", "unexpected",
+    "network", "unexpected", "social_host",
 })
+PATH_WITHHELD = "/[path withheld]"
 
 _MAX_LINKS = 10
 _MAX_PHONES = 5
 _PATH_CHARS = 200
 _JSON_LD_CHARS = 100_000
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}")
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# An address as people write it on a page: any-script letters, a plain or
+# full-width @ or "(at)" / "[at]", spaces round it, "(dot)" for a dot, and a
+# host with or without a dot after it. Wider than an RFC address on purpose:
+# removing a few words too many is the cheap mistake here.
+_AT = r"(?:[@\uFF20\uFE6B]|[(\[{]\s*at\s*[)\]}])"
+_DOT = r"(?:\.|[(\[{]\s*dot\s*[)\]}])"
+_EMAIL = re.compile(
+    rf"[\w.%+-]+\s*{_AT}\s*[\w-]+(?:\s*{_DOT}\s*[\w-]+)*", re.IGNORECASE)
+# A run that reads as a phone number: seven or more digits with the usual
+# separators. Used only to keep numbers OUT of `prompt_context`.
+_PHONE_RUN = re.compile(r"\+?\(?\d[\d\s().\-/]{5,}\d")
+# What an anchor says about a tel: link that makes it somebody's own line.
+_PERSONAL_LINE = re.compile(r"\b(?:cell|cellular|mobile|personal|private|home|owner'?s?|"
+                            r"my|direct|after\s*hours)\b", re.IGNORECASE)
+_UTF8_BOM = "\ufeff"
 _FOLLOW = ("about", "contact")
 _SOCIAL_PREFIXES = ("www.", "m.", "mobile.")
 # linkedin.com/in/<person> is a person's name; only organisation pages are kept.
@@ -116,6 +137,23 @@ def _same_site(host: str | None, domain: str) -> bool:
     return bool(host) and (host == domain or host.endswith("." + domain))
 
 
+def _is_social_host(host: str) -> bool:
+    """`host` is a listed platform or a name under it (m.facebook.com)."""
+    host = _bare(host)
+    return any(host == social or host.endswith("." + social) for social in SOCIAL_HOSTS)
+
+
+def _has_dot_segment(path: str) -> bool:
+    """A `.` or `..` segment, written plainly or percent-encoded. An HTTP
+    client resolves these before it sends, so the path robots.txt was asked
+    about would not be the path requested."""
+    return any(part in (".", "..") for part in unquote(path or "").replace("\\", "/").split("/"))
+
+
+def _without_phones(value) -> str:
+    return " ".join(_PHONE_RUN.sub(" ", value).split()) if isinstance(value, str) else ""
+
+
 def _clean(value, cap: int) -> str:
     """A stored string: any email address removed, whitespace folded, capped."""
     if not isinstance(value, str):
@@ -156,6 +194,10 @@ class _Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.hrefs: list[str] = []
+        # tel: href -> the words of its anchor(s), to tell a business line
+        # from "Pat's cell".
+        self.tel_labels: dict[str, str] = {}
+        self._open_tel: str | None = None
         self.description = ""
         self.has_password_input = False
         self.json_ld: list[str] = []
@@ -167,7 +209,12 @@ class _Page(HTMLParser):
         values = {(k or "").lower(): (v or "") for k, v in attrs}
         if tag == "a" and values.get("href"):
             if len(self.hrefs) < 2000:
-                self.hrefs.append(values["href"].strip())
+                href = values["href"].strip()
+                self.hrefs.append(href)
+                self._open_tel = href if href.lower().startswith("tel:") else None
+                if self._open_tel:
+                    label = " ".join(values.get(k, "") for k in ("title", "aria-label"))
+                    self.tel_labels[href] = (self.tel_labels.get(href, "") + " " + label)[:400]
         elif tag == "meta":
             if values.get("name", "").lower() == "description" and not self.description:
                 self.description = values.get("content", "")
@@ -182,6 +229,8 @@ class _Page(HTMLParser):
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if tag.lower() == "a":
+            self._open_tel = None
         if tag.lower() == "script" and self._in_json_ld:
             self._in_json_ld = False
             text = "".join(self._buffer)
@@ -191,6 +240,9 @@ class _Page(HTMLParser):
     def handle_data(self, data):
         if self._in_json_ld:
             self._buffer.append(data)
+        elif self._open_tel:
+            self.tel_labels[self._open_tel] = (
+                self.tel_labels.get(self._open_tel, "") + " " + data)[:400]
 
 
 def _parse(html: str) -> _Page:
@@ -220,7 +272,7 @@ def _social_url(href: str) -> str | None:
     if host not in SOCIAL_HOSTS:
         return None
     path = (parsed.path or "").rstrip("/")
-    if not path or path.lower().startswith(_SHARE_PATHS):
+    if not path or path.lower().startswith(_SHARE_PATHS) or _has_dot_segment(path):
         return None
     if host == "linkedin.com" and not path.lower().startswith(_LINKEDIN_KEPT):
         return None
@@ -241,10 +293,14 @@ def _social_links(hrefs: list[str]) -> list[str]:
     return found
 
 
-def _tel_links(hrefs: list[str]) -> list[str]:
+def _tel_links(hrefs: list[str], labels: dict[str, str] | None = None) -> list[str]:
+    """Numbers from tel: links. A link whose own words say it is somebody's
+    own line ("Pat's cell", "mobile") is left out."""
     found: list[str] = []
     for href in hrefs:
         if not href.lower().startswith("tel:"):
+            continue
+        if _PERSONAL_LINE.search((labels or {}).get(href, "")):
             continue
         raw = unquote(href[4:]).split(";")[0]
         digits = re.sub(r"\D", "", raw)
@@ -279,6 +335,8 @@ def _follow_paths(hrefs: list[str], base_url: str) -> list[str]:
         if len(path) > _PATH_CHARS or path.rstrip("/") == home.path.rstrip("/"):
             continue
         if _EMAIL.search(path) or not re.fullmatch(r"[A-Za-z0-9/._~%-]+", path):
+            continue
+        if _has_dot_segment(path) or "//" in path:
             continue
         if not any(word in path.lower() for word in _FOLLOW):
             continue
@@ -360,7 +418,7 @@ class _Rules:
         return self.parser.can_fetch(ROBOTS_AGENT, url)
 
 
-def _robots(domain: str) -> _Rules:
+def _robots(domain: str) -> _Rules:  # `domain` is any host whose pages are about to be read
     """The site's rules for us. 404/410 means there are none (allowed). Any
     other failure is treated as a refusal: when the rules cannot be read we
     do not guess that they would have let us in."""
@@ -374,8 +432,14 @@ def _robots(domain: str) -> _Rules:
         return _Rules(None, "unreadable")
     if not _same_site(urlparse(result.final_url).hostname, domain):
         return _Rules(None, "unreadable")
+    if result.truncated:
+        # The rule that refuses us may be in the part that was not read.
+        return _Rules(None, "unreadable")
+    # A byte-order mark in front of the first `User-agent` line makes the
+    # standard parser skip that whole group, which reads as "allow all".
+    body = (result.raw or result.text or "").lstrip(_UTF8_BOM + "\u00ef\u00bb\u00bf")
     parser = robotparser.RobotFileParser()
-    parser.parse((result.raw or result.text or "").splitlines())
+    parser.parse(body.splitlines())
     return _Rules(parser, "allowed")
 
 
@@ -398,6 +462,9 @@ def _read(domain: str, now: datetime) -> dict:
         return _record(now, "no_domain", "no_domain")
     if not _HOST.fullmatch(domain):
         return _record(now, "unsafe_url", "unsafe_url")
+    if _is_social_host(domain):
+        # R-L3, and the platforms the team refused as sources: no request.
+        return _record(now, "social_host", "social_host")
     home_url = f"https://{domain}/"
     try:
         safe_fetch.validate_url(home_url)
@@ -420,7 +487,19 @@ def _read(domain: str, now: datetime) -> dict:
     final = urlparse(home.final_url)
     if not _same_site(final.hostname, domain):
         return _record(now, "redirected_offsite", "redirected_offsite", robots=robots)
-    if not rules.allows(home.final_url):
+    if _is_social_host(final.hostname or ""):
+        return _record(now, "social_host", "social_host", robots=robots)
+    if _bare(final.hostname or "") != domain:
+        # robots.txt is per HOST: the name the redirect landed on has its own
+        # rules, and they are the ones that govern what is read from here on.
+        try:
+            rules = _robots(_bare(final.hostname or ""))
+        except safe_fetch.UnsafeURL:
+            return _record(now, "unsafe_url", "unsafe_url", robots=robots)
+        if rules.state == "unreadable":
+            return _record(now, "robots_disallowed", "robots_unreadable", robots="unreadable")
+        robots = rules.state
+    if _has_dot_segment(final.path) or not rules.allows(home.final_url):
         return _record(now, "robots_disallowed", "robots_disallowed", robots="disallowed")
     if home.content_type == "text/plain":
         return _record(now, "not_html", "not_html", robots=robots)
@@ -428,9 +507,13 @@ def _read(domain: str, now: datetime) -> dict:
     if parsed.has_password_input:
         return _record(now, "login_page", "login_page", robots=robots)
 
-    pages = [(final.path or "/")[:_PATH_CHARS]]
+    home_path = (final.path or "/")[:_PATH_CHARS]
+    if _EMAIL.search(unquote(home_path)) or not re.fullmatch(r"[A-Za-z0-9/._~%-]+", home_path):
+        home_path = PATH_WITHHELD           # a redirect target can carry an address
+    pages = [home_path]
     texts = [home.text]
     hrefs = list(parsed.hrefs)
+    labels = dict(parsed.tel_labels)
     scripts = list(parsed.json_ld)
     skipped: list[dict] = []
     base = f"https://{final.hostname}"
@@ -448,9 +531,12 @@ def _read(domain: str, now: datetime) -> dict:
                 reason = _fetch_failure(exc)[1]
             else:
                 sub_parsed = _parse(sub.raw)
-                if not _same_site(urlparse(sub.final_url).hostname, domain):
+                sub_final = urlparse(sub.final_url)
+                # Another host, a sibling under the lead's domain included,
+                # has rules of its own that were not read: not followed.
+                if _bare(sub_final.hostname or "") != _bare(final.hostname or ""):
                     reason = "redirected_offsite"
-                elif not rules.allows(sub.final_url):
+                elif _has_dot_segment(sub_final.path) or not rules.allows(sub.final_url):
                     reason = "robots_disallowed"
                 elif sub.content_type == "text/plain":
                     reason = "not_html"
@@ -460,6 +546,8 @@ def _read(domain: str, now: datetime) -> dict:
                     pages.append(path)
                     texts.append(sub.text)
                     hrefs += sub_parsed.hrefs
+                    for href, label in sub_parsed.tel_labels.items():
+                        labels[href] = (labels.get(href, "") + " " + label)[:400]
                     scripts += sub_parsed.json_ld
         if reason:
             skipped.append({"path": path, "reason": reason})
@@ -470,7 +558,7 @@ def _read(domain: str, now: datetime) -> dict:
         description=_clean(parsed.description, 500),
         text_excerpt=_clean("\n".join(texts), TEXT_EXCERPT_CHARS),
         social_links=_social_links(hrefs),
-        tel_links=_tel_links(hrefs),
+        tel_links=_tel_links(hrefs, labels),
         local_business=_local_business(scripts),
     )
 
@@ -491,6 +579,10 @@ def read(db: Session, lead: Lead, *, now: datetime | None = None) -> dict:
     now = now or _now()
     try:
         record = _read(lead_domain(lead), now)
+    except SoftTimeLimitExceeded:
+        # The task is out of time. Nothing is stored, so this lead is read on
+        # a later run instead of being parked as an error until the refresh.
+        raise
     except Exception as exc:  # noqa: BLE001 -- a status, never an exception
         # The class only: the text can quote a URL or a page.
         logger.warning("lead_website_read_error", lead_id=str(lead.id),
@@ -605,7 +697,9 @@ def prompt_context(lead: Lead) -> str:
 
     Whoever controls the site wrote every word of it, so it goes through
     `prompt_safety.block` and a caller must put `prompt_safety.NOTICE` in the
-    same prompt. Phones are left out: nothing here may prompt a call."""
+    same prompt. Phones are left out: the phone fields are not read, and any
+    run of digits that reads as a phone number is removed from the text that
+    is, so nothing here may prompt a call."""
     record = (lead.enrichment_json or {}).get(KEY)
     if not isinstance(record, dict) or record.get("status") != OK:
         return ""
@@ -621,5 +715,6 @@ def prompt_context(lead: Lead) -> str:
         ("Opening hours", "; ".join(business.get("openingHours") or [])),
         ("Text", record.get("text_excerpt")),
     ]
+    lines = [(label, _without_phones(value)) for label, value in lines]
     body = "\n".join(f"{label}: {value}" for label, value in lines if value)
     return prompt_safety.block(body) if body else ""

@@ -83,6 +83,14 @@ _SCAN_PAGE = 200
 HIDDEN_NOT_CLEARED = "Phone hidden: calling in this state is not cleared yet."
 HIDDEN_STATE_UNKNOWN = "Phone hidden: this lead's state is not on record."
 HIDDEN_NOT_US_NUMBER = "Phone hidden: the number on record is not a US number."
+HIDDEN_OPEN_PLACE = ("Phone hidden: this number comes from an open place listing and is not "
+                     "cleared for any call.")
+#: Record-key prefixes scripts/open_places_to_vectorae.py writes (its
+#: KEY_PREFIX values; tests/test_open_places_hardening.py holds the two
+#: together). A phone from one of those files is a published listing phone of
+#: unknown line type and is NEVER shown here, whatever state is cleared
+#: (GAP-CALL-01).
+OPEN_PLACE_KEY_PREFIXES = ("atp:", "osm:", "overture:")
 
 UNREAD_LINE = ("Not every lead was read today. The rest are read on the next runs, "
                "and any that reach the bar are listed then.")
@@ -111,7 +119,7 @@ class SheetEntry:
     state: str | None            # two letters, lower case
     score: int                   # the call score (call_score.py), 0-100
     phone: str | None            # None = hidden; a hidden phone is NOT in the object
-    hidden_reason: str           # "" or one of the three HIDDEN_ constants
+    hidden_reason: str           # "" or one of the HIDDEN_ constants
     call_window: str
     script: call_script.Script
     #: One line per part of the call score, saying whether it is on record
@@ -611,6 +619,9 @@ def is_us_number(phone: str | None) -> bool:
 
 def phone_for(lead: Lead, cleared: frozenset[str]) -> tuple[str | None, str]:
     """(phone, "") when it may be shown, else (None, why it is hidden)."""
+    key = _raw(lead).get("external_key")
+    if isinstance(key, str) and key.lower().startswith(OPEN_PLACE_KEY_PREFIXES):
+        return None, HIDDEN_OPEN_PLACE
     state = lead_state(lead)
     if state is None:
         return None, HIDDEN_STATE_UNKNOWN

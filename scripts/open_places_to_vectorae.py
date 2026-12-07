@@ -51,23 +51,38 @@ What the script will not make up or pass on:
     are always blank. (Vectorae holds a lead with no title for a person to
     review; that is the intended result.)
   * Email: written only when the part before the @ is exactly one of info,
-    office, contact, sales, hello, service, admin, support. Any other
-    address is left out and counted as "personal-looking email withheld".
+    office, contact, sales, hello, service, admin, support AND the part
+    after it is not a free-mail provider (FREE_MAIL_DOMAINS: info@gmail.com
+    is one person's inbox). Any other address is left out and counted as
+    "personal-looking email withheld".
   * Phone: written as published. It is a published business listing phone,
-    line type unknown, NOT cleared for any call (GAP-CALL-01). Only the
-    properties in PHONE_PROPERTIES are read; a mobile, home or owner phone
-    property is never read. When a property holds several numbers the first
-    is written.
+    line type unknown, NOT cleared for any call (GAP-CALL-01); the call
+    sheet never shows a phone from one of these files. Only the properties
+    in PHONE_PROPERTIES are read; a mobile, home or owner phone property is
+    never read. When a property holds several numbers the first is written.
+    A value that is not a plain number ("mobile: ...", a formula) is
+    withheld and counted.
+  * A website is written as published. The dataset importer, not this
+    script, refuses a social or directory platform's host as a business's
+    domain (app/services/business_dataset.py, _domain).
   * A country or a state the line does not state.
+  * A cell that a spreadsheet would run: leading = + - @ are removed from
+    every text cell.
   * Overture: a row with confidence under --min-confidence (default 0.7, a
     guess to tune, not a measured number), with no confidence, or whose
     operating_status is missing or not "open" is dropped and counted.
 
 Filters: --state TX (the row's own state), --category plumber (repeatable;
 whole words, case ignored: "hvac" keeps "hvac_installer", "plumber" does not
-keep "plumbers_merchant"), --country US (default; a row naming another
-country is dropped, a row naming none is kept with the country left blank;
---country any switches it off).
+keep "plumbers_merchant"), --country US (default; --country any switches it
+off). A row naming another country is dropped. A row naming NO country is
+kept, with the country left blank, only when the row itself shows it is in
+the United States: a US state code or name AND a US-shaped ZIP or a +1 /
+ten-digit phone, and nothing that says otherwise (a + calling code other
+than 1, a website under another country's suffix, a postcode that is not a
+ZIP). Otherwise it is dropped and counted: "WA" is also Western Australia,
+and the dataset importer would label such a row US from its state alone.
+With a --country other than US a row naming no country is always dropped.
 
 The record id goes in the `license_number` column, because that is the
 column the dataset importer reads the record key from. It is NOT a licence
@@ -152,10 +167,27 @@ _US_STATE_NAMES = {
     "texas": "TX", "utah": "UT", "vermont": "VT", "virginia": "VA", "washington": "WA",
     "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY", "puerto rico": "PR",
 }
+_US_STATE_CODES = frozenset(_US_STATE_NAMES.values())
 _US_WORDS = frozenset({"US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"})
 _OSM_TYPES = {"n": "node", "w": "way", "r": "relation",
               "node": "node", "way": "way", "relation": "relation"}
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL = re.compile(r"^[a-z0-9._%+-]+@((?:[a-z0-9-]+\.)+[a-z]{2,})$")
+#: Providers that hand an address to anyone: a role word in front of one of
+#: these is still one person's inbox. Not a complete list of such providers.
+FREE_MAIL_DOMAINS = frozenset({
+    "gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "hotmail.com", "outlook.com",
+    "live.com", "msn.com", "aol.com", "icloud.com", "me.com", "mac.com", "proton.me",
+    "protonmail.com", "gmx.com", "gmx.net", "mail.com", "zoho.com", "yandex.com",
+    "comcast.net", "att.net", "sbcglobal.net", "verizon.net", "bellsouth.net", "cox.net",
+    "charter.net", "earthlink.net",
+})
+#: Two-letter suffixes sold as generic names; any other two-letter suffix
+#: than .us is read as another country's.
+_GENERIC_CC_SUFFIXES = frozenset({"us", "io", "ai", "co", "me", "tv", "cc", "ly", "fm", "gg",
+                                  "to", "ws", "bz", "biz"})
+_US_ZIP = re.compile(r"\d{5}(?:-\d{4})?")
+_PLAIN_PHONE = re.compile(r"[+(]?\d[\d\s().\-/]*(?:\s*(?:x|ext\.?)\s*\d{1,6})?", re.IGNORECASE)
+_FORMULA_START = "=+-@\t\r"
 _WRAPPER_LINES = frozenset({"[", "]", "]}", "}", "{"})
 _COLLECTION_START = re.compile(r'^\{\s*"type"\s*:\s*"FeatureCollection"')
 
@@ -183,9 +215,51 @@ def first_value(value) -> tuple[str, int]:
 def role_email(raw: str) -> str:
     """The address, lower-cased, when its local part is a role name; else ''."""
     text = squash(raw).lower()
-    if not _EMAIL.match(text):
+    match = _EMAIL.match(text)
+    if not match or match.group(1) in FREE_MAIL_DOMAINS:
         return ""
     return text if text.split("@", 1)[0] in ROLE_LOCAL_PARTS else ""
+
+
+def plain(value: str) -> str:
+    """A text cell with the characters a spreadsheet reads as the start of a
+    formula removed from its front."""
+    return squash(value).lstrip(_FORMULA_START + " ")
+
+
+def plain_phone(value: str) -> str:
+    """The value when it is a number and nothing else (7 to 15 digits), else
+    ''. "mobile: 512..." and "=HYPERLINK(...)" are not numbers."""
+    text = squash(value)
+    digits = re.sub(r"\D", "", text)
+    return text if _PLAIN_PHONE.fullmatch(text) and 7 <= len(digits) <= 15 else ""
+
+
+def website_host(value: str) -> str:
+    """The host of a published website value, lower-cased; '' when none can
+    be told. Text only: nothing is requested."""
+    text = squash(value).lower()
+    text = re.sub(r"^[a-z][a-z0-9+.-]*:/*", "", text)        # scheme
+    text = re.split(r"[/?#\\\s]", text, maxsplit=1)[0]        # path, query, fragment
+    text = text.rsplit("@", 1)[-1]                            # user info
+    text = re.sub(r":\d*$", "", text)                         # port
+    return text.rstrip(".") if re.fullmatch(r"[a-z0-9.-]+", text) else ""
+
+
+def us_evidence(state: str, postal: str, phone: str, website: str) -> bool:
+    """Does a row that names NO country show, by itself, that it is in the
+    United States? Needs a US state AND a ZIP or a +1 / ten-digit phone, and
+    nothing that says another country."""
+    digits = re.sub(r"\D", "", phone)
+    dialled_abroad = (phone.startswith("+") and not digits.startswith("1")) \
+        or phone.startswith("00")
+    suffix = website_host(website).rsplit(".", 1)[-1]
+    foreign_site = len(suffix) == 2 and suffix not in _GENERIC_CC_SUFFIXES
+    zip_ok = bool(_US_ZIP.fullmatch(postal))
+    if dialled_abroad or foreign_site or (postal and not zip_ok):
+        return False
+    us_phone = bool(digits) and (len(digits) == 10 or (len(digits) == 11 and digits[0] == "1"))
+    return state in _US_STATE_CODES and (zip_ok or us_phone)
 
 
 def state_code(raw: str) -> str:
@@ -300,7 +374,8 @@ def _tagged(source: str, feature: dict, props: dict) -> dict | str:
 
 def _overture(feature: dict, props: dict, min_confidence: float) -> dict | str:
     confidence = props.get("confidence")
-    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) \
+            or not 0 <= confidence <= 1:      # NaN and Infinity fail this too
         return "no confidence"
     if confidence < min_confidence:
         return "below --min-confidence"
@@ -340,6 +415,7 @@ def to_row(source: str, feature: dict, *, min_confidence: float, country: str,
              else _tagged(source, feature, props))
     if isinstance(place, str):
         return place
+    place["name"] = plain(place["name"])
     if not place["name"]:
         return "no name"
     if not place["record"]:
@@ -348,6 +424,10 @@ def to_row(source: str, feature: dict, *, min_confidence: float, country: str,
     if country and row_country and row_country != country:
         return "other country"
     state = state_code(place["state"])
+    if country and not row_country and not (
+            country == "US" and us_evidence(state, place["zip"], place["phone"][0],
+                                            place["website"])):
+        return f"country not stated and the row does not show it is in {country}"
     if states and state not in states:
         return "state"
     if categories and not category_matches(place["category"], categories):
@@ -356,20 +436,24 @@ def to_row(source: str, feature: dict, *, min_confidence: float, country: str,
     email = role_email(published)
     if published and not email:
         counts["personal-looking email withheld"] += 1
-    phone, more_phones = place["phone"]
+    published_phone, more_phones = place["phone"]
+    phone = plain_phone(published_phone)
+    if published_phone and not phone:
+        counts["phone that is not a plain number withheld"] += 1
     counts["additional phone numbers not written"] += more_phones
+    website = plain(place["website"])
     if place["state"] and not state:
         counts["state not a recognised code (written as published)"] += 1
-    city, postal = place["city"], place["zip"]
+    city, postal = plain(place["city"]), plain(place["zip"])
     return {
         "client_name": "", "email": email, "company": place["name"], "title": "",
-        "phone": phone, "license_type": place["category"],
+        "phone": phone, "license_type": plain(place["category"]),
         "license_number": f"{KEY_PREFIX[source]}:{place['record']}", "license_expires": "",
         "city": city,
         "city_state_zip": f"{city} {state} {postal}" if city and state and postal else city,
-        "county": "", "source": source, "website": place["website"],
-        "state": state or place["state"], "zip": postal, "country": row_country,
-        "source_licence": place["licence"], "attribution": place["attribution"],
+        "county": "", "source": source, "website": website,
+        "state": state or plain(place["state"]), "zip": postal, "country": plain(row_country),
+        "source_licence": plain(place["licence"]), "attribution": plain(place["attribution"]),
     }
 
 
@@ -401,11 +485,22 @@ def features(path: Path, counts: Counter):
                     continue                # a FeatureCollection's first or last line
                 try:
                     feature = json.loads(text)
-                except ValueError:
+                except (ValueError, RecursionError):
                     feature = None
                 if not isinstance(feature, dict):
                     counts["unreadable line"] += 1
                     last_bad = number
+                    continue
+                if feature.get("type") == "FeatureCollection" \
+                        and isinstance(feature.get("features"), list):
+                    # A whole collection on one line (the ordinary GeoJSON
+                    # shape). It is held in memory: this is the one input the
+                    # line-at-a-time promise does not cover.
+                    for inner in feature["features"]:
+                        if isinstance(inner, dict):
+                            yield inner
+                        else:
+                            counts["unreadable line"] += 1
                     continue
                 yield feature
         except (EOFError, zlib.error, gzip.BadGzipFile):
@@ -449,6 +544,16 @@ def report(source: str, read: int, kept: int, dropped: Counter, notes: Counter,
     return "\n".join(lines)
 
 
+def _positive(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a whole number, 1 or more")
+    return value
+
+
 def _confidence(text: str) -> float:
     try:
         value = float(text)
@@ -478,8 +583,9 @@ def main(argv: list[str] | None = None) -> int:
                     metavar="0..1",
                     help="overture only: drop rows under this confidence "
                          f"(default {DEFAULT_MIN_CONFIDENCE:g}, a guess to tune)")
-    ap.add_argument("--limit", type=int, default=None, help="stop after this many rows")
-    ap.add_argument("--list-properties", nargs="?", type=int, const=DEFAULT_LIST_LINES,
+    ap.add_argument("--limit", type=_positive, default=None,
+                    help="stop after this many rows")
+    ap.add_argument("--list-properties", nargs="?", type=_positive, const=DEFAULT_LIST_LINES,
                     default=None, metavar="N",
                     help="print the property names seen in the first N lines "
                          f"(default {DEFAULT_LIST_LINES}), then stop")
@@ -512,7 +618,9 @@ def main(argv: list[str] | None = None) -> int:
     seen: set[str] = set()
     read = kept = 0
     try:
-        with part.open("w", newline="", encoding="utf-8") as handle:
+        # errors="replace": a name holding half a character pair (a lone
+        # surrogate) is written with a "?" instead of ending the run.
+        with part.open("w", newline="", encoding="utf-8", errors="replace") as handle:
             writer = csv.DictWriter(handle, fieldnames=OUTPUT_COLUMNS)
             writer.writeheader()
             for feature in features(src, notes):

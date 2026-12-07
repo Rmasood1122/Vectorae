@@ -284,11 +284,15 @@ def _pace(db: Session, strategy: Strategy, now: dt.datetime) -> Pacing | None:
         reason = (f"The target cannot be reached this month: it needs {daily_quota:,} leads "
                   f"a day and at most {run_size * SWEEPS_PER_DAY:,} can be sourced in a day "
                   f"({run_size} per search, one search an hour).")
-    elif size > 0 and _batches_today(db, strategy.id, now) >= batches_allowed:
+    # The searches-per-day ceiling is its OWN check, not the last branch of the
+    # chain above: a strategy that also has a short plan room, or a target out
+    # of reach, would otherwise pay for the same fruitless search every hour.
+    if size > 0 and _batches_today(db, strategy.id, now) >= batches_allowed:
         size = 0
-        reason = (f"Today's {batches_allowed} lead searches have run and found fewer new "
+        capped = (f"Today's {batches_allowed} lead searches have run and found fewer new "
                   f"leads than asked for. No more searches run today; the shortfall is "
                   f"spread over the days left.")
+        reason = f"{reason} {capped}" if reason else capped
     return Pacing(target=target, month=now.strftime("%Y-%m"), sourced_month=month,
                   sourced_today=today, remaining=remaining, days_left=days_left,
                   daily_quota=daily_quota, per_run=run_size, plan_room=room,

@@ -82,7 +82,14 @@ first four rows only.
 
 The "searches per day" row exists because a source that returns nobody new
 leaves the quota unmet, and an hourly job would otherwise pay for the same
-fruitless search 24 times a day.
+fruitless search 24 times a day. It is checked on its own, whatever else is
+true of the strategy. In the first build it was the last branch of a chain and
+was skipped whenever the plan's room was below the month's remainder or the
+target was out of reach: a strategy with 1,000 leads of room and a 3,000 target
+started 24 searches in a day where 4 were allowed
+(`tests/test_lead_target_hardening.py`). When per-run size is so small that the
+quota itself needs 24 or more searches, all 24 hourly searches are inside the
+ceiling and run.
 
 Because the plan's lead room is counted over the strategy's whole life, a
 strategy that already holds its plan's limit sources nothing more whatever its
@@ -205,6 +212,13 @@ summary (M-99).
 - **Provider cost per lead** at these volumes was not measured here.
 
 ## Known limits
+
+- **The target is a pace for the two scheduled jobs, not a ceiling on the
+  strategy.** Run Pipeline, the daily auto-run and Find leads call
+  `start_discovery_batch` with their own size and do not ask the pacing, so a
+  strategy whose target is met still sources when one of them runs. The plan's
+  lead room and the spend cap still bound those. Whether a met target should
+  refuse them is a product decision that was not made here.
 
 - Nothing tells the owner when a month ends short of its target; the `GET`
   route is the only report.
