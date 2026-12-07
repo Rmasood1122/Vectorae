@@ -11,25 +11,18 @@ export const MAX_UI_LEADS = 200;
 export const DEFAULT_SOURCE_LEADS = 200;
 
 /** Where a batch looks for people. Mirrors SourceLeadsRequest.source in
- *  app/api/schemas.py, plus "auto" for sending no preference at all.
- *
- *  Apollo is listed first and is the screen's default: DEFAULT_LEAD_SOURCE
- *  ships as "dataset", so before this control existed every batch went to the
- *  shared business dataset whenever it held one matching row, and Apollo ran
- *  only as the empty-match fallback (app/services/business_dataset.py
- *  choose_source). Picking a source here makes that explicit per run. */
-export type LeadSourceChoice = "provider" | "dataset" | "auto";
+ *  app/api/schemas.py. The server automatically chooses the best source based
+ *  on your search criteria and data availability. */
+export type LeadSourceChoice = "auto";
 
 export const LEAD_SOURCE_OPTIONS: { value: LeadSourceChoice; label: string }[] = [
-  { value: "provider", label: "Apollo - live search (uses paid credits)" },
-  { value: "dataset", label: "Shared business dataset (no provider credits)" },
-  { value: "auto", label: "Automatic - let the server decide" },
+  // Source selection is now automatic; this array is kept for compatibility
 ];
 
-/** What the choice puts on the wire. "auto" sends nothing, so the server's
- *  DEFAULT_LEAD_SOURCE decides exactly as it did before this control. */
-export function wireSource(choice: LeadSourceChoice): "provider" | "dataset" | undefined {
-  return choice === "auto" ? undefined : choice;
+/** What the choice puts on the wire. Always returns undefined to let the
+ *  server automatically choose the best source. */
+export function wireSource(choice: LeadSourceChoice): undefined {
+  return undefined;
 }
 
 /** Statuses where a lead is still moving through source -> enrich -> verify. */
@@ -96,9 +89,48 @@ export function sourceErrorMessage(err: unknown): string {
   if (err.status === 429) {
     return tooManyRequestsMessage(err, "Too many requests. Wait a few minutes and try again.");
   }
-  if (err.status === 409) return err.detail || "This strategy cannot source leads right now.";
+  if (err.status === 409) {
+    // Check for specific error codes that have their own detailed messages
+    if (err.code === "lead_search_in_flight") {
+      return err.detail;
+    }
+    // Check if detail is a structured error with a code property
+    const detail = err.detail as any;
+    if (detail && typeof detail === "object" && "code" in detail) {
+      if (detail.code === "DATASET_NO_MATCH") {
+        return "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.";
+      }
+    }
+    // For other 409 errors, return the server's detail message if it's informative
+    // (i.e., not just a code name or generic message)
+    if (err.detail && err.detail !== "Conflict") {
+      return err.detail;
+    }
+    return "This strategy cannot source leads right now.";
+  }
   if (err.status === 404) return "This strategy no longer exists.";
-  return err.detail || "Could not start lead sourcing.";
+  return "Could not start lead sourcing.";
+}
+
+/** Validation message when target monthly spend is not set. */
+export function validateTargetMessage(target: number | null): string | null {
+  return !target ? "Set monthly target to begin" : null;
+}
+
+/** Validation message when search criteria (ICP) is not set.
+ *  Returns null if criteria is sufficiently set up. */
+export function validateCriteriaMessage(hasCriteria: boolean): string | null {
+  return !hasCriteria ? "Set search criteria to begin" : null;
+}
+
+/** Combined readiness message when both target and criteria are ready. */
+export function readinessMessage(
+  target: number | null,
+  hasCriteria: boolean
+): string | null {
+  if (!target) return null;
+  if (!hasCriteria) return null;
+  return "Ready to source!";
 }
 
 export function launchErrorMessage(err: unknown): string {

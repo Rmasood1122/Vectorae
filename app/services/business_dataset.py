@@ -744,42 +744,28 @@ def search(db: Session, criteria: dict, limit: int, *, strategy_id=None,
 
 
 def choose_source(db: Session, criteria: dict | None, requested: str | None = None) -> str:
-    """The lead source a batch uses: "dataset", the configured provider key, or "hunter".
+    """Lead sourcing now uses the dataset only (open sources, no paid APIs).
 
-    requested "dataset" / "provider" / "hunter" is honoured as given.
-    "hunter" is an email-finder-only mode: sources leads from the default provider
-    but uses Hunter's email_finder and marks found emails as verified.
+    The dataset is the only source. It respects ICP criteria (industries, keywords, locations).
+    When ICP criteria is not set, sourcing is refused with a clear error message.
 
-    With nothing requested, settings.default_lead_source decides; when that is "dataset"
-    but no record matches the criteria (no dataset imported yet, or an ICP
-    it does not cover), the provider is used instead, so a pipeline is never
-    left with an empty batch just because of the default. The dataset is also
-    never the default for criteria it cannot filter on (`can_filter`: titles
-    or company sizes only) -- every record would "match" them. The provider
-    DOES filter on those keys; callers refuse criteria that filter nothing
-    anywhere (lead_tasks.has_search_criteria)."""
-    from app.config import settings  # noqa: PLC0415
+    Args:
+        db: Database session
+        criteria: ICP criteria (industries, keywords, locations, etc.)
+        requested: Ignored; kept for backward compatibility
 
-    provider = settings.lead_source_provider
-    if requested == "dataset":
-        return SOURCE
-    if requested == "hunter":
-        # Hunter is an email finder, not a lead source; it needs leads from a provider
-        # Return the default provider (usually "apollo") but the caller will apply
-        # Hunter's email_finder instead of the normal email finding path
-        return provider
-    if requested == "provider":
-        return provider
-    if settings.default_lead_source != SOURCE:
-        return provider
+    Returns:
+        "dataset" (the only allowed source)
+
+    Raises:
+        ValueError: When criteria is empty or cannot be filtered by the dataset
+    """
     if not can_filter(criteria):
-        logger.info("default source is the dataset but the criteria name nothing it can "
-                    "filter on; using %s", provider)
-        return provider
-    if count(db, criteria or {}) > 0:
-        return SOURCE
-    logger.info("default source is the dataset but nothing matches; using %s", provider)
-    return provider
+        raise ValueError(
+            "No business in the shared dataset matches these criteria. "
+            "Set your search criteria first: industries, keywords, or locations."
+        )
+    return SOURCE
 
 
 def count(db: Session, criteria: dict, *, require_business: bool = True) -> int:

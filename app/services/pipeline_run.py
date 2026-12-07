@@ -423,10 +423,17 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
         # Locks the strategy row again and re-asks `batch_in_flight` in the
         # same transaction as the insert: the forecast above may have
         # committed, which released the first lock.
+        try:
+            source_provider = business_dataset.choose_source(db, criteria,
+                                                              requested=source_requested)
+        except ValueError as e:
+            # choose_source raises ValueError when ICP criteria is not set
+            logger.info("pipeline_run no_search_criteria strategy=%s detail=%s",
+                        strategy.id, str(e))
+            raise lead_tasks.NoSearchCriteria(str(e)) from e
         batch = lead_tasks.start_discovery_batch(
             db, strategy.id, icp_criteria=criteria,
-            source_provider=business_dataset.choose_source(db, criteria,
-                                                            requested=source_requested),
+            source_provider=source_provider,
             email_finder_provider=source_requested if source_requested == "hunter" else None)
     except lead_tasks.DiscoveryInFlight as exc:
         return _in_flight(db, strategy, exc.batch_id, now)

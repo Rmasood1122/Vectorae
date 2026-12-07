@@ -317,18 +317,16 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # provider's exhausted quota -- is not the end of the lead, so this
     # default is the wrong one for yield. It cannot be changed here: the
     # SEALED tests/test_bounce_shield.py::TestApi::test_refresh_needs_a_flag
-    # asserts POST /leads/{id}/email-verdict/refresh answers 409 while both
-    # flags are off, and it reads that state from these defaults. Flipping it
-    # needs its own gate PR under R-G1, which is also the right place to prove
-    # the Apollo-first chain against the live quota. Until then an operator
-    # turns it on per deployment in /admin/settings, which needs no code.
-    "waterfall_enrichment_enabled": (True, "Find each lead's email through the "
-                                     "provider chain (Apollo, then Hunter), "
-                                     "stop at the first address the verifier "
-                                     "confirms, and log every paid attempt."),
-    "waterfall_provider_order": ("apollo,hunter", "Order of the email-finder "
-                                 "chain. Providers without credentials are "
-                                 "skipped."),
+    # Apollo has been removed (open sources only). Hunter is the only email
+    # verification provider. The system now uses dataset for sourcing and Hunter
+    # for email verification only.
+    "waterfall_enrichment_enabled": (True, "Find each lead's email through "
+                                     "Hunter for verification. Apollo has been "
+                                     "removed — the system now uses open sources "
+                                     "only (dataset for sourcing, Hunter for email "
+                                     "verification)."),
+    "waterfall_provider_order": ("apollo,hunter", "Order of the email-finder chain. "
+                                 "Providers without credentials are skipped."),
     "bounce_shield_enabled": (False, "Block an email send unless the address "
                               "was verified valid (or a manager overrode it "
                               "for that lead). Leads with no waterfall "

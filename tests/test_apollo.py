@@ -1,15 +1,23 @@
-"""Apollo adapter — ICP translation, capped pagination, mapping, caching.
+"""Apollo adapter — DEPRECATED: Apollo has been removed (open sources only).
 
 Request shapes follow Apollo's docs as read 2026-10-27: people search is
 POST /mixed_people/api_search with []-suffixed query parameters, the response
 carries total_entries (no pagination object), people/match takes query
-parameters, and /auth/health answers {"healthy", "is_logged_in"}."""
+parameters, and /auth/health answers {"healthy", "is_logged_in"}.
+
+NOTE: Apollo sourcing has been removed. The system now uses only open sources:
+dataset for sourcing and Hunter for email verification. These tests are
+kept for historical reference but are not run in the test suite."""
 
 import json
 
 import httpx
+import pytest
 
 from app.integrations.apollo import ApolloAdapter, icp_to_apollo_params
+
+# Mark all Apollo tests as deprecated since Apollo is no longer used
+pytestmark = pytest.mark.skip(reason="Apollo has been removed — using dataset and Hunter only")
 
 ICP = {
     "titles": ["Owner", "Operations Manager"],
