@@ -106,7 +106,7 @@ The score is the sum of four parts:
 | Industry | up to 40 | 40 when the lead's industry on record is one the strategy names. 30 when only its company name or description uses the strategy's words. 6 when its industry is on record and is not one the strategy names. |
 | Phone | up to 25 | 25 when the number has the North American shape (the same check that decides whether a phone may be shown). 0 otherwise. |
 | Place | up to 15 | 15 when the record itself proves a US state. 0 otherwise. |
-| Role | up to 20 | 20 for a title such as owner, founder, president or partner; 16 for director, head of, vice president or general manager; 11 for manager, lead or senior; 6 for any other title. |
+| Role | up to 20 | 20 for a title such as owner, founder, president or partner; 16 for director, head of, VP or general manager ("vice president" written out scores 20, because the existing rule matches "president" first; measured 2026-12-07, left as it is); 11 for manager, lead or senior; 6 for any other title. Also 6 (since 2026-12-07) for a title holding a whole word that says the person is not in the role now: former, formerly, previous, previously, ex, retired, deceased, not, assistant, asst, intern, trainee, apprentice, secretary, receptionist. Before that "Former Owner" and "Assistant to the Owner" scored 20. The word list is the builder's; a title that denies the role in other words still scores as senior, and "Assistant Manager" now scores 6, not 11. |
 
 The industry and role values are the ones the existing score already uses
 (`lead_scoring.industry_match`, `lead_scoring.seniority`); only the weights
@@ -147,6 +147,21 @@ works there.
 The score is not saved. It is recorded in the mail (total and parts) and
 nowhere else; `call_sheet_items` has no column for it.
 
+### A strategy that cannot reach the bar
+
+A strategy whose stored search criteria name no industry and no keyword gives
+every one of its leads the industry floor (6 of 40), so the best such a lead
+can score is 66 (`call_score.BEST_WITHOUT_INDUSTRY`): under the default bar
+of 77, none is ever listed. The score is left as it is; what such a lead
+should score is a product decision. Since 2026-12-07 the sheet says so
+instead of staying silently empty. When the bar is above 66 and at least one
+such strategy has a lead waiting, the mail's first block carries the line
+"N strategies with leads waiting name no industry and no keyword in its
+search criteria ...", the run logs the warning
+`call_sheet_strategies_out_of_reach` (three numbers), and the run result and
+the preview carry the count `strategies_out_of_reach`. The way out is to give
+the strategy an industry or a keyword, or to lower the bar.
+
 ## When a phone is shown
 
 All four must hold. Otherwise the line reads "Phone hidden" with the reason,
@@ -161,6 +176,18 @@ not blanked by the template.
 4. The number has the North American shape: 10 digits, or 11 starting with
    1, where neither the area code nor the exchange starts with 0 or 1. This
    is a shape check only; it does not show the number is in service.
+5. Its area code is not one known to be outside the US (added 2026-12-07):
+   Canada, the Caribbean and Atlantic countries that share the +1 plan,
+   Canada's non-geographic codes and premium rate 900
+   (`call_sheet.NOT_US_AREA_CODES`, read by `call_sheet.is_us_number`).
+   Before this a Texas record carrying a Toronto number (416) was printed.
+   US territories count as the US. Such a number also gets 0 of the 25
+   phone points. Limits: the list was written from the builder's knowledge
+   and is **not checked against the numbering administrator's published
+   list**, so a foreign code missing from it is still shown; and nothing
+   ties the area code to the cleared state -- a Texas record with a
+   California number is shown when Texas is cleared, because a number keeps
+   its area code when its owner moves and no table here could settle it.
 
 **Where the number comes from.** By founder decision (2026-12-06) only a
 business phone may be given to callers. The two licence-file converters now
@@ -451,7 +478,7 @@ person can read it before the switch is set. Code: `call_sheet.preview`,
 
 Response fields: `run_date`, `subject`, `text`, `html`, `leads_new`,
 `leads_resent`, `phones_shown`, `phones_hidden`, `near_misses`, `held_over`,
-`held_over_is_floor`, `threshold`, `states_cleared`, `enabled`, `recipients`
+`held_over_is_floor`, `strategies_out_of_reach`, `threshold`, `states_cleared`, `enabled`, `recipients`
 (a count, never the addresses), `dropped_recipients`, `already_run`.
 
 What the preview can differ on from the mail that is sent later:
@@ -515,7 +542,16 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
 - **The exclusion check costs one query per lead on the sheet's candidate
   list**, and one more per other spelling of its phone, when the list is
   switched on.
-- **A late start sends nothing that day** ("When it is sent").
+- **A date with no start at all after the wanted hour gets no sheet**, and
+  nothing says so ("When it is sent").
+- **A run that died after marking its leads does not list them again**; if
+  it died before the first message left, they were never mailed
+  ("Delivery").
+- **The list of area codes outside the US is unchecked** against the
+  numbering administrator's list, and no area code is tied to a state
+  ("When a phone is shown").
+- **A title that denies the role in words outside the short list** still
+  scores as senior ("The call score").
 - **Each lead once** means once per lead id. The same business sourced under
   two strategies is two leads and is listed twice.
 - An agency account's client workspaces are mixed in one sheet.

@@ -23,6 +23,7 @@ this score and no result has been compared with it.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from app.db.models import Lead
@@ -39,6 +40,11 @@ NOTHING_TO_COMPARE = 0.5
 INDUSTRY_FLOOR = 0.15     # = a known industry that is not the strategy's
 ROLE_FLOOR = 0.3          # = a known title that names no senior role
 PLACE_FLOOR = 0.0         # = a record that places the lead outside the US
+#: The most a lead can score when its strategy names no industry and no
+#: keyword: every other part full, industry at its floor. With the default
+#: bar of 77 such a lead is never listed (call_sheet.out_of_reach says so).
+BEST_WITHOUT_INDUSTRY = (sum(WEIGHTS.values()) - WEIGHTS["industry"]
+                         + int(round(WEIGHTS["industry"] * INDUSTRY_FLOOR)))
 
 
 @dataclass(frozen=True)
@@ -105,13 +111,34 @@ def _place(lead: Lead, state: str | None) -> Part:
     return _part("place", PLACE_FLOOR, False, "no US state")
 
 
-def _role(lead: Lead) -> Part:
-    title = (lead.title or "").strip()
+#: Whole words that say the person named is not, or is no longer, the one in
+#: the role the title names: "Former Owner", "Assistant to the Owner",
+#: "Partner Success Intern". `lead_scoring.seniority` matches a word anywhere,
+#: so each of those reads as an owner or a partner. That function is left as
+#: it is (it ranks every lead for email; M-53); the call score reads these
+#: words first. The list is the builder's and is short on purpose: a title
+#: outside it is scored as before.
+_NOT_IN_THE_ROLE = re.compile(
+    r"\b(?:former|formerly|previous|previously|ex|retired|deceased|not|"
+    r"assistant|asst|intern|trainee|apprentice|secretary|receptionist)\b",
+    re.IGNORECASE)
+
+
+def role_part(title: str | None) -> Part:
+    """The role part for one title. Pure."""
+    title = (title or "").strip()
     if not title:
         return _part("role", ROLE_FLOOR, False, "no title")
+    if _NOT_IN_THE_ROLE.search(title):
+        return _part("role", ROLE_FLOOR, True,
+                     "a title that says the person is not in a senior role now")
     value = lead_scoring.seniority(title)
     return _part("role", value, True,
                  "a senior title" if value > ROLE_FLOOR else "a title that names no senior role")
+
+
+def _role(lead: Lead) -> Part:
+    return role_part(lead.title)
 
 
 def score(lead: Lead, icp: dict | None, *, state: str | None, us_number: bool) -> CallScore:

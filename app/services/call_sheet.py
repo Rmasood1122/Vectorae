@@ -264,11 +264,30 @@ def _icps(db: Session, owner_id: uuid.UUID) -> dict[uuid.UUID, dict]:
     return {row.id: stored_icp(row) for row in rows}
 
 
+def out_of_reach(db: Session, owner_id: uuid.UUID, bar: int) -> int:
+    """How many of this account's strategies have a lead waiting and can
+    never put one on the sheet: their stored criteria name no industry and no
+    keyword, so the industry part is always a floor and the best score is
+    `call_score.BEST_WITHOUT_INDUSTRY`, under `bar`. 0 when the bar is within
+    reach. One query of strategy ids; the score itself is not changed."""
+    if bar <= call_score.BEST_WITHOUT_INDUSTRY:
+        return 0
+    listed_before = select(CallSheetItem.lead_id).where(CallSheetItem.owner_id == owner_id)
+    waiting = {row[0] for row in db.execute(
+        _candidates(owner_id).where(Lead.id.notin_(listed_before))
+        .with_only_columns(Lead.strategy_id).distinct())}
+    if not waiting:
+        return 0
+    icps = _icps(db, owner_id)
+    return sum(1 for strategy_id in waiting
+               if not (icps.get(strategy_id) or {}).get("industries")
+               and not (icps.get(strategy_id) or {}).get("keywords"))
+
+
 def score_of(lead: Lead, icp: dict | None) -> call_score.CallScore:
     """The lead's call score. Reads the record only; writes nothing."""
-    digits = re.sub(r"[^0-9]", "", lead.phone or "")
     return call_score.score(lead, icp, state=lead_state(lead),
-                            us_number=bool(_US_NUMBER.fullmatch(digits)))
+                            us_number=is_us_number(lead.phone))
 
 
 def _age(lead: Lead) -> datetime:
@@ -550,6 +569,45 @@ def lead_state(lead: Lead) -> str | None:
 #: shape check, not a check that the number is in service.
 _US_NUMBER = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
 
+#: Area codes of the +1 plan that are NOT in the United States or its
+#: territories, plus two kinds that are no business line to call: Canada's
+#: non-geographic codes and premium rate (900). A number with one of these
+#: has the US shape and is not a US number, so it is never shown and gets no
+#: phone points. Puerto Rico, the US Virgin Islands, Guam, the Northern
+#: Marianas and American Samoa are US territories and are NOT listed.
+#:
+#: Written from the builder's knowledge of the plan in 2026 and NOT checked
+#: against the numbering administrator's published list: a code assigned to
+#: Canada or the Caribbean and missing here is still treated as a US number.
+#: It is a deny list on purpose -- a list of US codes with one missing would
+#: hide a real business's phone and say nothing.
+NOT_US_AREA_CODES = frozenset({
+    # Canada
+    "204", "226", "236", "249", "250", "257", "263", "289", "306", "343", "354", "365",
+    "367", "368", "382", "387", "403", "416", "418", "428", "431", "437", "438", "450",
+    "460", "468", "474", "506", "514", "519", "548", "579", "581", "584", "587", "604",
+    "613", "639", "647", "672", "683", "705", "709", "742", "753", "778", "780", "782",
+    "807", "819", "825", "867", "873", "879", "902", "905", "942",
+    # Canada, non-geographic
+    "600", "622", "633", "644", "655", "677", "688",
+    # Caribbean and Atlantic countries in the +1 plan
+    "242", "246", "264", "268", "284", "345", "441", "473", "649", "658", "664", "721",
+    "758", "767", "784", "809", "829", "849", "868", "869", "876",
+    # premium rate
+    "900",
+})
+
+
+def is_us_number(phone: str | None) -> bool:
+    """Whether `phone` has the North American shape AND an area code that is
+    not known to be outside the US (`NOT_US_AREA_CODES`). It does not show
+    the number is in service, or that it belongs to the lead's state: a
+    number keeps its area code when its owner moves."""
+    digits = re.sub(r"[^0-9]", "", phone or "")
+    if not _US_NUMBER.fullmatch(digits):
+        return False
+    return digits[-10:-7] not in NOT_US_AREA_CODES
+
 
 def phone_for(lead: Lead, cleared: frozenset[str]) -> tuple[str | None, str]:
     """(phone, "") when it may be shown, else (None, why it is hidden)."""
@@ -558,7 +616,7 @@ def phone_for(lead: Lead, cleared: frozenset[str]) -> tuple[str | None, str]:
         return None, HIDDEN_STATE_UNKNOWN
     if state not in cleared:
         return None, HIDDEN_NOT_CLEARED
-    if not _US_NUMBER.fullmatch(re.sub(r"[^0-9]", "", lead.phone or "")):
+    if not is_us_number(lead.phone):
         return None, HIDDEN_NOT_US_NUMBER
     return (lead.phone or "").strip(), ""
 
@@ -687,7 +745,7 @@ def _count(number: int, one: str, many: str) -> str:
 
 def render(entries: Sequence[SheetEntry], *, run_date: date, threshold: int, near_misses: int,
            held_over: int = 0, held_over_is_floor: bool = False,
-           unread: bool = False) -> tuple[str, str, str]:
+           unread: bool = False, out_of_reach: int = 0) -> tuple[str, str, str]:
     """(subject, html, text). Pure. The subject carries the date and a count
     only; the body has no link, no image and nothing that tracks.
     `held_over_is_floor` says more leads passed the bar than the run
@@ -716,6 +774,12 @@ def render(entries: Sequence[SheetEntry], *, run_date: date, threshold: int, nea
 
     if unread:
         head.append(UNREAD_LINE)
+    if out_of_reach > 0:
+        which = _count(out_of_reach, "strategy with leads waiting names",
+                       "strategies with leads waiting name")
+        head.append(f"{which} no industry and no keyword in its search criteria. A lead of "
+                    f"such a strategy scores {call_score.BEST_WITHOUT_INDUSTRY} at most, so "
+                    f"none can reach {threshold}.")
 
     blocks = [head]
     blocks += [_entry_lines(entry, i, total) for i, entry in enumerate(entries, start=1)]
@@ -836,6 +900,8 @@ class Sheet:
     capped: bool
     #: Where the next run's read goes on from (`scan`); None = the newest lead.
     resume: dict | None = None
+    #: Strategies with leads waiting that cannot reach the bar (`out_of_reach`).
+    out_of_reach: int = 0
 
 
 def compose(db: Session, owner_id: uuid.UUID, today: date) -> Sheet:
@@ -847,13 +913,19 @@ def compose(db: Session, owner_id: uuid.UUID, today: date) -> Sheet:
     found = scan(db, owner_id, bar, cleared, resume=last_resume(db, owner_id))
     new, resend, held_over = partition(found.leads, found.items, cleared)
     entries = build_entries(db, [*resend, *new], cleared)
+    stuck = out_of_reach(db, owner_id, bar)
+    if stuck:
+        # Numbers only.
+        logger.warning("call_sheet_strategies_out_of_reach", count=stuck,
+                       best=call_score.BEST_WITHOUT_INDUSTRY, threshold=bar)
     subject, html, text = render(entries, run_date=today, threshold=bar,
                                  near_misses=found.near_misses, held_over=held_over,
-                                 held_over_is_floor=found.over_cap, unread=found.unread)
+                                 held_over_is_floor=found.over_cap, unread=found.unread,
+                                 out_of_reach=stuck)
     return Sheet(subject=subject, html=html, text=text, entries=entries, new=new,
                  resend=resend, items=found.items, threshold=bar, cleared=cleared,
                  near_misses=found.near_misses, held_over=held_over, capped=found.capped,
-                 resume=found.resume)
+                 resume=found.resume, out_of_reach=stuck)
 
 
 class NotConfigured(Exception):
@@ -906,6 +978,7 @@ def preview(db: Session, today: date) -> dict:
         "phones_shown": shown, "phones_hidden": len(sheet.entries) - shown,
         "near_misses": sheet.near_misses, "held_over": sheet.held_over,
         "held_over_is_floor": sheet.capped,
+        "strategies_out_of_reach": sheet.out_of_reach,
         "threshold": sheet.threshold, "states_cleared": sorted(sheet.cleared),
         "enabled": bool(settings.call_sheet_enabled),
         "recipients": len(targets), "dropped_recipients": dropped,
@@ -1028,6 +1101,7 @@ def send_daily(db: Session, today: date, *,
         "leads_new": len(new), "leads_resent": len(resend),
         "phones_shown": shown, "phones_hidden": len(entries) - shown,
         "near_misses": near, "held_over": held_over,
+        "strategies_out_of_reach": sheet.out_of_reach,
         # A time and an id, read back by `last_resume` on the next run.
         SCAN_RESUME: sheet.resume,
     }

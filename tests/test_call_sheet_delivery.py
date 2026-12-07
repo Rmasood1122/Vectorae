@@ -344,7 +344,9 @@ def test_the_stored_result_holds_only_counts(db_session, strategy, switched_on):
     result = call_sheet.send_daily(db_session, DAY1)
 
     counts = {"recipients", "dropped_recipients", "sent", "failed", "leads_new",
-              "leads_resent", "phones_shown", "phones_hidden", "near_misses", "held_over"}
+              "leads_resent", "phones_shown", "phones_hidden", "near_misses", "held_over",
+              # added 2026-12-07, one more count (tests/test_call_sheet_out_of_reach.py)
+              "strategies_out_of_reach"}
     assert set(result) == counts | {"scan_resume"}
     assert all(type(result[key]) is int for key in counts)
     assert result["scan_resume"] is None

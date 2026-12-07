@@ -90,3 +90,20 @@ def test_a_press_on_the_clean_number_takes_every_messy_twin_off_the_sheet(
     still = [lead.phone for lead in twins if lead.id in selected]
     assert still == [] and pressed.id not in selected
     assert other.id in selected, "another number stays callable"
+
+
+# -- another country's number with words after it (found 2026-12-07) ---------
+
+@pytest.mark.parametrize("raw", [
+    "+44 20 7946 0958 office 2",
+    "+44 20 7946 0958 (reception, line 3)",
+    "+44 20 7946 0958 after 5",
+    "+44 20 7946 0958 or 0959",
+])
+def test_words_after_a_foreign_number_do_not_join_it(raw):
+    assert phone_forms(raw) == ["+442079460958"]
+
+
+def test_a_foreign_number_with_an_extension_is_unchanged():
+    assert phone_forms("+44 20 7946 0958 ext 12") == ["+442079460958"]
+    assert phone_forms("+44 20 7946 0958") == ["+442079460958"]

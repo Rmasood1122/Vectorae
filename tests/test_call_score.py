@@ -186,3 +186,32 @@ def test_odd_lead_data_does_not_raise():
     row.enrichment_json = None
     row.phone = None
     assert score(row).total == 12
+
+
+# -- a title that says the person is NOT the one who decides ------------------
+
+@pytest.mark.parametrize("title", [
+    "Former Owner", "Not the owner", "Assistant to the Owner", "Partner Success Intern",
+    "President's assistant", "Deceased - former principal", "Ex-Owner", "Retired founder",
+    "Owner (retired)", "Asst. to the President", "Secretary to the Director",
+    "Previous owner", "Formerly President",
+])
+def test_a_title_that_denies_the_role_gets_no_senior_points(title):
+    # Found 2026-12-07: `lead_scoring.seniority` matches a word, so each of
+    # these scored 20 of 20, above a lead with no title at all.
+    part = call_score.role_part(title)
+    assert (part.points, part.evidence) == (6, True)
+    assert part.reason == "a title that says the person is not in a senior role now"
+
+
+@pytest.mark.parametrize("title, points", [
+    ("Owner", 20), ("Co-Owner", 20), ("Founder & President", 20), ("VP Operations", 16),
+    # measured, not chosen: `lead_scoring._SENIORITY` matches "president" first
+    ("Vice President", 20),
+    ("Managing Partner", 20), ("Owner/Operator", 20), ("Executive Director", 16),
+    ("Internal Operations Director", 16),      # "intern" is not a word in it
+    ("Notary and Owner", 20),                  # nor is "not"
+    ("Latex Coatings Owner", 20),
+])
+def test_an_ordinary_senior_title_keeps_its_points(title, points):
+    assert call_score.role_part(title).points == points

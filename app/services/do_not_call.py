@@ -76,6 +76,8 @@ _ONLY_A_NUMBER = re.compile(r"[0-9+().\-\s]+")
 _US_NUMBER_IN_TEXT = re.compile(
     r"(?<![0-9])(?:\+?1[\s.\-]*)?\(?[2-9][0-9]{2}\)?[\s.\-]*[2-9][0-9]{2}[\s.\-]*[0-9]{4}"
     r"(?![0-9])")
+#: The run of digits and phone punctuation a value opens with.
+_LEADING_NUMBER = re.compile(r"\+[0-9().\-\s]+")
 #: An international call prefix written before a US number: 00 or 011, then 1.
 _DIALLED_ABROAD = re.compile(r"(?:00|011)(1[2-9][0-9]{9})")
 
@@ -101,6 +103,13 @@ def _numbers_in(raw: str) -> list[str]:
         found = [re.sub(r"[^0-9]", "", match) for match in _US_NUMBER_IN_TEXT.findall(raw)]
         if found:
             return found
+    else:
+        # Another country's number with words after it ("+44 ... office 2"):
+        # the number is what stands before the first letter. Digits after
+        # the words are not part of it.
+        lead_in = _LEADING_NUMBER.match(base)
+        if lead_in:
+            return [re.sub(r"[^0-9]", "", lead_in.group(0))]
     return [digits]
 
 
@@ -113,7 +122,8 @@ def phone_forms(phone: str | None) -> list[str]:
     * two numbers in one value ("A / B", "A B", "o: A c: B") are both listed;
       "512/555-0142" is one number;
     * words and loose digits beside a US number ("or 0199", "(office 2)")
-      are left out, never joined to it;
+      are left out, never joined to it; for a number that opens with another
+      country's code, everything from the first letter on is left out;
     * "001" or "011" before a US number is the way it is dialled from abroad,
       not part of it;
     * digits in another script's forms (full-width) are read as digits;

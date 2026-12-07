@@ -138,9 +138,11 @@ the lead id, whether a row was added and what was done to outreach.
   is left out of the call sheet after a press on the plain number
   (`call_sheet._not_suppressed`), but the other send paths ask
   `is_suppressed`, which reads the extension as part of the number.
-- **A number of another country with words or loose digits beside it** is
-  still read as all the digits in the value (`+44 20 7946 0958 office 2`
-  gains the 2). Only the US shape is searched for.
+- **A number of another country with loose digits and no word between** is
+  still read as all the digits in the value (`+44 20 7946 0958 2` gains the
+  2): nothing tells where such a number ends. Since 2026-12-07 a value that
+  opens with another country's code is cut at its first letter, so
+  `+44 20 7946 0958 office 2` is `+442079460958`; before that it gained the 2.
 - **A US number written inside another country's number is not guarded
   against** when the value has no `+`: ten digits standing alone in the US
   shape are read as a US number.
