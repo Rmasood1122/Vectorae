@@ -67,7 +67,7 @@ PER_RUN = "lead_target_max_leads_per_run"
 #: of every tier and is not bounded per account per month (M-49,
 #: GAP-PRICE-03), so a larger number here is a larger bill with no price
 #: behind it.
-ABSOLUTE_MAX = 10_000
+ABSOLUTE_MAX = 100_000
 
 #: Batches a strategy may start in one UTC day beyond the number its daily
 #: quota needs. A source that returns nobody new leaves the quota unmet, and
