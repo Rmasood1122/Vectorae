@@ -7397,6 +7397,61 @@ class TwoStepSessionGrant(Base):
     )
 
 
+class CallSheetRun(Base):
+    """One daily call sheet for one account on one date
+    (docs/features/daily-call-sheet.md). The unique (owner_id, run_date) pair
+    is the daily job's only lock: the row is committed BEFORE any mail is
+    sent, so a second run on that date sends nothing
+    (app/services/call_sheet.py send_daily). `result_json` holds counts and
+    `scan_resume` (where the run's read stopped: a time and a lead id, read
+    by the next run): no address, no phone, no name."""
+
+    __tablename__ = "call_sheet_runs"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "run_date", name="uq_call_sheet_runs_owner_date"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    run_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # claimed | sent | empty | failed
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class CallSheetItem(Base):
+    """A lead that has been listed on an account's call sheet: when it was
+    first listed and whether its phone was shown. A lead listed with its phone
+    hidden is listed once more when its state is cleared; a lead whose phone
+    was shown is never listed again. Holds no phone."""
+
+    __tablename__ = "call_sheet_items"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "lead_id", name="uq_call_sheet_items_owner_lead"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    first_sent_on: Mapped[date] = mapped_column(Date, nullable=False)
+    phone_shown: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    phone_shown_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.

@@ -100,6 +100,9 @@ celery_app = Celery(
         # sequence-campaign-duration: hourly sweep that stops a sequence past
         # its campaign end date (app/services/sequence_admin.py).
         "app.workers.sequence_tasks",
+        # Daily call sheet (docs/features/daily-call-sheet.md): one mail a
+        # day; does nothing while CALL_SHEET_ENABLED is off.
+        "app.workers.call_sheet_tasks",
         # auto-run-schedule: hourly clock that runs the whole pipeline for a
         # strategy at the local time its owner chose
         # (app/services/pipeline_schedule.py).
@@ -236,6 +239,8 @@ celery_app.conf.task_routes = {
     "app.workers.approval_tasks.*": {"queue": "default"},
     # sequence-campaign-duration: short database work, same shape.
     "app.workers.sequence_tasks.*": {"queue": "default"},
+    # Daily call sheet: short database work and a handful of account mails.
+    "app.workers.call_sheet_tasks.*": {"queue": "default"},
 }
 
 celery_app.conf.update(
@@ -595,6 +600,17 @@ celery_app.conf.beat_schedule = {
     # sequence, so it does not wait for a batch to finalize or a button.
     "standing-enrollment-sweep": {
         "task": "app.workers.sequence_tasks.standing_enrollment_sweep",
+        "schedule": _hourly(),
+    },
+    # Daily call sheet (docs/features/daily-call-sheet.md): started every
+    # hour, in the burst. Beat runs on UTC and cannot follow daylight saving,
+    # so the TASK decides: it sends only in the hour that is
+    # CALL_SHEET_HOUR_LOCAL on the clock of CALL_SHEET_TIMEZONE and opens no
+    # database session in any other hour. The entry always exists; the task
+    # returns `disabled` while CALL_SHEET_ENABLED is off, and a second run on
+    # the same local date finds the run row taken and sends nothing.
+    "daily-call-sheet": {
+        "task": "app.workers.call_sheet_tasks.send_daily_call_sheet",
         "schedule": _hourly(),
     },
     # Onboarding email catch-up (docs/features/onboarding-email.md): hourly, in

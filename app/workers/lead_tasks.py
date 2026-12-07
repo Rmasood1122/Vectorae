@@ -538,8 +538,18 @@ def find_missing_emails_impl(
     #: (GAP-LV-01).
     by_reason: dict[str, int] = {}
 
+    call_only = 0
+
     def _drop(lead: Lead, reason: str, **extra) -> None:
-        nonlocal dropped
+        nonlocal dropped, call_only
+        # A phone and no email: kept for the call sheet, never for email
+        # (docs/features/call-only-leads.md). The helper returns what to drop
+        # it with when a decision about the person forbids keeping it.
+        kept, reason, more = _keep_for_calling(session, lead, reason)
+        if kept:
+            call_only += 1
+            return
+        extra = {**extra, **more}
         lead.status = LeadStatus.DROPPED
         lead.enrichment_json = {**(lead.enrichment_json or {}),
                                 "dropped_reason": reason, **extra}
@@ -623,6 +633,9 @@ def find_missing_emails_impl(
 
     counts = {"found": found, "already_had": already_had, "dropped": dropped,
               "dropped_by_reason": by_reason, "domains": domain_counts}
+    if call_only:
+        # Present only when a lead was kept, like "stopped" below.
+        counts["call_only"] = call_only
     if stopped:
         counts["stopped"] = stopped
     _log_email_stage(batch_id, len(leads), counts)
@@ -690,6 +703,64 @@ def _stop_finding(session: Session, batch_id: uuid.UUID, exc: Exception) -> str:
     return FINDER_STOPPED
 
 
+#: Why the find stage ended with no address, for the reasons that are a
+#: verdict about THIS lead's data and not a provider fault. A lead with a
+#: phone that ends on one of these is kept for calling. `domain_lookup_error`
+#: is left out on purpose: the provider failed, so nothing was decided, and
+#: the lead stays a recoverable drop that a later run can still give an
+#: address to (docs/features/call-only-leads.md).
+CALL_ONLY_REASONS: frozenset[str] = frozenset({
+    "no_domain", "domain_rejected", "geography_unknown", "geography_mismatch",
+    "no_person_name", "no_email_found", FINDER_REJECTED,
+})
+
+
+def _keep_for_calling(session: Session, lead: Lead, reason: str) -> tuple[bool, str, dict]:
+    """Keep a lead that has a phone and no email, for the daily call sheet.
+
+    Returns (kept, the reason to drop it with when not kept, extra keys for
+    that drop). Kept means: status FLAGGED with `status_hold = call_only`,
+    committed. FLAGGED is not in `sequence_engine.ENROLLABLE_STATUSES`, and
+    `lead_status` refuses to move such a lead to VERIFIED, so it can be
+    called and never enrolled. It has left ENRICHED and is not DROPPED, so
+    neither a later run of this stage nor `lead_recovery` reads it again:
+    the paid lookups are made once.
+
+    A decision about the person still wins, and is final: a suppressed phone
+    or LinkedIn profile is dropped as `suppressed`, a match on the account's
+    exclusion list as `excluded`. Both are terminal for lead_recovery, so
+    neither is looked up again.
+    """
+    from app.services import do_not_call, guardrails, lead_status  # noqa: PLC0415
+
+    phone = (lead.phone or "").strip()
+    if not phone or (lead.email or "").strip() or reason not in CALL_ONLY_REASONS:
+        return False, reason, {}
+    stored = dict(lead.enrichment_json or {})
+    if not stored.get("company_domain") and _no_domain_reason(lead) == "domain_lookup_error":
+        # The waterfall path reports a failed lookup as "no_email_found".
+        return False, reason, {}
+    forms = do_not_call.phone_forms(phone)
+    listed = bool(forms) and session.execute(
+        select(SuppressionEntry.id).where(SuppressionEntry.phone.in_(forms)).limit(1)
+    ).scalar_one_or_none() is not None
+    if listed or is_suppressed(session, phone=phone, linkedin=lead.linkedin_url):
+        return False, "suppressed", {}
+    owner = guardrails.active_owner(session, lead.strategy_id)
+    excluded = None if owner is None else guardrails.find_match(
+        session, owner, phone=phone, linkedin=lead.linkedin_url, company=lead.company)
+    if excluded is not None:
+        return False, "excluded", {"excluded_by": str(excluded.id)}
+
+    stored.pop("dropped_reason", None)
+    stored[lead_status.STATUS_HOLD] = lead_status.CALL_ONLY
+    stored["call_only_reason"] = reason
+    lead.enrichment_json = stored
+    lead.status = LeadStatus.FLAGGED
+    session.commit()
+    return True, reason, {}
+
+
 def _no_domain_reason(lead: Lead) -> str:
     """Why this lead has no domain to search, as specifically as we know."""
     record = (lead.enrichment_json or {}).get("domain_lookup")
@@ -710,6 +781,7 @@ def _log_email_stage(batch_id, considered: int, counts: dict) -> None:
     domains = counts.get("domains") or {}
     summary = (f"batch {batch_id} find_emails: found={counts['found']} "
                f"already_had={counts['already_had']} dropped={counts['dropped']} "
+               f"call_only={counts.get('call_only', 0)} "
                f"of {considered} considered; reasons={counts['dropped_by_reason']}; "
                f"domains={domains}")
     if domains.get("errors"):
@@ -932,7 +1004,7 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch, verifier: EmailVe
     if disabled:
         logger.info("batch %s: waterfall steps skipped: %s", batch.id, disabled)
 
-    found = already_had = dropped = 0
+    found = already_had = dropped = call_only = 0
     stopped: str | None = None
     out_of_time = False
     last_id: uuid.UUID | None = None
@@ -954,10 +1026,14 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch, verifier: EmailVe
             # Same two cases as the legacy stage: see _finder_failure.
             verdict = _finder_failure(exc)
             if verdict == _REJECTED_THIS_LEAD:
+                kept, reason, more = _keep_for_calling(session, lead, FINDER_REJECTED)
+                if kept:
+                    call_only += 1
+                    continue
                 lead.status = LeadStatus.DROPPED
                 lead.enrichment_json = {**(lead.enrichment_json or {}),
-                                        "dropped_reason": FINDER_REJECTED,
-                                        "provider_status": exc.status}
+                                        "dropped_reason": reason,
+                                        "provider_status": exc.status, **more}
                 session.commit()
                 dropped += 1
                 continue
@@ -984,12 +1060,17 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch, verifier: EmailVe
             continue
 
         if result.verdict in (wf.NOT_FOUND, wf.SUPPRESSED):
+            reason, more = "suppressed", {}
+            if result.verdict == wf.NOT_FOUND:
+                # A phone and no email: kept for the call sheet instead
+                # (docs/features/call-only-leads.md).
+                kept, reason, more = _keep_for_calling(session, lead, "no_email_found")
+                if kept:
+                    call_only += 1
+                    continue
             lead.status = LeadStatus.DROPPED
-            lead.enrichment_json = {
-                **(lead.enrichment_json or {}),
-                "dropped_reason": ("suppressed" if result.verdict == wf.SUPPRESSED
-                                   else "no_email_found"),
-            }
+            lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                    "dropped_reason": reason, **more}
             session.commit()
             dropped += 1
             continue
@@ -1021,6 +1102,8 @@ def _find_emails_waterfall(session: Session, batch: LeadBatch, verifier: EmailVe
             dropped += 1
 
     counts = {"found": found, "already_had": already_had, "dropped": dropped}
+    if call_only:
+        counts["call_only"] = call_only
     if stopped:
         counts["stopped"] = stopped
     return counts, last_id, out_of_time

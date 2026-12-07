@@ -47,6 +47,8 @@ RATE_LIMITED_ROUTES = [
     # Clearing a stalled lead search lets the next click start a paid one
     # (docs/features/stuck-lead-search.md).
     ("/strategies/{strategy_id}/leads/search/clear-stalled", "POST"),
+    # Scores up to 2,000 leads per call (docs/features/daily-call-sheet.md, "Preview").
+    ("/admin/call-sheet/preview", "GET"),
 ]
 
 

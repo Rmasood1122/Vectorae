@@ -58,7 +58,14 @@ from app.db.models import (
     LeadStatus,
     User,
 )
-from app.services import crm_events, crm_service, lead_assignment, rbac, reply_intent
+from app.services import (
+    crm_events,
+    crm_service,
+    lead_assignment,
+    lead_status,
+    rbac,
+    reply_intent,
+)
 
 logger = get_logger("api.crm")
 
@@ -272,6 +279,8 @@ def patch_lead(
     changed: list[str] = []
 
     if body.status is not None and body.status is not lead.status:
+        if lead_status.promotion_refused(lead, body.status):
+            raise HTTPException(status_code=422, detail=lead_status.CALL_ONLY_REFUSAL)
         if body.status not in _ALLOWED_TRANSITIONS.get(lead.status, set()):
             raise HTTPException(
                 status_code=422,
@@ -424,6 +433,10 @@ def bulk_patch_leads(
 
     for lead in leads:
         if body.status is not None and body.status is not lead.status:
+            if lead_status.promotion_refused(lead, body.status):
+                skipped.append({"lead_id": str(lead.id),
+                                "reason": lead_status.CALL_ONLY_REFUSAL})
+                continue
             if body.status not in _ALLOWED_TRANSITIONS.get(lead.status, set()):
                 skipped.append({
                     "lead_id": str(lead.id),

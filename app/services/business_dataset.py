@@ -76,9 +76,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                       "organization_name", "dba", "dba_name", "legal_name", "business"),
     "contact_name": ("owner_name", "contact_name", "name", "full_name", "licensee_name",
                      "principal", "owner"),
-    # The contact's role. Registry exports rarely carry one, but our own TDLR
-    # converter writes "Owner" (scripts/tdlr_to_vectorae.py) and a hand-built
-    # CSV usually has a column for it. Never guessed when absent.
+    # The contact's role. Registry exports rarely carry one; the converters
+    # (scripts/tdlr_to_vectorae.py, scripts/cslb_to_vectorae.py) pass on the
+    # file's own role text and no longer write "Owner" themselves. A
+    # hand-built CSV usually has a column for it. Never guessed when absent.
     "title": ("title", "job_title", "contact_title", "owner_title", "position"),
     "industry": ("license_type", "licence_type", "industry", "category", "naics_description",
                  "sic_description", "business_type", "sector", "license_subtype"),
@@ -89,8 +90,12 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "county": ("business_county", "county"),
     "postal_code": ("business_zip", "zip", "zip_code", "postal_code", "postcode", "zipcode"),
     "country": ("country", "country_code"),
+    # Business phones only (founder decision 2026-12-06). `phone` is the
+    # column the licence converters write, after they chose a business line.
+    # `contact_phone` was taken until 2026-12-07; it does not say whose phone
+    # it is, so it is read only when a column mapping names it.
     "phone": ("business_phone_number", "business_phone", "phone_number", "phone",
-              "telephone", "contact_phone"),
+              "telephone"),
     "email": ("business_email", "email", "email_address", "contact_email"),
     "domain": ("website", "domain", "url", "web_site", "homepage"),
 }
@@ -114,6 +119,43 @@ _STATE_CODES = frozenset(_US_STATES.values())
 _COUNTRY_WORDS = frozenset({"united states", "usa", "us", "united states of america"})
 
 
+#: A header is a phone column when it holds one of these as a word, or
+#: "phone" anywhere ("HomePhone").
+_PHONE_WORDS = frozenset({"phone", "telephone", "tel", "mobile", "cell", "cellular", "ph"})
+#: ... and somebody's OWN phone when it also holds one of these anywhere, or
+#: one of the short ones as a word. The same lists as
+#: scripts/tdlr_to_vectorae.py, which cannot be imported from here (it is a
+#: stdlib-only script); tests/test_dataset_importer_phone_columns.py fails
+#: when the two disagree.
+_PERSONAL_WORDS = ("owner", "personal", "home", "mobile", "cell", "cellular", "residence",
+                   "residential", "private", "wireless", "proprietor", "qualifier",
+                   "individual", "emergency", "spouse", "husband", "licensee", "principal",
+                   "partner", "officer", "member", "applicant", "guardian", "relative",
+                   "family", "handy", "responsible")
+_PERSONAL_TOKENS = frozenset({"mob", "cel", "hm", "res", "direct", "after", "afterhours",
+                              "mbl", "rmo", "rme", "wife", "kin"})
+_NOT_A_NUMBER = frozenset({"type", "ext", "extension", "fax", "code"})
+
+
+def is_personal_phone_column(column: str) -> bool:
+    """Does this source header name an owner's or a personal phone?
+
+    Such a column is never read as the lead's phone and, since 2026-12-07,
+    its value is not kept in `raw_json` either. A header with no phone word
+    is not one ("Owner Name", "Home Improvement Class"), nor is one that is
+    not a number to call ("Owner Phone Type")."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column or ""))
+    tokens = re.sub(r"[^a-z0-9]+", " ", spaced.lower()).split()
+    squashed = re.sub(r"[^a-z0-9]+", "", str(column or "").lower())
+    if (any(t in _NOT_A_NUMBER for t in tokens) or "fax" in squashed
+            or squashed.endswith(("phoneext", "phoneextension", "telext"))):
+        return False
+    if not (any(t in _PHONE_WORDS for t in tokens) or "phone" in squashed):
+        return False
+    return (any(word in squashed for word in _PERSONAL_WORDS)
+            or any(t in _PERSONAL_TOKENS for t in tokens))
+
+
 class DatasetError(ValueError):
     """The dataset or its mapping cannot be used; the message says why."""
 
@@ -135,6 +177,10 @@ def map_columns(columns: Iterable[str], override: dict[str, str] | None = None) 
         if field not in COLUMN_ALIASES:
             raise DatasetError(f"unknown field '{field}' -- fields are {', '.join(FIELDS)}")
         if column:
+            if field == "phone" and is_personal_phone_column(column):
+                raise DatasetError(
+                    f"'{column}' is an owner or personal phone column and is never read as "
+                    "the phone -- only a business phone may be imported")
             mapping[field] = column
             used.add(column)
     for field, aliases in COLUMN_ALIASES.items():
@@ -320,7 +366,10 @@ def normalise(row: dict, mapping: dict[str, str]) -> dict | None:
         "phone": normalise_phone(get("phone", 50), country),
         "email": _email(get("email", 320)),
         "domain": _domain(get("domain", 255)),
-        "raw_json": {k: v for k, v in row.items() if v not in (None, "")},
+        # every non-empty source column, except an owner's or a personal
+        # phone: that value is never used, so it is not stored
+        "raw_json": {k: v for k, v in row.items()
+                     if v not in (None, "") and not is_personal_phone_column(k)},
     }
 
 
