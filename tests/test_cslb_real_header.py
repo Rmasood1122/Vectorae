@@ -162,6 +162,7 @@ def test_another_status_can_be_named_as_active(tmp_path):
 
     code, out = run(tmp_path, rows, "--active-only", "--active-status", "Pending Review")
 
+    assert code == 0
     assert [lead["license_number"] for lead in out] == ["900001", "900002"]
 
 
