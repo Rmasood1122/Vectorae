@@ -515,7 +515,7 @@ def register(server) -> None:
                 raise HTTPException(status_code=409, detail={
                     "error": "dataset_no_match",
                     "message": (
-                        "No business in the shared dataset matches this strategy's criteria. "
+                        "No leads found. Add industries, keywords, or locations to your search criteria. "
                         "Update the ICP with update_icp and try again."
                     ),
                 })

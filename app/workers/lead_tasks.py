@@ -41,7 +41,7 @@ from app.integrations.base import (
 )
 
 # Importing the adapter modules registers them.
-import app.integrations.apollo  # noqa: F401
+# Note: Apollo has been removed (open sources only, dataset + Hunter for email verification)
 import app.services.dataset_lead_source  # noqa: F401  (lead source "dataset", local DB only)
 import app.integrations.hunter  # noqa: F401
 from app.integrations.hunter import DataSubjectOptedOut, VerificationPending
@@ -1861,6 +1861,14 @@ def _discover_for(session: Session, strategy_id: uuid.UUID, *, now=None) -> str:
                 source_provider=business_dataset.choose_source(session, criteria),
                 requested_leads=paced)
         except DiscoveryInFlight:
+            return outcome
+        except ValueError as e:
+            # choose_source raises ValueError when criteria cannot be filtered by dataset
+            # (e.g., titles or company sizes alone without industries/keywords/locations)
+            outcome = DISCOVERY_NO_ICP
+            logger.warning(
+                "auto_discover_leads no_icp strategy=%s action=skipped detail=criteria not "
+                "filterable by dataset; set industries, keywords or locations", strategy_id)
             return outcome
         outcome = DISCOVERY_STARTED
         logger.info("auto_discover_leads: started batch %s for strategy %s",

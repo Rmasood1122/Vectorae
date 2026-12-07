@@ -140,7 +140,9 @@ class ApolloAdapter(BaseHttpAdapter, LeadSource):
         leads: list[RawLead] = []
         page = 1
         while len(leads) < max_leads and page <= _SEARCH_PAGES_MAX:
-            per_page = min(settings.apollo_page_size, _SEARCH_PER_PAGE_MAX,
+            # Apollo has been removed (open sources only). This adapter is no longer
+            # used. Keeping default page size for backward compatibility if restored.
+            per_page = min(getattr(settings, 'apollo_page_size', 25), _SEARCH_PER_PAGE_MAX,
                            max_leads - len(leads))
             params = {**base_params, "page": page, "per_page": per_page}
             data = self.call(

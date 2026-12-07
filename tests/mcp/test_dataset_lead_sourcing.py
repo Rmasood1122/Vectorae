@@ -179,8 +179,8 @@ def test_dataset_no_match_raises_tool_error(world, db_session):
 
 def test_criteria_the_dataset_cannot_filter_on_are_no_match(world, db_session):
     """GAP-OUT-17: an ICP of job titles only names nothing the dataset can be
-    filtered on, so `count` is the whole dataset (5 here). That is not a
-    match: the tool refuses and creates no batch."""
+    filtered on, so the tool refuses and creates no batch. The error message
+    tells the user to add industries, keywords, or locations."""
     _make_verified(db_session, world.mine.strategy)
 
     with (_mock_sourcing_path(dataset_count=5),
@@ -195,7 +195,9 @@ def test_criteria_the_dataset_cannot_filter_on_are_no_match(world, db_session):
         )
 
     assert result.is_error
-    assert "match" in error_text_safe(result).lower()
+    error_msg = error_text_safe(result).lower()
+    # The dataset-only sourcing requires industries, keywords, or locations to filter
+    assert "industries" in error_msg or "keywords" in error_msg or "locations" in error_msg or "match" in error_msg
     assert db_session.query(m.LeadBatch).count() == 0
 
 

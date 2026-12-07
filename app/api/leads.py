@@ -142,7 +142,15 @@ def source_leads_for_strategy(
     requested = min(body.max_leads or settings.leads_max_per_run,
                     settings.leads_max_per_run,
                     room if room is not None else settings.leads_max_per_run)
-    source_provider = business_dataset.choose_source(db, criteria, body.source)
+    try:
+        source_provider = business_dataset.choose_source(db, criteria, body.source)
+    except ValueError as e:
+        # Dataset-only sourcing: criteria cannot be filtered or no dataset available
+        raise HTTPException(status_code=409, detail={
+            "code": "DATASET_NO_MATCH",
+            "message": "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.",
+            "criteria": criteria})
+
     if body.source == "dataset" and (not business_dataset.can_filter(criteria)
                                      or business_dataset.count(db, criteria) == 0):
         # Nothing in the shared dataset matches -- or the criteria name nothing
@@ -151,7 +159,7 @@ def source_leads_for_strategy(
         # that can only come back empty.
         raise HTTPException(status_code=409, detail={
             "code": "DATASET_NO_MATCH",
-            "message": "No business in the shared dataset matches these criteria.",
+            "message": "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.",
             "criteria": criteria})
     # F07: forecast the enrichment run; refused (429) before the batch exists.
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415

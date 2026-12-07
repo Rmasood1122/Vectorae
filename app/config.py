@@ -84,7 +84,7 @@ class Settings(BaseSettings):
     pipeline_verification_reserve_usd: float = 1.0
     pipeline_budget_safety: float = 0.9
 
-    # --- External API plumbing (M2+: Apollo, Hunter, ...) ----------------
+    # --- External API plumbing (Hunter for email verification only) --------
     external_max_retries: int = 3
     external_backoff_base_seconds: float = 2.0
     circuit_failure_threshold: int = 5
@@ -92,14 +92,13 @@ class Settings(BaseSettings):
     cache_ttl_search_seconds: int = 86400        # 1 day
     cache_ttl_enrichment_seconds: int = 2592000  # 30 days — never pay twice
 
-    # --- Lead sourcing providers (M2) ------------------------------------
-    apollo_api_key: str = ""
+    # --- Lead sourcing: dataset only (open sources) -----------------------
     hunter_api_key: str = ""
-    lead_source_provider: str = "apollo"
-    # Where a pipeline sources leads when the request does not say:
-    # "dataset" = the shared business dataset (docs/features/business-dataset.md),
-    # falling back to lead_source_provider when nothing in it matches the ICP;
-    # "provider" = lead_source_provider always (the behaviour before the dataset).
+    # Lead sourcing is now dataset-only (open sources).
+    # Apollo has been removed — the system uses only the shared business dataset
+    # (docs/features/business-dataset.md) for sourcing, combined with Hunter
+    # for email verification only (no paid APIs for sourcing).
+    lead_source_provider: str = "dataset"
     default_lead_source: str = "dataset"
     # Shared-dataset leads with no email or website: look the company's domain
     # up by name (one Hunter credit each) so an email can be found
@@ -112,7 +111,6 @@ class Settings(BaseSettings):
     # 0 (default) = gate off; every enriched lead proceeds as before.
     # Applies only when the batch source_provider is "dataset".
     min_qualification_score: int = 0
-    apollo_page_size: int = 25  # per_page for paginated search
 
     # --- Gmail OAuth (M3) --------------------------------------------------
     google_client_id: str = ""
