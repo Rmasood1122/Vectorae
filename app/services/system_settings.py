@@ -567,6 +567,18 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "doctor_stuck_pipeline_minutes": (90, "Minutes a researching/verifying "
                                       "strategy may go without progress "
                                       "before the Doctor calls it stuck."),
+    # Lead website reader (docs/features/lead-website-reader.md). OFF by
+    # default. Reads a lead's own public website (robots.txt obeyed, at most
+    # three pages) and stores plain facts on the lead. It calls no model,
+    # changes no score and sends nothing.
+    "website_reader_enabled": (False, "Read each lead's own public website "
+                               "once (robots.txt obeyed, at most 3 pages) and "
+                               "store plain facts on the lead. Changes no "
+                               "score and sends nothing."),
+    "website_reader_leads_per_run": (25, "Most leads whose website is read in "
+                                     "one hourly run. 0 = none."),
+    "website_reader_refresh_days": (30, "Days before a lead's website is read "
+                                    "again. 0 = read once, never again."),
 }
 
 

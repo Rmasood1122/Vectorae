@@ -1,0 +1,105 @@
+"""Celery task for the lead website reader (docs/features/lead-website-reader.md).
+
+One hourly beat entry, `lead-website-reader`, on the `default` queue so it
+never sits in front of a send. Does nothing while `website_reader_enabled` is
+off, which is the default.
+
+Each run settles ONE lead completely and commits before the next (M-92), so a
+run that is stopped loses nothing it finished, and stops by itself at a soft
+time budget well under the task's limit.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+
+from app.core.logging import get_logger
+from app.workers.celery_app import celery_app
+
+logger = get_logger("workers.website_tasks")
+
+TASK_NAME = "leadpilot.leads.read_websites"
+# One lead costs at most four fetches (robots.txt + three pages) of
+# safe_fetch.TIMEOUT_SECONDS each. A lead is only STARTED inside the budget,
+# so the worst run ends near budget + 32 s, far under the 300 s soft limit.
+SOFT_BUDGET_SECONDS = 150.0
+# Whatever an operator types into website_reader_leads_per_run.
+MAX_LEADS_PER_RUN = 200
+
+
+def _now() -> datetime:
+    """The one wall-clock read. Tests pass `now` instead (R-G6)."""
+    return datetime.now(timezone.utc)
+
+
+def _clock() -> float:
+    """Elapsed-time clock for the budget. Tests replace it."""
+    return time.monotonic()
+
+
+def _whole_number(value, default: int) -> int:
+    # A hand-edited row can hold anything (M-82): fall back to the default,
+    # never to "unlimited".
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return default
+    return value
+
+
+def read_websites_impl(db, *, now: datetime | None = None) -> dict:
+    from app.db.models import Lead  # noqa: PLC0415
+    from app.services import lead_website, system_settings  # noqa: PLC0415
+
+    if system_settings.get(db, "website_reader_enabled") is not True:
+        return {"skipped": "disabled"}
+    defaults = system_settings.DEFAULTS
+    per_run = min(_whole_number(system_settings.get(db, "website_reader_leads_per_run"),
+                                defaults["website_reader_leads_per_run"][0]),
+                  MAX_LEADS_PER_RUN)
+    if per_run <= 0:
+        return {"skipped": "zero_per_run"}
+    refresh_days = _whole_number(system_settings.get(db, "website_reader_refresh_days"),
+                                 defaults["website_reader_refresh_days"][0])
+    now = now or _now()
+    started = _clock()
+    counts = {"read": 0, "ok": 0, "copied": 0, "errors": 0, "stopped_early": False}
+    lead_ids = lead_website.due_lead_ids(db, now=now, refresh_days=refresh_days,
+                                         limit=per_run)
+    for lead_id in lead_ids:
+        if _clock() - started > SOFT_BUDGET_SECONDS:
+            counts["stopped_early"] = True
+            break
+        try:
+            lead = db.execute(select(Lead).where(Lead.id == lead_id)).scalar_one_or_none()
+            if lead is None or not lead_website.is_due(lead, now=now,
+                                                       refresh_days=refresh_days):
+                continue
+            outcome = lead_website.settle(db, lead, now=now, refresh_days=refresh_days)
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 -- one lead never stops the run
+            db.rollback()
+            counts["errors"] += 1
+            # The class only: the text can quote a row or a page.
+            logger.error("lead_website_settle_failed", lead_id=str(lead_id),
+                         error=type(exc).__name__)
+            continue
+        if outcome == "copied":
+            counts["copied"] += 1
+        else:
+            counts["read"] += 1
+            counts["ok"] += outcome == lead_website.OK
+    logger.info("lead_website_run_complete", **counts)
+    return counts
+
+
+@celery_app.task(name=TASK_NAME, bind=True, max_retries=0)
+def read_websites(self) -> dict:
+    """Hourly: read the websites of a few leads that have none on record.
+
+    Not retried: the next hour's run picks up whatever this one left."""
+    from app.db import base  # noqa: PLC0415
+
+    with base.SessionLocal() as db:
+        return read_websites_impl(db)

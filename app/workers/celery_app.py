@@ -103,6 +103,9 @@ celery_app = Celery(
         # Daily call sheet (docs/features/daily-call-sheet.md): one mail a
         # day; does nothing while CALL_SHEET_ENABLED is off.
         "app.workers.call_sheet_tasks",
+        # Lead website reader (docs/features/lead-website-reader.md): hourly;
+        # does nothing while website_reader_enabled is off.
+        "app.workers.website_tasks",
         # auto-run-schedule: hourly clock that runs the whole pipeline for a
         # strategy at the local time its owner chose
         # (app/services/pipeline_schedule.py).
@@ -241,6 +244,10 @@ celery_app.conf.task_routes = {
     "app.workers.sequence_tasks.*": {"queue": "default"},
     # Daily call sheet: short database work and a handful of account mails.
     "app.workers.call_sheet_tasks.*": {"queue": "default"},
+    # Lead website reader: an exact name, which Celery matches before the
+    # "leadpilot.leads.*" pattern above, so its page fetches wait behind
+    # neither a send nor a sourcing stage.
+    "leadpilot.leads.read_websites": {"queue": "default"},
 }
 
 celery_app.conf.update(
@@ -611,6 +618,13 @@ celery_app.conf.beat_schedule = {
     # the same local date finds the run row taken and sends nothing.
     "daily-call-sheet": {
         "task": "app.workers.call_sheet_tasks.send_daily_call_sheet",
+        "schedule": _hourly(),
+    },
+    # Lead website reader (docs/features/lead-website-reader.md): hourly, in
+    # the burst. The entry always exists; the task returns `disabled` after
+    # one settings read while website_reader_enabled is off.
+    "lead-website-reader": {
+        "task": "leadpilot.leads.read_websites",
         "schedule": _hourly(),
     },
     # Onboarding email catch-up (docs/features/onboarding-email.md): hourly, in
