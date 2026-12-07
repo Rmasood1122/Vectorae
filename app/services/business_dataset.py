@@ -295,13 +295,28 @@ def split_city_state_zip(value: str | None) -> tuple[str | None, str | None, str
     return match["city"].strip(" ,") or None, match["state"].lower(), match["zip"]
 
 
+#: Hosts that are a platform's, never a business's own domain. The same list
+#: the website reader refuses to fetch (its SOCIAL_HOSTS); a test in
+#: tests/test_open_places_hardening.py holds the two together.
+PLATFORM_HOSTS = ("facebook.com", "instagram.com", "x.com", "twitter.com", "youtube.com",
+                  "linkedin.com", "tiktok.com", "yelp.com", "nextdoor.com")
+
+
 def _domain(value: str | None) -> str | None:
     text = _clean(value, 255)
     if not text:
         return None
     host = urlparse(text if "//" in text else f"//{text}").hostname or ""
     host = host.lower().removeprefix("www.")
-    return host if "." in host else None
+    if "." not in host:
+        return None
+    # A place that lists its Facebook or Yelp page as its website has no
+    # domain of its own on record. Taking the platform's host would point the
+    # website reader at the platform (R-L3) and ask the email search for the
+    # platform's own staff.
+    if any(host == platform or host.endswith("." + platform) for platform in PLATFORM_HOSTS):
+        return None
+    return host
 
 
 def _email(value: str | None) -> str | None:

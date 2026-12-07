@@ -65,7 +65,17 @@ class UnsafeURL(ValueError):
 
 
 class FetchFailed(RuntimeError):
-    """The page could not be read (network error, HTTP error, wrong type)."""
+    """The page could not be read (network error, HTTP error, wrong type).
+
+    `status_code` is set when the site answered an HTTP error, and `code` is
+    "not_html" when it answered with another content type, so a caller can
+    tell the cases apart without reading the message (lead_website does)."""
+
+    def __init__(self, message: str = "", *, status_code: int | None = None,
+                 code: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
 
 
 @dataclass
@@ -78,6 +88,10 @@ class FetchResult:
     truncated: bool
     title: str
     text: str           # visible text, whitespace-collapsed, <= MAX_TEXT_CHARS
+    # The decoded body as received (<= max_bytes), for a caller that needs
+    # the markup itself: anchors, JSON-LD. Optional so existing callers and
+    # their tests are unchanged. As untrusted as `text`.
+    raw: str = ""
 
     def meta(self) -> dict:
         return {"final_url": self.final_url, "status_code": self.status_code,
@@ -209,11 +223,13 @@ def fetch_page(raw_url: str, *, max_bytes: int = MAX_BYTES,
                         current = urljoin(current, location)
                         continue
                     if resp.status_code >= 400:
-                        raise FetchFailed(f"the website answered HTTP {resp.status_code}")
+                        raise FetchFailed(f"the website answered HTTP {resp.status_code}",
+                                          status_code=resp.status_code)
                     content_type = (resp.headers.get("content-type") or "").split(";")[0]
                     content_type = content_type.strip().lower()
                     if content_type and not content_type.startswith(_ALLOWED_TYPES):
-                        raise FetchFailed(f"the address is not a web page ({content_type})")
+                        raise FetchFailed(f"the address is not a web page ({content_type})",
+                                          code="not_html")
                     chunks: list[bytes] = []
                     read = 0
                     truncated = False
@@ -242,7 +258,8 @@ def fetch_page(raw_url: str, *, max_bytes: int = MAX_BYTES,
                     return FetchResult(
                         url=start, final_url=current, status_code=resp.status_code,
                         content_type=content_type or "unknown", bytes_read=read,
-                        truncated=truncated, title=title, text=text[:MAX_TEXT_CHARS])
+                        truncated=truncated, title=title, text=text[:MAX_TEXT_CHARS],
+                        raw=body)
             except (UnsafeURL, FetchFailed):
                 raise
             except httpx.HTTPError as exc:

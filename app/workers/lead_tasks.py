@@ -1534,7 +1534,7 @@ AUTO_DISCOVERY_LEADS_PER_RUN = 50
 _TERMINAL_STAGES = ("FINALIZED", "FAILED")
 
 
-def auto_discover_leads_impl(session: Session) -> dict:
+def auto_discover_leads_impl(session: Session, now=None) -> dict:
     """Launch a sourcing batch for every active strategy that is not already
     running one, targeting AUTO_DISCOVERY_LEADS_PER_RUN leads.
 
@@ -1574,19 +1574,19 @@ def auto_discover_leads_impl(session: Session) -> dict:
         .where(Strategy.campaign_state == sequence_engine.CAMPAIGN_ACTIVE)
     ).scalars().all()
 
-    counts = {DISCOVERY_STARTED: 0, DISCOVERY_SKIPPED: 0, DISCOVERY_NO_ICP: 0}
+    counts = dict.fromkeys(DISCOVERY_OUTCOMES, 0)
     for strategy_id in strategy_ids:
         # Shared with the Run Pipeline button (app/services/pipeline_run.py):
         # one in-flight rule, one source of criteria and one way to start a
         # batch, all defined at the end of this file.
-        counts[_discover_for(session, strategy_id)] += 1
+        counts[_discover_for(session, strategy_id, now=now)] += 1
 
-    result = {"started": counts[DISCOVERY_STARTED], "skipped": counts[DISCOVERY_SKIPPED]}
-    if counts[DISCOVERY_NO_ICP]:
-        # Present only when it happened, so the two-key return every earlier
-        # reader of this job matches on is unchanged for a healthy run.
-        result["no_icp"] = counts[DISCOVERY_NO_ICP]
-    return result
+    # _discovery_result (end of this file) builds the return: "started" and
+    # "skipped" always; "no_icp" and "target_met" present only when they
+    # happened, so the two-key return every earlier reader of this job
+    # matches on is unchanged for a healthy run. Kept to the same number of
+    # lines as the code it replaced: docs cite this file by line (M-77).
+    return _discovery_result(counts)
 
 
 @celery_app.task(name="leadpilot.leads.auto_discover", bind=True, max_retries=1)
@@ -1718,9 +1718,15 @@ def has_search_criteria(criteria) -> bool:
 def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
                           icp_criteria: dict | None = None,
                           source_provider: str | None = None,
-                          email_finder_provider: str | None = None) -> LeadBatch:
+                          email_finder_provider: str | None = None,
+                          requested_leads: int | None = None) -> LeadBatch:
     """Create one AUTO_DISCOVERY_LEADS_PER_RUN-lead sourcing batch for the
     strategy, commit it and publish its chain. Returns the batch.
+
+    requested_leads: the batch's size when the caller paces it (the monthly
+    lead target, app/services/lead_target.py). None, the default and what
+    every other caller passes, is AUTO_DISCOVERY_LEADS_PER_RUN. A size below
+    1 is a ValueError: a caller with nothing to ask for starts no batch.
 
     Refuses, having created nothing:
       * NoSearchCriteria -- `icp_criteria` would not filter the search. There
@@ -1744,6 +1750,11 @@ def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
     email finding. When set, emails found by this provider are marked as verified."""
     from app.services import standing_enrollment  # noqa: PLC0415
 
+    if requested_leads is None:
+        requested_leads = AUTO_DISCOVERY_LEADS_PER_RUN
+    elif isinstance(requested_leads, bool) or not isinstance(requested_leads, int) \
+            or requested_leads < 1:
+        raise ValueError("requested_leads must be a whole number of at least 1")
     if not has_search_criteria(icp_criteria):
         raise NoSearchCriteria(f"no lead-search criteria for strategy {strategy_id}")
     standing_enrollment.lock_strategy(session, strategy_id)
@@ -1755,7 +1766,7 @@ def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
         summary["email_finder_provider"] = email_finder_provider
     batch = LeadBatch(
         strategy_id=strategy_id,
-        requested_leads=AUTO_DISCOVERY_LEADS_PER_RUN,
+        requested_leads=requested_leads,
         stage=BatchStage.SOURCING,
         icp_criteria_json=dict(icp_criteria),
         source_provider=source_provider or settings.lead_source_provider,
@@ -1782,11 +1793,32 @@ def start_discovery_batch(session: Session, strategy_id: uuid.UUID, *,
 DISCOVERY_STARTED = "started"
 DISCOVERY_SKIPPED = "skipped"
 DISCOVERY_NO_ICP = "no_icp"
+#: A strategy with a monthly lead target whose paced size came to 0: the
+#: month's target or the day's quota is met, or a ceiling leaves no room
+#: (app/services/lead_target.py). Nothing started.
+DISCOVERY_TARGET_MET = "target_met"
+DISCOVERY_OUTCOMES = (DISCOVERY_STARTED, DISCOVERY_SKIPPED, DISCOVERY_NO_ICP,
+                      DISCOVERY_TARGET_MET)
 
 
-def _discover_for(session: Session, strategy_id: uuid.UUID) -> str:
+def _discovery_result(counts: dict) -> dict:
+    """A discovery job's return. "started" and "skipped" always; every other
+    count only when it is not zero (M-103)."""
+    result = {"started": counts[DISCOVERY_STARTED], "skipped": counts[DISCOVERY_SKIPPED]}
+    result.update({key: value for key, value in counts.items()
+                   if value and key not in result})
+    return result
+
+
+def _discover_for(session: Session, strategy_id: uuid.UUID, *, now=None) -> str:
     """The daily job's step for ONE strategy: DISCOVERY_STARTED, _SKIPPED (a
-    batch is in flight) or _NO_ICP (no criteria on record; nothing started).
+    batch is in flight), _NO_ICP (no criteria on record; nothing started) or
+    _TARGET_MET (a monthly lead target is paced and asks for nothing now).
+
+    Monthly lead target (docs/features/monthly-lead-target.md): when the
+    deployment switch is on and the strategy has a target, the batch's size
+    is lead_target.paced_size at `now` (the real clock when None) instead of
+    AUTO_DISCOVERY_LEADS_PER_RUN. Otherwise nothing here changes.
 
     The criteria and the source are the Run Pipeline button's
     (pipeline_run.known_icp, business_dataset.choose_source): this job used
@@ -1797,8 +1829,10 @@ def _discover_for(session: Session, strategy_id: uuid.UUID) -> str:
     until the batch row is committed or, when nothing is started, until the
     rollback below. A DiscoveryPublishFailed propagates: the batch is already
     FAILED, and the task's retry starts a fresh one."""
+    from app.db.models import Strategy  # noqa: PLC0415
     from app.services import (  # noqa: PLC0415
         business_dataset,
+        lead_target,
         pipeline_run,
         standing_enrollment,
     )
@@ -1815,10 +1849,17 @@ def _discover_for(session: Session, strategy_id: uuid.UUID) -> str:
                 "auto_discover_leads no_icp strategy=%s action=skipped detail=no lead-search "
                 "criteria on record; run Find leads once to record them", strategy_id)
             return outcome
+        # None = not paced (no target, or the switch is off): the fixed size.
+        paced = lead_target.paced_size(session, session.get(Strategy, strategy_id),
+                                       now or datetime.now(timezone.utc))
+        if paced is not None and paced <= 0:
+            outcome = DISCOVERY_TARGET_MET
+            return outcome
         try:
             batch = start_discovery_batch(
                 session, strategy_id, icp_criteria=criteria,
-                source_provider=business_dataset.choose_source(session, criteria))
+                source_provider=business_dataset.choose_source(session, criteria),
+                requested_leads=paced)
         except DiscoveryInFlight:
             return outcome
         outcome = DISCOVERY_STARTED
@@ -1828,3 +1869,65 @@ def _discover_for(session: Session, strategy_id: uuid.UUID) -> str:
     finally:
         if outcome != DISCOVERY_STARTED:
             session.rollback()          # nothing was written; release the lock
+
+
+# --------------------------------------------------------------------------
+# Monthly lead target: the hourly top-up
+# (docs/features/monthly-lead-target.md). At the end of the file (M-77).
+# --------------------------------------------------------------------------
+
+DISCOVERY_PUBLISH_FAILED = "publish_failed"
+
+
+def lead_target_top_up_impl(session: Session, now=None) -> dict:
+    """Run the discovery step for every ACTIVE strategy that has a monthly
+    lead target, and for no other strategy. `{"enabled": False}` and nothing
+    else while the deployment switch is off.
+
+    The step is `_discover_for`, the daily job's own, so every refusal is the
+    same one: a batch in flight, no criteria on record, the strategy row lock,
+    and inside the chain the plan's lead room and the spend guard. A strategy
+    with no target is left to the daily job.
+
+    A batch whose chain could not be published is already FAILED
+    (start_discovery_batch); it is counted as `publish_failed` and the sweep
+    goes on to the next strategy. The next hour is the retry, and
+    lead_target.EXTRA_BATCHES_PER_DAY bounds how many such batches a day sees."""
+    from app.db.models import Product, Strategy  # noqa: PLC0415
+    from app.services import lead_target, sequence_engine  # noqa: PLC0415
+
+    if not lead_target.enabled(session):
+        return {"enabled": False}
+    now = now or datetime.now(timezone.utc)
+    strategy_ids = session.execute(
+        select(Strategy.id)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(Strategy.campaign_state == sequence_engine.CAMPAIGN_ACTIVE,
+               Strategy.monthly_lead_target.is_not(None))
+        .order_by(Strategy.created_at.asc())
+    ).scalars().all()
+
+    counts = dict.fromkeys((*DISCOVERY_OUTCOMES, DISCOVERY_PUBLISH_FAILED), 0)
+    for strategy_id in strategy_ids:
+        try:
+            counts[_discover_for(session, strategy_id, now=now)] += 1
+        except DiscoveryPublishFailed:
+            counts[DISCOVERY_PUBLISH_FAILED] += 1
+    return _discovery_result(counts)
+
+
+@celery_app.task(name="leadpilot.leads.lead_target_top_up", bind=True, max_retries=0)
+def lead_target_top_up(self):
+    """Hourly: top up every active strategy that has a monthly lead target.
+    Never retried: the next hour's run is the retry."""
+    session = SessionLocal()
+    try:
+        result = lead_target_top_up_impl(session)
+        logger.info("lead_target_top_up: %s", result)
+        return result
+    except Exception:
+        session.rollback()
+        logger.exception("lead_target_top_up failed")
+        raise
+    finally:
+        session.close()

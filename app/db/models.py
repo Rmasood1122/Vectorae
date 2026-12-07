@@ -1043,6 +1043,13 @@ class Strategy(TimestampMixin, Base):
     # before any work, which is what stops the two beats that overlap during a
     # Render deploy (M-37) from both paying a lead provider for the same day.
     auto_run_last_fired_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # --- Monthly lead target (migration 0127) -----------------------------
+    # NULL = no target, which is every strategy that exists today: the
+    # discovery job then sources its fixed size, as before. A number is paced
+    # across the month by app/services/lead_target.py, and only while the
+    # deployment setting `lead_target_enabled` is on
+    # (docs/features/monthly-lead-target.md).
+    monthly_lead_target: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # M8-C2: winning variant set by auto-promotion. Affects FUTURE message
     # rendering only — in-flight rows (sent_at IS NOT NULL) are never touched.
