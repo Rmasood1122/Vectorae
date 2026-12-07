@@ -36,7 +36,8 @@ RATE_LIMIT_SETTING = "RATE_LIMIT_STRATEGIES"
 def create(db: Session, user: User, product_id: uuid.UUID, *,
            flow_type: FlowType | None = None, max_budget_usd: float | None = None,
            service_area=None, local_offer: str | None = None,
-           autopilot=None, request: Request | None = None) -> Strategy:
+           autopilot=None, request: Request | None = None,
+           icp_criteria_json: dict | None = None) -> Strategy:
     """Create a strategy and enqueue its research pipeline, or raise
     HTTPException (404/402/422/429/403) with the detail the web app shows.
 
@@ -87,7 +88,8 @@ def create(db: Session, user: User, product_id: uuid.UUID, *,
     forecast = spend_guard_api.guard_new_strategy(db, user, flow_type, steps_per_phase)
     strategy = Strategy(product_id=product.id, flow_type=flow_type,
                         budget_micros=budget_micros, steps_per_phase=steps_per_phase,
-                        service_area_json=service_area_json, local_offer=offer)
+                        service_area_json=service_area_json, local_offer=offer,
+                        icp_criteria_json=icp_criteria_json)
     db.add(strategy)
     db.commit()
     db.refresh(strategy)
