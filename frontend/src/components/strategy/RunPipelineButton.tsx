@@ -18,7 +18,7 @@ export function RunPipelineButton({ strategyId, disabled }: RunPipelineButtonPro
   const { data: icpData } = useQuery({
     queryKey: ["strategy-icp", strategyId],
     queryFn: () => getIcp(strategyId),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,  // Always fetch fresh to reflect auto-selected ICP
   });
 
   const runMutation = useMutation({
