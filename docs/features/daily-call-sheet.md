@@ -62,7 +62,15 @@ when all of these hold:
    list, read at the moment the sheet is built. A phone stored in another
    format is still matched, and so is the same US number written with or
    without the leading 1 or with an extension (`do_not_call.phone_forms`),
-   which is what a "do not call" press lists.
+   which is what a "do not call" press lists;
+5. it is not on the account's own exclusion list (`guardrails`), when that
+   list is switched on for the deployment (`guardrails_enabled`). The list
+   is read when the sheet is built, for this account's rows only, with the
+   lead's phone, email address, LinkedIn profile, company and domain; the
+   phone is asked under each spelling of the number. Any reason keeps the
+   lead off the sheet (customer, competitor, do not contact). Before
+   2026-12-07 the list was read only once, when a lead was kept for calling,
+   so a lead excluded later was still listed with its phone.
 
 Order: call score, highest first; then the older lead; then the id.
 
@@ -292,16 +300,43 @@ local date to `call_sheet.send_daily`, which works in this order:
    it costs later runs nothing. Re-sends come first; at most 50 are listed
    and the rest wait for the next date. The call score is not stored, so it
    cannot be a filter in the query: one run scores at most 2,000 never-listed
-   leads, newest first, 200 at a time. Of those at or above the bar at most
-   200, best first, are screened for suppression. When more exist than were
-   read, the mail says "at least" for the number waiting.
+   leads, 200 at a time, in two reads ("The read is bounded", below). Of
+   those at or above the bar at most 200, best first, are screened for
+   suppression and exclusion. When more passed the bar than were screened,
+   the mail says "at least" for the number waiting. When the run stopped
+   before it had scored every waiting lead, the mail says "Not every lead
+   was read today" and promises nothing about the rest.
 6. Render once and send the same message to each recipient, one message per
    address. A refused recipient is counted and the others are still sent.
 7. If at least one message went out, write a `call_sheet_items` row per new
    lead (date first listed, whether its phone was shown) and mark re-sent
    leads as shown. If none went out, write no item.
 8. Finish the run row: `sent`, `empty` (mailed, no lead to list) or `failed`
-   (no message went out), with the counts in `result_json`.
+   (no message went out), with the counts in `result_json`, and
+   `scan_resume`: where the read stopped (a time and a lead id), or null.
+
+### The read is bounded
+
+A lead under the bar leaves no row, so it is waiting again on the next run.
+Until 2026-12-07 a run scored the newest 2,000 waiting leads and nothing
+else: on an account with more than 2,000 waiting leads under the bar, the
+same leads filled every run and an older lead that qualified was never
+scored, while the mail said more leads "will be listed tomorrow".
+
+Now a run makes two reads (`call_sheet.scan`):
+
+1. the newest 1,000 waiting leads, on every run, so a new lead is scored on
+   the first run after it arrives;
+2. up to 1,000 more, going on from where the last run that mailed a sheet
+   stopped (`call_sheet.last_resume` reads that run's `scan_resume`). When
+   this read reaches the oldest lead, `scan_resume` is null and the next run
+   starts again just under the newest 1,000.
+
+So with N waiting leads, every one of them is scored at least once in about
+(N - 1,000) / 1,000 runs, rounded up. An account with 2,000 or fewer has all
+of them scored on every run, as before. A run that mailed nothing (`failed`)
+does not move the place. The preview reads the place and moves nothing. The
+split in half is the builder's.
 
 What follows from that order:
 
@@ -428,10 +463,15 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
   selectable.** It is held at `flagged` for the title (`no_named_role`), and
   rule 1 takes `verified` and call-only leads only. The call score does not
   change who is selectable. The email gate that holds it was not changed.
-- **One run scores at most 2,000 never-listed leads, newest first.** A lead
-  older than the newest 2,000 never-listed ones is not scored on that run.
-  Every lead under the bar is scored again on every run, because no score is
-  stored. This was not timed against a large account.
+- **One run scores at most 2,000 never-listed leads.** A lead older than the
+  newest 1,000 waits for the second read to reach it ("The read is
+  bounded"): about one run per 1,000 waiting leads. Every lead under the bar
+  is scored again each time it is reached, because no score is stored. This
+  was not timed against a large account, and the order uses `created_at`:
+  two leads with the same time are ordered by id.
+- **The exclusion check costs one query per lead on the sheet's candidate
+  list**, and one more per other spelling of its phone, when the list is
+  switched on.
 - **A late start sends nothing that day** ("When it is sent").
 - **Each lead once** means once per lead id. The same business sourced under
   two strategies is two leads and is listed twice.
@@ -451,7 +491,8 @@ Nothing below is done by the code. All of it is the founder's to do, in order.
 `tests/test_call_script.py`, `tests/test_call_score.py`,
 `tests/test_call_sheet_selection.py`, `tests/test_call_sheet_render.py`,
 `tests/test_call_sheet_delivery.py`, `tests/test_call_sheet_schedule.py`,
-`tests/test_call_sheet_migration.py`, `tests/test_call_sheet_preview.py` —
+`tests/test_call_sheet_migration.py`, `tests/test_call_sheet_preview.py`,
+`tests/test_call_sheet_scan_rotation.py`, `tests/test_call_sheet_exclusions.py` —
 offline, no clock read, made-up data.
 The schedule tests pin the clock for a winter date, a summer date and both
 changeover days of 2027.

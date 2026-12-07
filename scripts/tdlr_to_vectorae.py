@@ -109,33 +109,67 @@ def norm_header(text: str) -> str:
 
 #: Words that make a header a phone-number column at all.
 _PHONE_WORDS = ("phone", "telephone", "tel", "mobile", "cell", "cellular")
-#: Words that make it somebody's OWN phone. Any of these wins over "business":
+#: Words that make it somebody's OWN phone, found anywhere in the header
+#: ("HomePhone", "BUSINESSOWNERPHONE"). Any of these wins over "business":
 #: "Business Owner Phone" and "Business Mobile" are personal.
 _PERSONAL_WORDS = ("owner", "personal", "home", "mobile", "cell", "cellular", "residence",
-                   "residential", "private")
+                   "residential", "private", "wireless", "proprietor", "qualifier",
+                   "individual", "emergency")
+#: The same, for words short enough to sit inside another word: these count
+#: only as a word of their own ("Business Hm Phone", not "Business Name").
+_PERSONAL_TOKENS = ("mob", "cel", "hm", "res", "direct", "after", "afterhours")
 #: Words that mean the column is not a number to call.
 _NOT_A_NUMBER = ("type", "ext", "extension", "fax", "code")
+#: Every word a header may hold and still be taken BY ITSELF as the business
+#: line. A header that says business and anything else ("Business Contact
+#: Phone", "Business Phone Alt") does not say whose line it is: it is
+#: "unknown", used only when the operator names it.
+_BUSINESS_LINE_WORDS = frozenset({"business", "phone", "telephone", "tel", "number", "no",
+                                  "num", "main", "office", "line", "primary"})
+#: The same headers written as one word ("BUSINESSPHONE").
+_BUSINESS_LINE_SQUASHED = frozenset({"businessphone", "businessphonenumber",
+                                     "businessphoneno", "businesstelephone",
+                                     "businesstelephonenumber", "businesstel"})
+
+
+def _header_words(header: str) -> tuple[list[str], str]:
+    """(the header's words, the header with nothing but letters and digits).
+    "BusinessPhoneExt" is three words: a capital after a small letter starts
+    one. "BUSINESSPHONEEXT" cannot be split and is one."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", header or "")
+    return norm_header(spaced).split(), norm_header(header).replace(" ", "")
+
+
+def says_personal(header: str) -> bool:
+    """Does the header say the column is somebody's own? Asked of ANY column,
+    phone word or not: "Owner Number" and "Home Ph" are still the owner's."""
+    tokens, squashed = _header_words(header)
+    return (any(word in squashed for word in _PERSONAL_WORDS)
+            or any(t in _PERSONAL_TOKENS for t in tokens))
 
 
 def phone_kind(header: str) -> str | None:
     """What a header says about a phone column:
 
-    "business"  it says business phone -- the only kind taken by itself;
+    "business"  it says business phone and nothing else -- the only kind
+                taken by itself;
     "personal"  an owner / personal / home / mobile / cell phone -- never used;
     "unknown"   a phone, but the header does not say whose ("Phone Number",
-                "Office Phone") -- used only when the operator names it;
+                "Office Phone", "Business Contact Phone") -- used only when
+                the operator names it;
     None        not a phone-number column.
     """
-    norm = norm_header(header)
-    tokens = norm.split()
-    squashed = norm.replace(" ", "")
-    if any(t in _NOT_A_NUMBER for t in tokens) or "fax" in squashed:
+    tokens, squashed = _header_words(header)
+    if (any(t in _NOT_A_NUMBER for t in tokens) or "fax" in squashed
+            or squashed.endswith(("phoneext", "phoneextension", "telext"))):
         return None
     if not (any(t in _PHONE_WORDS for t in tokens) or "phone" in squashed):
         return None
-    if any(word in squashed for word in _PERSONAL_WORDS):
+    if says_personal(header):
         return "personal"
-    return "business" if "business" in squashed else "unknown"
+    plain = ("business" in tokens and all(t in _BUSINESS_LINE_WORDS for t in tokens)) \
+        or squashed in _BUSINESS_LINE_SQUASHED
+    return "business" if plain else "unknown"
 
 
 class PhoneChoice:
@@ -155,8 +189,9 @@ def pick_phone_column(headers: list[str], named: str | None,
 
     Without `named`: the first column headed as a business phone, else none.
     With `named` (the operator's own word that the column is a business
-    line): that column -- unless its header says it is an owner or personal
-    phone, which is refused."""
+    line): that column -- unless its header says it is an owner's or a
+    personal one, which is refused whether or not the header has a phone
+    word ("Owner Number")."""
     kinds = {h: phone_kind(h) for h in headers}
     header: str | None = None
     basis = "none"
@@ -166,7 +201,7 @@ def pick_phone_column(headers: list[str], named: str | None,
         if header is None:
             raise ColumnError(f'{flag} "{named}": no such column. '
                               f"Columns are: {', '.join(headers)}")
-        if kinds[header] == "personal":
+        if kinds[header] == "personal" or says_personal(header):
             raise ColumnError(f'{flag} "{header}": an owner or personal phone column is '
                               "never used. Only a business phone may be written.")
         basis = "business" if kinds[header] == "business" else "named"

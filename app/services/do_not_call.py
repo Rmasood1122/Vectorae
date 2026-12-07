@@ -34,6 +34,7 @@ ResourceNotFoundError (404).
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 
 from fastapi import HTTPException
@@ -65,31 +66,67 @@ LEDGER_DETAIL = "do not call request recorded by a caller"
 #: outside them ("N/A", "call office", "12345") must never reach the shared
 #: list, where it would match every lead of every account carrying that text.
 MIN_DIGITS, MAX_DIGITS = 7, 15
-_EXTENSION = re.compile(r"\s*(?:extension|ext\.?|x|#)\s*\d{1,8}\s*$", re.IGNORECASE)
+_EXTENSION = re.compile(
+    r"[\s,;]*(?:extension|extn|ext|x|#|p|opt(?:ion)?)\s*[.:]?\s*\d{1,8}\s*$", re.IGNORECASE)
 _BETWEEN_NUMBERS = re.compile(r"\s*(?:[/;,|]|\bor\b)\s*", re.IGNORECASE)
+#: What a value holding ONE number and nothing else is made of.
+_ONLY_A_NUMBER = re.compile(r"[0-9+().\-\s]+")
+#: A number in the North American shape, standing alone inside other text:
+#: an optional 1, then area code and exchange that never start with 0 or 1.
+_US_NUMBER_IN_TEXT = re.compile(
+    r"(?<![0-9])(?:\+?1[\s.\-]*)?\(?[2-9][0-9]{2}\)?[\s.\-]*[2-9][0-9]{2}[\s.\-]*[0-9]{4}"
+    r"(?![0-9])")
+#: An international call prefix written before a US number: 00 or 011, then 1.
+_DIALLED_ABROAD = re.compile(r"(?:00|011)(1[2-9][0-9]{9})")
 
 
 def _digits(text: str) -> str:
     return re.sub(r"[^0-9]", "", _EXTENSION.sub("", text))
 
 
+def _numbers_in(raw: str) -> list[str]:
+    """The digits of each phone number in one value, [] when there is none.
+
+    A value that is only a number (digits and phone punctuation, once an
+    extension is cut off) is that number. Anything else -- words, a second
+    number, a stray "or 0199", "(office 2)" -- is searched for numbers in the
+    US shape, so the extra digits are never glued onto the number. A value
+    that opens with another country's code is never searched that way."""
+    base = _EXTENSION.sub("", raw).strip()
+    digits = re.sub(r"[^0-9]", "", base)
+    if _ONLY_A_NUMBER.fullmatch(base) and len(digits) <= MAX_DIGITS:
+        abroad = _DIALLED_ABROAD.fullmatch(digits)
+        return [abroad.group(1) if abroad else digits]
+    if not (raw.startswith("+") and not raw.startswith("+1")):
+        found = [re.sub(r"[^0-9]", "", match) for match in _US_NUMBER_IN_TEXT.findall(raw)]
+        if found:
+            return found
+    return [digits]
+
+
 def phone_forms(phone: str | None) -> list[str]:
     """Every '+digits' form `phone` is listed under, the number as written
     first; [] when the value holds no phone number.
 
-    * an extension ("x12", "ext 4") is dropped: the base number is the phone;
-    * two numbers in one value ("A / B") are both listed, but only when each
-      part is a whole number on its own -- "512/555-0142" is one number;
+    * an extension ("x12", "ext 4", "Ext: 12", "p12", "opt 2") is dropped:
+      the base number is the phone;
+    * two numbers in one value ("A / B", "A B", "o: A c: B") are both listed;
+      "512/555-0142" is one number;
+    * words and loose digits beside a US number ("or 0199", "(office 2)")
+      are left out, never joined to it;
+    * "001" or "011" before a US number is the way it is dialled from abroad,
+      not part of it;
+    * digits in another script's forms (full-width) are read as digits;
     * ten digits, and eleven that start with 1, are the same US number, so
       each gives both spellings. A ten-digit number of another country gains
       a '+1' twin it does not need; that errs towards not calling.
     """
-    raw = (phone or "").strip()
+    raw = unicodedata.normalize("NFKC", phone or "").strip()
     if not raw:
         return []
     parts = [_digits(part) for part in _BETWEEN_NUMBERS.split(raw) if part.strip()]
     if len(parts) < 2 or not all(10 <= len(part) <= MAX_DIGITS for part in parts):
-        parts = [_digits(raw)]
+        parts = _numbers_in(raw)
     forms: list[str] = []
     for digits in parts:
         if not MIN_DIGITS <= len(digits) <= MAX_DIGITS:

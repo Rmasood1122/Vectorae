@@ -21,12 +21,24 @@ All of it happens in one database transaction.
 
 1. **The phone is listed.** A row is added to `suppression_list`, reason
    `do_not_call_request`, for each form `do_not_call.phone_forms` gives:
-   - the number as `+digits`, with any extension (`x12`, `ext 4`) removed;
+   - the number as `+digits`, with any extension (`x12`, `ext 4`, `Ext: 12`,
+     `p12`, `opt 2`) removed;
    - for ten digits, or eleven starting with 1, **both** spellings of the
      same US number (`+15125550142` and `+5125550142`). Every send path asks
      `is_suppressed`, which compares digits, so a lead that stores the other
      spelling is blocked only if both are on the list;
-   - each number, when the field holds two whole numbers (`A / B`).
+   - each number, when the field holds two whole numbers (`A / B`, `A B`,
+     `o: A c: B`).
+
+   **Messy values** (changed 2026-12-07). A value that is not only a number
+   is searched for numbers in the US shape, so words and loose digits beside
+   one are left out and never joined to it: `512-555-0142 Ext: 12`,
+   `512-555-0142 or 0199` and `512-555-0142 (office 2)` all list
+   `512-555-0142`. Before, the first was listed as `+512555014212`: the press
+   answered "recorded" and the real number was not on the list. `001` or
+   `011` before a US number is dropped, and full-width digits are read as
+   digits. A value that opens with another country's code (`+44 ...`) is
+   never searched for a US number.
 
    A form that is already listed, in any format, is not added again.
 2. **A dated record is written**, unless the number as written was already
@@ -126,6 +138,12 @@ the lead id, whether a row was added and what was done to outreach.
   is left out of the call sheet after a press on the plain number
   (`call_sheet._not_suppressed`), but the other send paths ask
   `is_suppressed`, which reads the extension as part of the number.
+- **A number of another country with words or loose digits beside it** is
+  still read as all the digits in the value (`+44 20 7946 0958 office 2`
+  gains the 2). Only the US shape is searched for.
+- **A US number written inside another country's number is not guarded
+  against** when the value has no `+`: ten digits standing alone in the US
+  shape are read as a US number.
 - **The 7 and 15 digit bounds are the builder's.** They are not a check that
   the number exists.
 - **A lead in `proposal_sent` cannot be moved anywhere** (GAP-LV-11). Its
@@ -139,7 +157,7 @@ the lead id, whether a row was added and what was done to outreach.
 
 ## Tests
 
-`python3 -m pytest tests/test_do_not_call.py -q`
+`python3 -m pytest tests/test_do_not_call.py tests/test_phone_forms_messy.py -q`
 
 Success path (reads both rows), second press, already listed in another
 format, another account and unknown id (same 404), no phone, a verified lead

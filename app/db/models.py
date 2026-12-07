@@ -7402,8 +7402,9 @@ class CallSheetRun(Base):
     (docs/features/daily-call-sheet.md). The unique (owner_id, run_date) pair
     is the daily job's only lock: the row is committed BEFORE any mail is
     sent, so a second run on that date sends nothing
-    (app/services/call_sheet.py send_daily). `result_json` holds counts only:
-    no address, no phone, no name."""
+    (app/services/call_sheet.py send_daily). `result_json` holds counts and
+    `scan_resume` (where the run's read stopped: a time and a lead id, read
+    by the next run): no address, no phone, no name."""
 
     __tablename__ = "call_sheet_runs"
     __table_args__ = (

@@ -51,6 +51,7 @@ from app.services import (
     do_not_call,
     domain_lookup,
     email_sender,
+    guardrails,
     lead_status,
     lead_timezone,
     person_names,
@@ -70,15 +71,21 @@ MAX_PRINTED_CHARS = 200
 #: lead (two or three queries each), so the run's work is bounded by this, not
 #: by how many leads the account has at or above the bar.
 CANDIDATE_CAP = 200
-#: Most never-listed leads one run reads and scores, newest first. The call
-#: score is worked out from the record, not stored, so it cannot be filtered
-#: in the query: this bounds the read instead.
+#: Most never-listed leads one run reads and scores. The call score is worked
+#: out from the record, not stored, so it cannot be filtered in the query:
+#: this bounds the read instead. Half is spent on the newest leads, on every
+#: run; the rest goes on from where the last run stopped (`scan`).
 SCAN_CAP = 2000
+#: The key in a run row's `result_json` for where its read stopped.
+SCAN_RESUME = "scan_resume"
 _SCAN_PAGE = 200
 
 HIDDEN_NOT_CLEARED = "Phone hidden: calling in this state is not cleared yet."
 HIDDEN_STATE_UNKNOWN = "Phone hidden: this lead's state is not on record."
 HIDDEN_NOT_US_NUMBER = "Phone hidden: the number on record is not a US number."
+
+UNREAD_LINE = ("Not every lead was read today. The rest are read on the next runs, "
+               "and any that reach the bar are listed then.")
 
 FOOTER: tuple[str, ...] = (
     "These numbers have not been checked against any Do Not Call list or for phone type "
@@ -248,17 +255,22 @@ def _rank(scored: list[tuple[int, Any, uuid.UUID]]) -> list[uuid.UUID]:
 
 
 def _scored(db: Session, query, icps: Mapping[uuid.UUID, dict], bar: int,
-            most: int | None = None) -> tuple[list[tuple[int, Any, uuid.UUID]], int, int]:
+            most: int | None = None, seen: set[uuid.UUID] | None = None,
+            ) -> tuple[list[tuple[int, Any, uuid.UUID]], int, int, Lead | None]:
     """(leads of `query` at or above `bar` as (score, created_at, id), how
-    many scored in the NEAR_MISS_SPAN points under it, how many were read).
+    many scored in the NEAR_MISS_SPAN points under it, how many were read,
+    the last lead scored).
 
     `query` must be ordered. It is read a page at a time with LIMIT and
     OFFSET -- plain SQL, the same on SQLite and PostgreSQL -- and only three
     values per lead are kept, so memory is one page of leads. At most `most`
     leads are scored; a row read past that only shows there are more. A lead
-    is counted once even if a row added meanwhile moves it to the next page."""
+    is counted once even if a row added meanwhile moves it to the next page;
+    a lead in `seen` (scored by an earlier read of the same run) is passed
+    over and not counted."""
     passed: list[tuple[int, Any, uuid.UUID]] = []
-    seen: set[uuid.UUID] = set()
+    seen = set() if seen is None else seen
+    last: Lead | None = None
     near = read = offset = 0
     while most is None or read <= most:
         page = db.execute(query.limit(_SCAN_PAGE).offset(offset)).scalars().all()
@@ -266,10 +278,11 @@ def _scored(db: Session, query, icps: Mapping[uuid.UUID, dict], bar: int,
         for lead in page:
             if lead.id in seen:
                 continue
-            seen.add(lead.id)
             read += 1
             if most is not None and read > most:
                 break
+            seen.add(lead.id)
+            last = lead
             total = score_of(lead, icps.get(lead.strategy_id)).total
             if total >= bar:
                 passed.append((total, _age(lead), lead.id))
@@ -277,7 +290,7 @@ def _scored(db: Session, query, icps: Mapping[uuid.UUID, dict], bar: int,
                 near += 1
         if len(page) < _SCAN_PAGE:
             break
-    return passed, near, read
+    return passed, near, read, last
 
 
 def _load(db: Session, owner_id: uuid.UUID, lead_ids: Sequence[uuid.UUID]) -> list[Lead]:
@@ -290,15 +303,32 @@ def _load(db: Session, owner_id: uuid.UUID, lead_ids: Sequence[uuid.UUID]) -> li
     return [found[lead_id] for lead_id in lead_ids if lead_id in found]
 
 
-def _not_suppressed(db: Session, leads: Sequence[Lead]) -> list[Lead]:
-    """`leads` without the suppressed ones. Suppression is read now, at call
-    time, for every identifier the lead has.
+def _excluded(db: Session, owner_id: uuid.UUID, lead: Lead, forms: set[str]) -> bool:
+    """Is this lead on the account's own exclusion list (guardrails)? Asked
+    with the lead's identifiers as stored and, because that list compares a
+    phone digit for digit, once more for each other spelling of its number."""
+    if guardrails.exclusion_for_lead(db, lead, user_id=owner_id) is not None:
+        return True
+    return any(guardrails.find_match(db, owner_id, phone=form) is not None
+               for form in sorted(forms))
+
+
+def _not_suppressed(db: Session, leads: Sequence[Lead],
+                    owner_id: uuid.UUID | None = None) -> list[Lead]:
+    """`leads` without the suppressed and the excluded ones. Both lists are
+    read now, at call time, for every identifier the lead has.
 
     The phone is asked twice. First in one query for every lead, under every
     form `do_not_call.phone_forms` gives: a "do not call" number is one number
     with or without the US country code or an extension, and `is_suppressed`
     alone compares the digits as written. Then `is_suppressed`, which also
-    reads the email, the LinkedIn profile and rows stored in an old format."""
+    reads the email, the LinkedIn profile and rows stored in an old format.
+
+    Last, when the exclusion list is switched on for the deployment, the
+    account's own list (`owner_id`'s rows only, R-C4): the find-emails stage
+    reads it once, and a lead can be excluded after that. Any reason keeps a
+    lead off the sheet -- a customer or a competitor is not cold-called
+    either. A database error is raised, so the run fails with nothing mailed."""
     from app.workers.lead_tasks import is_suppressed  # noqa: PLC0415
 
     forms = {lead.id: set(do_not_call.phone_forms(lead.phone)) for lead in leads}
@@ -308,13 +338,16 @@ def _not_suppressed(db: Session, leads: Sequence[Lead]) -> list[Lead]:
         listed.update(db.execute(
             select(SuppressionEntry.phone)
             .where(SuppressionEntry.phone.in_(wanted[start:start + 500]))).scalars())
-    return [
+    kept = [
         lead for lead in leads
         if (lead.phone or "").strip()
         and not forms[lead.id] & listed
         and not is_suppressed(db, email=lead.email, phone=lead.phone,
                               linkedin=lead.linkedin_url)
     ]
+    if owner_id is None or not kept or not guardrails.enabled(db):
+        return kept
+    return [lead for lead in kept if not _excluded(db, owner_id, lead, forms[lead.id])]
 
 
 def select_leads(db: Session, owner_id: uuid.UUID, threshold: int) -> list[Lead]:
@@ -322,41 +355,108 @@ def select_leads(db: Session, owner_id: uuid.UUID, threshold: int) -> list[Lead]
     `threshold`, best first, suppressed leads left out. No limit and no
     memory of what was listed before: the daily run uses `scan`, which has
     both."""
-    passed, _, _ = _scored(db, _candidates(owner_id).order_by(Lead.created_at.desc(), Lead.id),
-                           _icps(db, owner_id), threshold)
-    return _not_suppressed(db, _load(db, owner_id, _rank(passed)))
+    passed, _, _, _ = _scored(db, _candidates(owner_id).order_by(Lead.created_at.desc(), Lead.id),
+                              _icps(db, owner_id), threshold)
+    return _not_suppressed(db, _load(db, owner_id, _rank(passed)), owner_id)
 
 
 @dataclass(frozen=True)
 class Scan:
     """What one run read: the leads the next sheet may list, the item row of
     each lead listed before, whether more never-listed leads exist than were
-    read, and how many never-listed leads scored just under the bar."""
+    read or screened, how many never-listed leads scored just under the bar,
+    whether the read stopped before the oldest lead (`unread`), and where the
+    next run goes on from (`resume`, None = from the newest lead)."""
 
     leads: list[Lead]
     items: dict[uuid.UUID, CallSheetItem]
     capped: bool
     near_misses: int
+    unread: bool = False
+    resume: dict | None = None
+    #: More leads passed the bar than one run screens: those are known to
+    #: qualify, so the mail may say they will be listed.
+    over_cap: bool = False
+
+
+def _stopped_at(lead: Lead | None) -> dict | None:
+    """Where a read stopped, as stored on the run row: a time and an id,
+    nothing about the lead."""
+    if lead is None or lead.created_at is None:
+        return None
+    return {"created_at": lead.created_at.isoformat(), "id": str(lead.id)}
+
+
+def _older_than(place: object):
+    """The SQL condition "comes after `place` in the scan order" (newest
+    first, then id), or None when `place` is not one `_stopped_at` wrote."""
+    try:
+        at = datetime.fromisoformat(place["created_at"])  # type: ignore[index]
+        lead_id = uuid.UUID(place["id"])  # type: ignore[index]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return or_(Lead.created_at < at, and_(Lead.created_at == at, Lead.id > lead_id))
+
+
+def last_resume(db: Session, owner_id: uuid.UUID) -> dict | None:
+    """Where this account's last run that mailed a sheet stopped reading. A
+    run that failed, or is still claimed, does not move the place: the leads
+    it read were shown to nobody."""
+    stored = db.execute(
+        select(CallSheetRun.result_json)
+        .where(CallSheetRun.owner_id == owner_id,
+               CallSheetRun.status.in_((RUN_SENT, RUN_EMPTY)))
+        .order_by(CallSheetRun.run_date.desc()).limit(1)).scalar_one_or_none()
+    place = stored.get(SCAN_RESUME) if isinstance(stored, dict) else None
+    return place if _older_than(place) is not None else None
 
 
 def scan(db: Session, owner_id: uuid.UUID, threshold: int, cleared: frozenset[str],
-         cap: int | None = None, scan_cap: int | None = None) -> Scan:
+         cap: int | None = None, scan_cap: int | None = None,
+         resume: dict | None = None) -> Scan:
     """Read, score and screen this account's leads for the next sheet.
 
     A lead whose phone was already shown is never read again: the exclusion is
     part of the query. A lead listed with its phone hidden is read back only
     to see whether its phone may be shown now. The call score is not stored,
-    so never-listed leads are scored here: at most `scan_cap` of them, newest
-    first, a page of 200 at a time. Of those at or above the bar at most `cap`, best
-    first, are loaded and screened for suppression."""
+    so never-listed leads are scored here, at most `scan_cap` of them, a page
+    of 200 at a time, in two reads:
+
+    1. the newest, half of `scan_cap`, on every run: a new lead is scored on
+       the first run after it arrives;
+    2. the rest, going on from `resume` -- where the last run stopped -- or,
+       with no `resume`, from the end of read 1.
+
+    A lead under the bar leaves no row, so without read 2 the same newest
+    leads would fill every run and an older lead would never be scored. When
+    read 2 stops at the cap, `Scan.resume` is where; when it reaches the
+    oldest lead it is None, and the next run starts again below the newest.
+    An account with no more than `scan_cap` waiting leads has all of them
+    scored on every run. Of the leads at or above the bar at most `cap`, best
+    first, are loaded and screened for suppression and exclusion."""
     cap = CANDIDATE_CAP if cap is None else max(0, cap)
     scan_cap = SCAN_CAP if scan_cap is None else max(0, scan_cap)
     icps = _icps(db, owner_id)
     listed_before = select(CallSheetItem.lead_id).where(CallSheetItem.owner_id == owner_id)
-    passed, near, read = _scored(
-        db, _candidates(owner_id).where(Lead.id.notin_(listed_before))
-        .order_by(Lead.created_at.desc(), Lead.id), icps, threshold, most=scan_cap)
-    capped = read > scan_cap or len(passed) > cap
+    waiting = (_candidates(owner_id).where(Lead.id.notin_(listed_before))
+               .order_by(Lead.created_at.desc(), Lead.id))
+    seen: set[uuid.UUID] = set()
+    newest = scan_cap // 2
+    passed, near, read, last = _scored(db, waiting, icps, threshold, most=newest, seen=seen)
+    unread = False
+    next_place: dict | None = None
+    if read > newest:
+        after = _older_than(resume)
+        if after is None:
+            after = _older_than(_stopped_at(last))
+        rest = waiting if after is None else waiting.where(after)
+        more, near_more, read_more, last_more = _scored(
+            db, rest, icps, threshold, most=scan_cap - newest, seen=seen)
+        passed += more
+        near += near_more
+        unread = read_more > scan_cap - newest
+        next_place = _stopped_at(last_more) if unread else None
+    capped = unread or len(passed) > cap
     unlisted = _load(db, owner_id, _rank(passed)[:cap])
 
     hidden = db.execute(
@@ -373,8 +473,9 @@ def scan(db: Session, owner_id: uuid.UUID, threshold: int, cleared: frozenset[st
     showable = showable[:MAX_LEADS_PER_SHEET]
     items = {lead.id: item for _, lead, item in showable}
     resend = [lead for _, lead, _ in showable]
-    return Scan(leads=_not_suppressed(db, [*resend, *unlisted]), items=items,
-                capped=capped, near_misses=near)
+    return Scan(leads=_not_suppressed(db, [*resend, *unlisted], owner_id), items=items,
+                capped=capped, near_misses=near, unread=unread, resume=next_place,
+                over_cap=len(passed) > cap)
 
 
 def sheet_candidates(db: Session, owner_id: uuid.UUID, threshold: int,
@@ -553,11 +654,14 @@ def _count(number: int, one: str, many: str) -> str:
 
 
 def render(entries: Sequence[SheetEntry], *, run_date: date, threshold: int, near_misses: int,
-           held_over: int = 0, held_over_is_floor: bool = False) -> tuple[str, str, str]:
+           held_over: int = 0, held_over_is_floor: bool = False,
+           unread: bool = False) -> tuple[str, str, str]:
     """(subject, html, text). Pure. The subject carries the date and a count
     only; the body has no link, no image and nothing that tracks.
-    `held_over_is_floor` says the run did not read every waiting lead, so the
-    number is printed as "at least"."""
+    `held_over_is_floor` says more leads passed the bar than the run
+    screened, so the number is printed as "at least". `unread` says the run
+    stopped before it had scored every waiting lead: nothing is known about
+    the rest, so the mail says only that, and promises no lead."""
     day = run_date.isoformat()
     total = len(entries)
     if total:
@@ -577,6 +681,9 @@ def render(entries: Sequence[SheetEntry], *, run_date: date, threshold: int, nea
         if threshold > 0:
             head.append(f"{_count(near_misses, 'lead', 'leads')} scored from "
                         f"{max(0, threshold - NEAR_MISS_SPAN)} to {threshold - 1}.")
+
+    if unread:
+        head.append(UNREAD_LINE)
 
     blocks = [head]
     blocks += [_entry_lines(entry, i, total) for i, entry in enumerate(entries, start=1)]
@@ -686,6 +793,8 @@ class Sheet:
     near_misses: int
     held_over: int
     capped: bool
+    #: Where the next run's read goes on from (`scan`); None = the newest lead.
+    resume: dict | None = None
 
 
 def compose(db: Session, owner_id: uuid.UUID, today: date) -> Sheet:
@@ -694,15 +803,16 @@ def compose(db: Session, owner_id: uuid.UUID, today: date) -> Sheet:
     cannot show a text the run would not mail."""
     bar = threshold(settings.call_sheet_score_threshold)
     cleared = cleared_states(settings.call_sheet_states_cleared)
-    found = scan(db, owner_id, bar, cleared)
+    found = scan(db, owner_id, bar, cleared, resume=last_resume(db, owner_id))
     new, resend, held_over = partition(found.leads, found.items, cleared)
     entries = build_entries(db, [*resend, *new], cleared)
     subject, html, text = render(entries, run_date=today, threshold=bar,
                                  near_misses=found.near_misses, held_over=held_over,
-                                 held_over_is_floor=found.capped)
+                                 held_over_is_floor=found.over_cap, unread=found.unread)
     return Sheet(subject=subject, html=html, text=text, entries=entries, new=new,
                  resend=resend, items=found.items, threshold=bar, cleared=cleared,
-                 near_misses=found.near_misses, held_over=held_over, capped=found.capped)
+                 near_misses=found.near_misses, held_over=held_over, capped=found.capped,
+                 resume=found.resume)
 
 
 class NotConfigured(Exception):
@@ -843,6 +953,8 @@ def send_daily(db: Session, today: date, *,
         "leads_new": len(new), "leads_resent": len(resend),
         "phones_shown": shown, "phones_hidden": len(entries) - shown,
         "near_misses": near, "held_over": held_over,
+        # A time and an id, read back by `last_resume` on the next run.
+        SCAN_RESUME: sheet.resume,
     }
     status = RUN_FAILED if not sent else (RUN_SENT if entries else RUN_EMPTY)
     run.status = status

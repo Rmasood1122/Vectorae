@@ -334,14 +334,20 @@ def test_no_address_name_or_number_reaches_a_log(db_session, strategy, switched_
 
 
 def test_the_stored_result_holds_only_counts(db_session, strategy, switched_on):
+    """Counts, and one key that is not a count: `scan_resume`, where the
+    run's read stopped (None here: every waiting lead was read). Requirement
+    changed 2026-12-07: a run that stops at the scan cap must store where,
+    or an older lead is never scored (tests/test_call_sheet_scan_rotation.py,
+    which also pins that the value is a time and an id and nothing else)."""
     make_lead(db_session, strategy)
 
     result = call_sheet.send_daily(db_session, DAY1)
 
-    assert set(result) == {"recipients", "dropped_recipients", "sent", "failed", "leads_new",
-                           "leads_resent", "phones_shown", "phones_hidden", "near_misses",
-                           "held_over"}
-    assert all(type(value) is int for value in result.values())
+    counts = {"recipients", "dropped_recipients", "sent", "failed", "leads_new",
+              "leads_resent", "phones_shown", "phones_hidden", "near_misses", "held_over"}
+    assert set(result) == counts | {"scan_resume"}
+    assert all(type(result[key]) is int for key in counts)
+    assert result["scan_resume"] is None
     assert set(runs(db_session)[0].result_json) == set(result)
 
 

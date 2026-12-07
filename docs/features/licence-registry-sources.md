@@ -60,10 +60,27 @@ says:
 
 | The header says | Examples | What happens |
 |---|---|---|
-| business phone | `BUSINESS PHONE`, `Business Phone Number`, `BusinessPhone`, `Business Telephone` | used |
-| owner or personal phone | `OWNER PHONE NUMBER`, `Home Phone`, `Mobile`, `Cell Phone`, `Personal Phone`, `Residence Phone`, `Business Owner Phone`, `Business Mobile` | **never used**, whatever flag is given; naming it with `--phone-column` or `--column phone=` stops with exit code 2 |
-| a phone, not whose | `PHONE`, `Phone Number`, `Telephone`, `Contact Phone`, `Office Phone`, `Company Phone`, `Work Phone` | **not used by default**; used only when the operator names it: `--phone-column "PHONE NUMBER"` |
-| not a number to call | `Phone Type`, `Business Phone Ext`, `Business Fax` | ignored |
+| business phone and nothing else | `BUSINESS PHONE`, `Business Phone Number`, `BusinessPhone`, `Business Telephone`, `Business Main Phone`, `Business Office Phone` | used |
+| owner or personal phone | `OWNER PHONE NUMBER`, `Home Phone`, `Mobile`, `Cell Phone`, `Personal Phone`, `Residence Phone`, `Business Owner Phone`, `Business Mobile`, `Business Wireless Phone`, `Business Qualifier Phone`, `Business Hm Phone`, `Business After Hours Phone` | **never used**, whatever flag is given; naming it with `--phone-column` or `--column phone=` stops with exit code 2 |
+| a phone, not whose | `PHONE`, `Phone Number`, `Telephone`, `Contact Phone`, `Office Phone`, `Company Phone`, `Work Phone`, `Business Contact Phone`, `Business Phone Alt` | **not used by default**; used only when the operator names it: `--phone-column "PHONE NUMBER"` |
+| not a number to call | `Phone Type`, `Business Phone Ext`, `BusinessPhoneExt`, `Business Fax` | ignored |
+
+Changed 2026-12-07, after two holes were found:
+
+- "business" was looked for anywhere in the header, so `Business Wireless
+  Phone` or `Business Contact Phone` was taken with no flag. Now a header is
+  a business phone only when every word in it is one of: business, phone,
+  telephone, tel, number, no, num, main, office, line, primary. Any other
+  word makes it "a phone, not whose", unless the word is a personal one.
+- `--phone-column` refused a personal column only when its header also had
+  a phone word, so `--phone-column "Owner Number"` was accepted. Now a named
+  column is refused when its header has a personal word at all (`Owner
+  Number`, `Home Number`, `Owner Ph`, `Personal Contact No`).
+- Personal words: owner, personal, home, mobile, cell, cellular, residence,
+  residential, private, wireless, proprietor, qualifier, individual,
+  emergency anywhere in the header; mob, cel, hm, res, direct, after as a
+  word of their own. The list is the builder's and is not complete: a
+  header that names a person in a way not on it is "a phone, not whose".
 
 - A personal word wins over a business word (`Business Mobile` is personal).
 - A blank business phone is left blank. It is never filled from another
@@ -266,6 +283,10 @@ headers and both override flags, refusal with no phones, a status column
 never taken for the licence number, whole-header matching, leading zeros in
 the join, a state name, an output path that is an input, and the not-UTF-8
 warning.
+`tests/test_phone_column_strictness.py` — the two holes closed on 2026-12-07
+(a personal column named without a phone word; a business header with
+another word in it).
+
 `tests/test_business_phone_only.py` — both scripts: how a header is classed
 (business, personal, unknown, not a number), the business column taken and
 named in the report, a blank business phone never filled from another column,
