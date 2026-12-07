@@ -577,6 +577,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/document` | user | `app.api.ui_support` | `strategy_document` |
 | GET | `/strategies/{strategy_id}/funnel` | user | `app.api.revenue_analytics` | `strategy_funnel` |
 | GET | `/strategies/{strategy_id}/health` | user | `app.api.analytics` | `pipeline_health_score` |
+| GET | `/strategies/{strategy_id}/icp` | user | `app.api.strategies` | `get_icp` |
+| PATCH | `/strategies/{strategy_id}/icp` | user | `app.api.strategies` | `patch_icp` |
 | GET | `/strategies/{strategy_id}/intelligence` | user | `app.api.ai_intelligence` | `strategy_intelligence` |
 | DELETE | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `clear_lead_target` |
 | GET | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `get_lead_target` |

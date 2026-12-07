@@ -17,7 +17,7 @@ interface LeadTargetSettingsProps {
 /** Monthly lead target configuration with slider.
  *  Controls automatic sourcing pacing throughout the month. */
 export function LeadTargetSettings({ strategyId }: LeadTargetSettingsProps) {
-  const MAX_LEADS = 10000; // Server will validate against plan limit
+  const MAX_LEADS = 100000; // Server will validate against plan limit
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [localTarget, setLocalTarget] = useState<number | null>(null);

@@ -34,7 +34,7 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
-from app.services import lead_target, pipeline_run, pipeline_schedule, standing_enrollment
+from app.services import icp_criteria, lead_target, pipeline_run, pipeline_schedule, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
@@ -612,6 +612,57 @@ class LeadTargetIn(BaseModel):
 
 #: Both writes share one bucket, sized like the other small per-row writes.
 _LEAD_TARGET_RATE = ("lead_target_write", "RATE_LIMIT_CRM_WRITE")
+
+
+class IcpUpdateRequest(BaseModel):
+    """Request model for updating ICP criteria.
+
+    Accepts a dict with optional fields like industries, locations, keywords, etc.
+    """
+    icp: dict = Field(description="ICP criteria dict (e.g., industries, locations)")
+
+
+@router.get("/strategies/{strategy_id}/icp")
+def get_icp(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Retrieve ICP criteria for a strategy.
+
+    Returns {strategy_id, icp, has_criteria} where has_criteria is a boolean
+    for frontend convenience (True if icp is not empty dict else False).
+
+    404 for a strategy that is not yours.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    icp_dict = icp_criteria.get_icp_criteria(db, strategy_id, current_user.id)
+    has_criteria = bool(icp_dict)
+    return {
+        "strategy_id": str(strategy.id),
+        "icp": icp_dict,
+        "has_criteria": has_criteria,
+    }
+
+
+@router.patch("/strategies/{strategy_id}/icp")
+def patch_icp(
+    strategy_id: uuid.UUID,
+    request: IcpUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Update ICP criteria for a strategy.
+
+    Returns {strategy_id, icp, summary} where summary is a human-readable
+    string describing the criteria.
+
+    404 for a strategy that is not yours.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return icp_criteria.update_icp_criteria(
+        db, strategy_id, current_user.id, request.icp
+    )
 
 
 @router.get("/strategies/{strategy_id}/lead-target")
