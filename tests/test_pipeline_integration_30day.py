@@ -28,6 +28,10 @@ from app.workers import lead_tasks, outreach_tasks
 
 
 ICP = {"titles": ["Owner"], "industries": ["fire protection"], "locations": ["Texas"]}
+PATTERN_PAYLOAD = {
+    "icp": ICP,
+    "tactics": {"channels": [], "sales_motion": None, "cadence": None, "flow_type": None},
+}
 DAY_1_UTC = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
 
@@ -54,7 +58,7 @@ class TestRunPipelineMonthLongZeroClickFlow:
         monkeypatch.setattr(pipeline_run, "_now", lambda: DAY_1_UTC, raising=False)
 
         # Setup: strategy has search criteria
-        verified_strategy.icp_extraction_json = ICP
+        verified_strategy.pattern_inputs_json = PATTERN_PAYLOAD
         db_session.commit()
 
         # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
@@ -78,7 +82,7 @@ class TestRunPipelineMonthLongZeroClickFlow:
         No human clicks in this loop — this proves the automatic part works.
         """
 
-        verified_strategy.icp_extraction_json = ICP
+        verified_strategy.pattern_inputs_json = PATTERN_PAYLOAD
         db_session.commit()
 
         # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
@@ -121,7 +125,7 @@ class TestRunPipelineMonthLongZeroClickFlow:
             self, db_session, test_user, verified_strategy, email_sequence, seams, monkeypatch):
         """Standing sequence auto-enrolls verified leads daily for 30 days."""
 
-        verified_strategy.icp_extraction_json = ICP
+        verified_strategy.pattern_inputs_json = PATTERN_PAYLOAD
         verified_strategy.standing_sequence_id = email_sequence.id
 
         # Enable auto-enroll on the standing sequence
@@ -205,7 +209,7 @@ class TestRunPipelineMonthLongZeroClickFlow:
         """
 
         # === DAY 1 SETUP ===
-        verified_strategy.icp_extraction_json = ICP
+        verified_strategy.pattern_inputs_json = PATTERN_PAYLOAD
         verified_strategy.standing_sequence_id = email_sequence.id
 
         # Pre-auth for the month
