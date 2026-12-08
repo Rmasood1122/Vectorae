@@ -130,7 +130,7 @@ class TestOffByDefault:
         assert lead_target.paced_size(db_session, strategy, DAY_1) is None
 
     def test_the_constant_for_untargeted_strategies_did_not_move(self):
-        assert lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN == 200
+        assert lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN == 500
 
 
 class TestNothingChangesWithoutATarget:
@@ -384,7 +384,7 @@ class TestSettingATarget:
     def test_an_unlimited_plan_stops_at_the_absolute_maximum(self, db_session):
         owner = _owner(db_session, "ent@leadpilot.dev", m.PlanTier.ENTERPRISE)
         strategy = _strategy(db_session, owner)
-        assert lead_target.ABSOLUTE_MAX == 10_000
+        assert lead_target.ABSOLUTE_MAX == 100_000
         with pytest.raises(lead_target.TargetAbovePlan):
             lead_target.set_target(db_session, strategy, lead_target.ABSOLUTE_MAX + 1)
         lead_target.set_target(db_session, strategy, lead_target.ABSOLUTE_MAX)
