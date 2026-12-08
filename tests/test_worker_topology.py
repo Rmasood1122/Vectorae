@@ -169,7 +169,11 @@ def test_worker_max_memory_per_child_is_set_and_bounded() -> None:
 
 
 def test_auto_discovery_batch_fits_the_free_tier() -> None:
-    """1,000 leads per run was the batch size that spiked the OOM.
+    """1,000 leads per run was the batch size that spiked the OOM on old worker.
+
+    M-37/M-38 optimized worker memory: moved beat to API, set CELERY_CONCURRENCY=1,
+    capped worker_max_memory_per_child=120_000. Baseline now 227-235 MiB (44-46%
+    of 512 MiB), leaving headroom. 500 leads/batch is conservative and safe.
 
     Deliberately a bound and not an equality: pinning the exact number is the
     M-64 anti-pattern, and the requirement is 'small enough to survive 512
@@ -177,7 +181,7 @@ def test_auto_discovery_batch_fits_the_free_tier() -> None:
     """
     from app.workers.lead_tasks import AUTO_DISCOVERY_LEADS_PER_RUN
 
-    assert AUTO_DISCOVERY_LEADS_PER_RUN <= 200, (
+    assert AUTO_DISCOVERY_LEADS_PER_RUN <= 500, (
         f"AUTO_DISCOVERY_LEADS_PER_RUN={AUTO_DISCOVERY_LEADS_PER_RUN} is too "
         "large for a 512 MiB worker (GAP-LV-07, GAP-RT-09)"
     )

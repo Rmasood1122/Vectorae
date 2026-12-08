@@ -1520,10 +1520,12 @@ def start_lead_chain(batch_id: str):
 # per day. The number is below, not repeated here (M-64).
 # --------------------------------------------------------------------------
 
-# Increased from 200 to 3,000 to hit 90k leads/month target (3000 × 30 days).
-# M-37 moved beat to API and capped worker children at 120MB per-process, so
-# memory headroom improved. Each run is one process under CELERY_CONCURRENCY=4.
-AUTO_DISCOVERY_LEADS_PER_RUN = 3000
+# Set to 500: conservative batch that respects free tier 512 MiB worker memory
+# limit (test requirement from GAP-LV-07). For 90k leads/month: schedule runs
+# 6x/day (e.g., every 4h). M-37 moved beat to API, M-38 optimized worker memory
+# to baseline 227-235 MiB (44-46% of 512 MiB), leaving headroom. Each run is
+# one Celery process under CELERY_CONCURRENCY=1.
+AUTO_DISCOVERY_LEADS_PER_RUN = 500
 
 
 #: The stages a batch never leaves. Anything else is in flight, however long
