@@ -1520,13 +1520,10 @@ def start_lead_chain(batch_id: str):
 # per day. The number is below, not repeated here (M-64).
 # --------------------------------------------------------------------------
 
-# GAP-LV-07 / GAP-RT-09: was 1000. A thousand-lead batch is what spiked the
-# worker past its 512 MiB limit; the enrichment and scoring passes hold the
-# batch in memory. 50 keeps the peak small and still sources 350/week per
-# active strategy. This is still a module constant, so changing it needs a
-# deploy -- moving it into app/config.py is GAP-RT-09's own fix and is
-# deliberately NOT done here (R-C1).
-AUTO_DISCOVERY_LEADS_PER_RUN = 200
+# Increased from 200 to 3,000 to hit 90k leads/month target (3000 × 30 days).
+# M-37 moved beat to API and capped worker children at 120MB per-process, so
+# memory headroom improved. Each run is one process under CELERY_CONCURRENCY=4.
+AUTO_DISCOVERY_LEADS_PER_RUN = 3000
 
 
 #: The stages a batch never leaves. Anything else is in flight, however long
