@@ -341,6 +341,24 @@ class TestSourcing:
         batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
         assert batch.icp_criteria_json == newer
 
+    def test_requested_leads_uses_the_configurable_per_run_setting(
+            self, client, db_session, verified_strategy, with_icp):
+        """pipeline_run uses lead_target.per_run(db), not the hardcoded
+        AUTO_DISCOVERY_LEADS_PER_RUN constant, so an admin can raise the
+        per-run size via /admin/settings without a code deploy."""
+        from app.services import lead_target
+        system_settings.set(db_session, lead_target.PER_RUN, 200)
+        db_session.commit()
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "started", body
+        batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
+        assert batch.requested_leads == 200, (
+            "run-pipeline must respect the per-run setting, not the hardcoded constant"
+        )
+        assert body["sourcing_requested_leads"] == 200
+
 
 #: Every way a batch can carry "no criteria": the column never set (SQL NULL,
 #: every daily batch before this branch), set to None (JSON null), an empty

@@ -24,14 +24,16 @@ export function RunPipelineButton({ strategyId, disabled }: RunPipelineButtonPro
   const runMutation = useMutation({
     mutationFn: () => runPipeline(strategyId, { verified_leads_first: true }),
     onSuccess: (result) => {
-      if (!result.ok) {
+      if (result.nothing_happened) {
+        toast.warning(result.nothing_happened_reason || "Pipeline ran but nothing happened");
+      } else if (!result.ok) {
         toast.error(result.sourcing_message || "Pipeline did not start");
       } else {
-        toast.success(
-          result.sourcing_message || "Pipeline started"
-        );
+        toast.success(result.summary || result.sourcing_message || "Pipeline started");
       }
       queryClient.invalidateQueries({ queryKey: ["strategy-lead-target", strategyId] });
+      queryClient.invalidateQueries({ queryKey: ["strategy-leads", strategyId] });
+      queryClient.invalidateQueries({ queryKey: ["strategy", strategyId] });
     },
     onError: (err: unknown) => {
       const message = err instanceof Error ? err.message : "Failed to run pipeline";
