@@ -58,12 +58,11 @@ class TestRunPipelineMonthLongZeroClickFlow:
         db_session.commit()
 
         # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
-        from app.services import send_approval_pre_auth
-        end_date = (DAY_1_UTC + timedelta(days=30)).date()
-        for channel in ["email", "linkedin", "whatsapp", "phone"]:
-            send_approval_pre_auth.create_or_replace(
-                db_session, strategy=verified_strategy, channel=channel,
-                ends_at=end_date)
+        from app.services import send_approval_pre_auth, system_settings
+        system_settings.set(db_session, "send_approval_pre_auth_enabled", True)
+        send_approval_pre_auth.create_or_replace(
+            db_session, user_id=test_user.id, actor_id=test_user.id,
+            days=30, now=DAY_1_UTC)
         db_session.commit()
 
         # Day 1: User clicks Run Pipeline
@@ -83,7 +82,8 @@ class TestRunPipelineMonthLongZeroClickFlow:
         db_session.commit()
 
         # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
-        from app.services import send_approval_pre_auth
+        from app.services import send_approval_pre_auth, system_settings
+        system_settings.set(db_session, "send_approval_pre_auth_enabled", True)
         send_approval_pre_auth.create_or_replace(
             db_session, user_id=test_user.id, actor_id=test_user.id,
             days=30, now=DAY_1_UTC)
@@ -132,7 +132,8 @@ class TestRunPipelineMonthLongZeroClickFlow:
         db_session.commit()
 
         # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
-        from app.services import send_approval_pre_auth
+        from app.services import send_approval_pre_auth, system_settings
+        system_settings.set(db_session, "send_approval_pre_auth_enabled", True)
         send_approval_pre_auth.create_or_replace(
             db_session, user_id=test_user.id, actor_id=test_user.id,
             days=30, now=DAY_1_UTC)
@@ -174,17 +175,15 @@ class TestRunPipelineMonthLongZeroClickFlow:
         end_date = DAY_1_UTC.date() + timedelta(days=30)
         pre_auth = m.SendApprovalPreAuth(
             user_id=test_user.id,
-            strategy_id=verified_strategy.id,
-            channels=[m.ChannelType.EMAIL.value],
-            decided_at=DAY_1_UTC,
-            expires_at=datetime.combine(end_date, dt_time(23, 59, 59), timezone.utc),
-            decided_by_user_id=test_user.id,
+            channels_json=[m.ChannelType.EMAIL.value],
+            authorized_until=datetime.combine(end_date, dt_time(23, 59, 59), timezone.utc),
+            authorized_by_actor_id=test_user.id,
         )
         db_session.add(pre_auth)
         db_session.commit()
 
         # Verify pre-auth covers the whole month
-        assert pre_auth.expires_at > (DAY_1_UTC + timedelta(days=29))
+        assert pre_auth.authorized_until > (DAY_1_UTC + timedelta(days=29))
 
         # Proof: No daily approval needed
         # The pre-auth exists once and covers everything after
@@ -213,11 +212,9 @@ class TestRunPipelineMonthLongZeroClickFlow:
         end_date = DAY_1_UTC.date() + timedelta(days=30)
         pre_auth = m.SendApprovalPreAuth(
             user_id=test_user.id,
-            strategy_id=verified_strategy.id,
-            channels=[m.ChannelType.EMAIL.value],
-            decided_at=DAY_1_UTC,
-            expires_at=datetime.combine(end_date, dt_time(23, 59, 59), timezone.utc),
-            decided_by_user_id=test_user.id,
+            channels_json=[m.ChannelType.EMAIL.value],
+            authorized_until=datetime.combine(end_date, dt_time(23, 59, 59), timezone.utc),
+            authorized_by_actor_id=test_user.id,
         )
         db_session.add(pre_auth)
 
