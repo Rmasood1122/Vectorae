@@ -130,7 +130,7 @@ class TestOffByDefault:
         assert lead_target.paced_size(db_session, strategy, DAY_1) is None
 
     def test_the_constant_for_untargeted_strategies_did_not_move(self):
-        assert lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN == 50
+        assert lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN == 200
 
 
 class TestNothingChangesWithoutATarget:

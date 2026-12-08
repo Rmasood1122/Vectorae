@@ -46,7 +46,13 @@ export function RunPipelineButton({ strategyId, disabled }: RunPipelineButtonPro
 
   return (
     <Button
-      onClick={() => runMutation.mutate()}
+      onClick={() => {
+        if (!hasIcp) {
+          toast.error("Set search criteria first");
+          return;
+        }
+        runMutation.mutate();
+      }}
       disabled={isDisabled}
       title={!hasIcp ? "Set search criteria first" : ""}
     >
