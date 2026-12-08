@@ -1526,7 +1526,7 @@ def start_lead_chain(batch_id: str):
 # active strategy. This is still a module constant, so changing it needs a
 # deploy -- moving it into app/config.py is GAP-RT-09's own fix and is
 # deliberately NOT done here (R-C1).
-AUTO_DISCOVERY_LEADS_PER_RUN = 50
+AUTO_DISCOVERY_LEADS_PER_RUN = 200
 
 
 #: The stages a batch never leaves. Anything else is in flight, however long
