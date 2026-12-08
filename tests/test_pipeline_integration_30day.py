@@ -57,6 +57,15 @@ class TestRunPipelineMonthLongZeroClickFlow:
         verified_strategy.icp_extraction_json = ICP
         db_session.commit()
 
+        # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
+        from app.services import send_approval_pre_auth
+        end_date = (DAY_1_UTC + timedelta(days=30)).date()
+        for channel in ["email", "linkedin", "whatsapp", "phone"]:
+            send_approval_pre_auth.create_or_replace(
+                db_session, strategy=verified_strategy, channel=channel,
+                ends_at=end_date)
+        db_session.commit()
+
         # Day 1: User clicks Run Pipeline
         result = pipeline_run.run(db_session, verified_strategy, test_user, now=DAY_1_UTC)
 
@@ -71,6 +80,13 @@ class TestRunPipelineMonthLongZeroClickFlow:
         """
 
         verified_strategy.icp_extraction_json = ICP
+        db_session.commit()
+
+        # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
+        from app.services import send_approval_pre_auth
+        send_approval_pre_auth.create_or_replace(
+            db_session, user_id=test_user.id, actor_id=test_user.id,
+            days=30, now=DAY_1_UTC)
         db_session.commit()
 
         run_count = 0
@@ -113,6 +129,13 @@ class TestRunPipelineMonthLongZeroClickFlow:
             db_session, email_sequence, enabled=True, confirmed=True,
             text_version=standing.VERSION,
             actor_id=test_user.id, owner_id=test_user.id, now=DAY_1_UTC)
+        db_session.commit()
+
+        # Setup pre-auth for 30 days (normally created by set_auto_run_schedule)
+        from app.services import send_approval_pre_auth
+        send_approval_pre_auth.create_or_replace(
+            db_session, user_id=test_user.id, actor_id=test_user.id,
+            days=30, now=DAY_1_UTC)
         db_session.commit()
 
         total_enrolled = 0
