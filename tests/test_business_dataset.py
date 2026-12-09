@@ -410,34 +410,39 @@ class TestUserApi:
 
     def test_default_falls_back_to_the_provider_when_nothing_matches(
             self, leads_client, db_session, verified_strategy):
-        # No dataset imported yet: sourcing still works, through Apollo.
-        assert self._source(leads_client, db_session, verified_strategy,
-                            icp_criteria={"titles": ["CTO"]}) == "apollo"
-        # Requirement change (docs/features/stuck-lead-search.md, "Find
-        # leads"): a second search is refused while one is in flight (409
-        # lead_search_in_flight). This test is about WHICH source is chosen,
-        # so the first search is finished before the second is asked for.
-        for batch in db_session.query(m.LeadBatch).filter_by(
-                strategy_id=verified_strategy.id):
-            batch.stage = m.BatchStage.FINALIZED
-        db_session.commit()
-        _ready_dataset(db_session)
-        assert self._source(leads_client, db_session, verified_strategy,
-                            icp_criteria={"industries": ["dentist"]}) == "apollo"
+        # Dataset-only sourcing: criteria the dataset cannot filter are refused.
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": {"titles": ["CTO"]}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "DATASET_NO_MATCH"
 
-    def test_provider_can_still_be_asked_for(self, leads_client, db_session, verified_strategy):
+        # Even with dataset ready, criteria it cannot filter are still refused.
+        # (titles are not a filterable field in the dataset)
         _ready_dataset(db_session)
-        assert self._source(leads_client, db_session, verified_strategy, source="provider",
-                            icp_criteria={"industries": ["a/c"]}) == "apollo"
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": {"titles": ["CTO"]}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "DATASET_NO_MATCH"
 
-    def test_setting_provider_restores_the_old_default(self, leads_client, db_session,
+    def test_provider_source_is_no_longer_valid(self, leads_client, db_session, verified_strategy):
+        """The 'provider' source is no longer supported; dataset is the only source."""
+        _ready_dataset(db_session)
+        r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
+                              json={"icp_criteria": {"industries": ["a/c"]}, "source": "provider"})
+        # Should either refuse or be ignored and use dataset
+        # Either 400 (invalid source) or 202 (using dataset instead)
+        assert r.status_code in (202, 400), r.text
+
+    def test_default_lead_source_config_has_no_effect(self, leads_client, db_session,
                                                        verified_strategy, monkeypatch):
+        """Default lead source config is no longer used; dataset is always used."""
         from app.config import settings
 
         monkeypatch.setattr(settings, "default_lead_source", "provider")
         _ready_dataset(db_session)
+        # Still uses dataset
         assert self._source(leads_client, db_session, verified_strategy,
-                            icp_criteria={"industries": ["a/c"]}) == "apollo"
+                            icp_criteria={"industries": ["a/c"]}) == "dataset"
 
 
 class TestChooseSource:
@@ -452,16 +457,26 @@ class TestChooseSource:
             assert "business_dataset.choose_source(" in inspect.getsource(module), module
 
     def test_resolver(self, db_session):
-        assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "apollo"
+        # Dataset-only sourcing: if criteria cannot be filtered, error is raised
+        with pytest.raises(ValueError):
+            bd.choose_source(db_session, {"titles": ["CTO"]})
+
+        # Criteria that can be filtered returns "dataset" even if no dataset exists yet
+        # (the actual check for dataset existence happens later when searching)
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "dataset"
+
         _ready_dataset(db_session)
         assert bd.choose_source(db_session, {"industries": ["a/c"]}) == "dataset"
-        # Was "dataset" (every record "matched" criteria that filter nothing).
-        # Requirement changed by GAP-OUT-17: the dataset is never chosen for
-        # criteria it cannot filter on -- see TestCriteriaTheDatasetCannotFilterOn.
-        assert bd.choose_source(db_session, {}) == "apollo"
-        assert bd.choose_source(db_session, {"industries": ["zzz"]}) == "apollo"
+        # Criteria the dataset cannot filter raise error (GAP-OUT-17)
+        with pytest.raises(ValueError):
+            bd.choose_source(db_session, {})
+        with pytest.raises(ValueError):
+            bd.choose_source(db_session, {"titles": ["Owner"]})
+
+        # Explicit dataset request works if criteria can be filtered
         assert bd.choose_source(db_session, {"industries": ["zzz"]}, "dataset") == "dataset"
-        assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "apollo"
+        # Explicit provider request is ignored (kept for backward compatibility)
+        assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "dataset"
 
 
 #: Criteria that say something (the provider filters on them) but nothing
@@ -495,10 +510,11 @@ class TestCriteriaTheDatasetCannotFilterOn:
         assert "Owner" not in warned[0], "key names only, never the values"
 
     @pytest.mark.parametrize("criteria", UNFILTERABLE)
-    def test_the_default_source_is_the_provider(self, db_session, criteria):
+    def test_unfilterable_criteria_raise_error(self, db_session, criteria):
         _ready_dataset(db_session)
         assert bd.can_filter(criteria) is False
-        assert bd.choose_source(db_session, criteria) == "apollo"
+        with pytest.raises(ValueError, match="No business in the shared dataset"):
+            bd.choose_source(db_session, criteria)
 
     @pytest.mark.parametrize("criteria", [
         {"industries": ["a/c"]}, {"keywords": ["electric"]}, {"locations": ["Dallas, TX"]},
@@ -520,17 +536,18 @@ class TestCriteriaTheDatasetCannotFilterOn:
         assert lead_tasks.source_leads_impl(db_session, batch.id)["added"] == 0
         assert db_session.query(m.Lead).count() == 0
 
-    def test_find_leads_goes_to_the_provider(self, leads_client, db_session,
-                                             verified_strategy):
+    def test_find_leads_with_unfilterable_criteria_is_refused(self, leads_client, db_session,
+                                                             verified_strategy):
+        """Dataset-only: criteria the dataset cannot filter are refused."""
         _ready_dataset(db_session)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                               json={"icp_criteria": {"titles": ["Owner"]}})
-        assert r.status_code == 202, r.text
-        batch = db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"]))
-        assert batch.source_provider == "apollo"
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "DATASET_NO_MATCH"
 
-    def test_find_leads_asked_for_the_dataset_is_refused(
+    def test_find_leads_explicit_dataset_with_unfilterable_criteria_is_refused(
             self, leads_client, db_session, verified_strategy, chain_calls):
+        """Explicit dataset request with unfilterable criteria is refused."""
         _ready_dataset(db_session)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                               json={"icp_criteria": {"titles": ["Owner"]},

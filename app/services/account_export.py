@@ -56,6 +56,10 @@ OWNERSHIP: dict[str, list[str]] = {
     "two_step_codes": ["user_id"],
     "two_step_challenges": ["user_id"],
     "two_step_session_grants": ["user_id"],
+    # Daily call sheet (docs/features/daily-call-sheet.md): which dates a
+    # sheet was mailed for and which leads were listed. Counts and dates only.
+    "call_sheet_runs": ["owner_id"],
+    "call_sheet_items": ["owner_id"],
     # Connector consent: which client was approved, when, for which scopes
     # (the code itself is a one-way hash and never exported).
     "oauth_authorization_codes": ["user_id"],

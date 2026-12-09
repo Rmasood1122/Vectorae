@@ -84,7 +84,7 @@ class Settings(BaseSettings):
     pipeline_verification_reserve_usd: float = 1.0
     pipeline_budget_safety: float = 0.9
 
-    # --- External API plumbing (M2+: Apollo, Hunter, ...) ----------------
+    # --- External API plumbing (Hunter for email verification only) --------
     external_max_retries: int = 3
     external_backoff_base_seconds: float = 2.0
     circuit_failure_threshold: int = 5
@@ -92,14 +92,13 @@ class Settings(BaseSettings):
     cache_ttl_search_seconds: int = 86400        # 1 day
     cache_ttl_enrichment_seconds: int = 2592000  # 30 days — never pay twice
 
-    # --- Lead sourcing providers (M2) ------------------------------------
-    apollo_api_key: str = ""
+    # --- Lead sourcing: dataset only (open sources) -----------------------
     hunter_api_key: str = ""
-    lead_source_provider: str = "apollo"
-    # Where a pipeline sources leads when the request does not say:
-    # "dataset" = the shared business dataset (docs/features/business-dataset.md),
-    # falling back to lead_source_provider when nothing in it matches the ICP;
-    # "provider" = lead_source_provider always (the behaviour before the dataset).
+    # Lead sourcing is now dataset-only (open sources).
+    # Apollo has been removed — the system uses only the shared business dataset
+    # (docs/features/business-dataset.md) for sourcing, combined with Hunter
+    # for email verification only (no paid APIs for sourcing).
+    lead_source_provider: str = "dataset"
     default_lead_source: str = "dataset"
     # Shared-dataset leads with no email or website: look the company's domain
     # up by name (one Hunter credit each) so an email can be found
@@ -112,7 +111,6 @@ class Settings(BaseSettings):
     # 0 (default) = gate off; every enriched lead proceeds as before.
     # Applies only when the batch source_provider is "dataset".
     min_qualification_score: int = 0
-    apollo_page_size: int = 25  # per_page for paginated search
 
     # --- Gmail OAuth (M3) --------------------------------------------------
     google_client_id: str = ""
@@ -596,6 +594,55 @@ class Settings(BaseSettings):
     # address and country). Off: sign-ups are still logged and listed under
     # Admin > Sign-ups, nobody is messaged. app/services/signup_watch.py
     signup_alerts_enabled: bool = True
+    # --- Daily call sheet (docs/features/daily-call-sheet.md) ---------------
+    # One internal email a day listing leads whose CALL SCORE
+    # (app/services/call_score.py) is the threshold OR MORE, with a fixed
+    # call script. Sent once per local day at CALL_SHEET_HOUR_LOCAL (0-23) on
+    # the clock of CALL_SHEET_TIMEZONE (an IANA name), so daylight saving
+    # does not move it. Every default keeps it off: nothing
+    # is sent while CALL_SHEET_ENABLED is false or the recipient list is empty,
+    # and every phone stays hidden until its US state code is listed in
+    # CALL_SHEET_STATES_CLEARED (two-letter codes, comma-separated; "*" and
+    # "all" are ignored on purpose). CALL_SHEET_OWNER_EMAIL names the ONE
+    # account whose leads are listed. app/services/call_sheet.py
+    call_sheet_enabled: bool = False
+    call_sheet_recipients: str = ""
+    call_sheet_owner_email: str = ""
+    call_sheet_hour_local: int = 8
+    call_sheet_timezone: str = "America/New_York"
+    call_sheet_states_cleared: str = ""
+    call_sheet_score_threshold: int = 77
+
+    @field_validator("call_sheet_enabled", mode="before")
+    @classmethod
+    def _call_sheet_switch(cls, v: object) -> object:
+        # render.yaml declares the name with no value, and a blank or mistyped
+        # value would otherwise stop the API and the worker at import. Only a
+        # clear "on" switches the feature on; anything else leaves it off.
+        if isinstance(v, str):
+            return v.strip().lower() in {"1", "true", "yes", "on"}
+        return v
+
+    @field_validator("call_sheet_hour_local", "call_sheet_score_threshold", mode="before")
+    @classmethod
+    def _call_sheet_whole_number(cls, v: object, info) -> object:
+        # Same reason: a value that is not a whole number falls back to the
+        # default instead of stopping the process. The range is checked where
+        # the value is used (call_sheet.local_hour, call_sheet.threshold). An
+        # unknown CALL_SHEET_TIMEZONE is handled there too (call_sheet.zone).
+        if isinstance(v, str):
+            text = v.strip()
+            if not text.lstrip("-").isascii() or not text.lstrip("-").isdigit():
+                if info.field_name == "call_sheet_score_threshold":
+                    # "80.5" asks for a bar above 80: round UP, never fall
+                    # back to a default that is lower than what was asked.
+                    whole, dot, rest = text.partition(".")
+                    if dot and whole.isascii() and whole.isdigit() and rest.isascii() \
+                            and rest.isdigit():
+                        return int(whole) + (1 if int(rest) else 0)
+                return cls.model_fields[info.field_name].default
+            return int(text)
+        return v
     # Admin > Growth (GET /admin/growth): live sign-ups and subscription
     # purchases. Visible ONLY to these addresses, and only while the account is
     # also an admin (is_admin), verified and not suspended -- a listed address

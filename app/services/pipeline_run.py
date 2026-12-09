@@ -58,6 +58,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ComplianceError
 from app.db.models import LeadBatch, Strategy, StrategyStatus, User
+from app.services import lead_target
 
 logger = logging.getLogger(__name__)
 
@@ -410,7 +411,7 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
     owner = db.get(User, owner_id) if owner_id is not None else None
     if owner is None:
         return _sourcing(REFUSED, OWNER_NOT_FOUND)
-    requested = lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN
+    requested = lead_target.per_run(db)
     try:
         # F07, as the Find-leads button and Autopilot: refused before a batch exists.
         forecast = spend_guard_api.guard_enrichment_run(db, owner, strategy, requested)
@@ -423,11 +424,19 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
         # Locks the strategy row again and re-asks `batch_in_flight` in the
         # same transaction as the insert: the forecast above may have
         # committed, which released the first lock.
+        try:
+            source_provider = business_dataset.choose_source(db, criteria,
+                                                              requested=source_requested)
+        except ValueError as e:
+            # choose_source raises ValueError when ICP criteria is not set
+            logger.info("pipeline_run no_search_criteria strategy=%s detail=%s",
+                        strategy.id, str(e))
+            raise lead_tasks.NoSearchCriteria(str(e)) from e
         batch = lead_tasks.start_discovery_batch(
             db, strategy.id, icp_criteria=criteria,
-            source_provider=business_dataset.choose_source(db, criteria,
-                                                            requested=source_requested),
-            email_finder_provider=source_requested if source_requested == "hunter" else None)
+            source_provider=source_provider,
+            email_finder_provider=source_requested if source_requested == "hunter" else None,
+            requested_leads=requested)
     except lead_tasks.DiscoveryInFlight as exc:
         return _in_flight(db, strategy, exc.batch_id, now)
     except lead_tasks.NoSearchCriteria:

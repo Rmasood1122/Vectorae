@@ -28,7 +28,7 @@ from app.db.models import (
     StrategyStatus, SuppressionEntry, User,
 )
 from app.services import business_dataset, fpta_scoring, lead_recovery, lead_search_recovery
-from app.services import local_business
+from app.services import do_not_call, local_business
 from app.services.icp_extraction import ensure_pattern_key, extract_icp_criteria
 from app.workers import lead_tasks
 
@@ -142,7 +142,15 @@ def source_leads_for_strategy(
     requested = min(body.max_leads or settings.leads_max_per_run,
                     settings.leads_max_per_run,
                     room if room is not None else settings.leads_max_per_run)
-    source_provider = business_dataset.choose_source(db, criteria, body.source)
+    try:
+        source_provider = business_dataset.choose_source(db, criteria, body.source)
+    except ValueError as e:
+        # Dataset-only sourcing: criteria cannot be filtered or no dataset available
+        raise HTTPException(status_code=409, detail={
+            "code": "DATASET_NO_MATCH",
+            "message": "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.",
+            "criteria": criteria})
+
     if body.source == "dataset" and (not business_dataset.can_filter(criteria)
                                      or business_dataset.count(db, criteria) == 0):
         # Nothing in the shared dataset matches -- or the criteria name nothing
@@ -151,7 +159,7 @@ def source_leads_for_strategy(
         # that can only come back empty.
         raise HTTPException(status_code=409, detail={
             "code": "DATASET_NO_MATCH",
-            "message": "No business in the shared dataset matches these criteria.",
+            "message": "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.",
             "criteria": criteria})
     # F07: forecast the enrichment run; refused (429) before the batch exists.
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
@@ -813,3 +821,25 @@ def patch_displacement_alert(
     alert.acted_at = datetime.now(timezone.utc) if body.status == "acted" else None
     db.commit()
     return _alert_out(alert, lead, datetime.now(timezone.utc))
+
+
+@router.post("/leads/{lead_id}/do-not-call")
+def mark_do_not_call(
+    lead_id: uuid.UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """A person on a call asked not to be called again: list the lead's phone
+    for good and stop outreach to this lead (docs/features/do-not-call.md).
+
+    Permanent and deployment-wide, with no undo route. The answer is the same
+    whether or not the number was already listed. Another account's lead
+    answers the same 404 as a missing one (R-C4)."""
+    # Declared at the end of the file on purpose: docs outside this change cite
+    # line numbers of the routes above, and an insertion would move them (M-77).
+    enforce_rate_limit(str(current_user.id), "do_not_call", "RATE_LIMIT_CRM_WRITE")
+    # In a workspace current_user is the workspace OWNER; the person who
+    # pressed is request.state.actor, and the ledger names that person.
+    actor = getattr(request.state, "actor", None) or current_user
+    return do_not_call.mark(db, owner=current_user, actor=actor, lead_id=lead_id)

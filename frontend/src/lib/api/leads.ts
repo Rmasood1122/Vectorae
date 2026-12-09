@@ -87,6 +87,14 @@ export function approveFlaggedLead(
   });
 }
 
+/** Record a "do not call" request: lists the lead's phone for good, for every
+ *  account, and stops outreach to this lead. The answer is the same whether
+ *  or not the number was already listed. 422 `lead_has_no_phone`, 404 = not
+ *  yours / not found, 403 = role refused. There is no undo. */
+export function markDoNotCall(id: string): Promise<{ status: string }> {
+  return api(`/leads/${id}/do-not-call`, { method: "POST" });
+}
+
 export function deleteLead(id: string): Promise<void> {
   return api(`/leads/${id}`, { method: "DELETE" });
 }

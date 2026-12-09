@@ -61,6 +61,12 @@ def approve_lead(db: Session, lead_id: uuid.UUID, strategy_id: uuid.UUID,
             "error": "lead_not_flagged",
             "message": f"only a flagged lead can be approved; this one is {lead.status.value}"})
 
+    if lead_status.is_call_only(lead):
+        # docs/features/call-only-leads.md: no address to approve.
+        raise HTTPException(status_code=409, detail={
+            "error": "lead_is_call_only",
+            "message": lead_status.CALL_ONLY_REFUSAL})
+
     owner_id = db.execute(
         select(Product.user_id).join(Strategy, Strategy.product_id == Product.id)
         .where(Strategy.id == strategy_id)

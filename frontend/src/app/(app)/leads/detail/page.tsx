@@ -33,6 +33,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApproveLeadButton } from "@/components/leads/ApproveLeadButton";
+import { DoNotCallButton } from "@/components/leads/DoNotCallButton";
 import { LogOutcomeDialog } from "@/components/leads/LogOutcomeDialog";
 import { MeetingPrepPanel } from "@/components/leads/MeetingPrepPanel";
 import { OutcomeHistory } from "@/components/leads/OutcomeHistory";
@@ -119,6 +120,7 @@ export default function LeadDetailPage() {
                 <FptaBadges lead={lead} />
                 <Badge tone={statusTone(lead.status)}>{lead.status.replace(/_/g, " ")}</Badge>
                 <ApproveLeadButton lead={lead} />
+                <DoNotCallButton lead={lead} />
                 <Button onClick={() => setLogOpen(true)}>
                   <ClipboardCheck size={16} aria-hidden="true" /> Log Meeting Outcome
                 </Button>
