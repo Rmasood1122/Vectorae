@@ -13,7 +13,6 @@ that's intentional pressure to set the env var).
 import base64
 import hashlib
 import hmac
-import logging
 import os
 import secrets
 import uuid
@@ -24,10 +23,11 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.core.logging import get_logger
 from app.db.base import get_db
 from app.db.models import User
 
-logger = logging.getLogger(__name__)
+logger = get_logger("services.auth")
 
 _PBKDF2_ITERATIONS = 600_000
 _dev_secret: str | None = None

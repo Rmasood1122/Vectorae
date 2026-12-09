@@ -15,6 +15,9 @@ import { OutreachPanel } from "@/components/strategy/OutreachPanel";
 import { BulkImportPanel } from "@/components/strategy/BulkImportPanel";
 import { PipelineHealthCard } from "@/components/strategy/PipelineHealthCard";
 import { AutopilotCard } from "@/components/strategy/AutopilotCard";
+import { IcpSettings } from "@/components/strategy/IcpSettings";
+import { LeadTargetSettings } from "@/components/strategy/LeadTargetSettings";
+import { RunPipelineButton } from "@/components/strategy/RunPipelineButton";
 import { LeadRecoveryCard } from "@/components/strategy/LeadRecoveryCard";
 import { BestTimeCard } from "@/components/strategy/BestTimeCard";
 import { BulkApproveMessagesPanel } from "@/components/strategy/BulkApproveMessagesPanel";
@@ -140,6 +143,24 @@ export default function StrategyDetailPage() {
             {/* Autopilot launch (docs/features/autopilot-launch.md): offered on
                 every strategy; it waits for research and verification itself. */}
             {data.status !== "failed" && <AutopilotCard strategyId={id} />}
+            {/* Automation setup: ICP criteria and monthly lead target (docs/features/strategy-automation.md) */}
+            {(data.status === "verified" || data.status === "executing") && (
+              <>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm">Pipeline Automation</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <IcpSettings strategyId={id} />
+                    <LeadTargetSettings strategyId={id} />
+                    <div>
+                      <p className="mb-2 text-xs font-medium">Start the pipeline</p>
+                      <RunPipelineButton strategyId={id} />
+                    </div>
+                  </CardContent>
+                </Card>
+              </>
+            )}
             <OutreachPanel strategy={data} />
             <BulkImportPanel
               strategyId={id}

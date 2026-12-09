@@ -16,20 +16,18 @@ export interface LeadBatch {
   requested_leads: number;
 }
 
-/** Start sourcing for a VERIFIED strategy. Spends paid Apollo and Hunter
- *  credits, so callers always cap `maxLeads`. The server refuses (409) any
- *  strategy that has not passed verification.
+/** Start sourcing for a VERIFIED strategy. The server automatically chooses
+ *  the best lead source (the shared business dataset).
  *
- *  `source` picks where the leads come from: "provider" = the configured data
- *  provider (Apollo), "dataset" = the shared business dataset. Omitted, the key
- *  is left off the body entirely and the server's DEFAULT_LEAD_SOURCE decides. */
+ *  `source` is kept for backward compatibility but now only "auto" is supported.
+ *  "auto" means the source parameter is omitted entirely and the server decides. */
 export function sourceLeads(
   strategyId: string,
   maxLeads: number,
-  source?: "provider" | "dataset",
+  source?: "auto",
 ): Promise<LeadBatch> {
   const body: Record<string, unknown> = { max_leads: maxLeads };
-  if (source) body.source = source;
+  // "auto" (or any value) is not sent on the wire; source is automatic
   return api(`/strategies/${strategyId}/leads/source`, { body });
 }
 

@@ -131,6 +131,9 @@ DELETED: frozenset[str] = frozenset({
     # sign-in challenges and the per-sign-in grants all go with the account.
     "two_step_settings", "two_step_recovery_codes", "two_step_codes",
     "two_step_challenges", "two_step_session_grants",
+    # Daily call sheet (docs/features/daily-call-sheet.md): run and
+    # listed-lead bookkeeping, no phone or address in either.
+    "call_sheet_runs", "call_sheet_items",
     # Connector consent records (docs/features/mcp-connector.md); the
     # sessions they started are auth_sessions rows, deleted above.
     "oauth_authorization_codes",

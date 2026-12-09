@@ -117,7 +117,7 @@ PLANS: dict[str, dict[str, Any]] = {
         "max_strategies": 25,
         # $18/day x 30 = $540/mo, under the $749 price. Was 60.0 ($1,800/mo).
         "max_ai_spend_usd_per_day": 18.0,
-        "max_leads_per_strategy": 2500,
+        "max_leads_per_strategy": 100000,
         "max_sequence_steps": 15,
         "channels": ["gmail", "whatsapp", "linkedin"],
         "ab_testing": True,

@@ -76,9 +76,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                       "organization_name", "dba", "dba_name", "legal_name", "business"),
     "contact_name": ("owner_name", "contact_name", "name", "full_name", "licensee_name",
                      "principal", "owner"),
-    # The contact's role. Registry exports rarely carry one, but our own TDLR
-    # converter writes "Owner" (scripts/tdlr_to_vectorae.py) and a hand-built
-    # CSV usually has a column for it. Never guessed when absent.
+    # The contact's role. Registry exports rarely carry one; the converters
+    # (scripts/tdlr_to_vectorae.py, scripts/cslb_to_vectorae.py) pass on the
+    # file's own role text and no longer write "Owner" themselves. A
+    # hand-built CSV usually has a column for it. Never guessed when absent.
     "title": ("title", "job_title", "contact_title", "owner_title", "position"),
     "industry": ("license_type", "licence_type", "industry", "category", "naics_description",
                  "sic_description", "business_type", "sector", "license_subtype"),
@@ -89,8 +90,12 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "county": ("business_county", "county"),
     "postal_code": ("business_zip", "zip", "zip_code", "postal_code", "postcode", "zipcode"),
     "country": ("country", "country_code"),
+    # Business phones only (founder decision 2026-12-06). `phone` is the
+    # column the licence converters write, after they chose a business line.
+    # `contact_phone` was taken until 2026-12-07; it does not say whose phone
+    # it is, so it is read only when a column mapping names it.
     "phone": ("business_phone_number", "business_phone", "phone_number", "phone",
-              "telephone", "contact_phone"),
+              "telephone"),
     "email": ("business_email", "email", "email_address", "contact_email"),
     "domain": ("website", "domain", "url", "web_site", "homepage"),
 }
@@ -114,6 +119,43 @@ _STATE_CODES = frozenset(_US_STATES.values())
 _COUNTRY_WORDS = frozenset({"united states", "usa", "us", "united states of america"})
 
 
+#: A header is a phone column when it holds one of these as a word, or
+#: "phone" anywhere ("HomePhone").
+_PHONE_WORDS = frozenset({"phone", "telephone", "tel", "mobile", "cell", "cellular", "ph"})
+#: ... and somebody's OWN phone when it also holds one of these anywhere, or
+#: one of the short ones as a word. The same lists as
+#: scripts/tdlr_to_vectorae.py, which cannot be imported from here (it is a
+#: stdlib-only script); tests/test_dataset_importer_phone_columns.py fails
+#: when the two disagree.
+_PERSONAL_WORDS = ("owner", "personal", "home", "mobile", "cell", "cellular", "residence",
+                   "residential", "private", "wireless", "proprietor", "qualifier",
+                   "individual", "emergency", "spouse", "husband", "licensee", "principal",
+                   "partner", "officer", "member", "applicant", "guardian", "relative",
+                   "family", "handy", "responsible")
+_PERSONAL_TOKENS = frozenset({"mob", "cel", "hm", "res", "direct", "after", "afterhours",
+                              "mbl", "rmo", "rme", "wife", "kin"})
+_NOT_A_NUMBER = frozenset({"type", "ext", "extension", "fax", "code"})
+
+
+def is_personal_phone_column(column: str) -> bool:
+    """Does this source header name an owner's or a personal phone?
+
+    Such a column is never read as the lead's phone and, since 2026-12-07,
+    its value is not kept in `raw_json` either. A header with no phone word
+    is not one ("Owner Name", "Home Improvement Class"), nor is one that is
+    not a number to call ("Owner Phone Type")."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column or ""))
+    tokens = re.sub(r"[^a-z0-9]+", " ", spaced.lower()).split()
+    squashed = re.sub(r"[^a-z0-9]+", "", str(column or "").lower())
+    if (any(t in _NOT_A_NUMBER for t in tokens) or "fax" in squashed
+            or squashed.endswith(("phoneext", "phoneextension", "telext"))):
+        return False
+    if not (any(t in _PHONE_WORDS for t in tokens) or "phone" in squashed):
+        return False
+    return (any(word in squashed for word in _PERSONAL_WORDS)
+            or any(t in _PERSONAL_TOKENS for t in tokens))
+
+
 class DatasetError(ValueError):
     """The dataset or its mapping cannot be used; the message says why."""
 
@@ -135,6 +177,10 @@ def map_columns(columns: Iterable[str], override: dict[str, str] | None = None) 
         if field not in COLUMN_ALIASES:
             raise DatasetError(f"unknown field '{field}' -- fields are {', '.join(FIELDS)}")
         if column:
+            if field == "phone" and is_personal_phone_column(column):
+                raise DatasetError(
+                    f"'{column}' is an owner or personal phone column and is never read as "
+                    "the phone -- only a business phone may be imported")
             mapping[field] = column
             used.add(column)
     for field, aliases in COLUMN_ALIASES.items():
@@ -249,13 +295,28 @@ def split_city_state_zip(value: str | None) -> tuple[str | None, str | None, str
     return match["city"].strip(" ,") or None, match["state"].lower(), match["zip"]
 
 
+#: Hosts that are a platform's, never a business's own domain. The same list
+#: the website reader refuses to fetch (its SOCIAL_HOSTS); a test in
+#: tests/test_open_places_hardening.py holds the two together.
+PLATFORM_HOSTS = ("facebook.com", "instagram.com", "x.com", "twitter.com", "youtube.com",
+                  "linkedin.com", "tiktok.com", "yelp.com", "nextdoor.com")
+
+
 def _domain(value: str | None) -> str | None:
     text = _clean(value, 255)
     if not text:
         return None
     host = urlparse(text if "//" in text else f"//{text}").hostname or ""
     host = host.lower().removeprefix("www.")
-    return host if "." in host else None
+    if "." not in host:
+        return None
+    # A place that lists its Facebook or Yelp page as its website has no
+    # domain of its own on record. Taking the platform's host would point the
+    # website reader at the platform (R-L3) and ask the email search for the
+    # platform's own staff.
+    if any(host == platform or host.endswith("." + platform) for platform in PLATFORM_HOSTS):
+        return None
+    return host
 
 
 def _email(value: str | None) -> str | None:
@@ -320,7 +381,10 @@ def normalise(row: dict, mapping: dict[str, str]) -> dict | None:
         "phone": normalise_phone(get("phone", 50), country),
         "email": _email(get("email", 320)),
         "domain": _domain(get("domain", 255)),
-        "raw_json": {k: v for k, v in row.items() if v not in (None, "")},
+        # every non-empty source column, except an owner's or a personal
+        # phone: that value is never used, so it is not stored
+        "raw_json": {k: v for k, v in row.items()
+                     if v not in (None, "") and not is_personal_phone_column(k)},
     }
 
 
@@ -680,42 +744,28 @@ def search(db: Session, criteria: dict, limit: int, *, strategy_id=None,
 
 
 def choose_source(db: Session, criteria: dict | None, requested: str | None = None) -> str:
-    """The lead source a batch uses: "dataset", the configured provider key, or "hunter".
+    """Lead sourcing now uses the dataset only (open sources, no paid APIs).
 
-    requested "dataset" / "provider" / "hunter" is honoured as given.
-    "hunter" is an email-finder-only mode: sources leads from the default provider
-    but uses Hunter's email_finder and marks found emails as verified.
+    The dataset is the only source. It respects ICP criteria (industries, keywords, locations).
+    When ICP criteria is not set, sourcing is refused with a clear error message.
 
-    With nothing requested, settings.default_lead_source decides; when that is "dataset"
-    but no record matches the criteria (no dataset imported yet, or an ICP
-    it does not cover), the provider is used instead, so a pipeline is never
-    left with an empty batch just because of the default. The dataset is also
-    never the default for criteria it cannot filter on (`can_filter`: titles
-    or company sizes only) -- every record would "match" them. The provider
-    DOES filter on those keys; callers refuse criteria that filter nothing
-    anywhere (lead_tasks.has_search_criteria)."""
-    from app.config import settings  # noqa: PLC0415
+    Args:
+        db: Database session
+        criteria: ICP criteria (industries, keywords, locations, etc.)
+        requested: Ignored; kept for backward compatibility
 
-    provider = settings.lead_source_provider
-    if requested == "dataset":
-        return SOURCE
-    if requested == "hunter":
-        # Hunter is an email finder, not a lead source; it needs leads from a provider
-        # Return the default provider (usually "apollo") but the caller will apply
-        # Hunter's email_finder instead of the normal email finding path
-        return provider
-    if requested == "provider":
-        return provider
-    if settings.default_lead_source != SOURCE:
-        return provider
+    Returns:
+        "dataset" (the only allowed source)
+
+    Raises:
+        ValueError: When criteria is empty or cannot be filtered by the dataset
+    """
     if not can_filter(criteria):
-        logger.info("default source is the dataset but the criteria name nothing it can "
-                    "filter on; using %s", provider)
-        return provider
-    if count(db, criteria or {}) > 0:
-        return SOURCE
-    logger.info("default source is the dataset but nothing matches; using %s", provider)
-    return provider
+        raise ValueError(
+            "No business in the shared dataset matches these criteria. "
+            "Set your search criteria first: industries, keywords, or locations."
+        )
+    return SOURCE
 
 
 def count(db: Session, criteria: dict, *, require_business: bool = True) -> int:

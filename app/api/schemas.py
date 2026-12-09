@@ -107,6 +107,10 @@ class StrategyCreate(BaseModel):
     local_offer: str | None = Field(
         default=None, max_length=500,
         description="Local business mode: what the business offers business buyers")
+    icp: dict | None = Field(
+        default=None,
+        description="Initial ICP criteria (industries, locations, company sizes, keywords). "
+                    "Omit to skip; use the PATCH /strategies/{id}/icp endpoint to set later.")
 
 
 class StrategyResumeIn(BaseModel):
