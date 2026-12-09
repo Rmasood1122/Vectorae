@@ -17,6 +17,8 @@ import { PipelineHealthCard } from "@/components/strategy/PipelineHealthCard";
 import { AutopilotCard } from "@/components/strategy/AutopilotCard";
 import { LeadRecoveryCard } from "@/components/strategy/LeadRecoveryCard";
 import { BestTimeCard } from "@/components/strategy/BestTimeCard";
+import { BulkApproveMessagesPanel } from "@/components/strategy/BulkApproveMessagesPanel";
+import { EmailActivityDashboard } from "@/components/strategy/EmailActivityDashboard";
 import { SendDiagnosticsPanel } from "@/components/strategy/SendDiagnosticsPanel";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -165,8 +167,9 @@ export default function StrategyDetailPage() {
 
             <section aria-label="Pipeline progress" className="space-y-2">
               {data.progress.map((pipeline) => (
-                <Pipeline key={pipeline.pipeline} pipeline={pipeline} />
-              ))}
+            {(data.status === "verified" || data.status === "executing") && (
+              <>
+                <BestTimeCard strategyId={id} />
               <p className="text-xs text-muted-foreground">
                 The outputs of individual research steps are not shown here; they
                 are compiled into the strategy and GTM documents.
