@@ -136,3 +136,103 @@ export function getAnalytics(
 ): Promise<AnalyticsOut> {
   return api(`/strategies/${id}/analytics?granularity=${granularity}`);
 }
+
+/** ICP criteria: industries, keywords, locations, company sizes, job titles. */
+export interface IcpCriteria {
+  industries?: string[];
+  keywords?: string[];
+  locations?: string[];
+  company_size_ranges?: string[];
+  titles?: string[];
+}
+
+/** Update the ICP (Ideal Customer Profile) search criteria for a strategy.
+ *  Requires an Autopilot launch to exist (run the pipeline first).
+ *  Criteria are used to find new leads when Run Pipeline is clicked or auto-runs. */
+export async function updateIcp(
+  id: string,
+  criteria: IcpCriteria,
+): Promise<{ icp: IcpCriteria; summary: string; strategy_id: string }> {
+  return api(`/strategies/${id}/icp`, {
+    method: "PATCH",
+    body: { icp: criteria },
+  });
+}
+
+/** Get the current ICP criteria for a strategy. */
+export interface IcpResponse {
+  strategy_id: string;
+  icp: IcpCriteria;
+  has_criteria: boolean;
+}
+
+export async function getIcp(id: string): Promise<IcpResponse> {
+  return api(`/strategies/${id}/icp`);
+}
+
+/** Monthly lead target and sourcing pace. */
+export interface LeadTargetInfo {
+  strategy_id: string;
+  monthly_lead_target: number | null;
+  lead_target_enabled: boolean;
+  sourced_this_month: number;
+  remaining_budget: number;
+  days_left_in_month: number;
+  today_quota: number;
+  next_search_size: number;
+  reason: string | null;
+}
+
+/** Get the current monthly lead target and sourcing pace for a strategy. */
+export async function getLeadTarget(id: string): Promise<LeadTargetInfo> {
+  return api(`/strategies/${id}/lead-target`);
+}
+
+/** Set the monthly lead target for a strategy.
+ *  Sourcing will be spread across the remaining days of the month.
+ *  Must be between 1 and the plan's max_leads_per_strategy. */
+export async function setLeadTarget(
+  id: string,
+  target: number,
+): Promise<LeadTargetInfo> {
+  return api(`/strategies/${id}/lead-target`, {
+    method: "PUT",
+    body: { monthly_lead_target: target },
+  });
+}
+
+/** Clear the monthly lead target for a strategy (stops auto-sourcing pace). */
+export async function clearLeadTarget(id: string): Promise<LeadTargetInfo> {
+  return api(`/strategies/${id}/lead-target`, {
+    method: "DELETE",
+  });
+}
+
+/** Run the Pipeline: source new leads and dispatch due messages for one strategy.
+ *  Requires ICP criteria to be set. */
+export async function runPipeline(
+  id: string,
+  options: { verified_leads_first?: boolean } = {},
+): Promise<{
+  ok: boolean;
+  strategy_id: string;
+  sourcing: string;
+  sourcing_message: string;
+  sourcing_reason?: string;
+  sourcing_batch_id?: string;
+  enrollment?: Record<string, unknown>;
+  enrollment_summary?: string;
+  advance_queued?: boolean;
+  messages_dispatched_now: number;
+  messages_dispatched_total: number;
+  error?: string;
+  errors?: Record<string, unknown>;
+  nothing_happened: boolean;
+  nothing_happened_reason?: string;
+  summary?: string;
+}> {
+  return api(`/strategies/${id}/run-outbound`, {
+    method: "POST",
+    body: options,
+  });
+}

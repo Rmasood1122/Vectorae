@@ -11,6 +11,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | PATCH | `/account/settings` | user | `app.api.account` | `patch_account_settings` |
 | POST | `/admin/billing/meetings/{meeting_id}/resolve` | admin | `app.api.billing` | `resolve` |
 | POST | `/admin/billing/users/{user_id}/adjust-credits` | admin | `app.api.billing` | `adjust_credits` |
+| GET | `/admin/call-sheet/preview` | admin | `app.api.admin` | `call_sheet_preview` |
 | GET | `/admin/celery-stats` | admin | `app.api.admin` | `celery_stats` |
 | GET | `/admin/circuit-breakers` | admin | `app.api.admin` | `list_circuit_breakers` |
 | POST | `/admin/circuit-breakers/{provider}/reset` | admin | `app.api.admin` | `reset_circuit_breaker` |
@@ -347,6 +348,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/leads/{lead_id}/conversation` | user | `app.api.conversations` | `lead_conversation` |
 | GET | `/leads/{lead_id}/conversion` | user | `app.api.conversion` | `lead_conversion` |
 | POST | `/leads/{lead_id}/conversion/reactivate` | user | `app.api.conversion` | `reactivate_lead` |
+| POST | `/leads/{lead_id}/do-not-call` | user | `app.api.leads` | `mark_do_not_call` |
 | DELETE | `/leads/{lead_id}/email-override` | user | `app.api.bounce_shield` | `delete_email_override` |
 | POST | `/leads/{lead_id}/email-override` | user | `app.api.bounce_shield` | `set_email_override` |
 | GET | `/leads/{lead_id}/email-verdict` | user | `app.api.bounce_shield` | `get_email_verdict` |
@@ -555,6 +557,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | DELETE | `/strategies/{strategy_id}` | user | `app.api.strategies` | `delete_strategy` |
 | GET | `/strategies/{strategy_id}` | user | `app.api.strategies` | `get_strategy` |
 | GET | `/strategies/{strategy_id}/analytics` | user | `app.api.analytics` | `analytics` |
+| DELETE | `/strategies/{strategy_id}/auto-run` | user | `app.api.strategies` | `clear_auto_run` |
+| GET | `/strategies/{strategy_id}/auto-run` | user | `app.api.strategies` | `get_auto_run` |
+| PUT | `/strategies/{strategy_id}/auto-run` | user | `app.api.strategies` | `set_auto_run` |
 | GET | `/strategies/{strategy_id}/autopilot` | user | `app.api.autopilot` | `get_autopilot` |
 | PUT | `/strategies/{strategy_id}/autopilot` | user | `app.api.autopilot` | `put_autopilot` |
 | PUT | `/strategies/{strategy_id}/autopilot/whatsapp-template` | user | `app.api.autopilot` | `put_autopilot_template` |
@@ -574,7 +579,12 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/document` | user | `app.api.ui_support` | `strategy_document` |
 | GET | `/strategies/{strategy_id}/funnel` | user | `app.api.revenue_analytics` | `strategy_funnel` |
 | GET | `/strategies/{strategy_id}/health` | user | `app.api.analytics` | `pipeline_health_score` |
+| GET | `/strategies/{strategy_id}/icp` | user | `app.api.strategies` | `get_icp` |
+| PATCH | `/strategies/{strategy_id}/icp` | user | `app.api.strategies` | `patch_icp` |
 | GET | `/strategies/{strategy_id}/intelligence` | user | `app.api.ai_intelligence` | `strategy_intelligence` |
+| DELETE | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `clear_lead_target` |
+| GET | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `get_lead_target` |
+| PUT | `/strategies/{strategy_id}/lead-target` | user | `app.api.strategies` | `set_lead_target` |
 | GET | `/strategies/{strategy_id}/leads` | user | `app.api.leads` | `list_leads` |
 | POST | `/strategies/{strategy_id}/leads/bulk-delete` | user | `app.api.strategies` | `bulk_delete_leads` |
 | POST | `/strategies/{strategy_id}/leads/dataset-preview` | user | `app.api.business_datasets` | `dataset_preview` |

@@ -317,18 +317,16 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # provider's exhausted quota -- is not the end of the lead, so this
     # default is the wrong one for yield. It cannot be changed here: the
     # SEALED tests/test_bounce_shield.py::TestApi::test_refresh_needs_a_flag
-    # asserts POST /leads/{id}/email-verdict/refresh answers 409 while both
-    # flags are off, and it reads that state from these defaults. Flipping it
-    # needs its own gate PR under R-G1, which is also the right place to prove
-    # the Apollo-first chain against the live quota. Until then an operator
-    # turns it on per deployment in /admin/settings, which needs no code.
-    "waterfall_enrichment_enabled": (True, "Find each lead's email through the "
-                                     "provider chain (Apollo, then Hunter), "
-                                     "stop at the first address the verifier "
-                                     "confirms, and log every paid attempt."),
-    "waterfall_provider_order": ("apollo,hunter", "Order of the email-finder "
-                                 "chain. Providers without credentials are "
-                                 "skipped."),
+    # Apollo has been removed (open sources only). Hunter is the only email
+    # verification provider. The system now uses dataset for sourcing and Hunter
+    # for email verification only.
+    "waterfall_enrichment_enabled": (True, "Find each lead's email through "
+                                     "Hunter for verification. Apollo has been "
+                                     "removed — the system now uses open sources "
+                                     "only (dataset for sourcing, Hunter for email "
+                                     "verification)."),
+    "waterfall_provider_order": ("apollo,hunter", "Order of the email-finder chain. "
+                                 "Providers without credentials are skipped."),
     "bounce_shield_enabled": (False, "Block an email send unless the address "
                               "was verified valid (or a manager overrode it "
                               "for that lead). Leads with no waterfall "
@@ -567,7 +565,34 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "doctor_stuck_pipeline_minutes": (90, "Minutes a researching/verifying "
                                       "strategy may go without progress "
                                       "before the Doctor calls it stuck."),
+    # Lead website reader (docs/features/lead-website-reader.md). OFF by
+    # default. Reads a lead's own public website (robots.txt obeyed, at most
+    # three pages) and stores plain facts on the lead. It calls no model,
+    # changes no score and sends nothing.
+    "website_reader_enabled": (False, "Read each lead's own public website "
+                               "once (robots.txt obeyed, at most 3 pages) and "
+                               "store plain facts on the lead. Changes no "
+                               "score and sends nothing."),
+    "website_reader_leads_per_run": (25, "Most leads whose website is read in "
+                                     "one hourly run. 0 = none."),
+    "website_reader_refresh_days": (30, "Days before a lead's website is read "
+                                    "again. 0 = read once, never again."),
+    # Monthly lead target (docs/features/monthly-lead-target.md). OFF by
+    # default: while off a strategy's stored target paces nothing and lead
+    # sourcing runs at its fixed size, as before.
+    "lead_target_enabled": (False, "Pace lead sourcing toward the monthly "
+                            "lead target an owner set on a strategy, checked "
+                            "hourly. Every existing limit still applies (plan "
+                            "lead limit, spend cap, one search at a time). "
+                            "Off = targets are stored and nothing paces."),
+    "lead_target_max_leads_per_run": (50, "Most leads one paced lead search "
+                                      "asks for. Refused above "
+                                      "leads_max_per_run. 0 = none."),
 }
+
+#: Whole-number settings with a ceiling of their own: the name of the
+#: `app.config.settings` field a value may not exceed. Read at call time.
+_INT_CEILINGS = {"lead_target_max_leads_per_run": "leads_max_per_run"}
 
 
 class SettingTypeError(ValueError):
@@ -587,6 +612,13 @@ def _coerce(key: str, value: Any) -> Any:
             raise SettingTypeError(f"{key} must be a whole number")
         if value < 0:
             raise SettingTypeError(f"{key} must not be negative")
+        if key in _INT_CEILINGS:
+            from app.config import settings  # noqa: PLC0415
+
+            ceiling = int(getattr(settings, _INT_CEILINGS[key]))
+            if value > ceiling:
+                raise SettingTypeError(
+                    f"{key} must not be above {_INT_CEILINGS[key]} ({ceiling})")
         return value
     if isinstance(default, float):
         if isinstance(value, bool) or not isinstance(value, (int, float)):

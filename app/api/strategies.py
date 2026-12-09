@@ -1,17 +1,17 @@
 """Strategies — creation (enqueues the pipeline), status/progress, and
 password-confirmed deletion."""
 
-import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 from typing import Literal
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.api.metering import refuse_if_daily_limit_reached
+from app.core.logging import get_logger
 from app.core.plans import PlanLimitExceeded, check_plan_limit, plan_limit_response
 from app.core.rate_limiting import AUTH_WINDOW_SECONDS, enforce_rate_limit
 from app.api.schemas import (
@@ -34,13 +34,13 @@ from app.db.models import (
 from app.api import spend_guard as spend_guard_api
 from app.pipeline import budget_plan
 from app.services import auth as auth_svc
-from app.services import pipeline_run, standing_enrollment
+from app.services import icp_criteria, lead_target, pipeline_run, pipeline_schedule, standing_enrollment
 from app.services import security_audit, strategy_read, strategy_write, usage_meter, verification_override
 from app.services import sequence_engine as engine
 from app.workers import tasks as worker_tasks
 from app.workers import outreach_tasks
 
-logger = logging.getLogger(__name__)
+logger = get_logger("api.strategies")
 
 router = APIRouter(tags=["strategies"])
 
@@ -160,7 +160,8 @@ def create_strategy(
     strategy = strategy_write.create(
         db, current_user, product_id, flow_type=body.flow_type,
         max_budget_usd=body.max_budget_usd, service_area=body.service_area,
-        local_offer=body.local_offer, autopilot=body.autopilot, request=request)
+        local_offer=body.local_offer, autopilot=body.autopilot, request=request,
+        icp_criteria_json=body.icp)
     return _strategy_out(db, strategy)
 
 
@@ -519,6 +520,223 @@ def run_outbound_preview(
             "standing_sequence": standing_enrollment.has_standing_sequence(db, strategy.id)}
 
 
+class AutoRunIn(BaseModel):
+    """A daily Run Pipeline at a local time, in an IANA zone.
+
+    `timezone` is a NAME ("America/New_York"), never an abbreviation or an
+    offset: "9am EST" is UTC-5 in winter and UTC-4 in summer, so an offset is
+    wrong for half the year (docs/features/auto-run-schedule.md).
+    """
+    local_time: str = Field(description="Local wall-clock time, HH:MM, e.g. 09:00")
+    timezone: str = Field(max_length=64,
+                          description="IANA zone name, e.g. America/New_York")
+
+
+@router.get("/strategies/{strategy_id}/auto-run")
+def get_auto_run(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """This strategy's daily auto Run Pipeline schedule, if it has one.
+
+    `enabled` false means nothing runs on a schedule, which is the default for
+    every strategy. Read only; 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
+
+
+@router.put("/strategies/{strategy_id}/auto-run")
+def set_auto_run(
+    strategy_id: uuid.UUID,
+    body: AutoRunIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Switch on (or move) the daily Run Pipeline for ONE strategy.
+
+    The run happens server-side on the hourly beat burst, so it needs no
+    browser, phone or computer to be on. It calls exactly what the "Run
+    Pipeline" button calls, with "verified leads first" ON -- an unattended
+    run never pays a provider for new leads while leads it already has sit
+    uncontacted.
+
+    404 for a strategy that is not yours; 422 `invalid_schedule` for a time
+    that is not HH:MM or a zone that is not an IANA name."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    try:
+        parsed = datetime.strptime(body.local_time.strip(), "%H:%M").time()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_schedule",
+                    "message": "local_time must be a 24-hour HH:MM time, for example 09:00"},
+        ) from exc
+    try:
+        pipeline_schedule.set_schedule(db, strategy, local_time=parsed,
+                                       timezone_name=body.timezone)
+    except pipeline_schedule.InvalidSchedule as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_schedule", "message": str(exc)},
+        ) from exc
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
+
+
+@router.delete("/strategies/{strategy_id}/auto-run")
+def clear_auto_run(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Switch the daily Run Pipeline off. Nothing else about the strategy
+    changes, and messages already scheduled are untouched. Idempotent:
+    clearing a strategy that has no schedule succeeds and reports
+    `enabled: false`. 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    pipeline_schedule.clear_schedule(db, strategy)
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **pipeline_schedule.describe(strategy)}
+
+
+class LeadTargetIn(BaseModel):
+    """How many leads the owner wants sourced for this strategy in a calendar
+    month (docs/features/monthly-lead-target.md). The range is checked by the
+    service, which names the plan's limit in its refusal."""
+    monthly_lead_target: StrictInt = Field(
+        description="Leads wanted this calendar month (UTC), from 1 to the plan's "
+                    "lead limit for one strategy")
+
+
+#: Both writes share one bucket, sized like the other small per-row writes.
+_LEAD_TARGET_RATE = ("lead_target_write", "RATE_LIMIT_CRM_WRITE")
+
+
+class IcpUpdateRequest(BaseModel):
+    """Request model for updating ICP criteria.
+
+    Accepts a dict with optional fields like industries, locations, keywords, etc.
+    """
+    icp: dict = Field(description="ICP criteria dict (e.g., industries, locations)")
+
+
+@router.get("/strategies/{strategy_id}/icp")
+def get_icp(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Retrieve ICP criteria for a strategy.
+
+    Returns {strategy_id, icp, has_criteria} where has_criteria is a boolean
+    for frontend convenience (True if icp is not empty dict else False).
+
+    404 for a strategy that is not yours.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    icp_dict = icp_criteria.get_icp_criteria(db, strategy_id, current_user.id)
+    has_criteria = bool(icp_dict)
+    return {
+        "strategy_id": str(strategy.id),
+        "icp": icp_dict,
+        "has_criteria": has_criteria,
+    }
+
+
+@router.patch("/strategies/{strategy_id}/icp")
+def patch_icp(
+    strategy_id: uuid.UUID,
+    request: IcpUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Update ICP criteria for a strategy.
+
+    Returns {strategy_id, icp, summary} where summary is a human-readable
+    string describing the criteria.
+
+    404 for a strategy that is not yours.
+    """
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return icp_criteria.update_icp_criteria(
+        db, strategy_id, current_user.id, request.icp
+    )
+
+
+@router.get("/strategies/{strategy_id}/lead-target")
+def get_lead_target(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """This strategy's monthly lead target and how it is being paced: sourced
+    this month, remaining, days left, today's quota, the next search's size,
+    and a plain `reason` when nothing is being sourced or the target cannot
+    be reached. `monthly_lead_target` null means none is set, the default.
+    Read only; 404 for a strategy that is not yours."""
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    return {"strategy_id": str(strategy.id), **lead_target.describe(db, strategy)}
+
+
+@router.put("/strategies/{strategy_id}/lead-target")
+def set_lead_target(
+    strategy_id: uuid.UUID,
+    body: LeadTargetIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Set (or change) the monthly lead target of ONE strategy.
+
+    Lead sourcing is then spread over the days left in the month toward that
+    number, server-side, and only while the deployment setting
+    `lead_target_enabled` is on. It never goes past the plan's lead limit or
+    the account's spend cap, and it starts nothing by itself here.
+
+    404 for a strategy that is not yours; 422 `lead_target_invalid` for a
+    number below 1; 422 `lead_target_above_plan` for a number above the
+    plan's lead limit for one strategy -- refused, never clamped."""
+    enforce_rate_limit(str(current_user.id), *_LEAD_TARGET_RATE)
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    try:
+        lead_target.set_target(db, strategy, body.monthly_lead_target)
+    except lead_target.TargetAbovePlan as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "lead_target_above_plan", "message": str(exc),
+                    "limit": exc.limit},
+        ) from exc
+    except lead_target.InvalidTarget as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "lead_target_invalid", "message": str(exc)},
+        ) from exc
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **lead_target.describe(db, strategy)}
+
+
+@router.delete("/strategies/{strategy_id}/lead-target")
+def clear_lead_target(
+    strategy_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Remove the monthly lead target. Lead sourcing returns to its usual
+    fixed size; leads already sourced and batches already running are
+    untouched. Idempotent. 404 for a strategy that is not yours."""
+    enforce_rate_limit(str(current_user.id), *_LEAD_TARGET_RATE)
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    lead_target.clear_target(db, strategy)
+    db.commit()
+    db.refresh(strategy)
+    return {"strategy_id": str(strategy.id), **lead_target.describe(db, strategy)}
+
+
 @router.post("/strategies/{strategy_id}/run-outbound", status_code=202)
 def run_outbound(
     strategy_id: uuid.UUID,
@@ -547,6 +765,12 @@ def run_outbound(
     409 for one that is not verified or whose campaign is paused. The body
     carries `ok`, `summary`, `nothing_happened` and one field per step.
     """
+ claude/kind-darwin-kcax4y
+
+    # FIRST statement, outside the try: the limit must be consumed before any
+    # side effect, and `except Exception` below would otherwise turn a limiter
+    # failure into a 500 instead of letting the refusal through.
+ master
     enforce_rate_limit(pipeline_run.rate_identity(current_user.id, strategy_id),
                        pipeline_run.RATE_SCOPE, pipeline_run.RATE_SETTING)
     try:

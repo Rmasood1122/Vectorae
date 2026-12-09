@@ -36,7 +36,8 @@ RATE_LIMIT_SETTING = "RATE_LIMIT_STRATEGIES"
 def create(db: Session, user: User, product_id: uuid.UUID, *,
            flow_type: FlowType | None = None, max_budget_usd: float | None = None,
            service_area=None, local_offer: str | None = None,
-           autopilot=None, request: Request | None = None) -> Strategy:
+           autopilot=None, request: Request | None = None,
+           icp_criteria_json: dict | None = None) -> Strategy:
     """Create a strategy and enqueue its research pipeline, or raise
     HTTPException (404/402/422/429/403) with the detail the web app shows.
 
@@ -85,9 +86,23 @@ def create(db: Session, user: User, product_id: uuid.UUID, *,
     budget_micros, steps_per_phase = plan_budget(db, flow_type, max_budget_usd)
     # F07: forecast first; refused (429) before anything is created.
     forecast = spend_guard_api.guard_new_strategy(db, user, flow_type, steps_per_phase)
+
+    # Auto-select ICP from last strategy if not provided
+    if icp_criteria_json is None:
+        last_strategy = db.execute(
+            select(Strategy).join(Product)
+            .where(Product.user_id == user.id)
+            .where(Strategy.icp_criteria_json.isnot(None))
+            .order_by(Strategy.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if last_strategy:
+            icp_criteria_json = last_strategy.icp_criteria_json
+
     strategy = Strategy(product_id=product.id, flow_type=flow_type,
                         budget_micros=budget_micros, steps_per_phase=steps_per_phase,
-                        service_area_json=service_area_json, local_offer=offer)
+                        service_area_json=service_area_json, local_offer=offer,
+                        icp_criteria_json=icp_criteria_json)
     db.add(strategy)
     db.commit()
     db.refresh(strategy)

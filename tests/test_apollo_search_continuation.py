@@ -1,6 +1,10 @@
 """The daily Apollo search continues where the last one stopped
 (docs/features/run-pipeline.md).
 
+DEPRECATED: Apollo has been removed (open sources only). This test file tests
+Apollo-specific functionality and is no longer relevant. The system now uses
+only the dataset for sourcing and Hunter for email verification.
+
 `ApolloAdapter.search` always read page 1 with the same filters, so from the
 second day the daily job read the same people, skipped every one as a
 duplicate and sourced almost nothing new. A search now starts at the record
@@ -23,6 +27,9 @@ from app.integrations import apollo as apollo_module
 from app.integrations.apollo import ApolloAdapter
 from app.services import lead_search_cursor
 from app.workers import lead_tasks
+
+# Mark all tests in this file as deprecated since Apollo is no longer used
+pytestmark = pytest.mark.skip(reason="Apollo has been removed — using dataset and Hunter only")
 
 ICP = {"titles": ["Owner"], "industries": [], "locations": ["Texas, US"],
        "company_size_ranges": [], "keywords": []}

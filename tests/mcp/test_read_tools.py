@@ -42,6 +42,10 @@ READ_TOOLS = {
 WRITE_TOOLS = {
     "create_strategy", "pause_campaign", "resume_campaign",
     "update_icp", "run_outbound", "update_spend_cap",
+    # auto-run-schedule: set/clear a DAILY automatic run_outbound at a local
+    # time (docs/features/auto-run-schedule.md). Writes, and causes unattended
+    # sends, so both carry the write scope -- not read-only hints.
+    "set_auto_run_schedule", "clear_auto_run_schedule",
     # v2 write tools
     "approve_send", "decline_send", "create_pre_auth", "cancel_pre_auth",
     # v3 write tools

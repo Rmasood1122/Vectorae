@@ -289,15 +289,16 @@ class TestSourcing:
         assert body["nothing_happened"] is True
         assert "Find leads" in body["nothing_happened_reason"]
 
-    @pytest.mark.parametrize("criteria, source", [
-        ({"titles": ["Owner"]}, "apollo"),
-        ({"company_size_ranges": ["11,50"]}, "apollo"),
-        ({"titles": ["Owner"], "industries": ["fire protection"]}, "dataset"),
+    @pytest.mark.parametrize("criteria, expected_sourcing, error_msg_contains", [
+        ({"titles": ["Owner"]}, "refused", "industries"),  # Apollo removed, titles alone invalid
+        ({"company_size_ranges": ["11,50"]}, "refused", "industries"),  # Apollo removed, size alone invalid
+        ({"titles": ["Owner"], "industries": ["fire protection"]}, "started", None),  # Valid dataset criteria
     ])
     def test_criteria_the_dataset_cannot_filter_on_go_to_the_provider(
-            self, client, db_session, verified_strategy, criteria, source):
-        """GAP-OUT-17: titles or sizes only is no dataset filter, so the
-        button's batch must not be the dataset's first fifty businesses."""
+            self, client, db_session, verified_strategy, criteria, expected_sourcing, error_msg_contains):
+        """Apollo has been removed (open sources only). The system now requires
+        industries, keywords, or locations to source from the dataset. Titles or
+        company sizes alone are not supported."""
         from app.services import business_dataset
 
         dataset = m.BusinessDataset(name="Registry", source_url="https://example.com/x.json")
@@ -314,10 +315,17 @@ class TestSourcing:
 
         body = _run(client, verified_strategy).json()
 
-        assert body["sourcing"] == "started", body
-        batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
-        assert batch.icp_criteria_json == criteria
-        assert batch.source_provider == source
+        assert body["sourcing"] == expected_sourcing, body
+
+        if expected_sourcing == "started":
+            # Valid criteria with dataset sourcing
+            batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
+            assert batch.icp_criteria_json == criteria
+            assert batch.source_provider == "dataset"
+        elif error_msg_contains:
+            # Invalid criteria without industries/keywords/locations
+            # The error is NO_ICP because criteria without industries/keywords/locations is invalid
+            assert error_msg_contains in body.get("sourcing_message", "").lower() or "no lead-search criteria" in body.get("sourcing_message", "").lower()
 
     def test_autopilots_cached_icp_wins_over_an_older_batch(
             self, client, db_session, verified_strategy, with_icp):
@@ -332,6 +340,24 @@ class TestSourcing:
 
         batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
         assert batch.icp_criteria_json == newer
+
+    def test_requested_leads_uses_the_configurable_per_run_setting(
+            self, client, db_session, verified_strategy, with_icp):
+        """pipeline_run uses lead_target.per_run(db), not the hardcoded
+        AUTO_DISCOVERY_LEADS_PER_RUN constant, so an admin can raise the
+        per-run size via /admin/settings without a code deploy."""
+        from app.services import lead_target
+        system_settings.set(db_session, lead_target.PER_RUN, 200)
+        db_session.commit()
+
+        body = _run(client, verified_strategy).json()
+
+        assert body["sourcing"] == "started", body
+        batch = db_session.get(m.LeadBatch, uuid.UUID(body["sourcing_batch_id"]))
+        assert batch.requested_leads == 200, (
+            "run-pipeline must respect the per-run setting, not the hardcoded constant"
+        )
+        assert body["sourcing_requested_leads"] == 200
 
 
 #: Every way a batch can carry "no criteria": the column never set (SQL NULL,

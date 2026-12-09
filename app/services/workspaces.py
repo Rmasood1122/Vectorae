@@ -7,7 +7,6 @@ owner's data, and members act on it.
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import secrets
 import uuid
@@ -20,10 +19,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.core.logging import get_logger
 from app.db.models import User, Workspace, WorkspaceInvitation, WorkspaceMember
 from app.services import rbac
 
-logger = logging.getLogger(__name__)
+logger = get_logger("services.workspaces")
 
 INVITE_TTL = timedelta(days=7)
 HEADER = "X-Workspace-Id"
