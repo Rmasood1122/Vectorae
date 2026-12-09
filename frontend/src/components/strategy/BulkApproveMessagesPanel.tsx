@@ -18,7 +18,7 @@ export function BulkApproveMessagesPanel({ strategyId }: { strategyId: string })
       const result = await approveSendApproval({
         channels: ["email"],
         linkedin_risk_acknowledged: false,
-        linkedin_warning_version: null,
+        linkedin_warning_version: undefined,
       });
       return result;
     },

@@ -167,9 +167,11 @@ export default function StrategyDetailPage() {
 
             <section aria-label="Pipeline progress" className="space-y-2">
               {data.progress.map((pipeline) => (
-            {(data.status === "verified" || data.status === "executing") && (
-              <>
-                <BestTimeCard strategyId={id} />
+                <div key={pipeline.pipeline}>
+                  <div className="font-medium text-sm">{pipeline.pipeline} pipeline</div>
+                  <div className="text-sm text-muted-foreground">{pipeline.done}/{pipeline.total} steps</div>
+                </div>
+              ))}
               <p className="text-xs text-muted-foreground">
                 The outputs of individual research steps are not shown here; they
                 are compiled into the strategy and GTM documents.
