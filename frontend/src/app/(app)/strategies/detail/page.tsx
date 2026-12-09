@@ -188,9 +188,17 @@ export default function StrategyDetailPage() {
 
             <section aria-label="Pipeline progress" className="space-y-2">
               {data.progress.map((pipeline) => (
-                <div key={pipeline.pipeline}>
+                <div key={pipeline.pipeline} className="space-y-1">
                   <div className="font-medium text-sm">{pipeline.pipeline} pipeline</div>
                   <div className="text-sm text-muted-foreground">{pipeline.done}/{pipeline.total} steps</div>
+                  <ul className="text-xs text-muted-foreground space-y-0.5">
+                    {pipeline.phases.map((ph) => (
+                      <li key={ph.phase} className="flex justify-between gap-2">
+                        <span>{ph.phase}. {ph.title}</span>
+                        <span>{ph.done}/{ph.total}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ))}
               <p className="text-xs text-muted-foreground">

@@ -429,9 +429,10 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
                                                               requested=source_requested)
         except ValueError as e:
             # choose_source raises ValueError when ICP criteria is not set
-            logger.info("pipeline_run no_search_criteria strategy=%s detail=%s",
-                        strategy.id, str(e))
-            raise lead_tasks.NoSearchCriteria(str(e)) from e
+            logger.info("pipeline_run no_search_criteria strategy=%s", strategy.id)
+            raise lead_tasks.NoSearchCriteria(
+                f"no lead-search criteria for strategy {strategy.id}"
+            ) from e
         batch = lead_tasks.start_discovery_batch(
             db, strategy.id, icp_criteria=criteria,
             source_provider=source_provider,
