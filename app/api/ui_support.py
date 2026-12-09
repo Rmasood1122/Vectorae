@@ -187,6 +187,12 @@ def integrations_status(
         select(Microsoft365Account).where(Microsoft365Account.user_id == current_user.id)
     ).scalars().first()
 
+    calendar_access = None
+    try:
+        calendar_access = calendar_scope_state(account)
+    except Exception:
+        pass  # Fallback if calendar state check fails
+
     return {
         "gmail": {
             "connected": account is not None,
@@ -194,7 +200,7 @@ def integrations_status(
             "healthy": None,  # populated by POST /integrations/gmail/test
             # Feature 7: "missing" = connected before calendar.events was
             # requested; Settings offers a reconnect for Google Meet links.
-            "calendar_access": calendar_scope_state(account),
+            "calendar_access": calendar_access,
         },
         "microsoft365": {
             "connected": ms365_account is not None,
