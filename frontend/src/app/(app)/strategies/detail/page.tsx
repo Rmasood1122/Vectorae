@@ -173,10 +173,7 @@ export default function StrategyDetailPage() {
                   <ul className="space-y-1">
                     {pipeline.phases?.map((phase, idx) => (
                       <li key={idx} className="text-xs text-muted-foreground">
-                        {idx + 1}. {phase.title.slice(0, 20)}
-                        {phase.done !== undefined && phase.total !== undefined && (
-                          <span className="ml-1">({phase.done}/{phase.total})</span>
-                        )}
+                        {idx + 1}. {phase.title.slice(0, 20)}{phase.done !== undefined && phase.total !== undefined && ` ${phase.done}/${phase.total}`}
                       </li>
                     ))}
                   </ul>
