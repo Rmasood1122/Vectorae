@@ -88,7 +88,7 @@ class TestHunterEmailFinderIntegration:
             requested="provider"
         )
 
-        assert source == "apollo"  # default lead_source_provider
+        assert source == "dataset"  # choose_source always returns dataset (Apollo removed)
 
 
 class TestHunterEmailFinderServiceIntegration:

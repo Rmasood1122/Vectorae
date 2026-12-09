@@ -305,7 +305,7 @@ class TestPreCheck:
         system_settings.set(on, "spend_guard_apollo_usd_per_credit", 0.01)
         usage_row(on, test_user, 1_900_000)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
-                              json={"max_leads": 50, "icp_criteria": {"titles": ["Owner"]}})
+                              json={"max_leads": 50, "icp_criteria": {"titles": ["Owner"], "industries": ["HVAC"]}})
         assert r.status_code == 429, r.text
         assert on.query(m.LeadBatch).count() == 0
         assert chain_calls == []
@@ -317,7 +317,7 @@ class TestPreCheck:
                                                    verified_strategy, chain_calls):
         cap(on, test_user, 100.0)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
-                              json={"max_leads": 20, "icp_criteria": {"titles": ["Owner"]}})
+                              json={"max_leads": 20, "icp_criteria": {"titles": ["Owner"], "industries": ["HVAC"]}})
         assert r.status_code == 202, r.text
         row = on.query(m.SpendForecast).one()
         assert str(row.batch_id) == r.json()["id"]
