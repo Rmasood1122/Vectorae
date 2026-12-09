@@ -20,6 +20,8 @@ import { LeadTargetSettings } from "@/components/strategy/LeadTargetSettings";
 import { RunPipelineButton } from "@/components/strategy/RunPipelineButton";
 import { LeadRecoveryCard } from "@/components/strategy/LeadRecoveryCard";
 import { BestTimeCard } from "@/components/strategy/BestTimeCard";
+import { BulkApproveMessagesPanel } from "@/components/strategy/BulkApproveMessagesPanel";
+import { EmailActivityDashboard } from "@/components/strategy/EmailActivityDashboard";
 import { SendDiagnosticsPanel } from "@/components/strategy/SendDiagnosticsPanel";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge, statusTone } from "@/components/ui/badge";
@@ -54,7 +56,7 @@ function Pipeline({ pipeline }: { pipeline: PipelineProgress }) {
     <Card>
       <CardHeader className="flex-row items-center justify-between">
         <CardTitle className="text-sm">
-          {pipeline.pipeline === "gtm" ? "GTM pipeline" : "Strategy pipeline"}
+          {pipeline.pipeline} pipeline
         </CardTitle>
         <span className="text-xs tabular-nums text-muted-foreground">
           {pipeline.done}/{pipeline.total} steps
@@ -186,7 +188,10 @@ export default function StrategyDetailPage() {
 
             <section aria-label="Pipeline progress" className="space-y-2">
               {data.progress.map((pipeline) => (
-                <Pipeline key={pipeline.pipeline} pipeline={pipeline} />
+                <div key={pipeline.pipeline}>
+                  <div className="font-medium text-sm">{pipeline.pipeline} pipeline</div>
+                  <div className="text-sm text-muted-foreground">{pipeline.done}/{pipeline.total} steps</div>
+                </div>
               ))}
               <p className="text-xs text-muted-foreground">
                 The outputs of individual research steps are not shown here; they
