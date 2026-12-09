@@ -167,9 +167,19 @@ export default function StrategyDetailPage() {
 
             <section aria-label="Pipeline progress" className="space-y-2">
               {data.progress.map((pipeline) => (
-                <div key={pipeline.pipeline}>
+                <div key={pipeline.pipeline} className="space-y-1">
                   <div className="font-medium text-sm">{pipeline.pipeline} pipeline</div>
                   <div className="text-sm text-muted-foreground">{pipeline.done}/{pipeline.total} steps</div>
+                  <ul className="space-y-1">
+                    {pipeline.phases?.map((phase, idx) => (
+                      <li key={idx} className="text-xs text-muted-foreground">
+                        {idx + 1}. {phase.title.slice(0, 20)}
+                        {phase.done !== undefined && phase.total !== undefined && (
+                          <span className="ml-1">({phase.done}/{phase.total})</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ))}
               <p className="text-xs text-muted-foreground">
