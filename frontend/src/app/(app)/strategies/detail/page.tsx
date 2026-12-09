@@ -53,7 +53,7 @@ function Pipeline({ pipeline }: { pipeline: PipelineProgress }) {
     <Card>
       <CardHeader className="flex-row items-center justify-between">
         <CardTitle className="text-sm">
-          {pipeline.pipeline === "gtm" ? "GTM pipeline" : "Strategy pipeline"}
+          {pipeline.pipeline} pipeline
         </CardTitle>
         <span className="text-xs tabular-nums text-muted-foreground">
           {pipeline.done}/{pipeline.total} steps
