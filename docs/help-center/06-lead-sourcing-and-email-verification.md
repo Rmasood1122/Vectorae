@@ -128,7 +128,7 @@ Your plan limits the number of leads per strategy. Dropped leads do not count.
 |---|---|
 | Free | 100 |
 | Starter | 500 |
-| Growth | 2,500 |
+| Growth | 100,000 |
 | Pay per meeting | 1,000 |
 | Scale | 10,000 |
 | Pro, Enterprise | No limit |

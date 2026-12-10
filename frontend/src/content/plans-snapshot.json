@@ -1,6 +1,6 @@
 {
-  "source_url": "app/core/billing_catalog.py catalog(annual_enabled=False), the code GET /billing/catalog returns; updated 2026-11-26 for the +$200/month founder price change (the live API serves the previous prices until this deploys). Verify after deploy: node frontend/scripts/seo/snapshot_plans.mjs",
-  "fetched_at": "2026-11-18T00:00:00+00:00",
+  "source_url": "GET /billing/catalog (app/core/billing_catalog.py catalog(annual_enabled=False), which reads app/core/plans.py). Regenerated 2026-12-10 for the Growth max_leads_per_strategy change 2500 -> 100000. Served from the app at this commit, not from production: the live API is frozen on 1e34aa29 because the last two deploys failed. Re-verify after deploy: cd frontend && node scripts/seo/snapshot_plans.mjs",
+  "fetched_at": "2026-12-10T09:57:30.999Z",
   "catalog": {
     "currency": "usd",
     "trial_days": 0,
@@ -44,7 +44,7 @@
           "trial_days": 0,
           "limits": {
             "max_strategies": 25,
-            "max_leads_per_strategy": 2500,
+            "max_leads_per_strategy": 100000,
             "max_sequence_steps": 15,
             "channels": [
               "gmail",
