@@ -14,7 +14,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -2011,7 +2011,20 @@ def _thread_ref_for_followup(session: Session, message: Message,
     `headers` -- In-Reply-To / References to that email's own Message-ID
     (migration 0096). Gmail threads on threadId AND those headers (and a
     matching Subject); other clients thread on the headers alone. A previous
-    email sent before 0096 has no stored Message-ID: threadId only, as before."""
+    email sent before 0096 has no stored Message-ID: threadId only, as before.
+
+    GAP-OUT-23: the previous email is found by EITHER id. `thread_ref` is a
+    GMAIL threadId -- `SmtpChannel.send` returns none and Microsoft Graph
+    answers /me/sendMail with 202 and no body -- so a thread_ref-only filter
+    could not see a send from a custom SMTP mailbox, the FIRST-CHOICE sender
+    (M-70). Two things followed, both live: every step-2+ email from such a
+    mailbox went out with no In-Reply-To and no References, because this
+    returned None two lines before reply_headers() was ever reached; and on a
+    sequence that changed mailbox mid-cadence the newest invisible step was
+    skipped, so step 3 threaded to step 1 and the prospect saw a reply to the
+    wrong message. The Message-ID was already being stored (`:= result
+    .rfc_message_id` on the send path) and route_inbound_impl already matches
+    an inbound References against it -- only this predicate was wrong."""
     if message.step_no <= 1:
         return None
     prev = session.execute(
@@ -2021,7 +2034,8 @@ def _thread_ref_for_followup(session: Session, message: Message,
                               # Only an email: a LinkedIn chat id or a WhatsApp
                               # number is not a Gmail threadId.
                               Message.channel == ChannelType.EMAIL,
-                              Message.thread_ref.isnot(None))
+                              or_(Message.thread_ref.isnot(None),
+                                  Message.rfc_message_id.isnot(None)))
         .order_by(Message.step_no.desc())
     ).scalars().first()
     if prev is None:
