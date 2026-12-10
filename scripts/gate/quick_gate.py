@@ -109,13 +109,33 @@ def module_name(path: str) -> str | None:
     return module[: -len(".__init__")] if module.endswith(".__init__") else module
 
 
-def select_tests(root: Path, changed: list[str]) -> list[str]:
-    """Tests worth running for this change, offline suite only (not tests/integration)."""
+def select_tests_with_dropped(root: Path, changed: list[str]) -> tuple[list[str], list[str]]:
+    """Tests worth running for this change, and the ones the cap left out.
+
+    Offline suite only (not tests/integration). Two rules, both added under
+    GAP-GATE-07 after this returned `sorted(selected)[:MAX_SELECTED_TEST_FILES]`
+    -- an ALPHABETICAL cut:
+
+    - A test file IN THE DIFF is never dropped. On a diff touching a widely
+      imported module the importer sweep returns far more than the cap, so the
+      cut fell before the author's own new test files and the gate printed an
+      unqualified PASS for work it had not run. Measured on the Microsoft 365
+      send branch 2026-12-10: 179 selected, 119 dropped, four of the five test
+      files in that diff among them.
+    - What the cap DOES leave out is returned, so the caller can say so. A
+      partial run reported as a plain PASS is the defect, not the cap.
+
+    The cap still bounds the importer sweep, which is the reason it exists.
+    """
     def offline_test(p: str) -> bool:
         return (p.startswith("tests/") and not p.startswith("tests/integration/")
                 and Path(p).name.startswith("test_") and p.endswith(".py"))
 
-    selected = {p for p in changed if offline_test(p)}
+    # A test file the diff DELETED is in `changed` too; pinning it would hand
+    # pytest a path that is not there and error the whole step. The old cut
+    # could truncate such a path away by luck; pinning cannot.
+    pinned = {p for p in changed if offline_test(p) and (root / p).exists()}
+    importers: set[str] = set()
     modules = [m for m in (module_name(p) for p in changed) if m]
     if modules:
         patterns = []
@@ -127,13 +147,34 @@ def select_tests(root: Path, changed: list[str]) -> list[str]:
         needle = re.compile("|".join(patterns))
         for test in sorted((root / "tests").glob("test_*.py")):
             rel = test.relative_to(root).as_posix()
-            if rel not in selected and needle.search(test.read_text(encoding="utf-8", errors="ignore")):
-                selected.add(rel)
-    ordered = sorted(selected)[:MAX_SELECTED_TEST_FILES]
+            if rel not in pinned and needle.search(test.read_text(encoding="utf-8", errors="ignore")):
+                importers.add(rel)
+
+    # Rank the sweep by relevance, not by filename. A test named after a module
+    # the diff changed (app/integrations/plumbing.py -> tests/test_plumbing.py)
+    # is the suite that covers it, and an alphabetical cut dropped exactly those
+    # on the branch that found GAP-GATE-07.
+    leaves = {m.rpartition(".")[2] for m in modules}
+    def rank(rel: str) -> tuple[int, str]:
+        stem = Path(rel).stem
+        named_after_a_changed_module = stem[len("test_"):] in leaves
+        return (0 if named_after_a_changed_module else 1, rel)
+
+    budget = max(0, MAX_SELECTED_TEST_FILES - len(pinned))
+    ranked = sorted(importers, key=rank)
+    ordered = sorted(pinned | set(ranked[:budget]))
     for sealed in sealed_test_files(root):
         if sealed not in ordered and (root / sealed).exists():
             ordered.append(sealed)
-    return ordered
+    # A sealed file runs whatever the cap said, so it was never dropped.
+    dropped = [p for p in ranked[budget:] if p not in ordered]
+    return ordered, dropped
+
+
+def select_tests(root: Path, changed: list[str]) -> list[str]:
+    """The files the tests step runs. select_tests_with_dropped says what the
+    cap omitted; a caller that reports a result MUST read that too."""
+    return select_tests_with_dropped(root, changed)[0]
 
 
 def _run(cmd: list[str], cwd: Path) -> tuple[int, str]:
@@ -240,10 +281,13 @@ def step_brand(root: Path) -> StepResult:
 
 
 def step_tests(root: Path, changed: list[str]) -> StepResult:
-    tests = select_tests(root, changed)
+    tests, dropped = select_tests_with_dropped(root, changed)
     code, out = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests], root)
     summary = _tail(out, 1)
-    detail = f"{len(tests)} file(s): {summary}" if code == 0 else _tail(out)
+    # GAP-GATE-07: never report a capped run as an unqualified pass.
+    note = (f" -- {len(dropped)} more file(s) NOT run (cap {MAX_SELECTED_TEST_FILES}); "
+            f"first: {', '.join(dropped[:3])}") if dropped else ""
+    detail = f"{len(tests)} file(s): {summary}{note}" if code == 0 else _tail(out)
     return StepResult("tests", code == 0, detail)
 
 
