@@ -40,6 +40,23 @@ _LOCKED_EMAIL_MARKERS = ("email_not_unlocked", "not_unlocked")
 _SEARCH_PER_PAGE_MAX = 100
 _SEARCH_PAGES_MAX = 500
 
+DEFAULT_PAGE_SIZE = 25
+"""Page size to use when the setting is absent.
+
+`apollo_page_size` was REMOVED from Settings when sourcing went dataset-only
+(`lead_source_provider` default "apollo" -> "dataset"), but this adapter stayed
+and is still reachable: `lead_tasks` resolves `batch.source_provider or
+settings.lead_source_provider`, so a batch stored with source_provider="apollo"
+still reaches it. One call site was guarded with getattr and the other was not,
+so `_search_from` raised AttributeError on every such search. Both read the
+setting through here now, so a reader cannot guard one site and miss the other.
+"""
+
+
+def _page_size() -> int:
+    return getattr(settings, "apollo_page_size", DEFAULT_PAGE_SIZE)
+
+
 
 @dataclass
 class SearchSlice:
@@ -140,9 +157,7 @@ class ApolloAdapter(BaseHttpAdapter, LeadSource):
         leads: list[RawLead] = []
         page = 1
         while len(leads) < max_leads and page <= _SEARCH_PAGES_MAX:
-            # Apollo has been removed (open sources only). This adapter is no longer
-            # used. Keeping default page size for backward compatibility if restored.
-            per_page = min(getattr(settings, 'apollo_page_size', 25), _SEARCH_PER_PAGE_MAX,
+            per_page = min(_page_size(), _SEARCH_PER_PAGE_MAX,
                            max_leads - len(leads))
             params = {**base_params, "page": page, "per_page": per_page}
             data = self.call(
@@ -204,7 +219,7 @@ class ApolloAdapter(BaseHttpAdapter, LeadSource):
         return found
 
     def _search_from(self, base_params: dict, max_leads: int, offset: int) -> SearchSlice:
-        per_page = max(min(settings.apollo_page_size, _SEARCH_PER_PAGE_MAX), 1)
+        per_page = max(min(_page_size(), _SEARCH_PER_PAGE_MAX), 1)
         found = SearchSlice(start_offset=offset, next_offset=offset)
         while len(found.leads) < max_leads:
             page = found.next_offset // per_page + 1
