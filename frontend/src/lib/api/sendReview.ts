@@ -31,3 +31,20 @@ export const approveSendReview = (
 
 export const rejectSendReview = (id: string, note: string) =>
   api<SendReviewItem>(`/send-reviews/${id}/reject`, { method: "POST", body: { note } });
+
+/** Approve many held messages at once, as the reviewer read them in the queue
+ *  (no edit — editing is per-message). Answers a per-id outcome rather than
+ *  failing the whole call on one bad id. `body` is an OBJECT; see the note
+ *  above. */
+export interface BulkApproveResult {
+  requested: number;
+  approved: number;
+  already_decided: number;
+  not_found: number;
+  items: { review_id: string; outcome: string; status?: string }[];
+}
+
+export const bulkApproveSendReviews = (reviewIds: string[]) =>
+  api<BulkApproveResult>("/send-reviews/bulk-approve", {
+    method: "POST", body: { review_ids: reviewIds },
+  });

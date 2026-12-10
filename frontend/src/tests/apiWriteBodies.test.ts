@@ -14,7 +14,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { approveSendReview, rejectSendReview } from "@/lib/api/sendReview";
+import {
+  approveSendReview,
+  bulkApproveSendReviews,
+  rejectSendReview,
+} from "@/lib/api/sendReview";
 import { setReplyHandled, setThreadHandled } from "@/lib/api/inbox";
 
 let calls: { url: string; init: RequestInit }[] = [];
@@ -43,6 +47,11 @@ describe("write helpers send a JSON object, not a JSON string", () => {
   it("approveSendReview", async () => {
     await approveSendReview("r1", { note: "looks fine", body: "edited copy" });
     expect(sentBody()).toEqual({ note: "looks fine", body: "edited copy" });
+  });
+
+  it("bulkApproveSendReviews sends review_ids as an object", async () => {
+    await bulkApproveSendReviews(["r1", "r2"]);
+    expect(sentBody()).toEqual({ review_ids: ["r1", "r2"] });
   });
 
   it("approveSendReview with no payload still sends an object", async () => {

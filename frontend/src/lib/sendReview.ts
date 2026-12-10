@@ -42,6 +42,20 @@ export function rejectToast(result: Pick<SendReviewItem, "reject_outcome_detail"
   return `Rejected — ${result.reject_outcome_detail || "this message will not be sent"}`;
 }
 
+/** What a bulk approval actually did.
+ *
+ *  Reports every outcome, not just the happy one: a call that approved 48 of
+ *  50 because two were decided in another tab must SAY so, or the reviewer
+ *  believes the queue is clear when it is not. */
+export function bulkApproveToast(result: {
+  approved: number; already_decided: number; not_found: number;
+}): string {
+  const parts = [`Approved ${result.approved}`];
+  if (result.already_decided) parts.push(`${result.already_decided} already decided`);
+  if (result.not_found) parts.push(`${result.not_found} not found`);
+  return `${parts.join(" — ")}. Approved messages send on the next tick.`;
+}
+
 /** "Closed by the system" for a review the system closed, else null. */
 export function decisionLabel(item: Pick<SendReviewItem, "status" | "closed_by_system">):
   string | null {
