@@ -1,4 +1,11 @@
-# Microsoft 365 connect (OAuth only — not a send channel yet)
+# Microsoft 365 connect (OAuth)
+
+> **Superseded in part, 2026-12-10.** This mailbox IS a send channel now —
+> `Mail.Send` is requested and `Microsoft365Channel.send()` posts MIME through
+> Microsoft Graph. See `docs/features/microsoft365-send.md`. Everything below about
+> the OAuth flow, work/school-only accounts and token storage still holds; the
+> "not yet a send channel" sections are kept as the record of why it shipped in two
+> steps. `fetch_replies()` is still not implemented (GAP-OUT-22).
 
 **Routes** `GET /integrations/microsoft365/auth-url`, `GET /integrations/microsoft365/callback`,
 `GET /integrations/microsoft365/status`, `GET /integrations/status` (adds a `microsoft365` key),
@@ -17,8 +24,9 @@ the Microsoft identity platform (Entra ID), the same way `app/integrations/gmail
 a Gmail mailbox. The connection is proved live with a health check (`GET /me` via Microsoft
 Graph) and the mailbox address and token are stored, encrypted at rest.
 
-**It is not yet an outreach send channel.** `Microsoft365Channel.send()`, `.fetch_replies()` and
-`.status()` all raise `ChannelNotReady` on purpose. Sending through Microsoft 365 needs:
+**It was not an outreach send channel when this shipped** (it is now — see the note at the
+top). `Microsoft365Channel.send()`, `.fetch_replies()` and `.status()` all raised
+`ChannelNotReady` on purpose. Sending through Microsoft 365 needed:
 
 1. A re-consent for the `Mail.Send` scope (not requested here — see "Scope" below).
 2. A decision on where it slots into the existing sender-priority chain: custom SMTP mailboxes
