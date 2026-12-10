@@ -11,8 +11,11 @@ from typing import Any, Annotated, Literal
 from fastapi import HTTPException
 from pydantic import Field
 
+from sqlalchemy import func, select
+
 from app.core.rate_limiting import enforce_rate_limit
-from app.db.models import SequenceStatus
+from app.db.models import (Lead, LeadStatus, Message, MessageStatus, Product,
+                           Sequence, SequenceStatus, Strategy)
 from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call, ToolCall
 from app.mcp.tools import MAX_LIMIT, iso, parse_id, read_only
@@ -23,6 +26,40 @@ from mcp.types import ToolAnnotations
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence_cross_workspace",
                           "activate_sequence_in_workspace",
                           "run_outbound_in_workspace"})
+
+
+def _as_status(enum_cls, raw: str, field: str):
+    """A typo must be refused, not silently return an empty page.
+
+    The broken code passed the raw string to `filter_by(status=...)`, so a
+    misspelling read as "no rows of that status" -- indistinguishable from a
+    real empty result.
+    """
+    try:
+        return enum_cls(raw)
+    except ValueError:
+        allowed = ", ".join(sorted(member.value for member in enum_cls))
+        raise ToolError(
+            f"{field}={raw!r} is not a status. Use one of: {allowed}.") from None
+
+
+def _owned_messages(user):
+    """Every message id this user owns.
+
+    `Message` has NO strategy_id column (M-88 recorded the same mistake in the
+    reschedule tool); a message reaches its strategy through its sequence, and
+    the strategy reaches its owner through its product -- the one ownership
+    path `crm_service.owned_strategy` uses (R-C4).
+    """
+    return (select(Message.id)
+            .join(Sequence, Sequence.id == Message.sequence_id)
+            .join(Strategy, Strategy.id == Sequence.strategy_id)
+            .join(Product, Product.id == Strategy.product_id)
+            .where(Product.user_id == user.id))
+
+
+def _count(db, stmt) -> int:
+    return int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
 
 
 def register(server) -> None:
@@ -120,15 +157,20 @@ def register(server) -> None:
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
+        wanted = _as_status(LeadStatus, status, "status") if status else None
         with tool_call(workspace_id=workspace_id) as call:
-            strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
-            # Query leads with optional status filter
-            query = call.db.query(call.db.model('Lead')).filter_by(strategy_id=strategy_uuid)
-            if status:
-                query = query.filter_by(status=status)
+            # 404s for another tenant's id before any row is read (R-C4).
+            crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            # owned_leads_select is the single place lead tenant scoping is
+            # expressed; it joins strategies -> products -> user.
+            stmt = crm_service.owned_leads_select(call.user, strategy_uuid)
+            if wanted is not None:
+                stmt = stmt.where(Lead.status == wanted)
 
-            total = query.count()
-            leads = query.offset(offset).limit(limit).all()
+            total = _count(call.db, stmt)
+            leads = call.db.scalars(
+                stmt.order_by(Lead.fpta_overall.desc().nullslast(), Lead.id)
+                .offset(offset).limit(limit)).all()
 
         items = []
         for lead in leads:
@@ -171,16 +213,21 @@ def register(server) -> None:
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> dict[str, Any]:
         strategy_uuid = parse_id(strategy_id, "strategy_id")
+        wanted = _as_status(MessageStatus, status, "status") if status else None
         with tool_call(workspace_id=workspace_id) as call:
-            strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
-            # Query messages
-            EmailMessage = call.db.model('EmailMessage')
-            query = call.db.query(EmailMessage).filter_by(strategy_id=strategy_uuid)
-            if status:
-                query = query.filter_by(status=status)
+            crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+            # Messages carry sequence_id, not strategy_id: reach the strategy
+            # through the sequence that owns the message.
+            stmt = (select(Message)
+                    .join(Sequence, Sequence.id == Message.sequence_id)
+                    .where(Sequence.strategy_id == strategy_uuid))
+            if wanted is not None:
+                stmt = stmt.where(Message.status == wanted)
 
-            total = query.count()
-            messages = query.order_by(EmailMessage.created_at.desc()).offset(offset).limit(limit).all()
+            total = _count(call.db, stmt)
+            messages = call.db.scalars(
+                stmt.order_by(Message.created_at.desc(), Message.id)
+                .offset(offset).limit(limit)).all()
 
         items = []
         for msg in messages:
@@ -208,8 +255,9 @@ def register(server) -> None:
         name="workspace_summary",
         title="Workspace summary",
         description=(
-            "Returns a summary of a workspace: strategies count, total leads, "
-            "sent/scheduled/pending messages, and total budget spent."),
+            "Returns a summary of a workspace: strategies count, total leads and "
+            "sent/scheduled/awaiting-review message counts, all scoped to the "
+            "workspace owner. Does not report spend."),
         annotations=read_only("Workspace summary"),
     )
     def workspace_summary(
@@ -218,19 +266,24 @@ def register(server) -> None:
         )],
     ) -> dict[str, Any]:
         with tool_call(workspace_id=workspace_id) as call:
-            # Count strategies
-            Strategy = call.db.model('Strategy')
-            strategies = call.db.query(Strategy).filter_by(user_id=call.user.id).count()
+            # R-C4. Every count below is scoped to this workspace's owner.
+            # The broken version counted Lead and the messages table with NO
+            # owner filter at all, and Strategy by a `user_id` column that
+            # Strategy does not have -- so a working version of it would have
+            # reported every account on the deployment.
+            strategies = _count(call.db, (
+                select(Strategy.id)
+                .join(Product, Product.id == Strategy.product_id)
+                .where(Product.user_id == call.user.id)))
 
-            # Count leads
-            Lead = call.db.model('Lead')
-            leads = call.db.query(Lead).count()
+            leads = _count(call.db, crm_service.owned_leads_select(call.user))
 
-            # Count messages by status
-            EmailMessage = call.db.model('EmailMessage')
-            sent = call.db.query(EmailMessage).filter_by(status='sent').count()
-            scheduled = call.db.query(EmailMessage).filter_by(status='scheduled').count()
-            awaiting_review = call.db.query(EmailMessage).filter_by(status='awaiting_review').count()
+            owned = _owned_messages(call.user)
+            sent = _count(call.db, owned.where(Message.status == MessageStatus.SENT))
+            scheduled = _count(call.db, owned.where(
+                Message.status == MessageStatus.SCHEDULED))
+            awaiting_review = _count(call.db, owned.where(
+                Message.status == MessageStatus.AWAITING_REVIEW))
 
         return {
             "summary": f"Workspace {workspace_id} summary.",
@@ -287,7 +340,7 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
             try:
                 # Get sequence and verify ownership in this workspace
-                seq = call.db.get(call.db.model('Sequence'), sequence_uuid)
+                seq = call.db.get(Sequence, sequence_uuid)
                 if seq is None:
                     raise HTTPException(status_code=404, detail="sequence not found")
 
@@ -333,7 +386,7 @@ def register(server) -> None:
                 from datetime import datetime, timezone  # noqa: PLC0415
 
                 # Get sequence and verify ownership
-                sequence = call.db.get(call.db.model('Sequence'), sequence_uuid)
+                sequence = call.db.get(Sequence, sequence_uuid)
                 if sequence is None:
                     raise HTTPException(status_code=404, detail="sequence not found")
 
