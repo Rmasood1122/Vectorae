@@ -357,13 +357,22 @@ def _require_pending(review: SendReview) -> None:
             "message": f"this review was already {review.status}"})
 
 
-def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
-            subject: str | None = None, body: str | None = None,
-            now: datetime | None = None) -> SendReview:
-    """Approve, optionally with an edit, and return the message to the queue.
+#: Most reviews one `POST /send-reviews/bulk-approve` will decide. A cap so
+#: one call cannot do unbounded work; the queue pages at 200 too, so a caller
+#: can clear any backlog a page at a time.
+BULK_APPROVE_MAX = 200
 
-    Editing re-hashes: what the reviewer read and changed is what the send
-    path will check against before transmitting. 409 unless pending.
+
+def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
+                    note: str | None = None, subject: str | None = None,
+                    body: str | None = None, now: datetime | None = None) -> None:
+    """The ONE writer of the approved transition. Does NOT commit.
+
+    Both `approve` (one review) and `approve_many` (the queue) go through
+    here. A rule enforced in one caller only is enforced for one caller only
+    -- that is exactly how the connector tools came to decide reviews the
+    routes refused (MEMORY.md M-93), and re-implementing this transition for
+    bulk would reopen it. 409 unless pending.
     """
     _require_pending(review)
     now = now or _now()
@@ -386,8 +395,74 @@ def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | 
         message.status = MessageStatus.SCHEDULED
         message.scheduled_at = now
         message.error = None
+
+
+def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
+            subject: str | None = None, body: str | None = None,
+            now: datetime | None = None) -> SendReview:
+    """Approve one review, optionally with an edit, and return its message to
+    the queue.
+
+    Editing re-hashes: what the reviewer read and changed is what the send
+    path will check against before transmitting. 409 unless pending.
+    """
+    _apply_approval(db, review, actor_user_id=actor_user_id, note=note,
+                    subject=subject, body=body, now=now)
     db.commit()
     return review
+
+
+def approve_many(db: Session, user_id, review_ids, *, actor_user_id=None,
+                 now: datetime | None = None) -> dict:
+    """Approve many of ONE user's pending reviews, in one transaction.
+
+    Takes no edit: editing is a per-message act, so this approves the copy as
+    the reviewer read it in the queue. Every message still goes back to
+    SCHEDULED and leaves through the ordinary dispatch path, so suppression,
+    consent, unsubscribe, the daily send approval and every copy guard still
+    run before anything transmits -- approving in bulk decides WHO waits for a
+    human, never what the send path checks (R-L1).
+
+    One bad id never aborts the rest: a review that is not this user's, or
+    does not exist, is reported `not_found` (never distinguished, so another
+    account's review cannot be probed), and one already decided is reported
+    `already_decided` rather than silently re-approved.
+    """
+    now = now or _now()
+    seen: set = set()
+    ordered = []
+    for rid in review_ids:
+        if rid not in seen:
+            seen.add(rid)
+            ordered.append(rid)
+
+    owned = {
+        row.id: row for row in db.execute(
+            select(SendReview)
+            .where(SendReview.user_id == user_id)
+            .where(SendReview.id.in_(ordered))
+        ).scalars().all()
+    }
+
+    items: list[dict] = []
+    counts = {"approved": 0, "already_decided": 0, "not_found": 0}
+    for rid in ordered:
+        review = owned.get(rid)
+        if review is None:
+            counts["not_found"] += 1
+            items.append({"review_id": str(rid), "outcome": "not_found"})
+            continue
+        if review.status != PENDING:
+            counts["already_decided"] += 1
+            items.append({"review_id": str(rid), "outcome": "already_decided",
+                          "status": review.status})
+            continue
+        _apply_approval(db, review, actor_user_id=actor_user_id, now=now)
+        counts["approved"] += 1
+        items.append({"review_id": str(rid), "outcome": "approved"})
+
+    db.commit()
+    return {"requested": len(ordered), **counts, "items": items}
 
 
 def reject(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
