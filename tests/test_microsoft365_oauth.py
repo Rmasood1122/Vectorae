@@ -134,10 +134,14 @@ def _channel(db_session, microsoft365_account, handler=None):
     )
 
 
-def test_send_raises_channel_not_ready(db_session, microsoft365_account):
+def test_status_raises_channel_not_ready(db_session, microsoft365_account):
+    """Requirement changed (docs/features/microsoft365-send.md): send() works
+    now and is covered by tests/test_microsoft365_send.py. status() still
+    refuses, and permanently: Graph answers sendMail with 202 and no message
+    id, so there is nothing to look a delivery state up by."""
     channel = _channel(db_session, microsoft365_account)
     with pytest.raises(ms365_mod.ChannelNotReady):
-        channel.send(object())  # never reaches message handling
+        channel.status("anything")
 
 
 def test_fetch_replies_raises_channel_not_ready(db_session, microsoft365_account):

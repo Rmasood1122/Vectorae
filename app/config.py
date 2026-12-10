@@ -142,6 +142,12 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8000"  # used in unsubscribe links
     sender_identity: str = "2897 N. Druid Hills Rd. #299, Atlanta, GA 30329"  # CAN-SPAM footer identity
     gmail_daily_cap: int = 100
+    # Microsoft 365 (Exchange Online) sends through Graph. Exchange Online's
+    # own published limits are far higher, but this is cold outbound from a
+    # work mailbox: the conservative figure protects the mailbox, not the
+    # service. Counted per mailbox by app/integrations/microsoft365.py
+    # (sends_today), NOT by sequence_engine's Gmail allowance.
+    microsoft365_daily_cap: int = 100
     gmail_warmup_start_sends: int = 10
     gmail_warmup_daily_increment: int = 10
     send_window_start_hour: int = 9

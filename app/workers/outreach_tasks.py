@@ -30,6 +30,7 @@ from app.db.models import (
     LeadStatus,
     Message,
     MessageStatus,
+    Microsoft365Account,
     OptInSource,
     OptInStatus,
     Outcome,
@@ -82,13 +83,23 @@ _POOL_DEFERRED = "sending deferred: "   # message.error prefix while the pool ca
 
 def _account_for_strategy(
     session: Session, strategy: Strategy, now: datetime | None = None
-) -> GmailAccount | CustomSmtpAccount:
+) -> GmailAccount | CustomSmtpAccount | Microsoft365Account:
     """Return a sending account for this strategy's user.
+
+    Order: custom SMTP, then Microsoft 365, then Gmail.
 
     Custom SMTP mailboxes come FIRST (founder decision 2026-11-24): the one
     with the fewest sends today, under its cap and inside the client's
-    sending-domain pool. Gmail only when the user has NO active SMTP mailbox.
+    sending-domain pool. A pool that exists but cannot send now DEFERS the
+    message -- it never falls through to another provider (M-70).
+
+    Microsoft 365 comes before Gmail: a user who connects a work mailbox
+    connects it in order to send from it. It is skipped, not failed, when
+    its stored consent predates Mail.Send (Graph would answer 403 on every
+    message) or when it is at its daily cap -- in both cases Gmail, if
+    connected, carries the message instead.
     """
+    from app.integrations import microsoft365  # noqa: PLC0415
     from app.services import client_workspaces, custom_smtp_service  # noqa: PLC0415
 
     product = session.get(Product, strategy.product_id)
@@ -105,6 +116,26 @@ def _account_for_strategy(
             "every custom SMTP mailbox is at its daily cap" if in_client_pool
             else "no custom SMTP mailbox is in the client's sending-domain pool")
 
+    ms_account = session.execute(
+        select(Microsoft365Account).where(Microsoft365Account.user_id == product.user_id)
+    ).scalar_one_or_none()
+    if ms_account is not None and microsoft365.can_send(ms_account):
+        sent = microsoft365.sends_today(session, ms_account.id, now=now)
+        if sent < settings.microsoft365_daily_cap:
+            if client_workspaces.domain_allowed(
+                    session, strategy, ms_account.email_address) is None:
+                return ms_account
+            logger.info("microsoft365 mailbox outside the client sending-domain pool "
+                        "strategy=%s", strategy.id)
+        else:
+            logger.info("microsoft365 mailbox at its daily cap strategy=%s sent=%s cap=%s",
+                        strategy.id, sent, settings.microsoft365_daily_cap)
+    elif ms_account is not None:
+        # Connected before Mail.Send was requested: Graph refuses every
+        # message with 403, so this is reported once rather than per email.
+        logger.warning("microsoft365 mailbox has no Mail.Send consent — the owner must "
+                       "disconnect and reconnect it; strategy=%s", strategy.id)
+
     gmail_account = session.execute(
         select(GmailAccount).where(GmailAccount.user_id == product.user_id)
     ).scalar_one_or_none()
@@ -113,19 +144,23 @@ def _account_for_strategy(
 
     raise send_holds.NoSenderAccount(
         f"no sending account for user of strategy {strategy.id} — "
-        "connect a Gmail account via /integrations/gmail/auth-url "
+        "connect a Gmail account via /integrations/gmail/auth-url, "
+        "connect Microsoft 365 via /integrations/microsoft365/auth-url, "
         "or add a custom SMTP account via /smtp-accounts"
     )
 
 
 def _get_channel(
-    session: Session, account: GmailAccount | CustomSmtpAccount
+    session: Session, account: GmailAccount | CustomSmtpAccount | Microsoft365Account
 ) -> OutreachChannel:
     if isinstance(account, CustomSmtpAccount):
         from app.services.smtp_channel import SmtpChannel
         # The session is what `fetch_replies` needs (GAP-OUT-19): only the
         # owner's own leads and sent messages decide which inbox mail is ours.
         return SmtpChannel(account=account, session=session)
+    if isinstance(account, Microsoft365Account):
+        from app.integrations.microsoft365 import Microsoft365Channel
+        return Microsoft365Channel(account=account, session=session)
     from app.integrations.gmail import GmailChannel
     return GmailChannel(account=account, session=session)
 
@@ -1055,6 +1090,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     else:
         if is_whatsapp:
             message.sender_ref = f"whatsapp:{settings.whatsapp_phone_number_id}"
+        elif isinstance(account, Microsoft365Account):
+            from app.integrations import microsoft365  # noqa: PLC0415
+            message.sender_ref = f"{microsoft365.SENDER_REF_PREFIX}{account.id}"
         elif isinstance(account, CustomSmtpAccount):
             message.sender_ref = f"smtp:{account.id}"
             if (message.error or "").startswith(_SMTP_SEND_FAILED):
