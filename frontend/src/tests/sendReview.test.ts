@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  bulkApproveToast,
   MIN_REJECT_NOTE,
   canDecide,
   decisionLabel,
@@ -167,5 +168,24 @@ describe("rejectToast (first-touch rejection)", () => {
       .toBe("Rejected — this message will not be sent");
     expect(rejectToast(item({ status: "rejected" })))
       .toBe("Rejected — this message will not be sent");
+  });
+});
+
+
+describe("bulkApproveToast", () => {
+  it("reports only what happened when everything was approved", () => {
+    expect(bulkApproveToast({ approved: 3, already_decided: 0, not_found: 0 }))
+      .toBe("Approved 3. Approved messages send on the next tick.");
+  });
+
+  it("says so when some were already decided — a queue that LOOKS clear and is not is the bug", () => {
+    const text = bulkApproveToast({ approved: 48, already_decided: 2, not_found: 0 });
+    expect(text).toContain("Approved 48");
+    expect(text).toContain("2 already decided");
+  });
+
+  it("reports ids it could not find", () => {
+    expect(bulkApproveToast({ approved: 0, already_decided: 0, not_found: 1 }))
+      .toContain("1 not found");
   });
 });

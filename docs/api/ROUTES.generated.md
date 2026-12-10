@@ -510,6 +510,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/send-approval/pre-authorize` | user | `app.api.send_approval` | `create_pre_authorize` |
 | GET | `/send-approval/today` | user | `app.api.send_approval` | `get_today` |
 | GET | `/send-reviews` | user | `app.api.send_reviews` | `list_send_reviews` |
+| POST | `/send-reviews/bulk-approve` | user | `app.api.send_reviews` | `bulk_approve_send_reviews` |
 | GET | `/send-reviews/count` | user | `app.api.send_reviews` | `count_send_reviews` |
 | GET | `/send-reviews/{review_id}` | user | `app.api.send_reviews` | `get_send_review` |
 | POST | `/send-reviews/{review_id}/approve` | user | `app.api.send_reviews` | `approve_send_review` |

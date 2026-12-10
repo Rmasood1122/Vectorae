@@ -18,10 +18,12 @@ import { Check, Clock, X } from "lucide-react";
 
 import {
   approveSendReview,
+  bulkApproveSendReviews,
   listSendReviews,
   rejectSendReview,
 } from "@/lib/api/sendReview";
 import {
+  bulkApproveToast,
   canDecide,
   decisionLabel,
   hasEdits,
@@ -68,6 +70,10 @@ export function ReviewQueuePanel() {
         </div>
       </div>
 
+      {status === "pending" && !!data?.items.length && (
+        <BulkApproveBar items={data.items} />
+      )}
+
       <AsyncState isLoading={isLoading} error={error}
                   empty={!data?.items.length}
                   emptyLabel={status === "pending"
@@ -80,6 +86,64 @@ export function ReviewQueuePanel() {
     </div>
   );
 }
+
+/** Approve every message SHOWN, in one call.
+ *
+ *  Scoped to the page on purpose: "approve everything that matches a filter"
+ *  would decide messages the reviewer never saw. Two-step, because approving
+ *  a batch of sends cannot be undone — a stray click here mails people. */
+function BulkApproveBar({ items }: { items: SendReviewItem[] }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const ids = items.filter(canDecide).map((item) => item.id);
+
+  const run = useMutation({
+    mutationFn: () => bulkApproveSendReviews(ids),
+    onSuccess: (result) => {
+      setConfirming(false);
+      qc.invalidateQueries({ queryKey: ["send-reviews"] });
+      qc.invalidateQueries({ queryKey: ["send-reviews-count"] });
+      toast(bulkApproveToast(result), "success");
+    },
+    onError: (e) => { setConfirming(false); toast((e as Error).message, "error"); },
+  });
+
+  if (!ids.length) return null;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed px-3 py-2">
+      {confirming ? (
+        <>
+          <p className="text-sm">
+            Approve {ids.length} message{ids.length === 1 ? "" : "s"} as written?
+            They send on the next tick and this cannot be undone.
+          </p>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => run.mutate()} disabled={run.isPending}>
+              {run.isPending ? "Approving…" : `Yes, approve ${ids.length}`}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}
+                    disabled={run.isPending}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Read them first — approving sends the copy exactly as shown.
+          </p>
+          <Button size="sm" variant="outline" onClick={() => setConfirming(true)}>
+            <Check className="mr-1 h-4 w-4" />
+            Approve all {ids.length} shown
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
 
 function ReviewRow({ item }: { item: SendReviewItem }) {
   const toast = useToast();

@@ -5,6 +5,7 @@ GET  /send-reviews/count           the pending count (for the nav badge)
 GET  /send-reviews/{id}            one held message, with its triggers
 POST /send-reviews/{id}/approve    send it — optionally with an edit
 POST /send-reviews/{id}/reject     never send it; a reason is required
+POST /send-reviews/bulk-approve    approve many at once, as-is (no edit)
 
 These are new paths. `/sequences/{id}/review*` (Feature A7) reviews a
 sequence's CONTENT before launch and is untouched; this reviews one MESSAGE at
@@ -34,6 +35,14 @@ class ApproveIn(BaseModel):
     #: a human gate is that the human can improve the message, not only veto it.
     subject: str | None = Field(default=None, max_length=500)
     body: str | None = None
+
+
+class BulkApproveIn(BaseModel):
+    #: Explicit ids, not a filter: the reviewer scopes what they are approving.
+    #: `GET /send-reviews` returns the ids, so clearing a backlog is page,
+    #: approve, repeat. Capped because one call must not do unbounded work.
+    review_ids: list[uuid.UUID] = Field(min_length=1,
+                                        max_length=send_review.BULK_APPROVE_MAX)
 
 
 class RejectIn(BaseModel):
@@ -71,6 +80,29 @@ def count_send_reviews(db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> dict:
     """Cheap enough for the nav badge to poll."""
     return {"pending": send_review.pending_count(db, current_user.id)}
+
+
+@router.post("/send-reviews/bulk-approve")
+def bulk_approve_send_reviews(body: BulkApproveIn,
+                              db: Session = Depends(get_db),
+                              current_user: User = Depends(get_current_user)) -> dict:
+    """Approve many held messages at once, as the reviewer read them.
+
+    The queue's only decision route was one message per call, and when the ICP
+    IS executives every message queues -- a queue nobody can finish. This
+    takes no edit (editing is per-message) and decides only WHO stops waiting
+    for a human: each approved message goes back to SCHEDULED and still leaves
+    through the ordinary dispatch path, so suppression, consent, unsubscribe,
+    the daily send approval and every copy guard run unchanged (R-L1).
+
+    Answers 200 with a per-id outcome. Another account's id, and one that does
+    not exist, both report `not_found` -- never distinguished, so a review's
+    existence cannot be probed. An already-decided id reports
+    `already_decided` instead of being re-approved, and never aborts the rest.
+    """
+    enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
+    return send_review.approve_many(db, current_user.id, body.review_ids,
+                                    actor_user_id=current_user.id)
 
 
 @router.get("/send-reviews/{review_id}")
