@@ -209,6 +209,8 @@ class BaseHttpAdapter:
         *,
         params: dict | None = None,
         json_body: dict | None = None,
+        content: bytes | None = None,
+        content_type: str | None = None,
         cache_ttl: int | None = None,
         cost_units: int = 1,
         idempotent: bool = True,
@@ -216,10 +218,20 @@ class BaseHttpAdapter:
         """idempotent=False (sending a message): a request that may have
         reached the provider is never repeated. A connection that was never
         opened, or a 429 (the provider refused it), is still retried; a
-        timeout after sending or a 5xx raises OutcomeUnknown at once."""
+        timeout after sending or a 5xx raises OutcomeUnknown at once.
+
+        `content` + `content_type` send a body that is NOT JSON -- Microsoft
+        Graph's /me/sendMail takes a base64 MIME message as text/plain,
+        because its JSON message object cannot carry a List-Unsubscribe
+        header at all (it refuses any header not prefixed `x-`), and R-L2
+        requires one on every commercial email."""
         self.breaker.check()
 
         cache_payload = {"m": method, "p": params, "j": json_body}
+        if content is not None:
+            # Only when there IS a raw body, so every existing adapter's cache
+            # key stays byte-identical and no live cache entry is orphaned.
+            cache_payload["c"] = content.hex()
         if cache_ttl:
             cached = self.cache.get(endpoint, cache_payload)
             if cached is not None:
@@ -236,6 +248,8 @@ class BaseHttpAdapter:
 
         auth = self._auth()
         headers = auth.get("headers", {})
+        if content_type:
+            headers = {**headers, "Content-Type": content_type}
         merged_params = {**(auth.get("params") or {}), **(params or {})}
 
         last_error: str = "unknown"
@@ -245,7 +259,9 @@ class BaseHttpAdapter:
             try:
                 resp = self.http.request(
                     method, endpoint, params=merged_params or None,
-                    json=json_body, headers=headers,
+                    **({"content": content} if content is not None
+                       else {"json": json_body}),
+                    headers=headers,
                 )
             except httpx.HTTPError as exc:  # connect/timeout errors
                 last_error, last_status = f"{type(exc).__name__}: {exc}", None
@@ -293,7 +309,25 @@ class BaseHttpAdapter:
             # successful delete into a retried, then failed, call. Decided by
             # status code, not by inspecting the body: callers and test fakes
             # are only guaranteed status_code and json().
-            data = {} if resp.status_code == 204 else resp.json()
+            if resp.status_code == 204:
+                data = {}
+            else:
+                try:
+                    data = resp.json()
+                except ValueError:
+                    # Microsoft Graph answers /me/sendMail with 202 and NO
+                    # body, so parsing it raised on a send that had already
+                    # SUCCEEDED -- and the send path reads an exception as a
+                    # failure, so the prospect would have been mailed twice.
+                    # Only a non-idempotent call (a send) is forgiven that
+                    # way: for a GET, an unparseable body is still an error,
+                    # because answering "no data" would be worse than failing.
+                    # resp.content is deliberately NOT inspected -- callers
+                    # and test fakes are only guaranteed status_code and
+                    # json(), as the 204 comment above records.
+                    if idempotent:
+                        raise
+                    data = {}
             # Only a plain 200 is a final answer worth caching: 202 ("still in
             # progress") and other 2xx variants are asked again next time.
             if cache_ttl and resp.status_code == 200:

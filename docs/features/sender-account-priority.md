@@ -4,6 +4,12 @@
 `app/services/custom_smtp_service.py` · **Channel** `app/services/smtp_channel.py` ·
 **Tests** `tests/test_sender_account_priority.py` · **Decision** founder, 2026-11-24 (M-70)
 
+> **Extended 2026-12-10.** A third sender sits between the two: the order is now
+> **custom SMTP → Microsoft 365 → Gmail**. SMTP's position and its defer-never-fall-through
+> rule are unchanged; Microsoft is skipped (not failed) without `Mail.Send` consent, at its
+> daily cap, or outside the client's sending-domain pool. See
+> `docs/features/microsoft365-send.md`.
+
 ## Why
 
 A user with one Gmail row and about thirty connected custom-domain SMTP mailboxes

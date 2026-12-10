@@ -1,12 +1,21 @@
-"""Microsoft 365 adapter — connect-only.
+"""Microsoft 365 adapter — OAuth, sending, health check.
 
-This chunk implements OAuth 2.0 per user against the Microsoft identity
-platform (Entra ID) — auth URL, code exchange, ENCRYPTED token storage,
-automatic refresh — plus the OutreachChannel skeleton and health check.
-It deliberately does NOT implement send() or fetch_replies(): those need
-their own review (the send path is compliance-guarded, R-L1) and their own
-slot in the custom-SMTP/Gmail sender-priority chain (MEMORY.md M-70/M-71/
-M-72), so they are out of scope here. See docs/features/microsoft365-connect.md.
+OAuth 2.0 per user against the Microsoft identity platform (Entra ID) —
+auth URL, code exchange, ENCRYPTED token storage, automatic refresh — plus
+sending through Microsoft Graph. See docs/features/microsoft365-connect.md
+and docs/features/microsoft365-send.md.
+
+send() posts a base64 MIME message to /me/sendMail. NOT Graph's JSON
+message object: that refuses any header which does not start with `x-`,
+so it cannot carry List-Unsubscribe or List-Unsubscribe-Post, which R-L2
+requires on every commercial email. MIME carries the same RFC 5322 bytes
+the Gmail path already sends, so one compliance footer and one preflight
+describe both channels.
+
+fetch_replies() is still NOT implemented (its own chunk): a reply, a
+bounce and an unsubscribe-by-reply to this mailbox are invisible, exactly
+as they were for custom SMTP before GAP-OUT-19. poll_replies iterates
+GmailAccount and smtp_inbox only, so nothing calls it.
 
 Work/school (organizational) accounts only — the Entra ID app registration's
 "Supported account types" must be set accordingly, and this module hard-codes
@@ -20,18 +29,20 @@ every other adapter (retry/backoff, structured logging, circuit breaker)
 via BaseHttpAdapter, and the same encrypted-token-storage pattern as
 app/integrations/gmail.py (Microsoft365Account mirrors GmailAccount).
 
-Scope is deliberately minimal for this chunk: openid, profile,
-offline_access and User.Read. Mail.Send is NOT requested yet — adding it
-later needs a new consent, and (same caveat GmailAccount already has for
-calendar.events/gmail.compose) an account connected under this scope will
-not gain Mail.Send retroactively; the user reconnects.
+Scopes: openid, profile, offline_access, User.Read and Mail.Send
+(delegated). A mailbox connected BEFORE Mail.Send was requested does not
+gain it retroactively — Microsoft's consent is what the user granted at
+the time — so `can_send()` reads the row's stored scopes and the send path
+skips such a mailbox until its owner reconnects.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from email.utils import make_msgid
 from urllib.parse import urlencode
 
 import httpx
@@ -46,7 +57,7 @@ from app.integrations.outreach_base import (
     SendResult,
     register_channel,
 )
-from app.integrations.plumbing import BaseHttpAdapter
+from app.integrations.plumbing import BaseHttpAdapter, OutcomeUnknown
 from app.services import crypto, oauth_state
 
 logger = logging.getLogger(__name__)
@@ -61,12 +72,60 @@ MS_AUTH_ENDPOINT = f"{MS_AUTHORITY}/oauth2/v2.0/authorize"
 MS_TOKEN_ENDPOINT = f"{MS_AUTHORITY}/oauth2/v2.0/token"
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
 
+# What `Message.sender_ref` holds for an email sent from this channel, so a
+# per-mailbox count is possible at all (M-70's second bug: SMTP messages are
+# tagged `smtp:<id>` while the Gmail allowance reads a bare `<id>`).
+SENDER_REF_PREFIX = "ms365:"
+
+MAIL_SEND_SCOPE = "https://graph.microsoft.com/Mail.Send"
+
 MICROSOFT365_SCOPES = [
     "openid",
     "profile",
     "offline_access",  # required for a refresh_token
     "https://graph.microsoft.com/User.Read",
+    MAIL_SEND_SCOPE,   # delegated "Send mail as a user"
 ]
+
+
+def can_send(account: Microsoft365Account) -> bool:
+    """Whether this mailbox's stored consent covers sending.
+
+    An account connected before Mail.Send was requested does NOT gain it
+    when the scope list changes -- Microsoft's consent is what the user
+    granted at the time, and the row's `scopes` string is our only record
+    of it. Graph answers 403 ErrorAccessDenied on every message for such a
+    mailbox, so the send path skips it rather than failing each email, and
+    the owner reconnects. Same caveat GmailAccount already carries for
+    calendar.events/gmail.compose.
+    """
+    return "Mail.Send" in (account.scopes or "")
+
+
+def sends_today(session: Session, account_id: uuid.UUID,
+                now: datetime | None = None) -> int:
+    """Messages this mailbox sent today (UTC), plus any it has claimed.
+
+    By `sent_at`, never `created_at`: a step-1 row is created at enrolment,
+    so a created-today count reads 0 for ever (M-70). Keyed on the
+    `sender_ref` the send path writes for this channel -- NOT on
+    `sequence_engine.allowance_left`, which keys on a bare account id and
+    would therefore never see a single one of these sends.
+    """
+    from sqlalchemy import and_, func, or_, select  # noqa: PLC0415
+
+    from app.db.models import Message, MessageStatus  # noqa: PLC0415
+
+    now = now or datetime.now(timezone.utc)
+    day_start = now.astimezone(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    return session.execute(
+        select(func.count()).select_from(Message).where(
+            Message.sender_ref == f"{SENDER_REF_PREFIX}{account_id}",
+            or_(Message.status == MessageStatus.SENDING,
+                and_(Message.sent_at.is_not(None), Message.sent_at >= day_start)),
+        )
+    ).scalar_one()
 
 
 class Microsoft365NotConnected(Exception):
@@ -244,9 +303,10 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
     provider = "microsoft365"
     base_url = GRAPH_API_BASE
 
-    _NOT_READY = ("Microsoft 365 sending is not implemented yet "
-                  "(docs/features/microsoft365-connect.md) — this chunk only "
-                  "connects the mailbox and proves the token works.")
+    _NOT_READY = ("Reading replies from a Microsoft 365 mailbox is not "
+                  "implemented yet (docs/features/microsoft365-send.md, "
+                  "GAP-OUT-22) — this mailbox can send, but a reply, a "
+                  "bounce and an unsubscribe-by-reply to it are invisible.")
 
     def __init__(self, account: Microsoft365Account, session: Session,
                  oauth: Microsoft365OAuth | None = None, **kwargs):
@@ -259,14 +319,77 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
         token = get_valid_access_token(self.session, self.account, self.oauth)
         return {"headers": {"Authorization": f"Bearer {token}"}}
 
+    # ---- sending ---------------------------------------------------------
     def send(self, message: OutboundMessage) -> SendResult:
-        raise ChannelNotReady(self._NOT_READY)
+        """Send one RFC 5322 message through Graph's /me/sendMail.
+
+        MIME, not Graph's JSON message object: `internetMessageHeaders`
+        refuses any header that does not start with `x-`, so the JSON object
+        cannot carry the List-Unsubscribe pair R-L2 requires. The bytes are
+        exactly what build_mime emits for Gmail -- compliance headers arrive
+        pre-built in message.headers and this channel only transports them.
+
+        Graph answers 202 with an EMPTY body: no message id, no thread id,
+        and no sent message to read one back from. So the Message-ID is
+        minted here and written into the MIME, which is what a follow-up
+        sets In-Reply-To to; without it nothing threads.
+        """
+        # build_mime lives in gmail.py (the F03 preflight inspects it there);
+        # imported inside the function so a test that monkeypatches it is
+        # testing this channel too.
+        from app.integrations.gmail import build_mime  # noqa: PLC0415
+
+        mime = build_mime(self.account.email_address, message)
+        rfc_message_id = mime.get("Message-ID") or make_msgid(
+            domain=(self.account.email_address or "@localhost").rsplit("@", 1)[-1])
+        if not mime.get("Message-ID"):
+            mime["Message-ID"] = rfc_message_id
+
+        # Standard base64, NOT Gmail's urlsafe alphabet: Graph rejects "-"
+        # and "_" with "Invalid base64 string for MIME content".
+        payload = base64.b64encode(mime.as_bytes())
+
+        try:
+            # Never retried once it may have reached Graph: a timeout or a
+            # 5xx does not prove the email was not sent.
+            self.call("POST", "/me/sendMail", content=payload,
+                      content_type="text/plain", idempotent=False)
+        except OutcomeUnknown as exc:
+            return SendResult(
+                ok=False,
+                error=(f"{exc} -- Microsoft did not confirm this send, so it is "
+                       "not resent automatically; check the mailbox's Sent folder"),
+                permanent_failure=True,
+                raw={"status": exc.status, "outcome_unknown": True},
+            )
+        except Exception as exc:
+            status_code = getattr(exc, "status", None)
+            return SendResult(
+                ok=False,
+                error=str(exc),
+                permanent_failure=status_code in (400, 403),
+                raw={"status": status_code},
+            )
+
+        return SendResult(
+            ok=True,
+            # Graph returns nothing to key on, so the Message-ID we minted is
+            # the only durable handle this send has.
+            provider_message_id=rfc_message_id,
+            rfc_message_id=rfc_message_id,
+            rfc_references=message.headers.get("References") if message.headers else None,
+            raw={"accepted": True},
+        )
 
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
         raise ChannelNotReady(self._NOT_READY)
 
     def status(self, provider_message_id: str) -> dict:
-        raise ChannelNotReady(self._NOT_READY)
+        """Graph's 202 carries no id, so there is nothing to look up. The
+        send either raised or was accepted -- see send()'s return."""
+        raise ChannelNotReady(
+            "Microsoft Graph's sendMail returns no message id, so delivery "
+            "status cannot be read back for a message sent this way.")
 
     def health_check(self) -> bool:
         if self.breaker.is_open():

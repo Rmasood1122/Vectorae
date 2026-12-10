@@ -45,10 +45,16 @@ def test_organizations_only_authority_hard_coded():
     assert "/consumers" not in ms365_mod.MS_AUTH_ENDPOINT
 
 
-def test_mail_send_scope_not_requested_yet():
-    """Connect-only: send() raises ChannelNotReady, so asking for Mail.Send
-    now would just be an unused, re-consent-triggering scope."""
-    assert not any("Mail.Send" in s for s in ms365_mod.MICROSOFT365_SCOPES)
+def test_mail_send_scope_is_requested():
+    """Requirement changed (docs/features/microsoft365-send.md): this mailbox
+    is now a send channel, so the consent must cover sending. Before this it
+    asserted the opposite, because send() raised ChannelNotReady and an
+    unused scope would only have triggered a pointless re-consent.
+
+    offline_access stays asserted beside it: without a refresh_token the
+    mailbox stops sending an hour after it is connected.
+    """
+    assert ms365_mod.MAIL_SEND_SCOPE in ms365_mod.MICROSOFT365_SCOPES
     assert "offline_access" in ms365_mod.MICROSOFT365_SCOPES
 
 
