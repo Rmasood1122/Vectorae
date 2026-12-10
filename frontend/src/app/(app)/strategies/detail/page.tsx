@@ -187,11 +187,13 @@ export default function StrategyDetailPage() {
             )}
 
             <section aria-label="Pipeline progress" className="space-y-2">
+              {/* Render the Pipeline card, which breaks each pipeline down by
+                  phase. The merge that brought #414 onto master replaced this
+                  with an inline div that dropped the phases and orphaned both
+                  Pipeline and Phase as dead code (M-88: a conflict eats one
+                  hunk and keeps the other). */}
               {data.progress.map((pipeline) => (
-                <div key={pipeline.pipeline}>
-                  <div className="font-medium text-sm">{pipeline.pipeline} pipeline</div>
-                  <div className="text-sm text-muted-foreground">{pipeline.done}/{pipeline.total} steps</div>
-                </div>
+                <Pipeline key={pipeline.pipeline} pipeline={pipeline} />
               ))}
               <p className="text-xs text-muted-foreground">
                 The outputs of individual research steps are not shown here; they
