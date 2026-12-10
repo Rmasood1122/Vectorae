@@ -59,7 +59,7 @@ class TestPrices:
         # buyer on the new price gets the same product.
         expected = {
             "starter": (10, 500, 10, ["gmail", "whatsapp"], True, True, False, 90, 9.0),
-            "growth": (25, 2500, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 18.0),
+            "growth": (25, 100000, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 18.0),
             "scale": (-1, 10000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
                       True, True, True, -1, 53.0),
             "leads_only": (10, 1000, 0, [], False, False, False, 90, 8.3),

@@ -210,8 +210,9 @@ class TestSourcing:
         batch = fresh[0]
         assert body["sourcing_batch_id"] == str(batch.id)
         assert batch.stage is m.BatchStage.SOURCING
-        # The daily job's own size: one number, not a second one (M-64).
-        assert batch.requested_leads == lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN
+        # Uses the admin-configurable per-run setting, not the daily job's constant (7c5e0a4).
+        from app.services import lead_target
+        assert batch.requested_leads == lead_target.per_run(db_session)
         assert body["sourcing_requested_leads"] == batch.requested_leads
         # Never an unfiltered search: the batch carries the ICP on record.
         assert batch.icp_criteria_json == ICP

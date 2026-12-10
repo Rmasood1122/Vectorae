@@ -53,14 +53,14 @@ cases:
     synthetic: true
     input:
       question: "How many leads can each strategy hold on the Growth plan?"
-      facts: ["| growth | 25 | 2500 | 15 | gmail, whatsapp, linkedin |"]
+      facts: ["| growth | 25 | 100000 | 15 | gmail, whatsapp, linkedin |"]
     expect:
       label: answered
       label_field: reason
       text_field: text
       numbers_from: [facts]
-      prompt_include: ["| growth | 25 | 2500 | 15 | gmail, whatsapp, linkedin |"]
-    recorded: {on_topic: true, confidence: 0.9, answer: "On Growth each strategy can hold 2,500 leads, and you can have up to 25 strategies.", faq_ids: []}
+      prompt_include: ["| growth | 25 | 100000 | 15 | gmail, whatsapp, linkedin |"]
+    recorded: {on_topic: true, confidence: 0.9, answer: "On Growth each strategy can hold 100,000 leads, and you can have up to 25 strategies.", faq_ids: []}
   - id: default-strategy-budget
     slice: normal
     synthetic: true

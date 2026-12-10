@@ -94,6 +94,7 @@ class Settings(BaseSettings):
 
     # --- Lead sourcing: dataset only (open sources) -----------------------
     hunter_api_key: str = ""
+    apollo_api_key: str = ""  # kept for backward-compat alias only; Apollo removed
     # Lead sourcing is now dataset-only (open sources).
     # Apollo has been removed — the system uses only the shared business dataset
     # (docs/features/business-dataset.md) for sourcing, combined with Hunter
