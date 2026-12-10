@@ -57,9 +57,20 @@ class TestPrices:
         # 2026-11-18: prices and max_ai_spend_usd_per_day (the last element)
         # moved together. Every OTHER limit is what each tier had before, so a
         # buyer on the new price gets the same product.
+        #
+        # 2026-12-10: growth's max_leads_per_strategy is 100000, not the 2500 it
+        # held at the reprice. PR #412 ("90k leads/month") raised it in
+        # app/core/plans.py without touching this test, so this assertion has
+        # been red on master since; the founder confirmed 100000 as the Growth
+        # limit on 2026-12-10 and the help-center copy and pricing snapshot were
+        # corrected to match. This is therefore a requirement change, not a
+        # loosened assertion (R-G2, M-62) -- but note it breaks the invariant the
+        # rest of this comment asserts: growth now carries TEN TIMES scale's
+        # 10000, while costing less, and 100000 x 25 strategies is far above what
+        # docs/features/cost-based-pricing.md prices the tier for (GAP-PRICE-03).
         expected = {
             "starter": (10, 500, 10, ["gmail", "whatsapp"], True, True, False, 90, 9.0),
-            "growth": (25, 2500, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 18.0),
+            "growth": (25, 100000, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 18.0),
             "scale": (-1, 10000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
                       True, True, True, -1, 53.0),
             "leads_only": (10, 1000, 0, [], False, False, False, 90, 8.3),
