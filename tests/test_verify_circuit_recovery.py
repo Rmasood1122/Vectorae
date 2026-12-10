@@ -148,6 +148,8 @@ class TestTheBatchIsNotStranded:
         `auto_discover_leads_impl` skip this strategy on every future run."""
         started: list[str] = []
         monkeypatch.setattr(lead_tasks, "start_lead_chain", started.append)
+        from app.services import business_dataset as _bd
+        monkeypatch.setattr(_bd, "can_filter", lambda _c: True)
         verified_strategy.campaign_state = sequence_engine.CAMPAIGN_ACTIVE
         add_leads(db_session, lead_batch, 2)
         db_session.commit()

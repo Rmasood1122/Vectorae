@@ -380,17 +380,16 @@ def register(server) -> None:
             # doesn't need to approve daily sends for the whole month. This satisfies
             # the "click once, everything automatic for a month" requirement while
             # respecting the daily_send_approval_enabled compliance gate.
-            from datetime import datetime as dt, timedelta  # noqa: PLC0415
             from app.services import send_approval_pre_auth  # noqa: PLC0415
-            end_date = (dt.now(tz=dt.now().astimezone().tzinfo) + timedelta(days=30)).date()
-            for channel in ["email", "linkedin", "whatsapp", "phone"]:
-                send_approval_pre_auth.create(
+            try:
+                send_approval_pre_auth.create_or_replace(
                     call.db,
-                    strategy=strategy,
-                    channel=channel,
-                    ends_at=end_date,
-                    _audit_call=call
+                    call.user.id,
+                    actor_id=call.user.id,
+                    days=30,
                 )
+            except send_approval_pre_auth.PreAuthError:
+                pass  # feature gate off or not configured — schedule still set
 
             # Flush first, then let audit() commit both, so a mis-called
             # audit cannot leave the schedule saved with no audit row (M-91).
