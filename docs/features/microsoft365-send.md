@@ -69,22 +69,27 @@ every adapter shares; it is covered by `TestEmptyBody` against a real `httpx.Moc
 A timeout or 5xx after the request left is still `OutcomeUnknown` → `permanent_failure=True`,
 never resent, with an error that tells the operator to check the mailbox's Sent folder.
 
-## 3. Where it sits in the sender chain — NOT in this PR
+## 3. Where it sits in the sender chain
 
-This PR ships the transport only: `send()` works, and **nothing calls it yet**.
-`_account_for_strategy` still returns a Gmail or custom SMTP account, so a connected
-Microsoft mailbox is still invisible to the send path and no live behaviour changes.
+Order is now **custom SMTP → Microsoft 365 → Gmail**.
 
-Wiring it in — the picker order, the `ms365:` sender tag, and enforcing the cap below —
-is the follow-up PR, which also carries the end-to-end tests through the real
-compliance-guarded send path. Split because the two together are over R-C2's 800-line
-limit, and because an inert transport is the safer half to review first (this is how
-`app/integrations/gmail.py` itself shipped: "Chunk 1 ... Chunk 3 implements send()").
+- **SMTP stays first**, unchanged (M-70, founder decision 2026-11-24). A pool that exists
+  but cannot send now still DEFERS the message and never falls through — adding a third
+  provider did not touch that branch, and `test_custom_smtp_still_comes_first` passed before
+  this change as well as after.
+- **Microsoft before Gmail**, because a user who connects a work mailbox connects it in
+  order to send from it. This is a product judgment, stated rather than asked: it is one
+  line to reverse and no data migrates either way.
+- Microsoft is **skipped, not failed**, in three cases — no `Mail.Send` consent on record,
+  at its daily cap, or outside the client workspace's sending-domain pool. In each case
+  Gmail carries the message if it is connected, and each is logged with the reason.
+
+`Message.sender_ref` is `ms365:<account id>`, which is what makes a per-mailbox count
+possible at all.
 
 ## The daily cap, and why not Gmail's
 
-`MICROSOFT365_DAILY_CAP` (default 100) is counted by `microsoft365.sends_today` here and
-enforced by the follow-up PR's picker. It counts
+`MICROSOFT365_DAILY_CAP` (default 100) is enforced by `microsoft365.sends_today`, which
 counts by `sender_ref` **and `sent_at`** — the SMTP pattern, deliberately not Gmail's
 `sequence_engine.allowance_left`:
 
