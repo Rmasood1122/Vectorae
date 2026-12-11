@@ -130,6 +130,16 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
+      # Branded links (white label). Empty = the feature is off and the UI
+      # says so rather than asking a customer to point a domain at nothing.
+      # On this deployment the web app is on Vercel, so the value is Vercel's
+      # CNAME target -- AND each customer domain must also be added to the
+      # Vercel project, or no certificate is issued and HTTPS fails even with
+      # correct DNS. See docs/features/branded-domain-routing.md.
+      - key: WHITE_LABEL_CNAME_TARGET
+        sync: false
+      - key: WHITE_LABEL_BASE_DOMAIN
+        sync: false
       - key: ENCRYPTION_KEY
         sync: false
       # Key rotation (SECURITY.md). Set the SAME value on the API and the

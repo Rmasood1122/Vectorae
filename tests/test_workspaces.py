@@ -244,9 +244,28 @@ def test_white_label(client, db_session, team, monkeypatch):
     assert record["name"] == "_leadpilot-verify.app.acme.dev"
 
     public = client.get("/branding?host=app.acme.dev").json()
-    assert public["brand_name"] == "Vectorae"          # not verified yet
+    assert public["brand_name"] == "Vectorae"          # nothing proven yet
+
+    # REQUIREMENT CHANGED (docs/features/branded-domain-routing.md): this
+    # block used to add the TXT record alone, assert `verified is True`, and
+    # expect the branded page to be served. That was the defect — ownership
+    # proves control of a domain, not that anything points at us, so the
+    # branded link did not load while the product said it was verified. The
+    # TXT alone must now leave it NOT live and NOT served; routing is a
+    # second, separate record. Full coverage in
+    # tests/test_branded_domain_routing.py.
+    monkeypatch.setattr(settings, "white_label_cname_target", "branded.vectorae.app")
     monkeypatch.setattr(workspaces, "_txt_records", lambda name: ["other", record["value"]])
-    assert client.post("/workspaces/current/domain/verify").json()["verified"] is True
+    monkeypatch.setattr(workspaces, "_cname", lambda name: None)
+    monkeypatch.setattr(workspaces, "_a_records", lambda name: set())
+    owned = client.post("/workspaces/current/domain/verify").json()
+    assert owned["verified"] is True            # ownership, as it always meant
+    assert owned["live"] is False
+    assert owned["status"] == "ownership_only"
+    assert client.get("/branding?host=app.acme.dev:443").json()["brand_name"] == "Vectorae"
+
+    monkeypatch.setattr(workspaces, "_cname", lambda name: "branded.vectorae.app")
+    assert client.post("/workspaces/current/domain/verify").json()["live"] is True
     public = client.get("/branding?host=app.acme.dev:443").json()
     assert (public["brand_name"], public["primary_color"]) == ("Acme Growth", "#0f766e")
     assert "custom_domain" not in public
