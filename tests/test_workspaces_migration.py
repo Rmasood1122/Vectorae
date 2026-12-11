@@ -29,6 +29,13 @@ _PREREQ = ["users", "products", "strategies", "sequences"]
 #: Columns that post-date this migration and must come off the pre-migration
 #: copy of the table that carries them.
 _FUTURE_COLUMNS = {"strategies": ["client_workspace_id"]}
+#: Later migrations that alter one of NEW_TABLES. `workspaces` is created by
+#: THIS migration from its own column list, not copied from today's model the
+#: way the _PREREQ tables are -- so the first later migration to touch it was
+#: always going to fail test_new_tables_match. 0130 was that migration.
+#: test_no_follow_up_migration_is_missing fails, naming the file, if one is
+#: left out. Replayed in order, oldest first.
+FOLLOW_UPS = ("0130_workspace_domain_routing.py",)
 
 
 def _load(name):
@@ -89,6 +96,8 @@ def from_migration(tmp_path):
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             _load("0030_workspaces.py").upgrade()
+            for follow_up in FOLLOW_UPS:
+                _load(follow_up).upgrade()
     yield sa.inspect(engine)
     engine.dispose()
 
@@ -118,3 +127,22 @@ def test_downgrade_round_trips(tmp_path):
         assert table not in inspector.get_table_names()
     assert "approved_at" not in {c["name"] for c in inspector.get_columns("sequences")}
     engine.dispose()
+
+
+def test_no_follow_up_migration_is_missing():
+    """Guard the guard: a later migration that alters one of NEW_TABLES and is
+    not in FOLLOW_UPS makes test_new_tables_match compare a partial schema
+    against the full model -- which is how it broke when 0130 was added. This
+    fails instead, naming the file to add.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    versions = os.path.join(root, "alembic", "versions")
+    missing = []
+    for name in sorted(os.listdir(versions)):
+        if not name.endswith(".py") or name == "0030_workspaces.py" or name in FOLLOW_UPS:
+            continue
+        with open(os.path.join(versions, name), encoding="utf-8") as handle:
+            body = handle.read().split("def upgrade")[-1]
+        if any(f'"{table}"' in body or f"'{table}'" in body for table in NEW_TABLES):
+            missing.append(name)
+    assert not missing, f"add to FOLLOW_UPS (oldest first): {missing}"
