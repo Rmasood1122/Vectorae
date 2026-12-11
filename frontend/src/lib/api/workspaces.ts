@@ -41,7 +41,22 @@ export interface Invitation {
 export interface PrivateBranding extends PublicBranding {
   subdomain: string | null;
   custom_domain: string | null;
+  /** OWNERSHIP only (the TXT token). A branded link loads on domain_live. */
   domain_verified: boolean;
+  domain_routing_verified: boolean;
+  domain_status:
+    | "no_domain" | "not_configured" | "pending"
+    | "ownership_only" | "routing_only" | "live";
+  domain_live: boolean;
+  domain_problem: string;
+  domain_records: {
+    purpose: "ownership" | "routing";
+    type: string;
+    name: string;
+    value: string | null;
+    why: string;
+    ok: boolean;
+  }[];
   verification_record: { type: string; name: string; value: string } | null;
   cname_target: string | null;
   approval_required: boolean;

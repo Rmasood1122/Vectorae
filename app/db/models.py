@@ -3887,7 +3887,15 @@ class Workspace(TimestampMixin, Base):
         String(253), unique=True, index=True, nullable=True
     )
     domain_verification_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # OWNERSHIP: the `_leadpilot-verify.<domain>` TXT token was seen. Proves
+    # the customer controls the domain. Proves nothing about where it points.
     domain_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # ROUTING: the hostname itself resolves to this deployment. Without it a
+    # branded link cannot load, however well ownership is proven -- which is
+    # why these are two columns and not one (migration 0130).
+    domain_routing_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

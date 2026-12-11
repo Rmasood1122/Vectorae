@@ -245,8 +245,11 @@ def verify_domain(request: Request, db: Session = Depends(get_db),
                   current_user: User = Depends(get_current_user)) -> dict:
     enforce_rate_limit(str(current_user.id), "domain_verify", "RATE_LIMIT_AI_ACTION")
     ctx = _ctx(request, db, current_user)
-    verified = workspaces.verify_domain(db, ctx)
-    return {"verified": verified, **workspaces.branding_out(ctx.workspace, private=True)}
+    # The service returns the full picture (status, both facts, what is
+    # missing, both records); the branding payload carries the same fields,
+    # so the result is one shape whichever the caller reads.
+    result = workspaces.verify_domain(db, ctx)
+    return {**workspaces.branding_out(ctx.workspace, private=True), **result}
 
 
 @router.get("/branding")
