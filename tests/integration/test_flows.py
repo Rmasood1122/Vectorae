@@ -186,12 +186,21 @@ class TestFlow1WithClients:
             assert p["result"] == "PASS", f"Pass {p['pass_no']} did not PASS: {p}"
 
     async def test_lead_sourcing_uses_icp_params_from_phase_2(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session,
+        seeded_business_dataset, monkeypatch
     ):
-        """
-        POST /strategies/{id}/leads/source triggers Apollo search.
-        The Apollo search call must include firmographic params derived from Phase 2 output
-        (company_size = '11-200', industries include 'SaaS').
+        """The ICP the research produced must reach the lead search.
+
+        CHANGED REQUIREMENT (R-G2): the mechanism, not the rule. This asserted
+        that Apollo's people-search endpoint was called with the Phase-2
+        firmographics. Since PR #399 (2026-12-07) sourcing is dataset-only --
+        `business_dataset.choose_source` returns "dataset" and nothing else,
+        and `app/workers/lead_tasks.py` registers no Apollo lead source -- so
+        no HTTP search happens and the old assertion can only fail. The
+        requirement under test is unchanged and is still the one that matters:
+        the criteria extracted from the strategy's research reach the query
+        that picks leads. Only the query moved, from Apollo's API to the
+        shared dataset, so the spy moved with it.
         """
         headers = _auth_headers(user_a_tokens)
         product = await create_product(api_client, headers)
@@ -199,7 +208,23 @@ class TestFlow1WithClients:
         strategy = await create_strategy(api_client, headers, product["id"])
         strategy_id = strategy["id"]
 
-        apollo_mock.reset_capture()
+        # The dataset equivalent of apollo_mock's search capture: the criteria
+        # business_dataset.search is actually handed. dataset_lead_source calls
+        # it as a module attribute, so patching the module reaches it.
+        from sqlalchemy import select
+
+        from app.db import models as m
+        from app.services import business_dataset
+
+        searched: list[dict] = []
+        real_search = business_dataset.search
+
+        def spy(db, icp_criteria, limit, **kwargs):
+            searched.append(dict(icp_criteria or {}))
+            return real_search(db, icp_criteria, limit, **kwargs)
+
+        monkeypatch.setattr(business_dataset, "search", spy)
+
         resp = await api_client.post(
             f"/strategies/{strategy_id}/leads/source",
             headers=headers,
@@ -207,18 +232,30 @@ class TestFlow1WithClients:
         )
         assert resp.status_code in (200, 202), resp.text
 
-        capture = apollo_mock.get_capture()
-        assert len(capture.search_calls) >= 1, "Apollo search was not called"
-        search_call = capture.search_calls[0]
+        assert len(searched) >= 1, "the dataset was not searched"
+        criteria = searched[0]
 
-        # ICP params from Phase 2 must be present in the search payload
-        call_str = json.dumps(search_call).lower()
-        assert any(keyword in call_str for keyword in ["saas", "professional services", "11-200", "sme"]), (
-            f"Apollo search call does not contain ICP params from Phase 2: {search_call}"
-        )
+        # The Phase-2 firmographics must be in the criteria the search received.
+        criteria_str = json.dumps(criteria).lower()
+        assert any(
+            keyword in criteria_str
+            for keyword in ["saas", "professional services", "11-200", "sme", "11,200"]
+        ), f"dataset search did not receive ICP params from Phase 2: {criteria}"
+
+        # And the criteria must be the ones recorded on the batch, so the
+        # search is provably filtered by the strategy's own ICP rather than by
+        # anything the route invented.
+        batch = db_session.execute(
+            select(m.LeadBatch)
+            .where(m.LeadBatch.strategy_id == uuid.UUID(strategy_id))
+            .order_by(m.LeadBatch.created_at.desc())
+        ).scalars().first()
+        assert batch is not None, "no lead batch was created"
+        assert batch.source_provider == "dataset"
+        assert batch.icp_criteria_json == criteria
 
     async def test_hunter_drops_undeliverable_emails(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         After lead sourcing, Hunter verifies emails.
@@ -312,7 +349,7 @@ class TestFlow1WithClients:
         assert sequences[0]["channel"] == "email"
 
     async def test_interested_reply_stops_sequence(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         Simulating a reply classified as 'interested' must:
@@ -357,7 +394,7 @@ class TestFlow1WithClients:
         assert "replied" in lead_outcome_events(db_session, lead_id)
 
     async def test_calendly_booking_updates_lead_and_writes_outcome(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         Delivering a Calendly booking webhook must:
@@ -410,7 +447,7 @@ class TestFlow1WithClients:
 
     async def test_booking_sends_push_notification(
         self, api_client: AsyncClient, user_a_tokens, user_b_tokens, all_mocks,
-        db_session, capture_push_notifications
+        db_session, seeded_business_dataset, capture_push_notifications
     ):
         """The lead's owner - and only the owner - gets a 'meeting booked' push."""
         headers = _auth_headers(user_a_tokens)

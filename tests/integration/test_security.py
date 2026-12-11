@@ -536,7 +536,7 @@ class TestAdminOnlyEndpoints:
         assert row.is_valid is True
 
     async def test_gdpr_delete_only_by_owner(
-        self, api_client: AsyncClient, user_a_tokens, user_b_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, user_b_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """User B must not be able to GDPR-delete User A's lead."""
         a_headers = _auth_headers(user_a_tokens)

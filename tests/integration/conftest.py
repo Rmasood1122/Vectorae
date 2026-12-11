@@ -211,6 +211,114 @@ def db_session(pg_engine, clean_database):
 
 
 # ---------------------------------------------------------------------------
+# Shared business dataset (the only lead source)
+# ---------------------------------------------------------------------------
+
+#: The three people the integration suite expects sourcing to produce. The
+#: addresses are the ones ``hunter_mock`` holds fixed verdicts for
+#: (``tests/integration/mocks/hunter_mock.py``): the first two deliverable, the
+#: third undeliverable, which is what ``test_hunter_drops_undeliverable_emails``
+#: asserts. They were Apollo personas before sourcing went dataset-only
+#: (PR #399, 2026-12-07); the identities are unchanged so the tests that name
+#: them still mean the same thing. All synthetic (R-S5).
+DATASET_PEOPLE: list[dict[str, Any]] = [
+    {
+        "external_key": "integration-saasco",
+        "business_name": "SaaSCo",
+        "contact_name": "CHEN, ALICE",
+        "title": "VP Sales",
+        "industry": "saas",
+        "email": "alice.chen@saasco.io",
+    },
+    {
+        "external_key": "integration-growthagency",
+        "business_name": "GrowthAgency",
+        "contact_name": "TORRES, BEN",
+        "title": "Founder",
+        "industry": "professional services",
+        "email": "ben@growthagency.com",
+    },
+    {
+        "external_key": "integration-psvc",
+        "business_name": "PSvc",
+        "contact_name": "SINGH, CAROL",
+        "title": "Head of Growth",
+        "industry": "professional services",
+        "email": "carol@psvc.net",
+    },
+]
+
+
+@pytest.fixture()
+def seeded_business_dataset(db_session):
+    """Three searchable rows in the shared dataset, so sourcing yields leads.
+
+    Sourcing is dataset-only (``business_dataset.choose_source`` returns
+    "dataset" and nothing else), so a test that POSTs to
+    ``/strategies/{id}/leads/source`` and then reads ``items[0]`` needs records
+    here or it gets an empty list and an IndexError. Request this fixture from
+    any test that depends on a sourced lead existing.
+
+    Four things about these values are load-bearing, each measured rather than
+    guessed:
+
+    * **Function scope, and it must take ``db_session``.** ``clean_database`` is
+      autouse and TRUNCATEs every table before EVERY test, so a session-scoped
+      seed is wiped before the first test body runs. Depending on
+      ``db_session`` (which depends on ``clean_database``) is what orders the
+      insert after the truncation.
+
+    * **It commits.** The eager Celery chain opens its own session from
+      ``SessionLocal``, so rows only flushed here would be invisible to it.
+
+    * **``city`` is "north america", which is not a city.** The mocked ICP's
+      only location is "North America, United States" (``anthropic_mock
+      .ICP_CRITERIA``). ``business_dataset._location_clause`` strips "united
+      states" as a country word, and the remainder is neither a US state nor a
+      ZIP, so it becomes ``city = 'north america' OR county = 'north
+      america'`` -- ANDed with the industry clause. A plausible city ("austin")
+      therefore matches nothing. The nonsense value is the mock's, not ours.
+
+    * **``domain`` and ``phone`` are both NULL.** With a domain,
+      ``HunterFinderStep`` would find ``carol.singh@psvc.net`` and prefer it
+      over the record's own address, and the undeliverable-email test would
+      stop finding ``carol@psvc.net``. With a phone and no email a lead that
+      hits any ``CALL_ONLY_REASONS`` drop becomes ``FLAGGED`` + call-only,
+      which is permanently unenrollable (``lead_tasks._keep_for_calling``).
+
+    ``industry`` is stored lower case because ``BusinessRecord.industry
+    .contains(w)`` does not lower its column and PostgreSQL's LIKE is
+    case-sensitive -- upper case would pass the offline suite and fail here.
+    """
+    from app.db.models import BusinessDataset, BusinessRecord
+
+    dataset = BusinessDataset(
+        name="integration fixture",
+        source_url="upload:integration-fixture.csv",
+        status="ready",   # the model default is "importing", which filter_clauses excludes
+        active=True,
+    )
+    db_session.add(dataset)
+    db_session.commit()
+
+    records = []
+    for person in DATASET_PEOPLE:
+        record = BusinessRecord(
+            dataset_id=dataset.id,
+            city="north america",   # see the docstring: this is the ICP's own location
+            domain=None,
+            phone=None,
+            raw_json={},
+            **person,
+        )
+        db_session.add(record)
+        records.append(record)
+    db_session.commit()
+
+    return {"dataset": dataset, "records": records}
+
+
+# ---------------------------------------------------------------------------
 # Redis fixture
 # ---------------------------------------------------------------------------
 
