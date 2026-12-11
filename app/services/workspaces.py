@@ -326,10 +326,20 @@ def branding_out(ws: Workspace, *, private: bool = False) -> dict:
     }
     if private:
         base = settings.white_label_base_domain
+        status = domain_status(ws)
         out.update({
             "subdomain": f"{ws.slug}.{base}" if base else None,
             "custom_domain": ws.custom_domain,
+            # `domain_verified` is OWNERSHIP and nothing more. A branded link
+            # loads on `domain_live`, which needs routing too.
             "domain_verified": ws.domain_verified_at is not None,
+            "domain_routing_verified": ws.domain_routing_verified_at is not None,
+            "domain_status": status,
+            "domain_live": status == STATUS_LIVE,
+            "domain_problem": _PROBLEMS.get(status, ""),
+            "domain_records": domain_records(ws),
+            # Kept for clients written against the old shape; both are now
+            # also in `domain_records`, which is what the UI should read.
             "verification_record": ({"type": "TXT",
                                      "name": f"{VERIFY_PREFIX}.{ws.custom_domain}",
                                      "value": ws.domain_verification_token}
@@ -364,6 +374,7 @@ def update_branding(db: Session, ctx: Context, changes: dict) -> Workspace:
                 raise HTTPException(status_code=409, detail="that domain is already in use")
             ws.custom_domain = domain
             ws.domain_verified_at = None
+            ws.domain_routing_verified_at = None
             ws.domain_verification_token = secrets.token_hex(16) if domain else None
     for key in ("white_label_enabled", "brand_name", "primary_color", "support_email", "name",
                 "approval_required"):
@@ -390,28 +401,165 @@ def _cname(name: str) -> str | None:
     return str(answers[0].target).rstrip(".").lower() if answers else None
 
 
-def verify_domain(db: Session, ctx: Context) -> bool:
-    """Verified when the TXT record `_leadpilot-verify.<domain>` carries the
-    token, or the domain is a CNAME to the configured target."""
+def _a_records(name: str) -> set[str]:
+    """Factory tests monkeypatch."""
+    import dns.resolver  # noqa: PLC0415
+
+    answers = dns.resolver.resolve(name, "A", lifetime=5)
+    return {r.address for r in answers}
+
+
+# Domain status values, most-broken first. `live` is the only one a branded
+# link loads on.
+STATUS_NO_DOMAIN = "no_domain"
+STATUS_NOT_CONFIGURED = "not_configured"
+STATUS_PENDING = "pending"
+STATUS_OWNERSHIP_ONLY = "ownership_only"
+STATUS_ROUTING_ONLY = "routing_only"
+STATUS_LIVE = "live"
+
+_PROBLEMS = {
+    STATUS_NO_DOMAIN: "No custom domain is set.",
+    STATUS_NOT_CONFIGURED: ("This deployment has no branded-link target configured "
+                            "(WHITE_LABEL_CNAME_TARGET), so there is no address to "
+                            "point a domain at yet. An administrator sets it before "
+                            "any branded link can work."),
+    STATUS_PENDING: ("Neither record is visible yet. Add both, then verify. DNS can "
+                     "take up to an hour to publish."),
+    STATUS_OWNERSHIP_ONLY: ("Ownership is proven, but the hostname does not point at "
+                            "us yet, so the link cannot load. Add the CNAME record."),
+    STATUS_ROUTING_ONLY: ("The hostname points at us, but ownership is not proven "
+                          "yet. Add the TXT record."),
+    STATUS_LIVE: "",
+}
+
+
+def domain_records(ws: Workspace) -> list[dict]:
+    """BOTH DNS records a branded domain needs, always, with what each is for.
+
+    Returned whatever the current status, because the single worst thing the
+    old flow did was HIDE the instructions the moment ownership passed: a
+    customer saw "verified", stopped, and the link never loaded. A record is
+    marked `ok` once its own check has passed; it is never dropped.
+
+    The routing record is omitted only when this deployment has no target to
+    point at -- asking a customer to CNAME a domain at nothing is worse than
+    saying the feature is not set up here.
+    """
+    if not ws.custom_domain:
+        return []
+    records = [{
+        "purpose": "ownership",
+        "type": "TXT",
+        "name": f"{VERIFY_PREFIX}.{ws.custom_domain}",
+        "value": ws.domain_verification_token,
+        "why": "Proves you control the domain. It does not route any traffic.",
+        "ok": ws.domain_verified_at is not None,
+    }]
+    target = (settings.white_label_cname_target or "").rstrip(".").lower()
+    if target:
+        records.append({
+            "purpose": "routing",
+            "type": "CNAME",
+            "name": ws.custom_domain,
+            "value": target,
+            "why": "Points the hostname at us. Without it the link cannot load, "
+                   "however well ownership is proven.",
+            "ok": ws.domain_routing_verified_at is not None,
+        })
+    return records
+
+
+def domain_status(ws: Workspace) -> str:
+    if not ws.custom_domain:
+        return STATUS_NO_DOMAIN
+    if not (settings.white_label_cname_target or "").strip():
+        return STATUS_NOT_CONFIGURED
+    owned = ws.domain_verified_at is not None
+    routed = ws.domain_routing_verified_at is not None
+    if owned and routed:
+        return STATUS_LIVE
+    if owned:
+        return STATUS_OWNERSHIP_ONLY
+    if routed:
+        return STATUS_ROUTING_ONLY
+    return STATUS_PENDING
+
+
+def _ownership_ok(ws: Workspace) -> bool:
+    try:
+        return ws.domain_verification_token in _txt_records(
+            f"{VERIFY_PREFIX}.{ws.custom_domain}")
+    except Exception:  # noqa: BLE001 -- NXDOMAIN, timeout: simply not proven yet
+        return False
+
+
+def _routing_ok(ws: Workspace) -> bool:
+    """Whether the hostname actually resolves to this deployment.
+
+    A CNAME is the answer we want and the one we ask for. Where a DNS
+    provider flattens it (an ALIAS/ANAME at an apex, or Cloudflare), there is
+    no CNAME to read, so the host's own A records are compared with the
+    target's. A host behind a proxy that answers with the PROXY's addresses
+    cannot be proven this way and reads as not routed -- which is honest: we
+    cannot see that traffic reaches us, so we do not claim it does.
+    """
+    target = (settings.white_label_cname_target or "").rstrip(".").lower()
+    if not target:
+        return False
+    try:
+        if _cname(ws.custom_domain) == target:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ours = _a_records(target)
+        return bool(ours) and bool(_a_records(ws.custom_domain) & ours)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def verify_domain(db: Session, ctx: Context) -> dict:
+    """Check OWNERSHIP and ROUTING separately and record each.
+
+    These were one boolean OR-ed together, and that is the whole defect: a
+    TXT record alone set `domain_verified_at`, the UI printed "verified" and
+    hid the instructions, and the branded link never loaded because nothing
+    pointed at us. They answer different questions and are stored in
+    different columns (migration 0130); a domain is served only when both
+    hold.
+
+    Neither is ever cleared by a failed check here: DNS is the customer's and
+    a timeout is not evidence that a record was withdrawn. `update_branding`
+    clears both when the domain itself changes, which is the only event that
+    actually invalidates them.
+    """
     _require(ctx, "owner", "Verifying a domain")
     ws = ctx.workspace
     if not ws.custom_domain:
         raise HTTPException(status_code=409, detail="set a custom domain first")
-    ok = False
-    try:
-        ok = ws.domain_verification_token in _txt_records(f"{VERIFY_PREFIX}.{ws.custom_domain}")
-    except Exception:  # noqa: BLE001 -- NXDOMAIN, timeout: simply not verified yet
-        ok = False
-    target = (settings.white_label_cname_target or "").rstrip(".").lower()
-    if not ok and target:
-        try:
-            ok = _cname(ws.custom_domain) == target
-        except Exception:  # noqa: BLE001
-            ok = False
-    if ok:
-        ws.domain_verified_at = _now()
-        db.commit()
-    return ok
+
+    if _ownership_ok(ws):
+        ws.domain_verified_at = ws.domain_verified_at or _now()
+    if _routing_ok(ws):
+        ws.domain_routing_verified_at = ws.domain_routing_verified_at or _now()
+    db.commit()
+
+    status = domain_status(ws)
+    if status != STATUS_LIVE:
+        logger.info("workspace domain not live", workspace_id=str(ws.id),
+                    domain_status=status)
+    return {
+        "status": status,
+        "live": status == STATUS_LIVE,
+        # Kept so an existing client reading `verified` is not silently
+        # broken -- but it now means OWNERSHIP, which is all it ever proved.
+        "verified": ws.domain_verified_at is not None,
+        "ownership_verified": ws.domain_verified_at is not None,
+        "routing_verified": ws.domain_routing_verified_at is not None,
+        "problem": _PROBLEMS.get(status, ""),
+        "records": domain_records(ws),
+    }
 
 
 def branding_for_host(db: Session, host: str | None) -> dict:
@@ -423,9 +571,15 @@ def branding_for_host(db: Session, host: str | None) -> dict:
         ws = db.execute(select(Workspace).where(
             Workspace.slug == host[: -len(base) - 1])).scalar_one_or_none()
     elif host:
-        ws = db.execute(select(Workspace).where(Workspace.custom_domain == host,
-                                                Workspace.domain_verified_at.isnot(None))
-                        ).scalar_one_or_none()
+        # BOTH facts, not just ownership: a request can only arrive here at
+        # all if the hostname routes to us, so serving a branded page for a
+        # domain we never saw route is answering for a host we cannot show
+        # belongs here.
+        ws = db.execute(select(Workspace).where(
+            Workspace.custom_domain == host,
+            Workspace.domain_verified_at.isnot(None),
+            Workspace.domain_routing_verified_at.isnot(None))
+        ).scalar_one_or_none()
     if ws is None or not ws.white_label_enabled:
         return default_branding()
     return branding_out(ws)

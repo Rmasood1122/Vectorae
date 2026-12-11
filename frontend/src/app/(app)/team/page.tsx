@@ -525,28 +525,57 @@ function BrandingForm({ data, onSave, saving, onLogo, onVerify, verifying }: {
             <>
               <p>
                 <code className="font-mono">{data.custom_domain}</code> —{" "}
-                {data.domain_verified
-                  ? <span className="text-[rgb(var(--success))]">verified</span>
-                  : <span className="text-[rgb(var(--warning))]">not verified</span>}
+                {data.domain_live
+                  ? <span className="text-[rgb(var(--success))]">live</span>
+                  : <span className="text-[rgb(var(--warning))]">not live yet</span>}
               </p>
-              {!data.domain_verified && data.verification_record && (
+              {/* Both records stay on screen until the domain is LIVE. The
+                  previous version hid them the moment ownership passed, so a
+                  customer who added the TXT saw "verified", stopped, and the
+                  link never loaded — there was a second record they were
+                  never shown. */}
+              {!data.domain_live && (
                 <div className="space-y-2 text-xs">
-                  <p className="text-muted-foreground">Add this DNS record, then verify:</p>
-                  <div className="overflow-x-auto">
-                    <table className="text-left" aria-label="DNS verification record">
-                      <thead><tr className="text-muted-foreground"><th className="pr-4">Type</th><th className="pr-4">Name</th><th>Value</th></tr></thead>
-                      <tbody><tr className="font-mono">
-                        <td className="pr-4">{data.verification_record.type}</td>
-                        <td className="pr-4 break-all">{data.verification_record.name}</td>
-                        <td className="break-all">{data.verification_record.value}</td>
-                      </tr></tbody>
-                    </table>
-                  </div>
-                  {data.cname_target && (
-                    <p className="text-muted-foreground">
-                      Point the domain itself at <code className="font-mono">{data.cname_target}</code> with a CNAME
-                      (that also verifies it).
-                    </p>
+                  {data.domain_problem && (
+                    <p className="text-[rgb(var(--warning))]">{data.domain_problem}</p>
+                  )}
+                  {data.domain_records.length > 0 && (
+                    <>
+                      <p className="text-muted-foreground">
+                        Add <strong>both</strong> records, then verify. Each is checked
+                        separately — the link only loads when both pass.
+                      </p>
+                      <div className="overflow-x-auto">
+                        <table className="text-left" aria-label="DNS records for the branded domain">
+                          <thead><tr className="text-muted-foreground">
+                            <th className="pr-4">Status</th><th className="pr-4">Purpose</th>
+                            <th className="pr-4">Type</th><th className="pr-4">Name</th><th>Value</th>
+                          </tr></thead>
+                          <tbody>
+                            {data.domain_records.map((r) => (
+                              <tr key={r.purpose} className="font-mono align-top">
+                                <td className="pr-4">
+                                  {r.ok
+                                    ? <span className="text-[rgb(var(--success))]">done</span>
+                                    : <span className="text-[rgb(var(--warning))]">waiting</span>}
+                                </td>
+                                <td className="pr-4">{r.purpose}</td>
+                                <td className="pr-4">{r.type}</td>
+                                <td className="pr-4 break-all">{r.name}</td>
+                                <td className="break-all">{r.value}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <ul className="text-muted-foreground space-y-1">
+                        {data.domain_records.map((r) => (
+                          <li key={r.purpose}>
+                            <strong>{r.purpose}</strong>: {r.why}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   )}
                   <Button size="sm" variant="outline" onClick={onVerify} disabled={verifying}>Verify domain</Button>
                 </div>
