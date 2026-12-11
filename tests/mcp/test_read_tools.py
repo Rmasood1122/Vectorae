@@ -49,7 +49,7 @@ WRITE_TOOLS = {
     # v2 write tools
     "approve_send", "decline_send", "create_pre_auth", "cancel_pre_auth",
     # v3 write tools
-    "approve_message", "reject_message",
+    "approve_message", "bulk_approve_messages", "reject_message",
     "create_sequence", "enroll_leads_in_sequence", "unenroll_lead", "update_step_brief",
     # GAP-LV-04: set_lead_status retires a lead for good (dropped stops live
     # enrollments AND makes the send path refuse it), which unenroll_lead

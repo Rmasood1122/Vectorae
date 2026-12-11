@@ -35,7 +35,7 @@ from app.mcp.tools import MAX_LIMIT, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
 from app.services import send_review
 
-WRITE_TOOLS = frozenset({"approve_message", "reject_message"})
+WRITE_TOOLS = frozenset({"approve_message", "bulk_approve_messages", "reject_message"})
 
 
 def register(server) -> None:
@@ -116,6 +116,55 @@ def register(server) -> None:
             "review_id": str(review_uuid),
             "message_id": str(review.message_id),
             "edited": bool(subject or body),
+        }
+
+    @server.tool(
+        name="bulk_approve_messages",
+        title="Approve many review-queue messages",
+        description=(
+            "Approves MANY pending review-queue messages in one call, as the "
+            "reviewer read them -- no edit. Use it to clear a backlog that "
+            "approve_message would need one call per message for. Takes up to "
+            f"{send_review.BULK_APPROVE_MAX} review ids from list_review_queue, in ONE "
+            "transaction. One bad id never aborts the rest: each id comes back "
+            "with its own outcome -- approved, already_decided, or not_found. "
+            "Approving decides WHO stops waiting for a human; it never decides "
+            "what the send path checks, so suppression, consent, unsubscribe, "
+            "the daily send approval and every copy guard still run before "
+            "anything transmits. Requires leadpilot:write scope."),
+        annotations=destructive("Approve many review-queue messages", idempotent=False),
+    )
+    def bulk_approve_messages(
+        review_ids: Annotated[list[str], Field(
+            min_length=1, max_length=send_review.BULK_APPROVE_MAX,
+            description=("SendReview ids from list_review_queue, 1-"
+                         f"{send_review.BULK_APPROVE_MAX}. Duplicates are counted once."))],
+    ) -> dict[str, Any]:
+        # Every id is parsed BEFORE anything is approved. A value that is not
+        # a uuid is the caller's mistake, not one bad row among good ones, and
+        # approving half the call first would leave the caller unable to tell
+        # what happened.
+        parsed = [parse_id(rid, "review_ids") for rid in review_ids]
+        with tool_call(scope=scopes.WRITE) as call:
+            # approve_many is the ONE bulk writer and goes through
+            # _apply_approval, the single writer of the approved transition.
+            # Re-implementing it here is how the connector came to decide
+            # reviews the routes refused (MEMORY.md M-93).
+            result = send_review.approve_many(
+                call.db, call.user.id, parsed, actor_user_id=call.user.id)
+            counts = {k: result[k] for k in ("approved", "already_decided", "not_found")}
+            audit(call, "bulk_approve_messages", target_type="send_review",
+                  target_id=None, outcome="approved",
+                  detail=("approved={approved} already_decided={already_decided} "
+                          "not_found={not_found}").format(**counts))
+        return {
+            "summary": (f"Approved {counts['approved']} of {result['requested']} "
+                        f"review(s); released to the send queue. "
+                        f"{counts['already_decided']} already decided, "
+                        f"{counts['not_found']} not found."),
+            "requested": result["requested"],
+            "counts": counts,
+            "items": result["items"],
         }
 
     @server.tool(
