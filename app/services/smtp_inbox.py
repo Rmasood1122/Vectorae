@@ -363,12 +363,19 @@ def _received_at(headers: EmailMessageType) -> datetime | None:
 
 
 def to_inbound(uid: int, uidvalidity: int | None, msg: EmailMessageType,
-               bounce: dict | None = None) -> InboundMessage:
-    """One parsed IMAP message as the shared InboundMessage.
+               bounce: dict | None = None, *,
+               provider_message_id: str | None = None,
+               thread_ref: str | None = None) -> InboundMessage:
+    """One parsed message as the shared InboundMessage.
 
-    `thread_ref` is None: an IMAP mailbox has no provider thread id, so the
-    router threads on References (`rfc_references`) instead -- which is what
-    the SMTP send path records (`SendResult.rfc_message_id`).
+    `thread_ref` defaults to None: an IMAP mailbox has no provider thread id,
+    so the router threads on References (`rfc_references`) instead -- which
+    is what the SMTP send path records (`SendResult.rfc_message_id`).
+
+    The two keyword overrides exist for `ms365_inbox`, which reads the same
+    MIME over Graph and has a provider id and a conversation id of its own.
+    Omitted, the result is byte-identical to the IMAP-only version: every
+    MIME decision below is made once, for both channels.
     """
     from app.services import email_threading  # noqa: PLC0415
 
@@ -387,8 +394,8 @@ def to_inbound(uid: int, uidvalidity: int | None, msg: EmailMessageType,
         # the router find the send that bounced and mark it BOUNCED.
         in_reply_to = in_reply_to or bounce.get("original_message_id")
     return InboundMessage(
-        provider_message_id=f"imap:{uidvalidity or 0}:{uid}",
-        thread_ref=None,
+        provider_message_id=provider_message_id or f"imap:{uidvalidity or 0}:{uid}",
+        thread_ref=thread_ref,
         from_address=from_addr or (msg.get("From") or ""),
         to_address=to_addr or None,
         subject=msg.get("Subject"),
@@ -398,6 +405,22 @@ def to_inbound(uid: int, uidvalidity: int | None, msg: EmailMessageType,
         rfc_message_id=email_threading.clean_message_id(msg.get("Message-ID")),
         rfc_references=email_threading.clean_references(references, in_reply_to),
     )
+
+
+# --------------------------------------------------------------------------
+# Shared, channel-agnostic parsing
+# --------------------------------------------------------------------------
+#
+# `ms365_inbox` reads a Microsoft mailbox over Graph and reaches these SAME
+# functions: a Graph mailbox's bounce must be matched to a lead by exactly
+# the rule an IMAP mailbox's is, or the two channels disagree about which
+# send bounced. Public names, so that sharing is a stated interface rather
+# than one module reaching into another's privates.
+is_delivery_notice = _is_dsn
+delivery_notice_details = _dsn_details
+referenced_message_ids = _referenced_ids
+emailed_addresses = _emailed_addresses
+our_message_ids = _our_message_ids
 
 
 # --------------------------------------------------------------------------

@@ -57,7 +57,8 @@ from app.integrations.outreach_base import (
     SendResult,
     register_channel,
 )
-from app.integrations.plumbing import BaseHttpAdapter, OutcomeUnknown
+from app.integrations.plumbing import (BaseHttpAdapter, ExternalAPIError,
+                                      OutcomeUnknown)
 from app.services import crypto, oauth_state
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,11 @@ GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
 SENDER_REF_PREFIX = "ms365:"
 
 MAIL_SEND_SCOPE = "https://graph.microsoft.com/Mail.Send"
+# Reading the mailbox back (GAP-OUT-22). Mail.ReadBasic is NOT enough:
+# it withholds the body, and a delivery notice's bounced recipient and
+# status code live in RFC 3464's `message/delivery-status` part -- so
+# without the body a bounce cannot be matched to the send it failed.
+MAIL_READ_SCOPE = "https://graph.microsoft.com/Mail.Read"
 
 MICROSOFT365_SCOPES = [
     "openid",
@@ -85,6 +91,7 @@ MICROSOFT365_SCOPES = [
     "offline_access",  # required for a refresh_token
     "https://graph.microsoft.com/User.Read",
     MAIL_SEND_SCOPE,   # delegated "Send mail as a user"
+    MAIL_READ_SCOPE,   # delegated "Read user mail"
 ]
 
 
@@ -100,6 +107,25 @@ def can_send(account: Microsoft365Account) -> bool:
     calendar.events/gmail.compose.
     """
     return "Mail.Send" in (account.scopes or "")
+
+
+def can_read(account: Microsoft365Account) -> bool:
+    """Whether this mailbox's stored consent covers reading it back.
+
+    Exactly can_send's rule, for exactly its reason: a mailbox connected
+    before Mail.Read was requested does not gain it, so `ms365_inbox` skips
+    that mailbox instead of calling Graph and collecting a 403 per folder
+    per poll. The owner reconnects. Checked against the STORED string, never
+    against MICROSOFT365_SCOPES -- the list says what we ask for now, the
+    row says what this mailbox actually granted.
+
+    `Mail.ReadWrite` is accepted because it is a superset: a tenant that
+    consented to it can read. `Mail.ReadBasic` is deliberately NOT, even
+    though its name contains neither -- it withholds the message body, so a
+    bounce could not be matched to the send that failed.
+    """
+    scopes = account.scopes or ""
+    return "Mail.Read " in f"{scopes} " or "Mail.ReadWrite" in scopes
 
 
 def sends_today(session: Session, account_id: uuid.UUID,
@@ -303,11 +329,6 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
     provider = "microsoft365"
     base_url = GRAPH_API_BASE
 
-    _NOT_READY = ("Reading replies from a Microsoft 365 mailbox is not "
-                  "implemented yet (docs/features/microsoft365-send.md, "
-                  "GAP-OUT-22) — this mailbox can send, but a reply, a "
-                  "bounce and an unsubscribe-by-reply to it are invisible.")
-
     def __init__(self, account: Microsoft365Account, session: Session,
                  oauth: Microsoft365OAuth | None = None, **kwargs):
         super().__init__(**kwargs)
@@ -381,8 +402,79 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
             raw={"accepted": True},
         )
 
+    # ---- reading ---------------------------------------------------------
+    def list_folder(self, folder: str, *, since: str, top: int) -> dict:
+        """One mail folder's messages, HEADER FIELDS ONLY, oldest first.
+
+        `$select` is the privacy control, not an optimisation: without it
+        Graph returns `bodyPreview` for every message in the folder, so a
+        listing alone would disclose the opening of mail this product has no
+        business reading. The fields asked for are exactly what the triage in
+        `app/services/ms365_inbox.py` needs to decide whether to open one.
+
+        `$filter` on receivedDateTime takes an unquoted datetime literal.
+        """
+        return self.call(
+            "GET", f"/me/mailFolders/{folder}/messages",
+            params={
+                "$select": "id,internetMessageId,conversationId,subject,"
+                           "from,receivedDateTime",
+                "$filter": f"receivedDateTime ge {since}",
+                "$orderby": "receivedDateTime",
+                "$top": str(top),
+            },
+        )
+
+    def fetch_mime(self, message_id: str) -> bytes:
+        """One message's raw RFC 5322 bytes.
+
+        NOT through `call()`, which parses the response as JSON and is typed
+        to return a dict. Graph serves `$value` as the message itself, and
+        those bytes are wanted precisely because Graph's JSON object omits
+        RFC 3464's structured `message/delivery-status` part -- the only
+        place a bounce states which recipient failed and with what code.
+
+        So this shares the circuit breaker and the token, and deliberately
+        does NOT retry: a read that fails is simply not advanced past, and
+        the next poll reads it again (`ms365_inbox.poll_account` moves its
+        watermark only as far as the message it has routed).
+        """
+        self.breaker.check()
+        try:
+            resp = self.http.request(
+                "GET", f"/me/messages/{message_id}/$value",
+                headers=self._auth().get("headers", {}),
+            )
+        except httpx.HTTPError as exc:
+            self.breaker.record_failure()
+            # Fixed text, never the exception's: provider text must not reach
+            # a user (ERRORS.md section 5, pinned by the AST scan in
+            # tests/test_gaps_sweep_2.py). The detail is logged instead, where
+            # the `from exc` chain also keeps it for a traceback.
+            logger.warning("microsoft365: reading a message failed: %s: %s",
+                           type(exc).__name__, exc)
+            raise ExternalAPIError(self.provider, "/me/messages/$value",
+                                   "the message could not be read") from exc
+        if resp.status_code >= 400:
+            self.breaker.record_failure()
+            raise ExternalAPIError(
+                self.provider, "/me/messages/$value",
+                f"HTTP {resp.status_code}: {resp.text[:300]}",
+                status=resp.status_code, body=resp.text[:2000])
+        self.breaker.record_success()
+        return resp.content or b""
+
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
-        raise ChannelNotReady(self._NOT_READY)
+        """Replies and delivery notices in this mailbox (GAP-OUT-22).
+
+        The channel is the transport; which folders are read, what is opened
+        and what is discarded unread is decided in
+        `app/services/ms365_inbox.py`, beside the reasons.
+        """
+        from app.services import ms365_inbox  # noqa: PLC0415
+
+        return ms365_inbox.fetch_replies(self.session, self.account,
+                                         since=since, channel=self)
 
     def status(self, provider_message_id: str) -> dict:
         """Graph's 202 carries no id, so there is nothing to look up. The

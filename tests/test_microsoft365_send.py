@@ -3,6 +3,10 @@
 
 Offline: every HTTP call is a fake, no network, no real send (R-G6, R-S6).
 
+Reading this mailbox back is GAP-OUT-22's subject and lives in
+tests/test_microsoft365_inbox.py; what stays here is only that this channel
+no longer refuses outright (TestRepliesAreNowRead).
+
 Why MIME and not Graph's JSON message object -- the decision these tests
 pin: Graph's `internetMessageHeaders` REFUSES a header that does not start
 with `x-`, and R-L2 requires `List-Unsubscribe` and
@@ -299,12 +303,42 @@ class TestDailyCap:
 # --------------------------------------------------------------------------
 
 
-class TestRepliesAreStillNotRead:
-    def test_fetch_replies_still_refuses(self, db_session, microsoft365_account):
-        """Chunk 2. Nothing calls it (poll_replies iterates GmailAccount and
-        smtp_inbox only), so this is an absence, not a crash -- but a reply,
-        a bounce and an unsubscribe-by-reply to this mailbox are invisible.
-        The spec says so and GAP-OUT-22 tracks it."""
-        channel = ms365.Microsoft365Channel(account=microsoft365_account, session=db_session)
-        with pytest.raises(ms365.ChannelNotReady):
+class TestRepliesAreNowRead:
+    """REQUIREMENT CHANGED (GAP-OUT-22, docs/features/microsoft365-inbox.md).
+
+    This class used to assert `fetch_replies` RAISES ChannelNotReady, and
+    that was the correct assertion while the reader did not exist: nothing
+    called it, so a reply, a bounce and an unsubscribe-by-reply to this
+    mailbox were invisible. The reader now exists, so the assertion is
+    inverted rather than removed -- what must not regress is that this
+    channel is read at all, and that a mailbox whose consent does not cover
+    reading says so instead of silently returning nothing (M-62).
+    """
+
+    def test_fetch_replies_no_longer_refuses_outright(self, db_session,
+                                                      microsoft365_account):
+        from app.services import ms365_inbox
+
+        microsoft365_account.scopes = (
+            "https://graph.microsoft.com/Mail.Send "
+            "https://graph.microsoft.com/Mail.Read")
+        db_session.commit()
+        channel = ms365.Microsoft365Channel(account=microsoft365_account,
+                                            session=db_session)
+        channel.call = lambda *a, **kw: {"value": []}    # type: ignore[assignment]
+        assert channel.fetch_replies() == []
+        assert ms365_inbox.FOLDERS
+
+    def test_a_mailbox_without_read_consent_says_so(self, db_session,
+                                                    microsoft365_account):
+        """Not a silent empty list: an owner who has not reconnected since
+        Mail.Read was requested must be distinguishable from an owner whose
+        mailbox is simply quiet."""
+        from app.services import ms365_inbox
+
+        microsoft365_account.scopes = "https://graph.microsoft.com/Mail.Send"
+        db_session.commit()
+        channel = ms365.Microsoft365Channel(account=microsoft365_account,
+                                            session=db_session)
+        with pytest.raises(ms365_inbox.GraphUnavailable):
             channel.fetch_replies()

@@ -144,9 +144,24 @@ def test_status_raises_channel_not_ready(db_session, microsoft365_account):
         channel.status("anything")
 
 
-def test_fetch_replies_raises_channel_not_ready(db_session, microsoft365_account):
+def test_fetch_replies_no_longer_raises_channel_not_ready(db_session,
+                                                          microsoft365_account):
+    """REQUIREMENT CHANGED (GAP-OUT-22, docs/features/microsoft365-inbox.md).
+
+    This asserted ChannelNotReady, and that was right while nothing read this
+    mailbox: a reply, a bounce and an unsubscribe-by-reply to it were
+    invisible. The reader exists now, so the assertion is inverted rather
+    than deleted (M-62) -- what must not regress is that a mailbox WITHOUT
+    read consent is still distinguishable from a quiet one, which is why it
+    raises GraphUnavailable here rather than returning an empty list.
+
+    `status()` is unchanged and still raises: Graph's 202 carries no message
+    id, so there is genuinely nothing to look up.
+    """
+    from app.services import ms365_inbox
+
     channel = _channel(db_session, microsoft365_account)
-    with pytest.raises(ms365_mod.ChannelNotReady):
+    with pytest.raises(ms365_inbox.GraphUnavailable):
         channel.fetch_replies()
 
 

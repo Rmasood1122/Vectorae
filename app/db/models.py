@@ -1936,12 +1936,12 @@ class Microsoft365Account(TimestampMixin, Base):
     are stored ONLY as Fernet ciphertext (app/services/crypto.py) —
     encrypted at rest, same as GmailAccount.
 
-    Connect-only (docs/features/microsoft365-connect.md): this is not yet a
-    send channel. The scope granted here is openid/profile/offline_access/
-    User.Read; Mail.Send is requested by a later change, and an account
-    connected before that ships does NOT gain it retroactively — the same
-    reconnect caveat GmailAccount already has for calendar.events/
-    gmail.compose."""
+    A send channel since GAP-OUT-22's predecessor shipped, and readable
+    since GAP-OUT-22 (docs/features/microsoft365-inbox.md). The scopes
+    actually held are whatever `scopes` records, NOT whatever the current
+    code requests: a mailbox connected before Mail.Send or Mail.Read was
+    added does NOT gain it retroactively, so `microsoft365.can_send` and
+    `can_read` both read the stored string and the owner must reconnect."""
 
     __tablename__ = "microsoft365_accounts"
 
@@ -1955,6 +1955,20 @@ class Microsoft365Account(TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     scopes: Mapped[str] = mapped_column(String(500), default="")
+
+    # Inbox reading (GAP-OUT-22). Mirrors CustomSmtpAccount's IMAP watermark:
+    # last_poll_at is when the poll last RAN, last_read_at the watermark it
+    # may resume from, and read_last_error a COARSE reason the mailbox could
+    # not be read. A read failure never deactivates the mailbox -- a send
+    # failure is what retires one (M-71) -- so a missing Mail.Read consent
+    # must not stop this mailbox sending.
+    last_poll_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_read_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    read_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class CustomSmtpAccount(TimestampMixin, Base):

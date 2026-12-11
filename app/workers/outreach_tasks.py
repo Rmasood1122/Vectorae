@@ -2484,16 +2484,21 @@ def send_message(self, message_id: str) -> str:
 
 @celery_app.task(name="leadpilot.outreach.poll_replies")
 def poll_replies() -> int:
-    """Read every mailbox's inbound mail: Gmail accounts AND custom SMTP
-    mailboxes (GAP-OUT-19 -- custom SMTP is the first-choice sender, M-70,
-    and used to be polled by nothing at all).
+    """Read every mailbox's inbound mail: Gmail accounts, custom SMTP
+    mailboxes (GAP-OUT-19) AND Microsoft 365 mailboxes (GAP-OUT-22).
+
+    All three send, so all three must be read: a reply that is not seen does
+    not end the sequence (R-L2), and a bounce that is not seen cannot pause
+    the campaign. Microsoft was the longest blind -- it sits ABOVE Gmail in
+    the sender chain, so for an owner whose only mailbox is Microsoft it
+    sent every email while nothing read it back.
 
     One beat entry (`poll-gmail-replies`), one task, because beat runs in
     exactly one container (M-37) and a second schedule entry would be a
     second place to get that wrong. A failure on one mailbox is logged and
     the next mailbox is still read.
     """
-    from app.services import smtp_inbox  # noqa: PLC0415
+    from app.services import ms365_inbox, smtp_inbox  # noqa: PLC0415
 
     session = SessionLocal()
     try:
@@ -2509,6 +2514,13 @@ def poll_replies() -> int:
             except Exception:
                 session.rollback()
                 logger.exception("reply polling failed for SMTP mailbox %s", mailbox.id)
+        for ms_mailbox in ms365_inbox.pollable(session):
+            try:
+                total += ms365_inbox.poll_account(session, ms_mailbox)
+            except Exception:
+                session.rollback()
+                logger.exception("reply polling failed for Microsoft mailbox %s",
+                                 ms_mailbox.id)
         return total
     finally:
         session.close()
