@@ -447,8 +447,14 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
             )
         except httpx.HTTPError as exc:
             self.breaker.record_failure()
+            # Fixed text, never the exception's: provider text must not reach
+            # a user (ERRORS.md section 5, pinned by the AST scan in
+            # tests/test_gaps_sweep_2.py). The detail is logged instead, where
+            # the `from exc` chain also keeps it for a traceback.
+            logger.warning("microsoft365: reading a message failed: %s: %s",
+                           type(exc).__name__, exc)
             raise ExternalAPIError(self.provider, "/me/messages/$value",
-                                   f"{type(exc).__name__}: {exc}") from exc
+                                   "the message could not be read") from exc
         if resp.status_code >= 400:
             self.breaker.record_failure()
             raise ExternalAPIError(

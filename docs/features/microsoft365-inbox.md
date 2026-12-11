@@ -116,7 +116,20 @@ call.
 
 `fetch_mime` does not go through `BaseHttpAdapter.call`, which parses JSON
 and is typed to return a dict. It shares the circuit breaker and the token,
-and deliberately does **not** retry — see the watermark below.
+and deliberately does **not** retry — see the watermark below. A 403 or 404
+on **one** message is skipped; anything else stops that folder, so nothing is
+silently passed over.
+
+Its error carries **fixed text, never the provider's**. The first version
+raised `ExternalAPIError(..., f"{type(exc).__name__}: {exc}")` inside an
+except handler, which is what ERRORS.md section 5 forbids and what the AST
+scan in `tests/test_gaps_sweep_2.py` exists to catch. Worth recording *how*
+that was caught: `quick_gate` reported **PASSED** on the commit that
+contained it, because the 60-file cap dropped 290 of the 405 selected files
+and that scan was among them (GAP-GATE-07's stated residual). Only the whole
+offline suite found it — along with a third test pinning the old limitation,
+in `tests/test_microsoft365_oauth.py`. On a diff that touches
+`app/db/models.py`, a green quick gate is not sufficient evidence.
 
 ## The watermark, and the clock bug it caught
 

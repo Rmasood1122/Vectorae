@@ -432,6 +432,80 @@ class TestPoll:
         assert graph.opened == ["gz"]
 
 
+class TestFetchMimeDoesNotLeakProviderText:
+    """ERRORS.md section 5: provider text must not reach a user. The AST scan
+    in tests/test_gaps_sweep_2.py caught the first version of this doing
+    exactly that -- `raise ExternalAPIError(..., f"{type(exc).__name__}:
+    {exc}")` inside an except handler -- and the capped quick gate did not
+    run that scan, so the whole offline suite is what found it.
+    """
+
+    def test_a_transport_error_raises_fixed_text(self, db_session, readable,
+                                                 fake_redis):
+        import httpx
+
+        from app.integrations.plumbing import ExternalAPIError
+
+        channel = ms365.Microsoft365Channel(account=readable, session=db_session,
+                                            redis=fake_redis)
+
+        def boom(*a, **kw):
+            raise httpx.ReadTimeout("graph.microsoft.com said something specific")
+        channel.http.request = boom                     # type: ignore[assignment]
+        channel._auth = lambda: {"headers": {}}         # type: ignore[assignment]
+
+        with pytest.raises(ExternalAPIError) as exc:
+            channel.fetch_mime("some-id")
+        assert "something specific" not in str(exc.value)
+        assert "ReadTimeout" not in str(exc.value)
+        assert "could not be read" in str(exc.value)
+
+    def test_a_4xx_is_not_retried_and_carries_its_status(self, db_session,
+                                                         readable, fake_redis):
+        """Not retried on purpose: the watermark only advances past a message
+        it has routed, so an unread one is re-read next poll instead."""
+        from app.integrations.plumbing import ExternalAPIError
+
+        calls: list = []
+
+        class Resp:
+            status_code = 403
+            text = "ErrorAccessDenied"
+            content = b""
+
+        def once(*a, **kw):
+            calls.append(1)
+            return Resp()
+        channel = ms365.Microsoft365Channel(account=readable, session=db_session,
+                                            redis=fake_redis)
+        channel.http.request = once                     # type: ignore[assignment]
+        channel._auth = lambda: {"headers": {}}         # type: ignore[assignment]
+
+        with pytest.raises(ExternalAPIError) as exc:
+            channel.fetch_mime("some-id")
+        assert exc.value.status == 403
+        assert len(calls) == 1
+
+    def test_a_single_unreadable_message_does_not_fail_the_whole_poll(
+            self, db_session, readable, emailed_lead):
+        """A 403 or 404 on ONE message is skipped; anything else stops the
+        folder so nothing is silently passed over."""
+        graph = FakeGraph([_item("gx", sender=emailed_lead.email),
+                           _item("gy", sender=emailed_lead.email)],
+                          mime={"gy": _reply_mime("gy", emailed_lead.email)},
+                          mime_errors={"gx": _err(404)})
+        out = ms365_inbox.fetch_replies(db_session, readable, channel=graph)
+        assert [msg.provider_message_id for msg in out] == ["ms365:gy"]
+
+    def test_an_unexpected_mime_error_stops_rather_than_skips(self, db_session,
+                                                              readable,
+                                                              emailed_lead):
+        graph = FakeGraph([_item("gw", sender=emailed_lead.email)],
+                          mime_errors={"gw": _err(500)})
+        with pytest.raises(ms365_inbox.GraphUnavailable):
+            ms365_inbox.fetch_replies(db_session, readable, channel=graph)
+
+
 class TestTheChannelNoLongerRefuses:
     def test_fetch_replies_delegates_instead_of_raising(self, db_session, readable,
                                                         monkeypatch):
