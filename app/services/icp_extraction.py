@@ -17,6 +17,7 @@ import logging
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.db.models import PipelineKind, ResearchStep, Strategy
 from app.services.anthropic_client import get_client
@@ -110,6 +111,15 @@ CRITERIA_SCHEMA = {
 
 def extract_icp_criteria(session: Session, strategy: Strategy) -> dict:
     """Extract structured criteria from the strategy's phase 2 + 3 research."""
+    override = icp_override(strategy)
+    if override is not None:
+        # Used exactly as set. local_business.apply_to_criteria is NOT applied:
+        # it narrows to the service area, and narrowing a choice a person made
+        # by hand is how an override stops meaning what it says -- the defect
+        # this exists to fix. Documented in docs/features/icp-override.md.
+        logger.info("ICP override used for strategy %s: %s", strategy.id, override)
+        return override
+
     rows = session.execute(
         select(ResearchStep)
         .where(
@@ -281,6 +291,58 @@ def stored_icp(strategy) -> dict:
     if isinstance(icp, dict):
         return icp
     return {} if "tactics" in inputs else inputs
+
+
+#: Where a human's explicit ICP lives. Deliberately NOT "icp": that key is
+#: owned by `ensure_pattern_key`, which rewrites it on every sourcing run and
+#: would silently clobber the choice on the next call.
+OVERRIDE_KEY = "icp_override"
+
+
+def icp_override(strategy) -> dict | None:
+    """The ICP a person set by hand, or None.
+
+    None for an absent key, a non-dict, and for one whose every list is empty
+    -- an all-empty override would make `business_dataset.can_filter` False
+    for ever, so sourcing would refuse with nothing saying why.
+    """
+    inputs = getattr(strategy, "pattern_inputs_json", None)
+    if not isinstance(inputs, dict):
+        return None
+    stored = inputs.get(OVERRIDE_KEY)
+    if not isinstance(stored, dict):
+        return None
+    criteria = {key: list(stored.get(key) or []) for key in CRITERIA_KEYS}
+    return criteria if any(criteria.values()) else None
+
+
+def set_icp_override(session: Session, strategy: Strategy, criteria: dict) -> dict:
+    """Store an explicit ICP for this strategy. Returns what was stored.
+
+    Only CRITERIA_KEYS are kept, so a caller cannot smuggle a field the filter
+    path never reads and then wonder why it did nothing.
+
+    The column is reassigned, not mutated in place: SQLAlchemy does not see an
+    in-place change to a JSON column, the same silent-write shape as M-74 --
+    accepted, never persisted, and only a read-back proves it.
+    """
+    kept = {key: list(criteria.get(key) or []) for key in CRITERIA_KEYS}
+    inputs = dict(strategy.pattern_inputs_json or {})
+    inputs[OVERRIDE_KEY] = kept
+    strategy.pattern_inputs_json = inputs
+    flag_modified(strategy, "pattern_inputs_json")
+    session.commit()
+    return kept
+
+
+def clear_icp_override(session: Session, strategy: Strategy) -> None:
+    """Drop the override; extraction decides again from the next call on."""
+    inputs = dict(strategy.pattern_inputs_json or {})
+    if inputs.pop(OVERRIDE_KEY, None) is None:
+        return
+    strategy.pattern_inputs_json = inputs
+    flag_modified(strategy, "pattern_inputs_json")
+    session.commit()
 
 
 def pattern_key_of(payload: dict) -> str:
