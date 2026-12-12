@@ -1525,6 +1525,13 @@ SOURCEABLE_RECORDS = [
     {"external_key": "sourceable-berlin", "business_name": "Berlin Haus GmbH",
      "contact_name": "MOE, MIA", "title": "Owner", "industry": "a/c contractor",
      "city": "berlin", "state": "de", "county": None},
+    # Tests that post `industries: ["HVAC"]` verbatim rather than letting
+    # FakeClaude's research ICP supply the criteria (tests/test_spend_guard.py
+    # TestPreCheck). `industry.contains(term)` needs the whole term, and no row
+    # above carries "hvac" -- "a/c contractor" does not match it.
+    {"external_key": "sourceable-hvac-tx", "business_name": "Lone Star HVAC Co LLC",
+     "contact_name": "DOE, DEE", "title": "Owner", "industry": "hvac contractor",
+     "city": "austin", "state": "tx", "county": "travis"},
 ]
 
 

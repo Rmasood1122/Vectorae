@@ -300,7 +300,8 @@ class TestPreCheck:
         assert on.query(m.SpendForecast).count() == 0
 
     def test_lead_sourcing_refused_creates_no_batch(self, leads_client, on, test_user,
-                                                    verified_strategy, chain_calls):
+                                                    verified_strategy, chain_calls,
+                                                    sourceable_dataset):
         cap(on, test_user, 2.0)
         system_settings.set(on, "spend_guard_apollo_usd_per_credit", 0.01)
         usage_row(on, test_user, 1_900_000)
@@ -314,7 +315,8 @@ class TestPreCheck:
         assert row.requested_leads == 50
 
     def test_lead_sourcing_allowed_links_the_batch(self, leads_client, on, test_user,
-                                                   verified_strategy, chain_calls):
+                                                   verified_strategy, chain_calls,
+                                                   sourceable_dataset):
         cap(on, test_user, 100.0)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                               json={"max_leads": 20, "icp_criteria": {"titles": ["Owner"], "industries": ["HVAC"]}})
