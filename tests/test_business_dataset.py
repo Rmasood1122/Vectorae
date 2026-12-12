@@ -383,8 +383,12 @@ class TestUserApi:
         _ready_dataset(db_session)
         criteria = {"titles": [], "industries": ["a/c"], "locations": ["Dallas, TX"],
                     "company_size_ranges": [], "keywords": []}
+        # CHANGED REQUIREMENT: `source` was removed from SourceLeadsRequest on
+        # 2026-12-12 and the model now forbids extras, so sending it is a 422.
+        # The dataset is the only source, so omitting it proves the same thing
+        # (docs/features/source-param-removal.md).
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
-                              json={"icp_criteria": criteria, "source": "dataset"})
+                              json={"icp_criteria": criteria})
         assert r.status_code == 202, r.text
         batch = db_session.get(m.LeadBatch, uuid.UUID(r.json()["id"]))
         assert batch.source_provider == "dataset" and chain_calls == [r.json()["id"]]
@@ -392,9 +396,11 @@ class TestUserApi:
     def test_source_from_dataset_with_no_match_is_409(self, leads_client, db_session,
                                                       verified_strategy, chain_calls):
         _ready_dataset(db_session)
+        # CHANGED REQUIREMENT: `source` is gone (2026-12-12), and the
+        # empty-match guard that used to need source="dataset" now runs for
+        # every caller -- which is what made this refusal reachable at all.
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
-                              json={"icp_criteria": {"industries": ["dentist"]},
-                                    "source": "dataset"})
+                              json={"icp_criteria": {"industries": ["dentist"]}})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "DATASET_NO_MATCH"
         assert chain_calls == [] and db_session.query(m.LeadBatch).count() == 0
 
@@ -424,14 +430,22 @@ class TestUserApi:
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["code"] == "DATASET_NO_MATCH"
 
-    def test_provider_source_is_no_longer_valid(self, leads_client, db_session, verified_strategy):
-        """The 'provider' source is no longer supported; dataset is the only source."""
+    def test_provider_source_is_no_longer_valid(self, leads_client, db_session,
+                                                 verified_strategy, chain_calls):
+        """CHANGED REQUIREMENT: `source` removed 2026-12-12.
+
+        This asserted `status_code in (202, 400)`, which passed whether the
+        field was honoured, ignored or refused -- so it could not tell that
+        "provider" was being silently swallowed. The requirement is now
+        definite: the field is gone and the body is refused
+        (docs/features/source-param-removal.md).
+        """
         _ready_dataset(db_session)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                               json={"icp_criteria": {"industries": ["a/c"]}, "source": "provider"})
-        # Should either refuse or be ignored and use dataset
-        # Either 400 (invalid source) or 202 (using dataset instead)
-        assert r.status_code in (202, 400), r.text
+        assert r.status_code == 422, r.text
+        assert "source" in r.text
+        assert chain_calls == [] and db_session.query(m.LeadBatch).count() == 0
 
     def test_default_lead_source_config_has_no_effect(self, leads_client, db_session,
                                                        verified_strategy, monkeypatch):
@@ -473,10 +487,13 @@ class TestChooseSource:
         with pytest.raises(ValueError):
             bd.choose_source(db_session, {"titles": ["Owner"]})
 
-        # Explicit dataset request works if criteria can be filtered
-        assert bd.choose_source(db_session, {"industries": ["zzz"]}, "dataset") == "dataset"
-        # Explicit provider request is ignored (kept for backward compatibility)
-        assert bd.choose_source(db_session, {"industries": ["a/c"]}, "provider") == "dataset"
+        # CHANGED REQUIREMENT: the `requested` parameter was removed on
+        # 2026-12-12 -- it had not been read since sourcing went dataset-only,
+        # so these two lines were asserting that a dead argument was ignored.
+        # What survives is the rule itself: filterable criteria resolve to the
+        # dataset whether or not anything in it matches (count() decides that).
+        assert bd.choose_source(db_session, {"industries": ["zzz"]}) == "dataset"
+        assert bd.count(db_session, {"industries": ["zzz"]}) == 0
 
 
 #: Criteria that say something (the provider filters on them) but nothing
@@ -547,11 +564,15 @@ class TestCriteriaTheDatasetCannotFilterOn:
 
     def test_find_leads_explicit_dataset_with_unfilterable_criteria_is_refused(
             self, leads_client, db_session, verified_strategy, chain_calls):
-        """Explicit dataset request with unfilterable criteria is refused."""
+        """Unfilterable criteria are refused.
+
+        CHANGED REQUIREMENT: there is no "explicit dataset request" to make any
+        more -- `source` was removed on 2026-12-12 and the dataset is the only
+        source, so the refusal is asserted without it.
+        """
         _ready_dataset(db_session)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
-                              json={"icp_criteria": {"titles": ["Owner"]},
-                                    "source": "dataset"})
+                              json={"icp_criteria": {"titles": ["Owner"]}})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "DATASET_NO_MATCH"
         assert chain_calls == [] and db_session.query(m.LeadBatch).count() == 0
 

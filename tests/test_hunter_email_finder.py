@@ -52,43 +52,29 @@ class TestHunterEmailFinderIntegration:
 
         assert batch.summary_json is None or batch.summary_json.get("email_finder_provider") is None
 
-    def test_choose_source_handles_hunter_request(self, db_session):
-        """Verify choose_source handles source="hunter"."""
-        from app.services import business_dataset
+    def test_choose_source_takes_no_requested_argument(self, db_session):
+        """CHANGED REQUIREMENT: `choose_source`'s `requested` parameter was
+        removed on 2026-12-12 (docs/features/source-param-removal.md).
 
-        # With source="hunter", should return the default lead provider (apollo)
-        source = business_dataset.choose_source(
-            db_session,
-            {"industries": ["test"]},
-            requested="hunter"
-        )
+        Three tests here passed `requested="hunter"`, `"dataset"` and
+        `"provider"` and asserted the answer was the dataset -- i.e. that a
+        dead argument was ignored. Two of them could not fail: one asserted
+        `source in ("apollo", "dataset")`. They are replaced by the rule that
+        actually survives, plus the one thing "hunter" still decides, which is
+        this file's subject: the batch's EMAIL FINDER, never its lead source.
+        """
+        import inspect
 
-        # Hunter is an email finder, not a lead source, so it should return the default provider
-        assert source in ("apollo", "dataset")
+        from app.services import business_dataset, pipeline_run
 
-    def test_choose_source_dataset_request(self, db_session):
-        """Verify choose_source still handles dataset request."""
-        from app.services import business_dataset
+        assert "requested" not in inspect.signature(business_dataset.choose_source).parameters
+        assert business_dataset.choose_source(db_session, {"industries": ["test"]}) == "dataset"
 
-        source = business_dataset.choose_source(
-            db_session,
-            {"industries": ["test"]},
-            requested="dataset"
-        )
-
-        assert source == "dataset"
-
-    def test_choose_source_provider_request(self, db_session):
-        """Verify choose_source still handles provider request."""
-        from app.services import business_dataset
-
-        source = business_dataset.choose_source(
-            db_session,
-            {"industries": ["test"]},
-            requested="provider"
-        )
-
-        assert source == "dataset"  # choose_source always returns dataset (Apollo removed)
+        # `source_requested` reaches `email_finder_provider` and nothing else.
+        source = inspect.getsource(pipeline_run._decide_sourcing)
+        assert "email_finder_provider=source_requested" in source
+        assert 'source_requested == "hunter"' in source
+        assert "choose_source(db, criteria)" in source
 
 
 class TestHunterEmailFinderServiceIntegration:

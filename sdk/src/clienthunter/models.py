@@ -218,7 +218,10 @@ class LeadList(BaseModel):
 
 
 class LeadBatch(BaseModel):
-    """A lead-sourcing batch (Apollo search run) — returned by POST /strategies/{id}/leads/source."""
+    """A lead-sourcing batch — returned by POST /strategies/{id}/leads/source.
+
+    Sourced from the shared business dataset; it was an Apollo search run
+    until 2026-12-07."""
 
     model_config = _frozen
 

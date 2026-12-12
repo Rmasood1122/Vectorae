@@ -102,7 +102,7 @@ class TestRoutesAreMetered:
         assert _usage(db_session, test_user.id, "support_chat")
 
     def test_lead_sourcing_icp_extraction(self, leads_client, db_session, test_user,
-                                          verified_strategy, fake_claude, monkeypatch):
+                                          verified_strategy, fake_claude, monkeypatch, sourceable_dataset):
         # leads_client builds its own FakeClaude wiring; meter it the same way.
         rows_before = len(_usage(db_session, test_user.id, "icp"))
         from app.services import icp_extraction  # noqa: PLC0415

@@ -304,7 +304,7 @@ class TestSourcing:
         assert not any("radius" in key or "distance" in key for key in params)
 
     def test_source_api_stores_local_criteria_on_the_batch(self, leads_client, db_session,
-                                                           verified_strategy, chain_calls):
+                                                           verified_strategy, chain_calls, sourceable_dataset):
         _local(db_session, verified_strategy)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source", json={})
         assert r.status_code == 202, r.text
@@ -313,7 +313,7 @@ class TestSourcing:
         assert criteria["local_business"]["business_type"] == "restaurant"
 
     def test_source_api_explicit_criteria_fill_missing_location(self, leads_client,
-                                                                 db_session, verified_strategy):
+                                                                 db_session, verified_strategy, sourceable_dataset):
         _local(db_session, verified_strategy)
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                               json={"icp_criteria": {"titles": ["Office Manager"]}})

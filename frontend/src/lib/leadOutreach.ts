@@ -10,20 +10,14 @@ import type { LeadOut, StrategyOut } from "@/lib/api/types";
 export const MAX_UI_LEADS = 200;
 export const DEFAULT_SOURCE_LEADS = 200;
 
-/** Where a batch looks for people. Mirrors SourceLeadsRequest.source in
- *  app/api/schemas.py. The server automatically chooses the best source based
- *  on your search criteria and data availability. */
-export type LeadSourceChoice = "auto";
-
-export const LEAD_SOURCE_OPTIONS: { value: LeadSourceChoice; label: string }[] = [
-  // Source selection is now automatic; this array is kept for compatibility
-];
-
-/** What the choice puts on the wire. Always returns undefined to let the
- *  server automatically choose the best source. */
-export function wireSource(choice: LeadSourceChoice): undefined {
-  return undefined;
-}
+// There was a LeadSourceChoice type, a LEAD_SOURCE_OPTIONS array and a
+// wireSource() helper here until 2026-12-12. They mirrored
+// SourceLeadsRequest.source, which has been removed from the API: the shared
+// business dataset is the only lead source, there is nothing to choose, and
+// the request now REFUSES a body that carries `source`
+// (docs/features/source-param-removal.md). The options array had been empty
+// and wireSource() had returned undefined for every input since sourcing went
+// dataset-only, so nothing here decided anything.
 
 /** Statuses where a lead is still moving through source -> enrich -> verify. */
 const IN_PROGRESS = ["sourced", "enriched", "email_found"] as const;

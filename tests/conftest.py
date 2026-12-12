@@ -1487,6 +1487,68 @@ def lead_batch(db_session, verified_strategy):
     return batch
 
 
+#: Rows the sourcing tests need in the shared business dataset. From
+#: 2026-12-12 `POST /strategies/{id}/leads/source` refuses when NOTHING in the
+#: dataset matches the criteria, for every caller: the guard used to be keyed
+#: on a `source="dataset"` field that no shipped client ever sent, so in
+#: practice it ran for nobody and a zero-match search queued a batch that
+#: could only come back empty (docs/features/source-param-removal.md).
+#: `source_dataset_leads` had always refused. These three rows cover the ICPs
+#: the offline suite sources against. All synthetic (R-S5).
+SOURCEABLE_RECORDS = [
+    # The FakeClaude research ICP: "fire protection services" in Texas /
+    # Georgia. `industry.contains(term)` needs the WHOLE phrase, so the row
+    # carries the criteria's exact wording.
+    {"external_key": "sourceable-fire-tx", "business_name": "Lone Star Fire Co LLC",
+     "contact_name": "ROE, RAE", "title": "Owner",
+     "industry": "fire protection services", "city": "austin", "state": "tx",
+     "county": "travis"},
+    # The same ICP with a local-business service area: Astoria, NY -- and
+    # "Queens, US", which matches on the county.
+    {"external_key": "sourceable-fire-ny", "business_name": "Astoria Fire Co LLC",
+     "contact_name": "POE, PAT", "title": "Owner",
+     "industry": "fire protection services", "city": "astoria", "state": "ny",
+     "county": "queens"},
+    # The local-business type's own industry list (events / financial /
+    # professional services, hospitality, hotels, law practice, real estate,
+    # technology) -- the terms are OR-ed, so one of them is enough.
+    {"external_key": "sourceable-prof-ny", "business_name": "Astoria Family Diner",
+     "contact_name": "NOE, NIA", "title": "Owner",
+     "industry": "professional services", "city": "astoria", "state": "ny",
+     "county": "queens"},
+    # A location with no industry beside it ("Berlin, DE"). Note the row's
+    # state: `_location_clause` reads the two-letter "DE" as DELAWARE, because
+    # it is in `_STATE_CODES`, so the clause is
+    # `(city='berlin' OR county='berlin') AND state='de'`. The row matches what
+    # the code does, not what the criteria mean; the collision itself is
+    # reported, not fixed (docs/features/source-param-removal.md "Out of scope").
+    {"external_key": "sourceable-berlin", "business_name": "Berlin Haus GmbH",
+     "contact_name": "MOE, MIA", "title": "Owner", "industry": "a/c contractor",
+     "city": "berlin", "state": "de", "county": None},
+]
+
+
+@pytest.fixture()
+def sourceable_dataset(db_session):
+    """One ready dataset holding `SOURCEABLE_RECORDS`.
+
+    Add this to any test that posts to `/strategies/{id}/leads/source` and is
+    about something else -- plan caps, metering, criteria building. Without it
+    the route answers 409 `DATASET_NO_MATCH`, correctly: there is nothing to
+    source. A test that is ABOUT the empty-dataset refusal must not use it.
+    """
+    dataset = m.BusinessDataset(name="sourceable fixture",
+                               source_url="upload:sourceable-fixture.csv",
+                               status="ready", active=True)
+    db_session.add(dataset)
+    db_session.commit()
+    for row in SOURCEABLE_RECORDS:
+        db_session.add(m.BusinessRecord(dataset_id=dataset.id, domain=None,
+                                        phone=None, raw_json={}, **row))
+    db_session.commit()
+    return dataset
+
+
 @pytest.fixture()
 def chain_calls():
     return []

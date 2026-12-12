@@ -35,7 +35,7 @@ class TestSourceEndpoint:
 
     def test_verified_strategy_creates_batch_and_enqueues_chain(
         self, leads_client, db_session, verified_strategy, chain_calls
-    ):
+    , sourceable_dataset):
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                               json={"max_leads": 40})
         assert r.status_code == 202, r.text
@@ -46,7 +46,7 @@ class TestSourceEndpoint:
         assert body["icp_criteria_json"]["titles"] == ["Owner", "Operations Manager"]
         assert chain_calls == [body["id"]]
 
-    def test_explicit_criteria_used_verbatim(self, leads_client, verified_strategy):
+    def test_explicit_criteria_used_verbatim(self, leads_client, verified_strategy, sourceable_dataset):
         criteria = {"titles": ["CTO"], "industries": [], "locations": ["Berlin, DE"],
                     "company_size_ranges": [], "keywords": []}
         r = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
@@ -54,7 +54,7 @@ class TestSourceEndpoint:
         assert r.json()["icp_criteria_json"] == criteria
 
     def test_max_leads_capped_by_settings(self, leads_client, verified_strategy, db_session,
-                                          test_user):
+                                          test_user, sourceable_dataset):
         # Plan enforcement caps Free at 100 leads per strategy; Scale allows
         # 10,000, so only the LEADS_MAX_PER_RUN setting is under test here.
         test_user.plan = m.PlanTier.SCALE

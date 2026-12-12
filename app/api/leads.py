@@ -143,20 +143,23 @@ def source_leads_for_strategy(
                     settings.leads_max_per_run,
                     room if room is not None else settings.leads_max_per_run)
     try:
-        source_provider = business_dataset.choose_source(db, criteria, body.source)
-    except ValueError as e:
-        # Dataset-only sourcing: criteria cannot be filtered or no dataset available
+        source_provider = business_dataset.choose_source(db, criteria)
+    except ValueError:
+        # The criteria name nothing the shared dataset can be filtered on
+        # (titles / sizes only), where "everything matches" is not a match.
         raise HTTPException(status_code=409, detail={
             "code": "DATASET_NO_MATCH",
             "message": "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.",
-            "criteria": criteria})
+            "criteria": criteria}) from None
 
-    if body.source == "dataset" and (not business_dataset.can_filter(criteria)
-                                     or business_dataset.count(db, criteria) == 0):
-        # Nothing in the shared dataset matches -- or the criteria name nothing
-        # it can be filtered on (titles / sizes only), where "everything
-        # matches" is not a match: say so now, instead of queuing a batch
-        # that can only come back empty.
+    # Nothing in the shared dataset matches: say so now, instead of queuing a
+    # batch that can only come back empty (lead_search_found_none). This used
+    # to run only for a caller that passed source="dataset", and no shipped
+    # client ever did -- so in practice it ran for nobody, while
+    # source_dataset_leads checked it for every call (M-93's shape, inverted).
+    # Removing `source` forces the branch to resolve; keeping the guard for
+    # everybody is the conservative half and matches the connector tool.
+    if business_dataset.count(db, criteria) == 0:
         raise HTTPException(status_code=409, detail={
             "code": "DATASET_NO_MATCH",
             "message": "No leads found. Add industries, keywords, or locations to your search criteria. Edit your ICP above and try again.",
