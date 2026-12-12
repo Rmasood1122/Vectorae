@@ -35,6 +35,7 @@ from app.services import (
     open_tracking,
     reply_sentiment,
     revenue_analytics,
+    send_time,
     send_windows,
     system_settings,
     usage_meter,
@@ -327,9 +328,21 @@ def test_enrolment_and_reslot_follow_windows(db_session, verified_strategy, emai
     db_session.commit()
     enroll_leads(db_session, email_sequence, now=MONDAY)
     scheduled = db_session.query(m.Message).filter_by(sequence_id=email_sequence.id).all()
-    assert scheduled and all(
+    # Changed requirement (GAP-SPEED-01): the Tuesday-10:00 window is 24 h out, and a FIRST
+    # touch may no longer be held that long for a better slot -- `send_time_first_touch_max_delay_hours`
+    # (default 6) caps it, so step 1 goes out today. Before this it waited until 2026-09-15.
+    assert scheduled and all(s.step_no == 1 for s in scheduled)
+    assert all(
         (s.scheduled_at.replace(tzinfo=UTC) if s.scheduled_at.tzinfo is None else s.scheduled_at)
-        .date() == date(2026, 9, 15) for s in scheduled)
+        .date() == date(2026, 9, 14) for s in scheduled)
+
+    # The window itself still decides placement once the horizon allows the wait: the same
+    # Tuesday slot is chosen when a first touch may wait 72 h, so the 6-hour cap is what moved
+    # step 1, not a lost window. (Re-enrolling cannot show this -- the leads are already
+    # enrolled and a second call schedules nothing.)
+    assert send_windows.next_smart_slot(db_session, verified_strategy, MONDAY, "UTC",
+                                        max_delay=timedelta(hours=72)).date() == date(2026, 9, 15)
+    assert send_time.first_touch_horizon(db_session) == timedelta(hours=6)
 
     lead = verified_leads[0]
     soon = m.Message(sequence_id=email_sequence.id, lead_id=lead.id, channel=m.ChannelType.EMAIL,
