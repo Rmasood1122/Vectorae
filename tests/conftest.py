@@ -930,6 +930,29 @@ def _binds_anthropic_get_client(module) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def no_sender_auth_dns(monkeypatch):
+    """Refuse the pre-send sender-authentication resolver unless a test
+    installs its own.
+
+    The send path asks `sender_auth.hold_reason` whether the sending mailbox's
+    domain authorises the channel (GAP-DELIV-01), and its default resolver is a
+    real DNS-over-HTTPS request -- so every send-path test would reach
+    dns.google and fail at `no_external_network`'s teardown. Refusing is safe:
+    `hold_reason` never raises and a failed lookup means "let it send", so the
+    behaviour under this fixture is the production fail-open path.
+
+    Tests of the feature itself pass an explicit `txt=` and never come here.
+    """
+    def _refuse(name):
+        raise RuntimeError(
+            f"test attempted a real sender-auth DNS lookup for {name} -- "
+            "pass txt= to sender_auth.check/cached_check instead")
+
+    monkeypatch.setattr("app.services.sender_auth.doh_txt", _refuse)
+    monkeypatch.setattr("app.services.sender_auth._cache", {})
+
+
+@pytest.fixture(autouse=True)
 def no_market_intel_fetch(monkeypatch):
     """Refuse the market-intelligence fetchers (Google News RSS, Apollo org
     search) unless a test installs its own.

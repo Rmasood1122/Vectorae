@@ -63,6 +63,20 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "objection_spike_min_replies": (10, "Human replies BOTH weeks need before "
                                     "an objection spike can alert (below "
                                     "this, one reply swings the rate)."),
+    "sender_auth_check_enabled": (True, "Before sending, check that the "
+                                  "sending mailbox's domain authorises the "
+                                  "channel (SPF + DKIM). Fails open: a DNS "
+                                  "lookup that does not answer never holds a "
+                                  "message."),
+    "sender_auth_hold_misaligned": (True, "Hold a message when the domain's "
+                                    "own records exist and do NOT authorise "
+                                    "the channel. Such mail is accepted and "
+                                    "filed as spam."),
+    "sender_auth_hold_consumer_mailbox": (False, "Hold a message sent from "
+                                          "consumer webmail (gmail.com, "
+                                          "outlook.com). It authenticates, so "
+                                          "this is a reputation policy, not an "
+                                          "alignment failure."),
     "open_tracking_enabled": (True, "Add a 1x1 open-tracking pixel to outreach "
                               "email. Never added for EU/EEA/UK leads "
                               "(ePrivacy: tracking pixels need consent)."),

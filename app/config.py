@@ -315,6 +315,15 @@ class Settings(BaseSettings):
     email_from: str = "noreply@calendarharvest.com"
     email_from_name: str = "Vectorae"
 
+    # Pre-send sender authentication (GAP-DELIV-01,
+    # docs/features/sender-authentication.md). The resolver is reached over
+    # DNS-over-HTTPS so the check works where egress blocks UDP 53; point it at
+    # your own DoH endpoint to keep the lookups in-house. Whether a verdict
+    # HOLDS a message is operator-settable in /admin/settings, not here.
+    doh_resolver_url: str = "https://dns.google/resolve"
+    sender_auth_dns_timeout_seconds: float = 4.0
+    sender_auth_cache_seconds: int = 3600
+
     # SMTP (Mailtrap sandbox in development; any SMTP relay in production)
     smtp_host: str = ""
     smtp_port: int = 2525
