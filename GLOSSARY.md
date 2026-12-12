@@ -29,7 +29,7 @@ Enum values below are copied from `app/db/models.py`; the code wins if they drif
 | ICP gate | Strict ideal-customer filter applied at lead sourcing (Apollo-first). | — | commit `5fecc61` |
 | Sequence | Ordered outreach steps across channels; leads are enrolled into it. | cadence | `sequences`, `sequence_steps`, `sequence_enrollments` |
 | Message | One outreach step to one lead. Status: `MessageStatus`. | email (it may be WhatsApp/phone) | `messages` |
-| Channel | `ChannelType`: email, WhatsApp, LinkedIn (assisted only), phone. | — | `app/db/models.py:136` |
+| Channel | `ChannelType`: email, WhatsApp, LinkedIn (assisted only), phone. | — | `app/db/models.py:137` (ChannelType) |
 | Daily send approval | The owner approves automatic sending once per calendar day per channel; messages wait until then. The day is counted in the account timezone (see that row). | consent (that is the recipient's) | `daily_send_approvals`, `app/services/daily_send_approval.py` (account_timezone) |
 | Monthly pre-auth | Email-only pre-authorization of a month of sends (Option C). | auto-approve | `send_approval_pre_auth`, migration 0114 |
 | Autopilot | Opt-in per strategy: after research, enroll qualified leads and send at the best time (DECISIONS AUTOPILOT). | auto mode | `app/services/autopilot.py` |

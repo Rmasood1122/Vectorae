@@ -537,16 +537,21 @@ def _schedule_step_message(
     # bounded by the send-time horizon. Flag off: `when` unchanged.
     from app.services import send_time, send_windows  # noqa: PLC0415
 
+    # A COLD OPENER is held for a better slot only briefly: its delay is the
+    # whole of the wait a prospect experiences, while a later step is already
+    # serving its own delay_days (docs/features/time-to-first-meeting.md).
+    horizon = send_time.first_touch_horizon(session) if step.step_no == 1 else None
     when = send_time.place(session, sequence.strategy, lead, channel, when,
                            window=send_time.resolved_window(session, lead, channel,
                                                             sequence.strategy),
-                           spread_key=lead.id, now=base_time)
+                           spread_key=lead.id, now=base_time, horizon=horizon)
     # Feature Group 3: with smart send time on, hold the step for the
     # campaign's next top engagement window (bounded; a no-op otherwise). A
     # person's own override window wins over it.
     if not send_time.override_windows(sequence.strategy):
         when = send_windows.next_smart_slot(session, sequence.strategy, when,
-                                            lead_timezone(lead), spread_key=lead.id)
+                                            lead_timezone(lead), spread_key=lead.id,
+                                            max_delay=horizon)
     msg = Message(
         sequence_id=sequence.id,
         lead_id=lead.id,

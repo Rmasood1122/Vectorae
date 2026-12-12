@@ -100,6 +100,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/analytics/overview` | user | `app.api.analytics_overview` | `analytics_overview_report` |
 | GET | `/analytics/revenue` | user | `app.api.revenue_analytics` | `revenue` |
 | GET | `/analytics/sending-now` | user | `app.api.analytics_overview` | `analytics_sending_now` |
+| GET | `/analytics/time-to-meeting` | user | `app.api.analytics_overview` | `analytics_time_to_meeting` |
 | GET | `/approvals` | user | `app.api.sequences` | `list_approvals` |
 | GET | `/attribution` | user | `app.api.attribution` | `list_attribution` |
 | POST | `/attribution/recompute` | user | `app.api.attribution` | `recompute_attribution` |

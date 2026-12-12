@@ -66,6 +66,16 @@ logger = logging.getLogger(__name__)
 FLAG = "best_time_scheduling_enabled"
 MIN_SENDS_SETTING = "best_time_min_sends"
 HORIZON_SETTING = "send_time_max_delay_hours"
+#: The same hold, for a COLD OPENER. Placement trades cycle time for a better
+#: engagement window, and on step 1 that trade was being made at the wrong
+#: price: the general horizon is 72 hours, so a first touch created on a
+#: Friday afternoon was legitimately scheduled for Monday -- three days of a
+#: ten-day promise spent before the prospect had heard anything. Later steps
+#: are already waiting out their `delay_days`, so holding one a further day
+#: for a good slot costs nothing; the opener is the only message whose delay
+#: is pure latency. Separate setting, operator-settable, so raising one does
+#: not raise the other.
+FIRST_TOUCH_HORIZON_SETTING = "send_time_first_touch_max_delay_hours"
 
 CHANNELS: tuple[str, ...] = ("email", "linkedin", "whatsapp", "phone")
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -818,11 +828,30 @@ def plan_wanted(session: Session, strategy: Strategy) -> bool:
         Sequence.status == SequenceStatus.ACTIVE)).first() is not None
 
 
+def first_touch_horizon(session: Session) -> timedelta:
+    """How long a COLD OPENER may be held for a better slot.
+
+    Never longer than the general horizon: an operator who lowers
+    `send_time_max_delay_hours` has lowered it for every message, and a
+    first touch held longer than a follow-up would be the opposite of what
+    either setting is for.
+    """
+    general = timedelta(hours=int(_setting(session, HORIZON_SETTING)))
+    first = timedelta(hours=int(_setting(session, FIRST_TOUCH_HORIZON_SETTING)))
+    return min(first, general)
+
+
 def place(session: Session, strategy: Strategy | None, lead: Lead, channel,
           earliest: datetime, *, window: tuple[int, int, bool] | None = None,
-          spread_key=None, now: datetime | None = None) -> datetime:
+          spread_key=None, now: datetime | None = None,
+          horizon: timedelta | None = None) -> datetime:
     """Where a message due at `earliest` should be scheduled. `earliest`
-    itself when the flag is off or nothing better is permitted."""
+    itself when the flag is off or nothing better is permitted.
+
+    `horizon` overrides how far ahead a better slot may be looked for; None
+    reads `send_time_max_delay_hours`. A person's own sending window stays
+    HARD whatever is passed (best_slot widens the horizon for it), so a
+    shorter horizon can never place a message outside that window."""
     earliest = _aware(earliest)
     from app.services.sequence_engine import lead_timezone  # noqa: PLC0415
 
@@ -834,7 +863,8 @@ def place(session: Session, strategy: Strategy | None, lead: Lead, channel,
                 return earliest
             scorer, hard, _info = scorer_for(session, strategy, _channel(channel), now)
             return best_slot(session, scorer, hard, earliest, lead_timezone(lead),
-                             window=window, spread_key=spread_key)
+                             window=window, spread_key=spread_key,
+                             horizon=horizon)
     except Exception:  # noqa: BLE001 -- never block scheduling on an optimisation
         logger.exception("best-time placement failed for lead %s -- using %s",
                          getattr(lead, "id", None), earliest)
@@ -916,9 +946,14 @@ def reslot(session: Session, strategy: Strategy, now: datetime | None = None) ->
         if channel not in scorers:
             scorers[channel] = scorer_for(session, strategy, channel, now)
         scorer, hard, _ = scorers[channel]
+        # Step 1 keeps the cold-opener horizon here too: a reslot must not
+        # undo what _schedule_step_message decided and push an opener days
+        # out because the person edited a window.
         new = best_slot(session, scorer, hard, current, lead_timezone(lead),
                         window=resolved_window(session, lead, channel, strategy),
-                        spread_key=lead.id)
+                        spread_key=lead.id,
+                        horizon=(first_touch_horizon(session)
+                                 if message.step_no == 1 else None))
         if new != current:
             message.scheduled_at = new
             moved += 1
