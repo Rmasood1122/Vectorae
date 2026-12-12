@@ -185,7 +185,7 @@ class TestEmailComplianceRules:
         assert len(deferred) >= 3, f"Expected 3 deferred sends, got {len(deferred)}"
 
     async def test_unsubscribe_reply_suppresses_and_stops_sequence(
-        self, api_client: AsyncClient, admin_tokens, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, admin_tokens, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         A reply containing 'stop emailing me' must be classified as unsubscribe_request,
@@ -406,7 +406,7 @@ class TestWhatsAppComplianceRules:
 
 class TestGDPRComplianceRules:
     async def test_gdpr_delete_wipes_data_and_creates_tombstone(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         DELETE /leads/{id} must:
@@ -444,7 +444,7 @@ class TestGDPRComplianceRules:
         assert (tombstone.get("enrichment_json") or {}).get("gdpr_deleted") is True
 
     async def test_deleted_lead_not_re_sourced(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         After GDPR delete, running lead sourcing again must not re-introduce

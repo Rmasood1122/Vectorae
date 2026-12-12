@@ -102,7 +102,7 @@ class TestStrategyNotifications:
 class TestReplyNotifications:
     async def test_email_reply_notifies_lead_owner_only(
         self, api_client: AsyncClient, user_a_tokens, user_b_tokens, all_mocks,
-        db_session, capture_push_notifications
+        db_session, seeded_business_dataset, capture_push_notifications
     ):
         headers = _auth_headers(user_a_tokens)
         owner_token = register_device_token(db_session, user_a_tokens, "owner")

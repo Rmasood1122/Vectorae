@@ -288,6 +288,7 @@ def register(server) -> None:
         from sqlalchemy.orm.attributes import flag_modified  # noqa: PLC0415
 
         from app.db.models import AutopilotLaunch  # noqa: PLC0415
+        from app.services import icp_extraction  # noqa: PLC0415
 
         strategy_uuid = parse_id(strategy_id, "strategy_id")
         with tool_call(scope=scopes.WRITE) as call:
@@ -300,12 +301,13 @@ def register(server) -> None:
                 select(AutopilotLaunch).where(
                     AutopilotLaunch.strategy_id == strategy.id)
             ).scalar_one_or_none()
-            if launch is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail="No autopilot record for this strategy — run the pipeline first.",
-                )
-            current = dict(launch.icp_json) if isinstance(launch.icp_json, dict) else {}
+            # No autopilot record is NOT a refusal. A strategy that never ran
+            # autopilot could not have its ICP set at all, while the refusal
+            # from dataset sourcing told the caller to come here -- a hatch
+            # that was locked for exactly the strategy it was refusing (M-76).
+            current = dict(launch.icp_json) if (
+                launch is not None and isinstance(launch.icp_json, dict)) else (
+                icp_extraction.icp_override(strategy) or {})
             updated: dict[str, Any] = {
                 "titles": titles if titles is not None else current.get("titles", []),
                 "industries": industries if industries is not None else current.get("industries", []),
@@ -314,9 +316,15 @@ def register(server) -> None:
                                         else current.get("company_size_ranges", [])),
                 "keywords": keywords if keywords is not None else current.get("keywords", []),
             }
-            launch.icp_json = updated
-            flag_modified(launch, "icp_json")
-            launch.retry_after = None
+            # The override is what `extract_icp_criteria` reads, so it is what
+            # actually steers dataset sourcing and the daily job. Writing only
+            # the autopilot row left the value cached where nothing on the
+            # sourcing path looked.
+            icp_extraction.set_icp_override(call.db, strategy, updated)
+            if launch is not None:
+                launch.icp_json = updated
+                flag_modified(launch, "icp_json")
+                launch.retry_after = None
             call.db.commit()
             audit(call, "update_icp", target_type="strategy", target_id=strategy_uuid,
                   outcome="updated")
@@ -324,7 +332,8 @@ def register(server) -> None:
             "summary": (f"ICP updated for strategy {strategy_uuid}. "
                         "Call run_outbound to source new leads with these criteria."),
             "strategy_id": str(strategy_uuid),
-            "icp": updated,
+            "criteria": updated,
+            "icp": updated,          # kept: the field this tool has always returned
         }
 
     @server.tool(

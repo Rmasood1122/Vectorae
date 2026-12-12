@@ -146,7 +146,7 @@ class TestExactlyOnceSend:
 
 class TestWebhookIdempotency:
     async def test_duplicate_calendly_webhook_processed_once(
-        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session
+        self, api_client: AsyncClient, user_a_tokens, all_mocks, db_session, seeded_business_dataset
     ):
         """
         Delivering the same Calendly booking webhook twice (same event_id)
