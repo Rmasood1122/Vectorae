@@ -45,6 +45,7 @@ from sqlalchemy import (
     text,
     true,
 )
+from sqlalchemy import event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -1385,6 +1386,16 @@ class Lead(TimestampMixin, Base):
     # source for history.
     provenance_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     provenance_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # --- migration 0131: the first time this lead reached VERIFIED ---------
+    # Set ONCE, by the `stamp_first_verified` event below, whoever writes the
+    # status. Never cleared: a lead re-flagged after verification keeps the
+    # moment it first passed, because the cycle-time report measures the wait
+    # on the verifier, not the lead's current state. NULL = the lead has never
+    # been verified, or it was verified before this column existed (no
+    # backfill -- see the migration).
+    first_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -7489,3 +7500,34 @@ class CallSheetItem(Base):
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.
 from app.db import outcome_attribution as _outcome_attribution  # noqa: E402,F401
+
+
+# ---------------------------------------------------------------------------
+# Lead stage stamping (docs/features/time-to-first-meeting.md)
+# ---------------------------------------------------------------------------
+# `leads.status` is written from more than twenty places -- five stages in
+# app/workers/lead_tasks.py, the waterfall, the approval path, the recovery
+# path, lead_status.set_status, the kanban and the connector. Stamping
+# `first_verified_at` at each of them would be one more thing for the next
+# writer to forget, and a structural test could only scan for the writers it
+# already knows (MEMORY M-86's lesson about advisory rules).
+#
+# So the stamp is attached to the attribute itself: every assignment to
+# Lead.status passes through here, including a future one nobody has written
+# yet. It sets a plain Python attribute on the instance the caller is already
+# flushing, so it needs no session, no commit and no transaction of its own.
+#
+# It fires on LOAD-then-set as well as on a new object; `active_history` is not
+# needed because the decision reads only the NEW value and the column's own
+# current value, never the old status.
+@event.listens_for(Lead.status, "set")
+def stamp_first_verified(target: "Lead", value, oldvalue, initiator) -> None:  # noqa: ARG001
+    """Record the first move to VERIFIED, once, whoever makes it."""
+    # The column is VARCHAR-backed (models._enum stores the enum VALUES), so a
+    # caller may legitimately assign either the member or the string.
+    raw = getattr(value, "value", value)
+    if raw != LeadStatus.VERIFIED.value:
+        return
+    if getattr(target, "first_verified_at", None) is not None:
+        return
+    target.first_verified_at = datetime.now(timezone.utc)
