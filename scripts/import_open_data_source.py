@@ -240,15 +240,20 @@ def main(argv=None) -> int:
             row = BusinessDataset(name=source.dataset_name, source_url=url)
             db.add(row)
         # The explicit mapping, so no column is ever guessed for a catalogued
-        # source, plus the provenance keys, which reach raw_json as if they
-        # were source columns.
-        row.column_mapping_json = dict(source.columns)
+        # source, plus the provenance keys and the asserted title, which reach
+        # raw_json as if they were source columns.
+        mapping = catalog.import_mapping(source)
+        row.column_mapping_json = mapping
         row.status = "importing"
         row.error = None
         db.commit()
-        rows = ({**page_row, **provenance}
+        # The asserted title is per ROW, not per source: only a row that names
+        # a contact gets one, so a business with nobody to address still holds
+        # at FLAGGED (catalog.assumed_title_cell).
+        rows = ({**page_row, **provenance,
+                 **catalog.assumed_title_cell(source, page_row)}
                 for page_row in bd.iter_socrata(url, max_pages=args.max_pages))
-        bd.import_rows(db, row, rows, dict(source.columns))
+        bd.import_rows(db, row, rows, mapping)
         print(f"dataset {row.id}: {row.status}, {row.rows_imported} imported, "
               f"{row.rows_skipped} skipped of {row.rows_seen}")
         return 0 if row.status == "ready" else 4
