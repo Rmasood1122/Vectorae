@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api/client";
 import { createSequence, enrollSequence, sourceLeads } from "@/lib/api/outreach";
 import {
-  LEAD_SOURCE_OPTIONS,
   MAX_UI_LEADS,
   buildSequenceSteps,
   canLaunchSequence,
@@ -21,7 +20,6 @@ import {
   parseMaxLeads,
   sourceErrorMessage,
   sourcingProgress,
-  wireSource,
 } from "@/lib/leadOutreach";
 import type { LeadOut } from "@/lib/api/types";
 
@@ -59,16 +57,16 @@ describe("wire format", () => {
     expect(r.body).toEqual({ max_leads: 5 });
   });
 
-  it("sourceLeads omits source entirely for auto selection", async () => {
+  it("sourceLeads never puts source on the wire", async () => {
+    // CHANGED REQUIREMENT: `source` was removed from the request on
+    // 2026-12-12 and the server now REFUSES a body that carries it (422), so
+    // this is no longer a cosmetic detail -- a key named source here would
+    // break every Find-leads click
+    // (docs/features/source-param-removal.md).
     await sourceLeads("s1", 5);
-    // "auto" means no source parameter; server always uses dataset now
-    expect(last().body).toEqual({ max_leads: 5 });
-  });
-
-  it("sourceLeads omits source for auto even when explicitly specified", async () => {
-    await sourceLeads("s1", 5, "auto");
-    // "auto" resolves to undefined, so no source parameter sent
-    expect(last().body).toEqual({ max_leads: 5 });
+    const body = last().body as Record<string, unknown>;
+    expect(body).toEqual({ max_leads: 5 });
+    expect("source" in body).toBe(false);
   });
 
   it("createSequence posts the steps as an object", async () => {
@@ -200,14 +198,10 @@ describe("error wording", () => {
   });
 });
 
-describe("lead source choice", () => {
-  it("auto sends nothing, letting the server automatically choose the best source", () => {
-    expect(wireSource("auto")).toBeUndefined();
-  });
-
-  it("only auto is now supported; dataset is automatic", () => {
-    // Source selection is now completely automatic; no manual choices offered
-    expect(LEAD_SOURCE_OPTIONS).toHaveLength(0);
-    expect(wireSource("auto")).toBeUndefined();
-  });
-});
+// CHANGED REQUIREMENT: the "lead source choice" block that stood here tested
+// wireSource() and LEAD_SOURCE_OPTIONS. Both were removed on 2026-12-12 along
+// with the API field they mirrored: the options array was already empty and
+// wireSource() already returned undefined for its one input, so the two tests
+// asserted that dead code stayed dead. What replaced them is the wire-format
+// test above, which asserts the thing that now matters -- no `source` key
+// leaves the client (docs/features/source-param-removal.md).

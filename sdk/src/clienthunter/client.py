@@ -452,24 +452,32 @@ class _LeadsResource:
         max_leads: int | None = None,
         icp_criteria: dict[str, Any] | None = None,
     ) -> LeadBatch:
-        """Kick off a new Apollo lead-sourcing batch for a strategy.
+        """Kick off a new lead-sourcing batch for a strategy.
 
-        The batch runs asynchronously.  Poll ``GET /strategies/{id}/leads``
-        to see leads appear as the batch progresses through sourcing →
-        enriching → finding emails → verifying.
+        Leads come from the shared business dataset, which is the only source
+        (it was Apollo until 2026-12-07). The batch runs asynchronously.  Poll
+        ``GET /strategies/{id}/leads`` to see leads appear as the batch
+        progresses through sourcing → enriching → finding emails → verifying.
 
         Args:
             strategy_id: UUID of a VERIFIED strategy (the pipeline must have
                          completed all 10 verification passes before sourcing).
             max_leads: Upper cap for this batch (max 1000).  Defaults to the
                        server-side ``LEADS_MAX_PER_RUN`` setting.
-            icp_criteria: Explicit Apollo search criteria
-                          (``titles``, ``industries``, ``locations``,
-                          ``company_size_ranges``, ``keywords``).  Omit to
+            icp_criteria: Explicit search criteria.  The dataset filters on
+                          ``industries``, ``keywords`` and ``locations``;
+                          ``titles`` and ``company_size_ranges`` are stored but
+                          filter nothing, so criteria naming only those are
+                          refused with 409 ``DATASET_NO_MATCH``.  Omit to
                           extract criteria automatically from Phase 2 research.
 
         Returns:
             ``LeadBatch`` with the batch ``id`` and initial ``stage``.
+
+        Raises:
+            Sends only ``max_leads`` and ``icp_criteria``: the request refuses
+            any other field with 422, and the ``source`` field it used to
+            document was removed on 2026-12-12.
         """
         body: dict[str, Any] = {}
         if max_leads is not None:

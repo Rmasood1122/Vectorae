@@ -743,16 +743,25 @@ def search(db: Session, criteria: dict, limit: int, *, strategy_id=None,
     return list(db.execute(query).scalars())
 
 
-def choose_source(db: Session, criteria: dict | None, requested: str | None = None) -> str:
-    """Lead sourcing now uses the dataset only (open sources, no paid APIs).
+def choose_source(db: Session, criteria: dict | None) -> str:
+    """Lead sourcing uses the dataset only (open sources, no paid APIs).
 
-    The dataset is the only source. It respects ICP criteria (industries, keywords, locations).
-    When ICP criteria is not set, sourcing is refused with a clear error message.
+    The dataset is the only source. It respects ICP criteria (industries,
+    keywords, locations). When ICP criteria is not set, sourcing is refused
+    with a clear error message.
+
+    There was a `requested` parameter until 2026-12-12, carrying the API's
+    `source` field. It was never read after sourcing went dataset-only
+    (PR #399), so a caller asking for the provider was given the dataset in
+    silence; both the parameter and the field are gone
+    (docs/features/source-param-removal.md).
+
+    This answers "can the criteria be filtered at all", NOT "does anything
+    match": a caller that must not queue an empty batch checks `count` too.
 
     Args:
         db: Database session
         criteria: ICP criteria (industries, keywords, locations, etc.)
-        requested: Ignored; kept for backward compatibility
 
     Returns:
         "dataset" (the only allowed source)

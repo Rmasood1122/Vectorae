@@ -16,18 +16,18 @@ export interface LeadBatch {
   requested_leads: number;
 }
 
-/** Start sourcing for a VERIFIED strategy. The server automatically chooses
- *  the best lead source (the shared business dataset).
+/** Start sourcing for a VERIFIED strategy. Leads come from the shared
+ *  business dataset, which is the only source.
  *
- *  `source` is kept for backward compatibility but now only "auto" is supported.
- *  "auto" means the source parameter is omitted entirely and the server decides. */
+ *  There was a `source` parameter until 2026-12-12. It never reached the wire,
+ *  and the server field it mirrored has been removed -- a body that carries
+ *  `source` is now refused with 422, so do not add it back
+ *  (docs/features/source-param-removal.md). */
 export function sourceLeads(
   strategyId: string,
   maxLeads: number,
-  source?: "auto",
 ): Promise<LeadBatch> {
   const body: Record<string, unknown> = { max_leads: maxLeads };
-  // "auto" (or any value) is not sent on the wire; source is automatic
   return api(`/strategies/${strategyId}/leads/source`, { body });
 }
 

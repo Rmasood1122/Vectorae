@@ -2,7 +2,6 @@
 
 import uuid
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -193,18 +192,20 @@ class StrategyStatusOut(BaseModel):
 
 
 class SourceLeadsRequest(BaseModel):
+    # extra="forbid" so a field this model does not declare is refused (422)
+    # instead of dropped in silence. `source` was removed on 2026-12-12 and a
+    # caller that still sends it asked for something this API cannot do, so it
+    # is told; see docs/features/source-param-removal.md. It also catches a
+    # misspelt `max_leads`, which used to leave the batch on the server cap.
+    model_config = ConfigDict(extra="forbid")
+
     max_leads: int | None = Field(default=None, ge=1, le=1000,
         description="Cap for this batch; also capped by LEADS_MAX_PER_RUN")
     icp_criteria: dict | None = Field(default=None,
-        description="Explicit criteria (titles, industries, locations, "
-                    "company_size_ranges, keywords). Omit to extract them "
-                    "from the strategy's ICP research automatically.")
-    source: Literal["provider", "dataset"] | None = Field(default=None,
-        description="'provider' = the configured data provider (Apollo); "
-                    "'dataset' = filter the shared business dataset an admin "
-                    "imported (docs/features/business-dataset.md). Omitted = "
-                    "DEFAULT_LEAD_SOURCE (the dataset, falling back to the "
-                    "provider when nothing in it matches).")
+        description="Explicit criteria (industries, keywords, locations; "
+                    "titles and company_size_ranges are stored but the shared "
+                    "dataset cannot filter on them). Omit to extract them from "
+                    "the strategy's ICP research automatically.")
 
 
 class LeadBatchOut(BaseModel):

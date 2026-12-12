@@ -14,7 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import {
   DEFAULT_SOURCE_LEADS, buildSequenceSteps, canLaunchSequence,
   canSourceLeads, contactableLeads, launchErrorMessage,
-  sourceErrorMessage, sourcingProgress, wireSource,
+  sourceErrorMessage, sourcingProgress,
 } from "@/lib/leadOutreach";
 import type { StrategyOut } from "@/lib/api/types";
 
@@ -48,8 +48,7 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
   });
 
   const source = useMutation({
-    mutationFn: () => sourceLeads(strategyId, DEFAULT_SOURCE_LEADS,
-                                  wireSource("auto")),
+    mutationFn: () => sourceLeads(strategyId, DEFAULT_SOURCE_LEADS),
     onSuccess: () => {
       setStarted(true);
       toast.success("Finding 200 qualified leads. This takes a few minutes.");

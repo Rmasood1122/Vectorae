@@ -544,7 +544,7 @@ def register(server) -> None:
                         "Update the ICP with update_icp and try again."
                     ),
                 })
-            source_provider = business_dataset.choose_source(call.db, criteria, "dataset")
+            source_provider = business_dataset.choose_source(call.db, criteria)
             from app.config import settings as _settings  # noqa: PLC0415
             requested = min(
                 max_leads or _settings.leads_max_per_run,

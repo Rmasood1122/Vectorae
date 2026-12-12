@@ -45,9 +45,39 @@ def _batch(db, strategy, stage, touched) -> m.LeadBatch:
     return batch
 
 
+@pytest.fixture(autouse=True)
+def _dataset_matching_the_icp(db_session):
+    """Sourcing is dataset-only, and from 2026-12-12 the route refuses when
+    NOTHING in the shared dataset matches -- for every caller, not only one
+    that passed the removed `source="dataset"`
+    (docs/features/source-param-removal.md).
+
+    This file is about the in-flight rule, so it needs a batch to be startable:
+    one row the ICP above matches. Before the change these tests passed through
+    the hole -- `_find` sent `source="provider"`, which skipped the guard, so
+    the route queued a batch against an empty dataset. Synthetic (R-S5).
+    """
+    dataset = m.BusinessDataset(name="in-flight fixture",
+                               source_url="upload:in-flight-fixture.csv",
+                               status="ready", active=True)
+    db_session.add(dataset)
+    db_session.commit()
+    db_session.add(m.BusinessRecord(
+        dataset_id=dataset.id, external_key="in-flight-1",
+        business_name="Lone Star Fire Protection LLC", contact_name="ROE, RAE",
+        industry="fire protection", city="austin", state="tx",
+        domain=None, phone=None, raw_json={}))
+    db_session.commit()
+    return dataset
+
+
 def _find(client, strategy):
+    # CHANGED REQUIREMENT: `source` was removed from the request on 2026-12-12
+    # and extras are refused (422), so this helper no longer sends it; the
+    # in-flight rule it exercises is unchanged
+    # (docs/features/source-param-removal.md).
     return client.post(f"/strategies/{strategy.id}/leads/source",
-                       json={"icp_criteria": ICP, "source": "provider"})
+                       json={"icp_criteria": ICP})
 
 
 def _batches(db, strategy) -> int:

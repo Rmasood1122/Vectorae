@@ -188,14 +188,14 @@ class TestLeadSourcingApi:
         assert "100" in detail["message"]
         assert chain_calls == []
 
-    def test_request_is_cut_to_the_room_left(self, leads_client, db_session, verified_strategy):
+    def test_request_is_cut_to_the_room_left(self, leads_client, db_session, verified_strategy, sourceable_dataset):
         _seed(db_session, verified_strategy, 95)
         resp = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                                  json={"max_leads": 50})
         assert resp.status_code == 202, resp.text
         assert resp.json()["requested_leads"] == 5
 
-    def test_dropped_leads_do_not_count(self, leads_client, db_session, verified_strategy):
+    def test_dropped_leads_do_not_count(self, leads_client, db_session, verified_strategy, sourceable_dataset):
         _seed(db_session, verified_strategy, 100, status=m.LeadStatus.DROPPED)
         resp = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",
                                  json={"max_leads": 50})
@@ -203,7 +203,7 @@ class TestLeadSourcingApi:
         assert resp.json()["requested_leads"] == 50
 
     def test_unlimited_plan_is_not_cut(self, leads_client, db_session, test_user,
-                                       verified_strategy):
+                                       verified_strategy, sourceable_dataset):
         _plan(db_session, test_user, m.PlanTier.ENTERPRISE)
         _seed(db_session, verified_strategy, 150)
         resp = leads_client.post(f"/strategies/{verified_strategy.id}/leads/source",

@@ -1,5 +1,12 @@
 # Lead source choice — pick Apollo or the shared dataset per run
 
+> **SUPERSEDED 2026-12-12 — do not build on this.** The `source` field this
+> document describes was removed from the API, and sourcing has been
+> dataset-only since 2026-12-07 (PR #399). There is no Apollo option and no
+> fallback. See `docs/features/source-param-removal.md`. The text below
+> records what was true when it was written.
+
+
 ## Why this exists
 
 The sourcing API has always accepted a `source` field (`SourceLeadsRequest` in

@@ -376,8 +376,10 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
     about that row, and recorded in `errors`; anything raised earlier is left
     to `_step`, whose "could not be started" is then accurate.
 
-    source_requested: requested lead source ("apollo", "hunter", "dataset", or
-    None for auto-selection)."""
+    source_requested: only "hunter" changes anything -- it names the batch's
+    email finder. Sourcing is dataset-only, so "apollo" and "dataset" are
+    both accepted and both source from the dataset (reported, not fixed:
+    docs/features/source-param-removal.md "Out of scope")."""
     from app.api import spend_guard as spend_guard_api  # noqa: PLC0415
     from app.services import (  # noqa: PLC0415
         business_dataset,
@@ -425,8 +427,12 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
         # same transaction as the insert: the forecast above may have
         # committed, which released the first lock.
         try:
-            source_provider = business_dataset.choose_source(db, criteria,
-                                                              requested=source_requested)
+            # `source_requested` is NOT passed: choose_source stopped reading it
+            # when sourcing went dataset-only, and the dead parameter was
+            # removed on 2026-12-12 (docs/features/source-param-removal.md).
+            # It still reaches `email_finder_provider` below, which is the one
+            # thing it decides.
+            source_provider = business_dataset.choose_source(db, criteria)
         except ValueError as e:
             # choose_source raises ValueError when ICP criteria is not set
             logger.info("pipeline_run no_search_criteria strategy=%s", strategy.id)
