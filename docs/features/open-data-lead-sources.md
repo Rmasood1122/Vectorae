@@ -147,6 +147,76 @@ be answerable for a single record, and `business_datasets` has no licence
 column (no migration was added for one). The dataset row still carries the
 name, the endpoint and the mapping it used.
 
+## The asserted owner title
+
+**Founder decision, 2026-12-12, on a decision card: "treat the licence holder
+as the owner."** Without it nothing imported here can be emailed.
+
+Why: **none of the 24 sources carries a job title.** All 24 were checked
+against the live Socrata catalogue; six had a role-looking column and all six
+were something else — a personal phone (`owner_telephone`), an owner's *name*
+(`owner`), a legal form (`ownership_type`), a childcare headcount
+(`licensecapacity`) and petroleum meter categories. That is inherent to the
+data: licence registries record licensees, not job titles.
+
+That matters because a title-less lead never reaches a campaign.
+`dataset_lead_source` sets `title=record.title or None`,
+`lead_status.has_named_role` is then false, and
+`gate_automatic_verification` holds the lead at FLAGGED — while
+`ENROLLABLE_STATUSES` is exactly `{VERIFIED}`. So before this change a real
+import produced rows no sequence could touch, 2.19M of them (the same trap
+GAP-LV-16 describes, from the other end).
+
+How it works:
+
+- `lead_source_catalog.ASSUMED_OWNER_TITLE` is `"Owner"`, and each source
+  carries `assumed_title`, defaulting to it. A future source whose registrant
+  is **not** the owner — a complaints or inspection file — sets `None`, and its
+  rows then hold at FLAGGED as before.
+- `import_mapping(source)` is `source.columns` plus `title ->
+  vectorae_assumed_title`. `columns` itself stays a record of the source's
+  **own** columns; nothing in any registry is called `vectorae_assumed_title`.
+- `assumed_title_cell(source, row)` returns the cell **only for a row that
+  names a contact**. A business with nobody to address gets no title and still
+  holds at FLAGGED — asserting a role for nobody would turn that hold into a
+  silent pass.
+- `provenance` writes `vectorae_source_title_assumed` on every row, so a
+  reader of a single record can tell an asserted role from a stated one.
+- The column name matches no alias in `COLUMN_ALIASES["title"]`, so
+  `business_dataset.title_from_raw` cannot read it back as a title the source
+  gave and `backfill_titles` keeps its "never guesses one" promise.
+
+**Why the word is "Owner" and not the more literal "Licence holder".**
+Measured, not chosen by ear: `lead_scoring.seniority` reads titles, and
+`"Licence holder"`, `"License holder"` and `"Licensee"` match no pattern in
+it, so they score **0.3** — the known-junior value, **below a blank title's
+0.4** (MEMORY.md M-53). The honest-sounding string would have ranked every
+imported lead as junior, worse than importing no title at all. `"Owner"`
+scores 1.0. `scripts/tdlr_to_vectorae.py` already asserts the same word for
+Texas.
+
+Measured end to end against the live Washington endpoint, 2026-12-12: of
+4,000 rows, **3,994 took the title — exactly those naming a contact** — and 6
+were left title-less.
+
+### What this is not, and the two consequences to know
+
+1. **It reaches prospect-facing copy.** `lead.title` is a merge token in
+   `message_personalization._LEAD_FIELDS` and is passed into four copy
+   prompts, so a generated email may say "as the owner of …". For a licence
+   holder that is usually right and is not always right: the named contact on
+   a registration can be a manager or a registered agent. Nothing in the send
+   path checks it, and a prompt rule would only be advisory (M-86).
+2. **It lifts every imported lead's Fit score.** Seniority is 1.0 instead of
+   a title-less 0.4, which carries real weight in F-P-T-A. That is the
+   intended effect of the decision, not a side effect, but it means these
+   leads now outrank scored leads whose titles are genuinely junior.
+
+Both are reported, not fixed (R-C1). Changing the asserted word is a
+one-line change to `ASSUMED_OWNER_TITLE`, and
+`test_the_string_chosen_scores_as_senior_and_the_honest_sounding_ones_do_not`
+fails if it moves.
+
 ## Cross-source duplicates
 
 Two registries covering the same trade in the same area list the same
