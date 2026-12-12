@@ -3,6 +3,8 @@
 Pinned here, offline and deterministic:
   * the production defaults (flag ON, 30-send learning threshold);
   * priors per channel and per industry, intersected with sending hours;
+  * the cold-opener horizon: step 1 is held at most
+    `send_time_first_touch_max_delay_hours`, later steps the general horizon;
   * placement in the PROSPECT's local time: New York, Singapore, weekends,
     both DST changes, the horizon fallback, the per-lead spread;
   * learning: below the threshold the prior decides; above it the account's own
@@ -385,9 +387,30 @@ class TestEngine:
         for msg in db_session.query(m.Message).all():
             assert msg.scheduled_at.replace(tzinfo=timezone.utc) == TUE_13
 
-    def test_enrollment_places_step_one_at_the_best_slot(self, db_session, fake_claude,
-                                                         email_sequence, verified_leads,
-                                                         gmail_account):
+    def test_enrollment_places_step_one_inside_the_first_touch_horizon(
+            self, db_session, fake_claude, email_sequence, verified_leads,
+            gmail_account):
+        # CHANGED REQUIREMENT (docs/features/time-to-first-meeting.md): a cold
+        # opener is held at most `send_time_first_touch_max_delay_hours` (6),
+        # not the general 72. This case used to assert the next morning's
+        # 09:00-11:00 prior window -- which is still the best SLOT, and is
+        # still what step 2 gets below; it is simply ~20 hours away, and on a
+        # first touch those hours are the product's whole promise.
+        assert engine.enroll_leads(db_session, email_sequence, now=TUE_13) == 3
+        horizon = send_time.first_touch_horizon(db_session)
+        assert horizon == timedelta(hours=6)
+        for msg in db_session.query(m.Message).all():
+            when = msg.scheduled_at.replace(tzinfo=timezone.utc)
+            assert TUE_13 <= when <= TUE_13 + horizon
+            assert when.date().isoformat() == "2026-08-11"
+
+    def test_a_long_first_touch_horizon_restores_the_old_placement(
+            self, db_session, fake_claude, email_sequence, verified_leads,
+            gmail_account):
+        # The horizon is the ONLY thing that moved the opener: raise it back
+        # to the general 72 hours and the next morning's prior window wins
+        # again, exactly as it did before.
+        system_settings.set(db_session, send_time.FIRST_TOUCH_HORIZON_SETTING, 72)
         assert engine.enroll_leads(db_session, email_sequence, now=TUE_13) == 3
         for msg in db_session.query(m.Message).all():
             when = msg.scheduled_at.replace(tzinfo=timezone.utc)

@@ -158,10 +158,15 @@ def _spread(key) -> int:
 
 
 def next_smart_slot(session: Session, strategy: Strategy | None, earliest: datetime,
-                    tz_name: str, *, spread_key=None) -> datetime:
+                    tz_name: str, *, spread_key=None,
+                    max_delay: timedelta | None = None) -> datetime:
     """The first top window at or after `earliest`, within the delay cap;
     `earliest` itself when smart send time is off, has no windows, or no
-    window falls inside the cap."""
+    window falls inside the cap.
+
+    `max_delay` overrides that cap -- a cold opener is held for a shorter
+    time than a follow-up (send_time.first_touch_horizon); None reads
+    `send_time_max_delay_hours`, as it always did."""
     windows = _windows_of(strategy)
     if not windows:
         return earliest
@@ -172,7 +177,10 @@ def next_smart_slot(session: Session, strategy: Strategy | None, earliest: datet
     local = earliest.astimezone(tz)
     if (local.weekday(), local.hour) in windows:
         return earliest
-    limit = earliest + timedelta(hours=system_settings.get(session, "send_time_max_delay_hours"))
+    if max_delay is None:
+        max_delay = timedelta(
+            hours=system_settings.get(session, "send_time_max_delay_hours"))
+    limit = earliest + max_delay
     candidate = local.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     offset = timedelta(minutes=_spread(spread_key))
     while candidate.astimezone(timezone.utc) <= limit:
@@ -206,8 +214,13 @@ def reslot_scheduled(session: Session, strategy: Strategy,
         lead = session.get(Lead, message.lead_id)
         if lead is None:
             continue
+        # Same rule as send_time.reslot: a cold opener is held briefly, so a
+        # window edit cannot push one days out.
+        from app.services import send_time  # noqa: PLC0415 - cycle at import
         new = next_smart_slot(session, strategy, current, lead_timezone(lead),
-                              spread_key=lead.id)
+                              spread_key=lead.id,
+                              max_delay=(send_time.first_touch_horizon(session)
+                                         if message.step_no == 1 else None))
         if new != current:
             message.scheduled_at = new
             moved += 1

@@ -71,6 +71,12 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                               "on delivery, before any human reads."),
     "send_time_max_delay_hours": (72, "Longest smart send time may hold a "
                                   "step to reach a top engagement window."),
+    "send_time_first_touch_max_delay_hours": (
+        6, "Longest smart send time may hold a FIRST email (step 1) to reach "
+           "a top engagement window. Capped by the setting above. The opener's "
+           "delay is pure waiting -- a later step is already serving its "
+           "delay_days -- so this is the one that costs time to first "
+           "meeting. 0 sends the opener at the first permitted slot."),
     "claude_input_cost_per_mtok": (3.0, "USD per million Claude input tokens "
                                    "(estimate used for cost per meeting)."),
     "claude_output_cost_per_mtok": (15.0, "USD per million Claude output "
