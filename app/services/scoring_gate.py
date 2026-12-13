@@ -3,7 +3,7 @@
 docs/features/run-pipeline-v2-scoring-gate.md. P9 of
 docs/program/run-pipeline-v2/STEPS.yaml -- "a rule based gate score every lead".
 
-WHAT IT IS. Six deterministic rules over facts already on the lead: no model
+WHAT IT IS. Five deterministic rules over facts already on the lead: no model
 call, no network, no clock of its own (`now` is an argument). Each rule turns
 a small dict of recorded inputs into (points, evidence, reason), and the
 result keeps those inputs beside the points, so anything that reads a
@@ -60,7 +60,6 @@ RULE_TITLE = "title"
 RULE_INDUSTRY = "industry"
 RULE_FPTA = "fpta"
 RULE_EVIDENCE = "live_evidence"
-RULE_WEBSITE = "website"
 
 # --------------------------------------------------------------------------
 # Weights and the threshold. CHOSEN, NOT MEASURED: no meeting has been booked
@@ -75,8 +74,11 @@ MAX_TITLE = 15
 MAX_INDUSTRY = 15
 MAX_FPTA = 25
 MAX_EVIDENCE = 15
-MAX_WEBSITE = 5
-MAX_TOTAL = MAX_EMAIL + MAX_TITLE + MAX_INDUSTRY + MAX_FPTA + MAX_EVIDENCE + MAX_WEBSITE
+#: 95, not 100: a sixth rule worth 5 read the stored record of the company
+#: site and was removed, because a standing decision is that that record feeds
+#: no score (docs/features/run-pipeline-v2-scoring-gate.md, "Owner decision").
+#: The other weights were left as chosen rather than re-scaled to hide the gap.
+MAX_TOTAL = MAX_EMAIL + MAX_TITLE + MAX_INDUSTRY + MAX_FPTA + MAX_EVIDENCE
 
 #: A lead passes at this total or above. Chosen, not measured.
 PASS_THRESHOLD = 50
@@ -94,9 +96,6 @@ PROBLEM_FRESH_POINTS = 10
 PROBLEM_STALE_POINTS = 3
 TIMING_FRESH_POINTS = 5
 TIMING_STALE_POINTS = 1
-
-WEBSITE_KEY = "website"            # enrichment_json key (lead_website.KEY)
-WEBSITE_OK = "ok"                  # lead_website.OK
 
 #: `lead_scoring.industry_match` answers exactly this when it had nothing to
 #: compare (no industry on the lead, or none declared by the ICP).
@@ -271,16 +270,6 @@ def rule_live_evidence(inputs: dict) -> Outcome:
     return min(MAX_EVIDENCE, points), True, "; ".join(parts).capitalize()
 
 
-def rule_website(inputs: dict) -> Outcome:
-    """The stored website record's status (`enrichment_json['website']`)."""
-    status = inputs.get("status")
-    if status == WEBSITE_OK:
-        return MAX_WEBSITE, True, "The company's website was read"
-    if isinstance(status, str) and status:
-        return 0, False, f"The website was not read: {status}"
-    return 0, False, "No website record on file"
-
-
 RULES: tuple[Rule, ...] = (
     Rule(RULE_EMAIL, MAX_EMAIL, "Lead.status, whether Lead.email is set",
          rule_email_verification),
@@ -292,8 +281,6 @@ RULES: tuple[Rule, ...] = (
          "in Lead.fpta_reasons_json", rule_fpta),
     Rule(RULE_EVIDENCE, MAX_EVIDENCE,
          "live lead_evidence rows: newest observed_at per kind", rule_live_evidence),
-    Rule(RULE_WEBSITE, MAX_WEBSITE, "Lead.enrichment_json['website'] status",
-         rule_website),
 )
 _BY_ID = {rule.rule_id: rule for rule in RULES}
 
@@ -330,9 +317,6 @@ def inputs_from(lead: Lead, live_evidence: list[LeadEvidence], now: datetime) ->
     status = lead.status.value if isinstance(lead.status, LeadStatus) else lead.status
     factors = lead.ai_score_factors if isinstance(lead.ai_score_factors, dict) else {}
     reasons = lead.fpta_reasons_json if isinstance(lead.fpta_reasons_json, dict) else {}
-    enrichment = lead.enrichment_json if isinstance(lead.enrichment_json, dict) else {}
-    website = enrichment.get(WEBSITE_KEY)
-    website = website if isinstance(website, dict) else {}
 
     newest: dict[str, str] = {}
     for row in live_evidence:
@@ -350,7 +334,6 @@ def inputs_from(lead: Lead, live_evidence: list[LeadEvidence], now: datetime) ->
             for name in fpta_scoring.DIMENSIONS}},
         RULE_EVIDENCE: {"as_of": _stamp(now), "live_count": len(live_evidence),
                         "newest": newest},
-        RULE_WEBSITE: {"status": website.get("status"), "reason": website.get("reason")},
     }
 
 

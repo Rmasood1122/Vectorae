@@ -7,7 +7,7 @@ P10 and is not built here.
 
 ## What it is
 
-`app/services/scoring_gate.py` (score) gives a lead a total out of 100, a pass or fail
+`app/services/scoring_gate.py` (score) gives a lead a total out of 95, a pass or fail
 against a threshold, and one row per rule. It is deterministic: no model call, no network,
 and no clock of its own (the caller passes `now`). It scores every lead it is given,
 including one about which nothing is known.
@@ -26,15 +26,41 @@ change, so `app/services/scoring_gate.py` (enabled) treats the unknown key as of
 | `industry` | 15 | `Lead.ai_score_factors["industry_match"]` | industry match 15, company-words match 11, known mismatch 0 |
 | `fpta` | 25 | `Lead.fpta_fit`, `fpta_problem`, `fpta_timing`, `fpta_access` and each dimension's evidence flag in `Lead.fpta_reasons_json` | 25 x the weighted sum of measured dimensions / 100, rounded down |
 | `live_evidence` | 15 | un-fixed `lead_evidence` rows, newest `observed_at` per kind | problem fresh 10 or stale 3, plus timing signal fresh 5 or stale 1 |
-| `website` | 5 | `Lead.enrichment_json["website"]["status"]` | read 5 |
 
-The pass threshold is 50. A problem is kind `pain` or `website_problem`; a timing signal is
+The maximum is 95 and the pass threshold is 50. The maximum is not 100 because a sixth rule
+worth 5 was removed (see "Owner decision" below) and the remaining weights were left as
+chosen rather than re-scaled. A problem is kind `pain` or `website_problem`; a timing signal is
 `hiring_signal`, `funding` or `news`; `tech_stack` earns nothing. Fresh means observed 180
 days before `now` or later.
 
 **Every weight, the threshold and the 180 days are chosen, not measured.** No meeting has
 been booked through this system (GAP-PRICE-04), so there is no outcome to fit them to. They
 are named constants in `app/services/scoring_gate.py` (PASS_THRESHOLD).
+
+## Owner decision: the company's own site and scoring
+
+A standing decision is that the reader's stored record of a company's site feeds **no
+score and no prompt** (`docs/features/lead-website-reader.md`,
+`docs/features/run-pipeline-v2-website-stage.md`). It is pinned by
+`tests/test_lead_website.py::TestPromptContext::test_it_is_wired_into_no_prompt_and_no_score`,
+which fails when any module in `app/` other than the reader and its two workers names the
+reader. The first build of this gate had a `website` rule (5 points when the site had been
+read). It broke that decision and was removed; the gate now reads nothing from that record
+(`tests/test_scoring_gate.py`, test_the_stored_site_record_feeds_no_rule).
+
+Using the site's read status, or what the reader found, in a score is the owner's call:
+
+1. **Keep the decision.** The gate stays at five rules and 95 points. Nothing to do.
+2. **Reverse it.** Restore a rule that reads the record and consciously change that guard
+   test in the same change, naming the requirement that changed (R-G2, M-62).
+
+**One path already reaches the gate, and the guard does not cover it.** The `live_evidence`
+rule reads un-fixed `lead_evidence` rows, and one of the kinds it scores as a problem is
+`website_problem` (up to 10 points when fresh). That is a dated, sourced observation in its
+own table, not the reader's record, so the guard test stays green. Nothing in `app/` writes
+a `website_problem` row today as far as this change checked, so the path is open and
+unused. If the owner's decision is meant to cover it too, remove `website_problem` from
+`app/services/scoring_gate.py` (PROBLEM_KINDS).
 
 ## How an unknown is treated
 
@@ -95,7 +121,7 @@ rows from a caller that already holds them.
   (`contacted`, `replied` and later) records no verification result in its status and
   scores zero there with `evidence: false`; the gate is meant to run before enrolment.
 - `industry` and `fpta` need the lead to have been scored by the existing scorers, both
-  behind their own switches. An unscored lead earns nothing from 40 of the 100 points.
+  behind their own switches. An unscored lead earns nothing from 40 of the 95 points.
 - `industry_match` is 0.5 both when the lead has no industry and when the strategy
   declares none; the gate cannot tell the two apart.
 - An open-data lead's asserted title "Owner" earns the full 15 points like a sourced one.

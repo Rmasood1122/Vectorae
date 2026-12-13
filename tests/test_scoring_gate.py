@@ -54,8 +54,8 @@ def _iso(days_ago: float) -> str:
 
 def test_the_rules_add_up_to_one_hundred_and_have_unique_ids():
     ids = [rule.rule_id for rule in sg.RULES]
-    assert len(ids) == len(set(ids)) == 6
-    assert sum(rule.max_points for rule in sg.RULES) == sg.MAX_TOTAL == 100
+    assert len(ids) == len(set(ids)) == 5
+    assert sum(rule.max_points for rule in sg.RULES) == sg.MAX_TOTAL == 95
     assert 0 < sg.PASS_THRESHOLD <= sg.MAX_TOTAL
     assert sg.FLAG_DEFAULT is False
 
@@ -198,20 +198,6 @@ def test_live_evidence_rule(inputs, points, evidence):
     assert got[2]
 
 
-@pytest.mark.parametrize("inputs, points, evidence", [
-    ({"status": "ok", "reason": ""}, 5, True),
-    ({"status": "error", "reason": "network"}, 0, False),
-    ({"status": "no_domain", "reason": "no_domain"}, 0, False),
-    ({"status": "robots_disallowed", "reason": "robots_disallowed"}, 0, False),
-    ({"status": None, "reason": None}, 0, False),
-    ({}, 0, False),
-])
-def test_website_rule(inputs, points, evidence):
-    got = sg.rule_website(inputs)
-    assert (got[0], got[1]) == (points, evidence)
-    assert got[2]
-
-
 def test_the_pass_threshold_boundary():
     """One point under the threshold fails, the threshold itself passes."""
     base = {
@@ -220,7 +206,6 @@ def test_the_pass_threshold_boundary():
         sg.RULE_INDUSTRY: {"industry_match": None},
         sg.RULE_FPTA: _dims(),
         sg.RULE_EVIDENCE: _ev(pain=_iso(1)),                                 # 10
-        sg.RULE_WEBSITE: {"status": None, "reason": None},
     }
     assert sg.PASS_THRESHOLD == 50
     at = sg.score("lead-a", base, NOW)
@@ -230,8 +215,8 @@ def test_the_pass_threshold_boundary():
     below = sg.score("lead-a", under, NOW)
     assert (below.total, below.passed) == (48, False)
     over = copy.deepcopy(base)
-    over[sg.RULE_WEBSITE] = {"status": "ok", "reason": ""}
-    assert sg.score("lead-a", over, NOW).total == 55
+    over[sg.RULE_INDUSTRY] = {"industry_match": 1.0}
+    assert sg.score("lead-a", over, NOW).total == 65
 
 
 # --------------------------------------------------------------------------
@@ -253,8 +238,6 @@ UNKNOWN_AND_KNOWN = {
               _dims(fit=(90, True))]),
     "live_evidence": (_ev(), [_ev(pain=_iso(2000)), _ev(news=_iso(2000)),
                               _ev(pain=_iso(1))]),
-    "website": ({"status": None, "reason": None},
-                [{"status": "ok", "reason": ""}]),
 }
 
 
@@ -349,8 +332,9 @@ def test_a_full_lead_end_to_end(db_session, two):
     # fit 80 x 0.30 + access 45 x 0.20 = 33 -> 25 x 33 / 100 = 8 (floor);
     # problem and timing sit on their floors and are not counted.
     assert points == {sg.RULE_EMAIL: 25, sg.RULE_TITLE: 15, sg.RULE_INDUSTRY: 15,
-                      sg.RULE_FPTA: 8, sg.RULE_EVIDENCE: 10, sg.RULE_WEBSITE: 5}
-    assert result.total == 78
+                      sg.RULE_FPTA: 8, sg.RULE_EVIDENCE: 10}
+    assert result.total == 73
+    assert result.max_total == 95
     assert result.passed is True
     assert result.lead_id == str(lead.id)
     # The fixed hiring signal is not live, so it is not in what the rule read.
@@ -367,6 +351,23 @@ def test_the_breakdown_carries_no_address_name_or_summary(db_session, two):
     assert "example.com" not in text
     assert "Sample Prospect" not in text
     assert "No booking form" not in text
+
+
+def test_the_stored_site_record_feeds_no_rule(db_session, two):
+    """A standing decision, pinned by tests/test_lead_website.py
+    (test_it_is_wired_into_no_prompt_and_no_score): the reader's stored record
+    of a company's own site feeds NO score. The gate had a rule that read it;
+    the rule was removed. Whatever that record says, the result is the same,
+    and the module does not name the reader."""
+    (user, _strategy, lead), _ = two
+    with_record = sg.score_lead(db_session, lead.id, user, NOW).to_json()
+    for record in (None, {"website": {"status": "error", "reason": "network"}}, {}):
+        lead.enrichment_json = record
+        db_session.commit()
+        assert sg.score_lead(db_session, lead.id, user, NOW).to_json() == with_record
+    source = inspect.getsource(sg)
+    assert "lead_" + "website" not in source
+    assert "enrichment_json" not in source
 
 
 # --------------------------------------------------------------------------
