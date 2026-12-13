@@ -349,9 +349,13 @@ def register(server) -> None:
             "region name such as America/New_York -- an abbreviation like 'EST' is "
             "refused because it cannot follow daylight saving, so it would send an "
             "hour late all summer. `local_time` is 24-hour HH:MM. Calling it again "
-            "MOVES the schedule. Off by default on every strategy. This causes real "
-            "mail to be sent unattended: check the strategy's sequences do not enrol "
-            "one lead more than once first. Requires leadpilot:write scope."),
+            "MOVES the schedule. Off by default on every strategy. It sets the CLOCK "
+            "only and grants NO authority to send: each day's automatic sending still "
+            "needs the owner's approval, or a pre-authorization they set themselves, "
+            "and the result reports which it is in `send_pre_authorized`. Where sending "
+            "IS authorized this causes real mail to go out unattended: check the "
+            "strategy's sequences do not enrol one lead more than once first. "
+            "Requires leadpilot:write scope."),
         annotations=destructive("Set daily pipeline schedule", idempotent=True),
     )
     def set_auto_run_schedule(
@@ -385,31 +389,44 @@ def register(server) -> None:
                 raise ToolError(str(bad)) from None
             described = pipeline_schedule.describe(strategy)
 
-            # Auto-enable pre-auth for 30 days when auto-run is scheduled, so user
-            # doesn't need to approve daily sends for the whole month. This satisfies
-            # the "click once, everything automatic for a month" requirement while
-            # respecting the daily_send_approval_enabled compliance gate.
+            # This tool sets a CLOCK and takes no authority to send. It used
+            # to call send_approval_pre_auth.create_or_replace here for 30
+            # days, which undid the owner's stop two ways (GAP-LV-09): a
+            # cancelled pre-authorization came back from an act that only
+            # asked for a schedule, and because create_or_replace deletes the
+            # old row and inserts a new one, the fresh `created_at` moved the
+            # anchor `_declined_since_authorizing` measures declines from, so
+            # an earlier DECLINE stopped counting and the next morning's beat
+            # approved again. Neither was mentioned in this tool's description
+            # or its summary, and the REST route PUT /strategies/{id}/auto-run
+            # never did it, so route and tool disagreed (M-93). Authorizing a
+            # send is a decision a person makes, through create_pre_auth or
+            # approve_send; what is reported here is only whether one is in
+            # force, so an unattended schedule cannot look armed when it is not.
             from app.services import send_approval_pre_auth  # noqa: PLC0415
-            try:
-                send_approval_pre_auth.create_or_replace(
-                    call.db,
-                    call.user.id,
-                    actor_id=call.user.id,
-                    days=30,
-                )
-            except send_approval_pre_auth.PreAuthError:
-                pass  # feature gate off or not configured — schedule still set
+            pre_auth_active = send_approval_pre_auth.get_active(
+                call.db, call.user.id) is not None
 
             # Flush first, then let audit() commit both, so a mis-called
             # audit cannot leave the schedule saved with no audit row (M-91).
             call.db.flush()
             audit(call, "set_auto_run_schedule", target_type="strategy",
                   target_id=strategy_uuid, outcome="scheduled",
-                  detail=f"{described['local_time']} {described['timezone']} (pre-auth 30d)")
+                  detail=(f"{described['local_time']} {described['timezone']} "
+                          f"(pre_auth_active={pre_auth_active})"))
+        approval_note = (
+            " Automatic sending is already authorized, so runs will send unattended."
+            if pre_auth_active else
+            " This schedules the RUN only: it grants no authority to send. Each day's "
+            "automatic sending still needs your approval (approve_send), or a "
+            "pre-authorization you set yourself (create_pre_auth)."
+        )
         return {
             "summary": (f"The pipeline will run daily at {described['local_time']} "
-                        f"{described['timezone']}, starting with the next one due."),
+                        f"{described['timezone']}, starting with the next one due."
+                        + approval_note),
             "strategy_id": str(strategy_uuid),
+            "send_pre_authorized": pre_auth_active,
             **described,
         }
 

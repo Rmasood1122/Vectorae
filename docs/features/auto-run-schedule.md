@@ -133,3 +133,10 @@ guard, but it also inherits whatever is already wrong with the account:
   deployed.
 - The daily send approval must genuinely be in force; see GAP-LV-09 for a case
   where a cancelled pre-authorisation left a long-dated approval standing.
+- Scheduling grants **no authority to send**. This tool once called
+  `send_approval_pre_auth.create_or_replace(days=30)` as a silent side effect,
+  which both revived a pre-authorization the owner had cancelled and cleared
+  the anchor that keeps a DECLINE in force — GAP-LV-09 reached by another door
+  (see `docs/features/send-stop-revocation.md`). It now only READS that state
+  and returns it as `send_pre_authorized`; a schedule with no authorization
+  runs the pipeline and leaves each day's sending waiting for approval.

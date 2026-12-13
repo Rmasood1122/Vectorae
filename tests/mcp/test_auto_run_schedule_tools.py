@@ -169,3 +169,84 @@ class TestScope:
             assert refused.is_error, f"{name} ran without leadpilot:write"
         db_session.refresh(strategy)
         assert strategy.auto_run_local_time is None
+
+
+class TestSchedulingDoesNotAuthoriseSending:
+    """GAP-LV-09's second mouth: a STOP must not be undone by an unrelated act.
+
+    `cancel()` revokes the standing daily approvals the beat minted and the
+    beat refuses to approve again while the owner's latest decision since
+    pre-authorizing is a DECLINE -- so a stop survives the day boundary. But
+    `set_auto_run_schedule` used to call `send_approval_pre_auth.create_or_replace`
+    as a silent side effect, and `create_or_replace` DELETES the old row and
+    inserts a new one. Two things followed, neither mentioned in the tool's
+    description or its summary:
+
+      1. a 30-day send authorization appeared from an act that only asked for
+         a CLOCK, so the owner's cancel was reversed by scheduling a run; and
+      2. the new row carries a new `created_at`, which is the anchor
+         `_declined_since_authorizing` measures declines from -- so an earlier
+         DECLINE stopped counting and the next morning's beat approved again.
+
+    The REST route `PUT /strategies/{id}/auto-run` never did this, so route
+    and tool disagreed about whether scheduling grants authority to send
+    (M-93's shape). Scheduling is a clock; authorizing a send is a decision a
+    person makes. The tool must take no send authority of its own.
+    """
+
+    @staticmethod
+    def _enable_pre_auth(monkeypatch):
+        """Pre-auth is OFF by default, and while it is off `create_or_replace`
+        raises PreAuthError, which the side effect swallowed -- so the defect
+        is invisible unless the gate is ON, as it is on this deployment."""
+        import app.services.system_settings as ss
+        real = ss.get
+
+        def _patched(db, key):
+            from app.services import send_approval_pre_auth as svc
+            if key == svc.SETTING_KEY:
+                return True
+            return real(db, key)
+
+        monkeypatch.setattr(ss, "get", _patched)
+
+    def test_scheduling_does_not_create_a_send_pre_authorization(
+            self, world, db_session, monkeypatch):
+        self._enable_pre_auth(monkeypatch)
+        strategy = _strategy(db_session, world)
+        from app.services import send_approval_pre_auth as svc
+        assert svc.get_active(db_session, world.me.id) is None, "precondition"
+
+        out = data(_set(world.me, strategy.id))
+        assert out["enabled"] is True, "the schedule itself must still be set"
+
+        db_session.expire_all()
+        assert svc.get_active(db_session, world.me.id) is None, (
+            "set_auto_run_schedule granted a 30-day send pre-authorization that "
+            "nobody asked for: scheduling a pipeline run is a clock, not consent "
+            "to send unattended mail for a month"
+        )
+
+    def test_scheduling_does_not_reverse_a_cancelled_pre_authorization(
+            self, world, db_session, monkeypatch):
+        """The owner's stop, then a scheduling call. The stop must hold."""
+        self._enable_pre_auth(monkeypatch)
+        strategy = _strategy(db_session, world)
+        from app.services import send_approval_pre_auth as svc
+
+        svc.create_or_replace(db_session, world.me.id,
+                              actor_id=world.me.id, days=30)
+        db_session.commit()
+        assert svc.get_active(db_session, world.me.id) is not None
+
+        svc.cancel(db_session, world.me.id)          # the owner presses stop
+        db_session.commit()
+        assert svc.get_active(db_session, world.me.id) is None, "precondition"
+
+        data(_set(world.me, strategy.id))
+
+        db_session.expire_all()
+        assert svc.get_active(db_session, world.me.id) is None, (
+            "a cancelled send pre-authorization came back because the owner "
+            "scheduled a pipeline run -- 'stop' did not stop"
+        )
