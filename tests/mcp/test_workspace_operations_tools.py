@@ -24,6 +24,8 @@ Repairing the crash alone was not enough, and the register said so:
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from tests.mcp.conftest import call_tool, data, error_text_safe, list_tools
@@ -67,11 +69,18 @@ class TestTheToolsRunAtAll:
         """M-91: a refusal-only test proves nothing -- all five of these tools
         were green while they crashed on every success. The fixture sequence
         has no steps, so `enroll_leads` rightly refuses it; give it one and
-        assert rows were actually written."""
+        assert rows were actually written.
+
+        REQUIREMENT CHANGED (sequence-permissions): this tool now runs the
+        same launch gate as the REST route (strategy VERIFIED, campaign
+        active), so the fixture's PENDING strategy must be verified first --
+        before this fix the tool enrolled with no check on the strategy at
+        all, which is the "no launch checks" half of the gap it closes."""
         from app.db import models as m
 
         db_session.add(m.SequenceStep(sequence_id=world.mine.sequence.id, step_no=1,
                                       template="brief", delay_days=0))
+        world.mine.strategy.status = m.StrategyStatus.VERIFIED
         db_session.commit()
 
         out = data(call_tool(world.me, "enroll_leads_in_sequence_cross_workspace",
@@ -94,7 +103,14 @@ class TestTheToolsRunAtAll:
             action="mcp.enroll_leads_in_sequence_cross_workspace").all()
         assert len(rows) == 1, [r.action for r in rows]
 
-    def test_activate_sequence_in_workspace_runs(self, world):
+    def test_activate_sequence_in_workspace_runs(self, world, db_session):
+        # REQUIREMENT CHANGED (sequence-permissions): activation now runs the
+        # same launch gate as the REST route (strategy VERIFIED, campaign
+        # active); the fixture's strategy starts PENDING.
+        from app.db import models as m
+
+        world.mine.strategy.status = m.StrategyStatus.VERIFIED
+        db_session.commit()
         out = data(call_tool(world.me, "activate_sequence_in_workspace",
                              {"sequence_id": str(world.mine.sequence.id),
                               "workspace_id": _ws(world.me)}, scope=WRITE))
@@ -155,6 +171,117 @@ class TestAnotherTenantsStrategyIsRefused:
                            {"sequence_id": str(world.theirs.sequence.id),
                             "workspace_id": _ws(world.me)}, scope=WRITE)
         assert "not found" in error_text_safe(result).lower(), result
+
+
+# ---------------------------------------------------------------------------
+# sequence-permissions: a team member acting in another account's workspace
+# may enroll into / activate a sequence only if their role is owner/manager,
+# or an owner/manager explicitly granted them can_manage_sequences --
+# before this, `workspaces.resolve()` computed the member's role but
+# `tool_call()` discarded it, so any member with a write-scoped token could
+# do either, whatever their actual role. The audit row must also name the
+# real signed-in person, not the workspace owner whose data was acted on.
+# ---------------------------------------------------------------------------
+
+class TestSequencePermissionsCrossWorkspace:
+    def _sdr_member(self, db_session, workspace_id, *, can_manage: bool):
+        from app.db import models as m
+
+        person = m.User(email=f"sdr-{can_manage}@team.example", email_verified=True)
+        db_session.add(person)
+        db_session.flush()
+        db_session.add(m.WorkspaceMember(
+            workspace_id=uuid.UUID(str(workspace_id)), user_id=person.id, role="sdr",
+            can_manage_sequences=can_manage))
+        db_session.commit()
+        return person
+
+    def _verified_sequence(self, db_session, world):
+        from app.db import models as m
+
+        world.mine.strategy.status = m.StrategyStatus.VERIFIED
+        db_session.add(m.SequenceStep(sequence_id=world.mine.sequence.id, step_no=1,
+                                      template="brief", delay_days=0))
+        db_session.commit()
+
+    def test_ungranted_sdr_cannot_enroll_and_is_audited_as_themself(self, world, db_session):
+        from app.db import models as m
+
+        ws_id = _ws(world.me)
+        self._verified_sequence(db_session, world)
+        sdr = self._sdr_member(db_session, ws_id, can_manage=False)
+
+        result = call_tool(sdr, "enroll_leads_in_sequence_cross_workspace",
+                           {"sequence_id": str(world.mine.sequence.id),
+                            "workspace_id": ws_id}, scope=WRITE)
+        text = error_text_safe(result).lower()
+        assert "owner" in text and "manager" in text, result
+        assert db_session.query(m.SequenceEnrollment).filter_by(
+            sequence_id=world.mine.sequence.id).count() == 0
+
+        rows = db_session.query(m.SecurityAuditEvent).filter_by(
+            action="mcp.enroll_leads_in_sequence_cross_workspace").all()
+        assert len(rows) == 1
+        # The real actor (the sdr), not the workspace owner whose data it is.
+        assert rows[0].user_id == sdr.id
+        assert rows[0].owner_user_id == world.me.id
+        assert rows[0].details_json["outcome"] == "refused_403"
+
+    def test_granted_sdr_can_enroll_and_is_audited_as_themself(self, world, db_session):
+        from app.db import models as m
+
+        ws_id = _ws(world.me)
+        self._verified_sequence(db_session, world)
+        sdr = self._sdr_member(db_session, ws_id, can_manage=True)
+
+        out = data(call_tool(sdr, "enroll_leads_in_sequence_cross_workspace",
+                             {"sequence_id": str(world.mine.sequence.id),
+                              "workspace_id": ws_id}, scope=WRITE))
+        assert out["enrolled"] == 3, out
+
+        rows = db_session.query(m.SecurityAuditEvent).filter_by(
+            action="mcp.enroll_leads_in_sequence_cross_workspace").all()
+        assert len(rows) == 1
+        assert rows[0].user_id == sdr.id             # not world.me.id
+        assert rows[0].owner_user_id == world.me.id
+        assert rows[0].details_json["outcome"] == "enrolled"
+
+    def test_ungranted_viewer_cannot_activate(self, world, db_session):
+        ws_id = _ws(world.me)
+        self._verified_sequence(db_session, world)
+        from app.db import models as m
+
+        viewer = m.User(email="viewer@team.example", email_verified=True)
+        db_session.add(viewer)
+        db_session.flush()
+        db_session.add(m.WorkspaceMember(workspace_id=uuid.UUID(str(ws_id)),
+                                         user_id=viewer.id, role="viewer"))
+        db_session.commit()
+
+        result = call_tool(viewer, "activate_sequence_in_workspace",
+                           {"sequence_id": str(world.mine.sequence.id),
+                            "workspace_id": ws_id}, scope=WRITE)
+        assert "owner" in error_text_safe(result).lower(), result
+        db_session.refresh(world.mine.sequence)
+        assert world.mine.sequence.status is not m.SequenceStatus.ACTIVE
+
+    def test_granted_viewer_can_activate(self, world, db_session):
+        from app.db import models as m
+
+        ws_id = _ws(world.me)
+        self._verified_sequence(db_session, world)
+        viewer = m.User(email="viewer-granted@team.example", email_verified=True)
+        db_session.add(viewer)
+        db_session.flush()
+        db_session.add(m.WorkspaceMember(workspace_id=uuid.UUID(str(ws_id)),
+                                         user_id=viewer.id, role="viewer",
+                                         can_manage_sequences=True))
+        db_session.commit()
+
+        out = data(call_tool(viewer, "activate_sequence_in_workspace",
+                             {"sequence_id": str(world.mine.sequence.id),
+                              "workspace_id": ws_id}, scope=WRITE))
+        assert out["status"] == "active", out
 
 
 # ---------------------------------------------------------------------------

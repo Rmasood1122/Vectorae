@@ -42,6 +42,12 @@ class ToolCall:
     user: User        # The user whose data is being accessed (workspace owner when acting in another workspace)
     token: AccessToken
     actor: User | None = None  # The signed-in user; equals user unless acting in another workspace
+    # sequence-permissions: the actor's workspace role ("owner" acting on
+    # their own data when no workspace_id was given) and whether they may
+    # handle sequences there -- owner/manager always, an sdr/viewer only
+    # with an explicit grant (workspaces.Context.can_manage_sequences).
+    role: str = "owner"
+    can_manage_sequences: bool = True
 
 
 def http_detail(exc: HTTPException) -> str:
@@ -76,17 +82,42 @@ def tool_call(*, scope: str = scopes.READ,
             raise ToolError(f"Vectorae refused this account: {exc}.") from None
         try:
             acting_user = actor
+            role, can_manage_sequences = "owner", True
             if workspace_id:
-                from app.services import workspaces  # noqa: PLC0415
+                from app.services import rbac, workspaces  # noqa: PLC0415
                 try:
                     ctx = workspaces.resolve(db, actor, workspace_id)
+                    # `resolve` proves MEMBERSHIP and returns the actor's ROLE.
+                    # The role used to be discarded here, so a VIEWER in
+                    # someone else's workspace could call a write tool and have
+                    # it carried out as the owner. The REST API gates the same
+                    # writes with rbac.enforce, and a rule enforced in the
+                    # route but not where the connector reaches it is enforced
+                    # for one caller only (M-93).
+                    #
+                    # ("POST", "/") is what every workspace write tool is: a
+                    # non-safe method on a path no SDR rule blocks, so this
+                    # mirrors REST exactly -- viewer refused, sdr and above
+                    # allowed -- rather than inventing a second policy (R-C1).
+                    # A workspace tool that DELETES would need its own method
+                    # passed in; none exists today (docs/features/
+                    # connector-actor-attribution.md).
+                    #
+                    # Enforced HERE, not per tool, because every workspace tool
+                    # passes through this one place: a tool added later cannot
+                    # miss the check the way whole modules went missing from
+                    # the hand-written `all_write_tools` union (M-89).
+                    if scope == scopes.WRITE:
+                        rbac.enforce(ctx.role, "POST", "/")
                     owner = db.get(User, ctx.workspace.owner_user_id)
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")
                     acting_user = owner
+                    role, can_manage_sequences = ctx.role, ctx.can_manage_sequences
                 except HTTPException as exc:
                     raise ToolError(http_detail(exc)) from None
-            yield ToolCall(db=db, user=acting_user, token=token, actor=actor)
+            yield ToolCall(db=db, user=acting_user, token=token, actor=actor,
+                           role=role, can_manage_sequences=can_manage_sequences)
         except HTTPException as exc:
             db.rollback()
             raise ToolError(http_detail(exc)) from None

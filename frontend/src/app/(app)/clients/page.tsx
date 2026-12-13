@@ -23,9 +23,17 @@ import {
   getClientBilling,
   listClients,
   removeClientDomain,
+  updateClient,
 } from "@/lib/api/clients";
+import { identityApi } from "@/lib/api/identity";
+import { AddressFields } from "@/components/profile/AddressTimezoneFields";
 import {
+  addressBody, addressProblem, draftFrom, type AddressDraft,
+} from "@/lib/postalAddress";
+import {
+  addressIsEmpty,
   billingMismatch,
+  clientFooterNotice,
   clientSubtitle,
   money,
   poolWarning,
@@ -49,6 +57,12 @@ export default function ClientsPage() {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [retainer, setRetainer] = useState("");
+  const [address, setAddress] = useState<AddressDraft>(() => draftFrom(null));
+  const [addressError, setAddressError] = useState<string | null>(null);
+
+  const countries = useQuery({
+    queryKey: ["countries"], queryFn: identityApi.countries, staleTime: Infinity,
+  });
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["clients"],
@@ -58,12 +72,17 @@ export default function ClientsPage() {
     mutationFn: () => createClient({
       name,
       monthly_fee_cents: retainer ? Math.round(Number(retainer) * 100) : undefined,
+      // Omitted entirely when blank: the client then keeps using the account's
+      // address, which is the behaviour every existing client already has.
+      ...(addressIsEmpty(address) ? {} : { postal_address: addressBody(address) }),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["clients"] });
       setAdding(false);
       setName("");
       setRetainer("");
+      setAddress(draftFrom(null));
+      setAddressError(null);
       toast("Client added", "success");
     },
     onError: (e) => toast((e as Error).message, "error"),
@@ -85,19 +104,42 @@ export default function ClientsPage() {
 
       {adding && (
         <Card>
-          <CardContent className="flex flex-wrap items-end gap-2 p-gutter">
-            <div>
-              <Label htmlFor="client-name">Client name</Label>
-              <Input id="client-name" value={name}
-                     onChange={(e) => setName(e.target.value)} />
+          <CardContent className="space-y-4 p-gutter">
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <Label htmlFor="client-name">Client name</Label>
+                <Input id="client-name" value={name}
+                       onChange={(e) => setName(e.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="client-retainer">Monthly retainer</Label>
+                <Input id="client-retainer" type="number" min="0" value={retainer}
+                       onChange={(e) => setRetainer(e.target.value)} className="w-32" />
+              </div>
             </div>
-            <div>
-              <Label htmlFor="client-retainer">Monthly retainer</Label>
-              <Input id="client-retainer" type="number" min="0" value={retainer}
-                     onChange={(e) => setRetainer(e.target.value)} className="w-32" />
+            <div className="space-y-2">
+              <p className="text-sm font-medium">Postal address (optional)</p>
+              <p className="text-xs text-muted-foreground">
+                Printed in the footer of every email sent for this client. US
+                anti-spam law wants the address of the business the email
+                advertises, so this is the client&apos;s own address, not yours.
+                Leave it blank to keep using your account&apos;s address — you
+                can set it later.
+              </p>
+              <AddressFields idPrefix="client-new" draft={address}
+                             onChange={(next) => { setAddress(next); setAddressError(null); }}
+                             countries={countries.data?.countries ?? []} />
             </div>
+            {addressError && (
+              <p role="alert" className="text-sm text-red-600">{addressError}</p>
+            )}
             <Button disabled={!name.trim() || create.isPending}
-                    onClick={() => create.mutate()}>
+                    onClick={() => {
+                      const problem = addressIsEmpty(address) ? null : addressProblem(address);
+                      if (problem) { setAddressError(problem); return; }
+                      setAddressError(null);
+                      create.mutate();
+                    }}>
               {create.isPending ? "Adding…" : "Add"}
             </Button>
           </CardContent>
@@ -128,7 +170,17 @@ function ClientRow({ client }: { client: ClientWorkspace & ClientReport }) {
   const qc = useQueryClient();
   const [domain, setDomain] = useState("");
   const [showBilling, setShowBilling] = useState(false);
+  // Editable AFTER creation on purpose. A field accepted only when the record
+  // is created cannot be corrected later, which is the GAP-OUT-14 defect
+  // (`booking_url`); an address that is wrong in every sent email is worse.
+  const [editingAddress, setEditingAddress] = useState(false);
+  const [addressDraft, setAddressDraft] =
+    useState<AddressDraft>(() => draftFrom(client.postal_address));
+  const [addressProblemText, setAddressProblemText] = useState<string | null>(null);
 
+  const countries = useQuery({
+    queryKey: ["countries"], queryFn: identityApi.countries, staleTime: Infinity,
+  });
   const billing = useQuery({
     queryKey: ["client-billing", client.id],
     queryFn: () => getClientBilling(client.id),
@@ -146,6 +198,11 @@ function ClientRow({ client }: { client: ClientWorkspace & ClientReport }) {
   const dropDomain = useMutation({
     mutationFn: (value: string) => removeClientDomain(client.id, value),
     onSuccess: () => done("Domain released"),
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+  const saveAddress = useMutation({
+    mutationFn: () => updateClient(client.id, { postal_address: addressBody(addressDraft) }),
+    onSuccess: () => { setEditingAddress(false); done("Postal address saved"); },
     onError: (e) => toast((e as Error).message, "error"),
   });
 
@@ -180,6 +237,46 @@ function ClientRow({ client }: { client: ClientWorkspace & ClientReport }) {
               {warning}
             </p>
           )}
+
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">{clientFooterNotice(client)}</p>
+            {editingAddress ? (
+              <div className="space-y-2">
+                <AddressFields idPrefix={`client-${client.id}`} draft={addressDraft}
+                               onChange={(next) => {
+                                 setAddressDraft(next);
+                                 setAddressProblemText(null);
+                               }}
+                               countries={countries.data?.countries ?? []} />
+                {addressProblemText && (
+                  <p role="alert" className="text-sm text-red-600">{addressProblemText}</p>
+                )}
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={saveAddress.isPending}
+                          onClick={() => {
+                            const problem = addressProblem(addressDraft);
+                            if (problem) { setAddressProblemText(problem); return; }
+                            setAddressProblemText(null);
+                            saveAddress.mutate();
+                          }}>
+                    {saveAddress.isPending ? "Saving…" : "Save address"}
+                  </Button>
+                  <Button size="sm" variant="ghost"
+                          onClick={() => {
+                            setAddressDraft(draftFrom(client.postal_address));
+                            setAddressProblemText(null);
+                            setEditingAddress(false);
+                          }}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button size="sm" variant="outline" onClick={() => setEditingAddress(true)}>
+                {client.postal_address ? "Change postal address" : "Set a postal address"}
+              </Button>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-end gap-2">
             {client.sending_domains.map((value) => (

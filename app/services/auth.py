@@ -395,6 +395,7 @@ def _workspace_principal(request: Request, db: Session, actor: User) -> User:
 
     request.state.actor = actor
     request.state.workspace_role = "owner"
+    request.state.can_manage_sequences = True
     header = request.headers.get(workspaces.HEADER)
     if not header or rbac.is_personal(request.url.path):
         return actor
@@ -412,11 +413,12 @@ def _workspace_principal(request: Request, db: Session, actor: User) -> User:
 
     request.state.workspace_id = ctx.workspace.id
     request.state.workspace_role = ctx.role
+    request.state.can_manage_sequences = ctx.can_manage_sequences
     if ctx.workspace.owner_user_id == actor.id:
         return actor
 
     try:
-        rbac.enforce(ctx.role, request.method, request.url.path)
+        rbac.enforce(ctx.role, request.method, request.url.path, ctx.can_manage_sequences)
     except HTTPException:
         raise
 

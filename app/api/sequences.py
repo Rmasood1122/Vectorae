@@ -30,13 +30,12 @@ from app.db.models import (
     SequenceStep,
     SequenceStatus,
     Strategy,
-    StrategyStatus,
     User,
     WhatsAppStepKind,
     WhatsAppTemplate,
     WhatsAppTemplateStatus,
 )
-from app.services import rbac, sequence_admin, standing_enrollment
+from app.services import rbac, sequence_admin, sequence_launch, standing_enrollment
 from app.services import sequence_engine as engine
 from app.services.whatsapp_templates import TemplateError, _validate_variable_descriptions
 
@@ -525,6 +524,7 @@ def create_sequence(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Sequence:
+    _require_sequence_permission(request)
     strategy = _owned_strategy(db, strategy_id, current_user)
     if body.auto_enroll_days is not None and not body.auto_enroll:
         raise _standing_http_error(standing_enrollment.DurationInvalid(
@@ -627,22 +627,10 @@ def create_sequence(
 
 
 def _launch_checks(db: Session, sequence: Sequence) -> None:
-    strategy = db.get(Strategy, sequence.strategy_id)
-    if strategy.status is not StrategyStatus.VERIFIED:
-        raise HTTPException(status_code=409,
-                            detail="strategy has not passed all 10 verification passes")
-    if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
-        raise HTTPException(status_code=409,
-                            detail=f"campaign is {strategy.campaign_state}: "
-                                   f"{strategy.campaign_pause_reason}")
-    # sequence-campaign-duration: refuse launching something the next
-    # end_expired_campaigns sweep would immediately retire.
-    if (sequence.campaign_ends_at is not None
-            and sequence.campaign_ends_at <= datetime.now(timezone.utc)):
-        raise HTTPException(
-            status_code=409,
-            detail=f"this sequence's campaign window ended "
-                   f"{sequence.campaign_ends_at.isoformat()}")
+    # sequence-campaign-duration note: this also refuses launching something
+    # the next end_expired_campaigns sweep would immediately retire. Shared
+    # with the MCP connector's launch tools (app/services/sequence_launch.py).
+    sequence_launch.launch_checks(db, sequence)
 
 
 def _deliverability_preflight(db: Session, sequence: Sequence, action: str) -> None:
@@ -774,10 +762,30 @@ def _actor(request: Request, fallback: User) -> User:
     return getattr(request.state, "actor", None) or fallback
 
 
+def _require_sequence_permission(request: Request) -> None:
+    """sequence-permissions: only owner/manager, or an sdr/viewer an owner
+    or manager has explicitly granted it to, may create, edit, delete or
+    append to a sequence. `enroll`/`approve`/`reject` are NOT gated here --
+    an un-granted sdr already goes through the manager-approval queue below
+    (_needs_approval), and a viewer could never reach them (rbac.enforce)."""
+    if _role(request) in ("owner", "manager"):
+        return
+    if getattr(request.state, "can_manage_sequences", False):
+        return
+    raise HTTPException(status_code=403, detail={
+        "error": "sequence_permission_required",
+        "message": "Handling sequences needs the owner or a manager of this "
+                   "workspace, or a permission one of them has granted you."})
+
+
 def _needs_approval(db: Session, request: Request, sequence: Sequence) -> bool:
     from app.db.models import Workspace  # noqa: PLC0415
 
     if _role(request) != "sdr" or sequence.approved_at is not None:
+        return False
+    # A granted sdr handles sequences on the same footing as a manager: no
+    # approval queue (sequence-permissions).
+    if getattr(request.state, "can_manage_sequences", False):
         return False
     ws_id = getattr(request.state, "workspace_id", None)
     ws = db.get(Workspace, ws_id) if ws_id else None
@@ -984,6 +992,7 @@ def update_sequence(
     stops NEW enrolments only. Nothing is enrolled by this call
     (docs/features/standing-sequence.md).
     """
+    _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     provided = body.model_dump(exclude_unset=True)
     # ONE REQUEST IS ALL-OR-NOTHING. The detail fields are only STAGED here;
@@ -1073,6 +1082,7 @@ def update_followup_settings(
     sequence_id: uuid.UUID,
     step_no: int,
     body: FollowupSettingsIn,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
@@ -1088,6 +1098,7 @@ def update_followup_settings(
     date, so shortening the delay releases messages that were already overdue
     under the new setting instead of only applying to sends from here on.
     """
+    _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     step = db.execute(
         select(SequenceStep).where(SequenceStep.sequence_id == sequence_id,
@@ -1228,6 +1239,7 @@ def update_step(
     sequence_id: uuid.UUID,
     step_no: int,
     body: StepPatch,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> SequenceStep:
@@ -1254,6 +1266,7 @@ def update_step(
     mail (SequenceHasSentMail). A cadence that had sent even one message could
     therefore be neither edited nor deleted.
     """
+    _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     provided = body.model_dump(exclude_unset=True)
 
@@ -1374,6 +1387,7 @@ def update_step(
 def append_steps(
     sequence_id: uuid.UUID,
     body: StepsAppend,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
@@ -1386,6 +1400,7 @@ def append_steps(
     COMPLETED is not re-activated (`enrollments.completed_not_resumed`).
     """
     enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
+    _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     try:
         return sequence_admin.append_steps(db, sequence, body.steps, owner=current_user)
@@ -1408,6 +1423,7 @@ def append_steps(
 @router.delete("/sequences/{sequence_id}", status_code=204)
 def delete_sequence(
     sequence_id: uuid.UUID,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> None:
@@ -1420,6 +1436,7 @@ def delete_sequence(
     instead. Deleting also clears the sequence from Autopilot's per-channel
     map, so the next sweep builds a fresh one rather than resolving a dead id.
     """
+    _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     try:
         sequence_admin.delete_sequence(db, sequence)
