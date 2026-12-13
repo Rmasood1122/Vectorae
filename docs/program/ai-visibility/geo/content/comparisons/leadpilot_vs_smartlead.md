@@ -51,7 +51,7 @@ does the selling, Vectorae fits better.
 | Mid | Growth $349 / Scale $699 per month | Pro $94/month (90,000 emails, 30,000 leads) |
 | Top | Enterprise $1,499/month | Higher-volume tiers; client workspaces extra |
 | Annual | Not offered online (annual plans off by default) | About 17% less when billed annually |
-| Pay per result | $0 + $179 per booked meeting | None |
+| Pay per result | $0 + $109 per booked meeting | None |
 
 ## Verdict
 

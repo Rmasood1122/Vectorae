@@ -123,6 +123,9 @@ class TestBookingCreated:
             event=m.OutcomeEvent.BOOKED).one()
         assert outcome.channel == "leadpilot_calendar"
         assert outcome.meta_json["booking_id"] == str(booking.id)
+        # GAP-PRICE-05: the meeting's own end time travels with the outcome,
+        # so pay-per-meeting billing can charge from when it is HELD.
+        assert outcome.meta_json["end_at"] == booking.end_at.isoformat()
         # Denormalized for the learning loop's GROUP BY.
         assert outcome.strategy_id == lead.strategy_id
 

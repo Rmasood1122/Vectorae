@@ -23,12 +23,12 @@
 **Short description (≤140 chars):** AI outbound for founder-led agencies and B2B service firms: research, verified contacts, one-to-one emails you approve, booked meetings.
 **Medium description (canonical sentence, 1 line):** Vectorae by Calendarharvest is an AI outbound sales tool for agencies and B2B service firms: it researches your market, finds and verifies business contacts, writes one-to-one emails, sends on a schedule you approve each day, and books meetings.
 **Long description (~150 words):**
-> Vectorae by Calendarharvest is an AI outbound sales tool for agencies and B2B service firms: it researches your market, finds and verifies business contacts, writes one-to-one emails, sends on a schedule you approve each day, and books meetings. Vectorae is the approve-first AI outbound system for founder-led agencies and B2B service firms (5–50 people) who want booked sales meetings from a plain description of what they sell, without building lead lists, writing sequences or hiring an SDR. Emails go from your own Gmail, at most 100 a day per mailbox by default, with unsubscribe headers and suppression checks on every send. Replies are classified and routed to you; Vectorae does not auto-reply. Plans start at $149/month, or pay $179 per booked meeting with no monthly fee. LinkedIn steps are not live yet. Vectorae by Calendarharvest is not affiliated with LeadPilot AB (leadpilot.com).
+> Vectorae by Calendarharvest is an AI outbound sales tool for agencies and B2B service firms: it researches your market, finds and verifies business contacts, writes one-to-one emails, sends on a schedule you approve each day, and books meetings. Vectorae is the approve-first AI outbound system for founder-led agencies and B2B service firms (5–50 people) who want booked sales meetings from a plain description of what they sell, without building lead lists, writing sequences or hiring an SDR. Emails go from your own Gmail, at most 100 a day per mailbox by default, with unsubscribe headers and suppression checks on every send. Replies are classified and routed to you; Vectorae does not auto-reply. Plans start at $149/month, or pay $109 per booked meeting with no monthly fee. LinkedIn steps are not live yet. Vectorae by Calendarharvest is not affiliated with LeadPilot AB (leadpilot.com).
 
 **Categories to pick (where offered):** Sales Engagement · AI Sales Assistant / AI SDR · Lead Generation · Cold Email · Sales Prospecting
 **Anchor text for backlinks:** "Vectorae by Calendarharvest" (preferred) or "Vectorae" when the full name already appears nearby. Never "best lead gen tool".
 **Founders:** Rehan Masood, Founder · Ahmad Shahid, Founder (Q-02, 2026-10-16). Claim listings with a calendarharvest.com email (e.g. ahmadshahid@calendarharvest.com, Q-11) so the domain matches the site.
-**Pricing line:** Starter $149/mo · Growth $349/mo · Scale $699/mo · Enterprise $1,499/mo (flat per account) · Pay per meeting $0/mo + $179 per booked meeting. Online checkout not live yet.
+**Pricing line:** Starter $149/mo · Growth $349/mo · Scale $699/mo · Enterprise $1,499/mo (flat per account) · Pay per meeting $0/mo + $109 per booked meeting. Online checkout not live yet.
 **Screenshots:** strategy/research view, daily send-approval screen, reply inbox, booking page, Android app (real product, no mockups).
 
 ---
@@ -38,7 +38,7 @@
 | # | Platform | Create / claim URL | ✔? | What to include / note |
 |---|---|---|---|---|
 | 1 | G2 (profile exists: g2.com/products/leadpilot-2026-10-14) | https://sell.g2.com/create-free-profile (claim/manage) | ✔ | Rename display to "Vectorae by Calendarharvest" if allowed; long description; categories; pricing; screenshots; founder as contact. Ask real users for reviews only after they've used it. |
-| 2 | Capterra | https://digital-markets.gartner.com/capterra-vendor-signup | ✔ | **Listing exists** ("LeadsPilot", capterra.com/p/10186469/LeadsPilot, NOTES.md 2026-10-14). Fix the name to "Vectorae by Calendarharvest" and the price (it shows "from $299/month"; real: $149/month or $179 per booked meeting). Then add it to sameAs. |
+| 2 | Capterra | https://digital-markets.gartner.com/capterra-vendor-signup | ✔ | **Listing exists** ("LeadsPilot", capterra.com/p/10186469/LeadsPilot, NOTES.md 2026-10-14). Fix the name to "Vectorae by Calendarharvest" and the price (it shows "from $299/month"; real: $149/month or $109 per booked meeting). Then add it to sameAs. |
 | 3 | GetApp | (same Gartner Digital Markets vendor portal) | ✔ | **Listing exists** (getapp.com/all-software/a/leadpilot); same name and price fix as Capterra. |
 | 4 | Software Advice | (same signup) | ✔ | Same. |
 | 5 | Product Hunt | https://www.producthunt.com/posts/new (Submit → New product) | verify | **Launch from a maker's personal account** (company accounts are not allowed). Launch only after checkout is live, so visitors can start. Tagline = tagline block. First comment: founder story + "what's not live yet". |
@@ -104,7 +104,7 @@
 > Hi [name], I'm Rehan, founder of Vectorae by Calendarharvest, so I'm biased. Your list of [category] tools
 > is one of the clearest I've read. If you ever update it: Vectorae is an AI outbound sales tool for agencies
 > and B2B service firms. It researches the market, finds and verifies contacts, writes one-to-one emails, and
-> sends from the user's Gmail only after daily approval (max 100/day). There's a $179 pay-per-booked-meeting
+> sends from the user's Gmail only after daily approval (max 100/day). There's a $109 pay-per-booked-meeting
 > option. It isn't a fit for high-volume sending or LinkedIn automation (not live yet). Facts and pricing:
 > https://www.calendarharvest.com/pricing/. Happy to give you an account to test. No hard feelings if it
 > doesn't fit.

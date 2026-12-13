@@ -64,9 +64,22 @@ def http_detail(exc: HTTPException) -> str:
     return str(detail)
 
 
+# The one sentence both refusals of a sequence tool end with, so a viewer
+# stopped at the coarse gate and an sdr stopped at the finer one are told the
+# same way out (docs/features/sequence-permissions.md).
+SEQUENCE_PERMISSION_MESSAGE = ("Handling sequences needs the owner or a manager of this "
+                               "workspace, or a permission one of them has granted you.")
+
+
 @contextmanager
 def tool_call(*, scope: str = scopes.READ,
-              workspace_id: str | None = None) -> Iterator[ToolCall]:
+              workspace_id: str | None = None,
+              rbac_path: str = "/") -> Iterator[ToolCall]:
+    """`rbac_path` is the REST path this tool's write corresponds to, handed to
+    `rbac.enforce` for a cross-workspace write. A sequence tool passes
+    "/sequences", which is what lets a viewer or sdr holding the
+    `can_manage_sequences` grant through the coarse gate -- as the REST API
+    does for the same person -- and nobody else."""
     token = get_access_token()
     if token is None:
         raise ToolError("Not signed in to Vectorae. Reconnect the Vectorae connector.")
@@ -107,8 +120,23 @@ def tool_call(*, scope: str = scopes.READ,
                     # passes through this one place: a tool added later cannot
                     # miss the check the way whole modules went missing from
                     # the hand-written `all_write_tools` union (M-89).
+                    #
+                    # sequence-permissions (#440) then gave `rbac.enforce` a
+                    # grant argument for sequence paths. This call kept
+                    # passing "/" and no grant, so a viewer the owner HAD
+                    # granted was still refused here, before the tool's own
+                    # `require_can_manage_sequences` could let them in. The
+                    # tool now names its path and the grant is passed, so the
+                    # connector and REST agree again for every role.
                     if scope == scopes.WRITE:
-                        rbac.enforce(ctx.role, "POST", "/")
+                        try:
+                            rbac.enforce(ctx.role, "POST", rbac_path,
+                                         can_manage_sequences=ctx.can_manage_sequences)
+                        except HTTPException as exc:
+                            if rbac.is_sequence_path(rbac_path):
+                                raise ToolError(f"{http_detail(exc)} "
+                                                f"{SEQUENCE_PERMISSION_MESSAGE}") from None
+                            raise
                     owner = db.get(User, ctx.workspace.owner_user_id)
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")

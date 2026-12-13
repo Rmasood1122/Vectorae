@@ -190,6 +190,7 @@ def on_booking_created_impl(session: Session, booking_id: uuid.UUID,
             meta_json={"booking_id": str(booking.id),
                        "booking_page": page.slug,
                        "start_at": _aware(booking.start_at).isoformat(),
+                       "end_at": _aware(booking.end_at).isoformat(),
                        "from_status": previous.value if previous else None},
         ))
         crm_events.on_booking_created(

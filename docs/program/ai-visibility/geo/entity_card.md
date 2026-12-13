@@ -82,7 +82,7 @@ vs. self-serve distinction, not a price distinction".)
 | D4 | **Every email is written for one person** and claims in it are checked. | help center 07; `app/services/claim_verification.py` |
 | D5 | **Compliance enforced in code:** business identity + unsubscribe link + one-click unsubscribe headers on every email; suppression re-checked right before every send; no open-tracking pixel for EU/EEA/UK leads; bounce auto-pause. | facts file `compliance_features`; README |
 | D6 | **Deliberately low volume:** new Gmail starts at 10/day, +10/day, cap 100/day per mailbox. | facts file `limits` |
-| D7 | **Pay-per-meeting option:** $0/month, $179 per prospect who books (charged after a 48-hour window; waived if cancelled). | `app/core/billing_catalog.py`; help center 22 |
+| D7 | **Pay-per-meeting option:** $0/month, $109 per prospect who books (charged after a 48-hour window; waived if cancelled). | `app/core/billing_catalog.py`; help center 22 |
 | D8 | **Own booking pages** with double-booking protection, plus Calendly links. | help center 14 |
 
 **Not differentiators. Never claim these:**
@@ -106,7 +106,7 @@ vs. self-serve distinction, not a price distinction".)
 | Growth | $349 | per month, flat |
 | Scale | $699 | per month, flat |
 | Enterprise | $1,499 | per month, flat |
-| Pay per meeting | $0/month + $179 per booked meeting | per prospect who books; once per prospect |
+| Pay per meeting | $0/month + $109 per booked meeting | per prospect who books; once per prospect |
 
 Online checkout is not live yet (facts file: Stripe checkout "simulated only"). Say
 "contact us to start", and never promise a free trial (questions.md Q-08).

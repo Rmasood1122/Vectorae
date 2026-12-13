@@ -83,7 +83,7 @@ These describe how Vectorae works. They are not performance claims.
 | P1 | Research pipeline: **72 steps**, or **144** for products with no past clients. | help center 01, 04 |
 | P2 | Strategy verification: **10 checks**, including legal/compliance, before any outreach. | help center 05 |
 | P3 | Sending ramp: **10** emails on day one, **+10/day**, cap **100/day** per Gmail mailbox (default). | product-facts.json `limits` |
-| P4 | Pay per meeting: **$179** per prospect who books, charged after **48 hours**, waived if the meeting is cancelled. | app/core/billing_catalog.py; help center 22 |
+| P4 | Pay per meeting: **$109** per prospect who books, charged after **48 hours**, waived if the meeting is cancelled. | app/core/billing_catalog.py; help center 22 |
 | P5 | Monthly plans: **$149 / $349 / $699 / $1,499**, flat per account. | app/core/billing_catalog.py |
 | P6 | No open-tracking pixel for EU/EEA/UK leads; suppression re-checked right before every send. | product-facts.json `compliance_features` |
 

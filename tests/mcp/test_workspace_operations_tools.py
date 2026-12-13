@@ -261,7 +261,13 @@ class TestSequencePermissionsCrossWorkspace:
         result = call_tool(viewer, "activate_sequence_in_workspace",
                            {"sequence_id": str(world.mine.sequence.id),
                             "workspace_id": ws_id}, scope=WRITE)
-        assert "owner" in error_text_safe(result).lower(), result
+        # The coarse rbac.enforce gate in app/mcp/context.py (connector-
+        # actor-attribution) now runs before the tool body, mirroring REST's
+        # own rbac.enforce (app/services/auth.py) exactly: an ungranted
+        # viewer is refused there, with the same "read-only" wording REST
+        # gives for the identical case, before the tool's own finer
+        # "needs the owner or manager" message is ever reached.
+        assert "read-only" in error_text_safe(result).lower(), result
         db_session.refresh(world.mine.sequence)
         assert world.mine.sequence.status is not m.SequenceStatus.ACTIVE
 

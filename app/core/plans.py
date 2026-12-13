@@ -133,7 +133,12 @@ PLANS: dict[str, dict[str, Any]] = {
         "max_strategies": -1,
         # $53/day x 30 = $1,590/mo, under the $1,799 price. Was 150.0 ($4,500/mo).
         "max_ai_spend_usd_per_day": 53.0,
-        "max_leads_per_strategy": 10000,
+        # GAP-PRICE-07 (founder decision, 2026-12-13): was 10,000 -- BELOW
+        # Growth's 100,000, inverting the ladder on the plan's own most-cited
+        # limit (the cheaper tier allowed 10x more leads than the pricier
+        # one). Scale is the top sold tier, so it must allow more than every
+        # tier under it, Growth included.
+        "max_leads_per_strategy": 10_000_000,
         "max_sequence_steps": SEQUENCE_STEP_CAP,
         "channels": ["gmail", "whatsapp", "linkedin", "phone"],
         "ab_testing": True,
