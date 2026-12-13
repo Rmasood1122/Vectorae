@@ -1,5 +1,5 @@
 import { ApiError, api } from "./client";
-import type { SequenceOut } from "./types";
+import type { SequenceOut, SequenceStepOut } from "./types";
 
 /** One email step. `template` is a messaging brief; the server personalizes it
  *  per lead. */
@@ -53,6 +53,43 @@ export function createSequence(
   if (input.campaignDurationDays) body.campaign_duration_days = input.campaignDurationDays;
   if (input.autoEnroll) Object.assign(body, autoEnrollOnBody(input.autoEnroll));
   return api(`/strategies/${strategyId}/sequences`, { body });
+}
+
+// --------------------------------------------------------------------------
+// Sequence editing: name, booking link, step content (sequence-editing)
+// --------------------------------------------------------------------------
+
+/** Rename a sequence and/or change its booking link. Gated server-side to
+ *  owner/manager or a member granted `can_manage_sequences`
+ *  (sequence-permissions); a 403 `sequence_permission_required` means that.
+ *  Takes effect at any status, launched or not -- both are content, read
+ *  when a message renders, not when one is scheduled. `bookingUrl: ""`
+ *  clears it; the server answers 422 for a string that is not a web
+ *  address. */
+export function updateSequenceDetails(
+  sequenceId: string,
+  input: { name?: string; bookingUrl?: string },
+): Promise<SequenceOut> {
+  const body: Record<string, unknown> = {};
+  if (input.name !== undefined) body.name = input.name;
+  if (input.bookingUrl !== undefined) body.booking_url = input.bookingUrl;
+  return api(`/sequences/${sequenceId}`, { method: "PATCH", body });
+}
+
+/** Edit one step's messaging brief and/or its delay. Same permission gate as
+ *  updateSequenceDetails. `template` is content and stays editable at any
+ *  status (it renders per lead at send time); the server refuses changing a
+ *  step's channel/kind once the sequence has launched (a queued message was
+ *  already scheduled against it) -- not offered here. */
+export function updateStepContent(
+  sequenceId: string,
+  stepNo: number,
+  input: { template?: string; delayDays?: number },
+): Promise<SequenceStepOut> {
+  const body: Record<string, unknown> = {};
+  if (input.template !== undefined) body.template = input.template;
+  if (input.delayDays !== undefined) body.delay_days = input.delayDays;
+  return api(`/sequences/${sequenceId}/steps/${stepNo}`, { method: "PATCH", body });
 }
 
 // --------------------------------------------------------------------------

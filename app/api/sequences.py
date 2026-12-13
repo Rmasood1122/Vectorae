@@ -243,15 +243,25 @@ class SequenceCreate(BaseModel):
 
 class SequencePatch(BaseModel):
     """A PARTIAL sequence update: every field optional, nothing defaulted
-    (the StepPatch rule -- a creation model here would be a PUT). Only
-    `auto_enroll` and its duration are changeable today; the two confirmation
-    fields are read when it is being switched ON or its end date changed."""
+    (the StepPatch rule -- a creation model here would be a PUT).
 
+    `name` and `booking_url` (GAP-OUT-14, sequence-editing) are content, not
+    shape: they are read when a message renders, not when one is scheduled,
+    so -- like a step's template (GAP-OUT-05/06) -- they stay editable at
+    any status, launched or not."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    booking_url: str | None = Field(default=None, max_length=500)
     auto_enroll: bool | None = None
     auto_enroll_days: int | None = Field(default=None, ge=1,
                                          le=standing_enrollment.MAX_DAYS)
     auto_enroll_confirmed: bool | None = None
     auto_enroll_text_version: str | None = Field(default=None, max_length=60)
+
+    @field_validator("booking_url")
+    @classmethod
+    def _booking_url_is_a_web_address(cls, value: str | None) -> str | None:
+        return booking_url_or_none(value)
 
 
 class StepOut(StepIn):
@@ -914,6 +924,10 @@ def update_sequence(
 ) -> Sequence:
     """Partially update a sequence. Only the fields you send change.
 
+    `name` and `booking_url` take effect immediately, at any status
+    (sequence-editing; `booking_url` through the same web-address check as
+    creation, `""` clears it).
+
     `auto_enroll: true` switches automatic enrolment ON for
     `auto_enroll_days` (default 30) and needs `auto_enroll_confirmed: true` +
     the current `auto_enroll_text_version` (422
@@ -929,6 +943,12 @@ def update_sequence(
     _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     provided = body.model_dump(exclude_unset=True)
+    if "name" in provided or "booking_url" in provided:
+        if "name" in provided:
+            sequence.name = provided["name"]
+        if "booking_url" in provided:
+            sequence.booking_url = provided["booking_url"]
+        db.commit()
     wanted = provided.get("auto_enroll")
     days = provided.get("auto_enroll_days")
     if wanted is None and days is not None:

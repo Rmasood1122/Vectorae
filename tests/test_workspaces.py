@@ -420,9 +420,10 @@ def test_granted_sdr_and_viewer_can_handle_sequences(client, db_session, team,
                            headers=viewer)
     assert appended.status_code == 201
 
-    # SequencePatch only has auto_enroll fields; {"auto_enroll": False} on a
-    # sequence with it already off is a no-op that still proves the
-    # permission check let the granted sdr through (403 would stop here).
+    # {"auto_enroll": False} on a sequence with it already off is a no-op
+    # (sequence-editing added name/booking_url to SequencePatch, but this
+    # call still proves the permission check let the granted sdr through --
+    # 403 would stop here).
     patched = client.patch(f"/sequences/{seq_id}", json={"auto_enroll": False}, headers=sdr)
     assert patched.status_code == 200
 
@@ -446,3 +447,72 @@ def test_granted_sdr_launches_without_waiting_for_a_manager(client, db_session, 
     assert launched.status_code == 202 and launched.json() == {"enrolled": 3}
     db_session.refresh(seq)
     assert seq.status is m.SequenceStatus.ACTIVE
+
+
+# --------------------------------------------------------------------------
+# sequence-editing: PATCH name/booking_url (GAP-OUT-14) and GET
+# /workspaces/current's can_manage_sequences, gated by the same permission.
+# --------------------------------------------------------------------------
+
+def test_owner_can_rename_and_change_booking_url_at_any_status(client, db_session,
+                                                                 email_sequence):
+    assert email_sequence.status is m.SequenceStatus.ACTIVE   # launched, not just draft
+    resp = client.patch(f"/sequences/{email_sequence.id}",
+                        json={"name": "Renamed", "booking_url": "https://cal.com/me/intro"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["name"] == "Renamed"
+    assert body["booking_url"] == "https://cal.com/me/intro"
+    db_session.refresh(email_sequence)
+    assert email_sequence.name == "Renamed"
+    assert email_sequence.booking_url == "https://cal.com/me/intro"
+
+
+def test_booking_url_rejects_a_non_web_address(client, email_sequence):
+    assert client.patch(f"/sequences/{email_sequence.id}",
+                        json={"booking_url": "not a url"}).status_code == 422
+
+
+def test_blank_booking_url_clears_it(client, db_session, email_sequence):
+    resp = client.patch(f"/sequences/{email_sequence.id}", json={"booking_url": ""})
+    assert resp.status_code == 200 and resp.json()["booking_url"] is None
+    db_session.refresh(email_sequence)
+    assert email_sequence.booking_url is None
+
+
+def test_a_field_left_out_of_the_patch_is_left_alone(client, db_session, email_sequence):
+    before_url = email_sequence.booking_url
+    resp = client.patch(f"/sequences/{email_sequence.id}", json={"name": "Only the name"})
+    assert resp.status_code == 200 and resp.json()["booking_url"] == before_url
+    db_session.refresh(email_sequence)
+    assert email_sequence.name == "Only the name"
+    assert email_sequence.booking_url == before_url
+
+
+def test_ungranted_sdr_cannot_rename_a_sequence(client, team, email_sequence):
+    ws, people = team
+    resp = client.patch(f"/sequences/{email_sequence.id}", json={"name": "Hacked"},
+                        headers=_as(people["sdr"], ws))
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error"] == "sequence_permission_required"
+
+
+def test_granted_sdr_can_rename_a_sequence(client, db_session, team, email_sequence):
+    ws, people = team
+    client.patch(f"/workspaces/current/members/{people['sdr'].id}",
+                json={"can_manage_sequences": True})
+    resp = client.patch(f"/sequences/{email_sequence.id}", json={"name": "SDR renamed it"},
+                        headers=_as(people["sdr"], ws))
+    assert resp.status_code == 200 and resp.json()["name"] == "SDR renamed it"
+
+
+def test_current_workspace_reports_can_manage_sequences(client, team):
+    ws, people = team
+    assert client.get("/workspaces/current").json()["can_manage_sequences"] is True
+    sdr_headers = _as(people["sdr"], ws)
+    assert client.get("/workspaces/current",
+                      headers=sdr_headers).json()["can_manage_sequences"] is False
+    client.patch(f"/workspaces/current/members/{people['sdr'].id}",
+                json={"can_manage_sequences": True})
+    assert client.get("/workspaces/current",
+                      headers=sdr_headers).json()["can_manage_sequences"] is True
