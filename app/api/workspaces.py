@@ -1,7 +1,7 @@
 """Workspaces API (Feature Group 8).
 
     GET    /workspaces                                   every workspace I am in
-    GET    /workspaces/current                           the selected one + my role
+    GET    /workspaces/current                           the selected one + my role/permission
     PATCH  /workspaces/current                           {name?, approval_required?} (owner)
     GET    /workspaces/current/members
     PATCH  /workspaces/current/members/{user_id}         {role?, can_manage_sequences?,
@@ -52,6 +52,9 @@ def _ctx(request: Request, db: Session, user: User) -> workspaces.Context:
 def _workspace_out(ctx: workspaces.Context) -> dict:
     ws = ctx.workspace
     return {"id": str(ws.id), "name": ws.name, "slug": ws.slug, "role": ctx.role,
+            # sequence-editing: so the web app can show its own sequence-edit
+            # controls to a granted sdr/viewer, not only owner/manager.
+            "can_manage_sequences": ctx.can_manage_sequences,
             "is_personal": ws.owner_user_id == ctx.actor.id,
             "approval_required": bool(ws.approval_required),
             "branding": workspaces.branding_out(ws)}

@@ -26,6 +26,7 @@ import { RunPipelineModal } from "@/components/campaigns/RunPipelineModal";
 import { FunnelHeatmap } from "@/components/campaigns/FunnelHeatmap";
 import { ReengagementPanel } from "@/components/campaigns/ReengagementPanel";
 import { SendTimePanel } from "@/components/campaigns/SendTimePanel";
+import { SequenceNameEdit, StepContentEdit } from "@/components/campaigns/SequenceEditPanel";
 import { TemplatesPanel } from "@/components/campaigns/TemplatesPanel";
 import { useAuthStore } from "@/lib/stores/authStore";
 import { SentimentTrend } from "@/components/campaigns/SentimentTrend";
@@ -346,6 +347,8 @@ function SequencesPanel({ strategyId, strategy }: {
                 >
                   Delete
                 </Button>
+                {/* sequence-editing: owner/manager, or a granted sdr/viewer. */}
+                <SequenceNameEdit sequence={seq} />
               </div>
             </CardHeader>
             <CardContent>
@@ -368,7 +371,8 @@ function SequencesPanel({ strategyId, strategy }: {
                         {s.linkedin_action ? " (" + s.linkedin_action + ")" : ""}
                         {s.delay_days > 0 ? " — +" + s.delay_days + "d" : " — day 0"}
                         {s.variant !== "A" ? " [" + s.variant + "]" : ""}
-                      </span>
+                      </span>{" "}
+                      <StepContentEdit sequenceId={seq.id} step={s} />
                       <FollowupSettings sequenceId={seq.id} step={s} />
                     </div>
                   </li>

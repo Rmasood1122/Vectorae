@@ -18,6 +18,9 @@ export interface CurrentWorkspace {
   name: string;
   slug: string;
   role: Role;
+  /** Owner/manager: always true. SDR/viewer: true only once granted
+   *  (sequence-permissions, sequence-editing). */
+  can_manage_sequences: boolean;
   is_personal: boolean;
   approval_required: boolean;
   branding: PublicBranding;
