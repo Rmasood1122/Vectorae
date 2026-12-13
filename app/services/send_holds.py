@@ -68,7 +68,10 @@ NO_SENDER_PREFIX = "no sending account: "
 DAILY_CAP_PREFIX = "daily sending limit: "
 #: Every sender-deferral prefix defined HERE. The send path adds its own
 #: pool-deferral prefix to these when it clears a stale reason.
-SENDER_DEFERRAL_PREFIXES: tuple[str, ...] = (NO_SENDER_PREFIX, DAILY_CAP_PREFIX)
+SENDER_AUTH_PREFIX = "sender not authenticated: "   # GAP-DELIV-01
+
+SENDER_DEFERRAL_PREFIXES: tuple[str, ...] = (NO_SENDER_PREFIX, DAILY_CAP_PREFIX,
+                                             SENDER_AUTH_PREFIX)
 
 NO_SENDER_REASON = (
     f"{NO_SENDER_PREFIX}no active custom SMTP mailbox and no Gmail account is connected. "

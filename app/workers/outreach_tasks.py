@@ -910,6 +910,32 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return _defer_no_sender(session, strategy, message, now)
         if (message.error or "").startswith(_SENDER_DEFERRALS):
             message.error = None   # an earlier deferral's reason no longer applies
+        # GAP-DELIV-01: can a receiving server authenticate mail this channel
+        # sends as this mailbox's domain? 146 emails went out over Gmail from
+        # domains whose SPF authorised Zoho and Outlook instead, were accepted,
+        # and were filed as spam -- 2 opens, 0 replies, and no warning anywhere.
+        #
+        # Placed HERE on purpose: after the account is known, and BEFORE the
+        # SCHEDULED -> SENDING claim further down, so a hold leaves the row
+        # SCHEDULED and needs no rescue out of SENDING (M-85). Deferred to
+        # tomorrow's window, the rule every other sender deferral follows --
+        # kept, never dropped, never failed, and reversible by the operator
+        # turning the setting off. Fails open on a DNS failure; see
+        # app/services/sender_auth.py on why that is not an R-L1 concern.
+        from app.services import sender_auth  # noqa: PLC0415
+
+        unauthenticated = sender_auth.hold_reason(session, account)
+        if unauthenticated is not None:
+            tomorrow = now.astimezone(timezone.utc).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) + timedelta(days=1)
+            message.scheduled_at = engine.next_window_slot(tomorrow, tz, rules.window)
+            message.error = f"{send_holds.SENDER_AUTH_PREFIX}{unauthenticated}"[:2000]
+            _audit(session, strategy, lead, message, "deferred_sender_auth",
+                   extra={"domain": sender_auth.domain_of(
+                       getattr(account, "email_address", None))})
+            session.commit()
+            return "deferred_sender_auth"
         # Part 1 Feature 4: per-mailbox deliverability health. A PAUSED mailbox
         # defers the message to tomorrow's window -- deferred, never dropped,
         # the same rule the daily cap has always followed -- and a THROTTLED
