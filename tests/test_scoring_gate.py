@@ -24,6 +24,7 @@ import inspect
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -34,6 +35,7 @@ from app.services import auth as auth_svc
 from app.services import fpta_scoring
 from app.services import lead_evidence as le
 from app.services import lead_scoring
+from app.services import pain_freshness
 from app.services import scoring_gate as sg
 
 NOW = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)
@@ -178,15 +180,24 @@ def _ev(**newest) -> dict:
     return {"as_of": STAMP, "live_count": len(newest), "newest": newest}
 
 
+# REQUIREMENT CHANGED (M-62), review fix 2: the gate no longer has a window of
+# its own. It used to call 180 days (inclusive) fresh and give a stale problem
+# 3 and a stale timing signal 1, while `pain_freshness` -- the owner's
+# "< 90 days is correct" -- called the same row stale and held the lead back.
+# Now the verdict is `pain_freshness.classify`'s: STRICTLY under 90 days is
+# fresh, and stale scores nothing. The four rows marked "was" are the ones
+# whose expected points changed for that reason and no other.
 @pytest.mark.parametrize("inputs, points, evidence", [
     (_ev(), 0, False),
     (_ev(pain=_iso(1)), 10, True),
-    (_ev(website_problem=_iso(sg.EVIDENCE_FRESH_DAYS)), 10, True),        # on the edge
-    (_ev(website_problem=_iso(sg.EVIDENCE_FRESH_DAYS + 1)), 3, True),     # one day past it
+    (_ev(website_problem=_iso(sg.EVIDENCE_FRESH_DAYS - 1)), 10, True),    # the last fresh day
+    (_ev(website_problem=_iso(sg.EVIDENCE_FRESH_DAYS)), 0, True),         # was 10: on the edge
+    (_ev(website_problem=_iso(sg.EVIDENCE_FRESH_DAYS + 1)), 0, True),     # was 3
+    (_ev(website_problem=_iso(180)), 0, True),                            # the old window
     (_ev(hiring_signal=_iso(2)), 5, True),
-    (_ev(news=_iso(400)), 1, True),
+    (_ev(news=_iso(400)), 0, True),                                       # was 1
     (_ev(pain=_iso(3), funding=_iso(3)), 15, True),
-    (_ev(pain=_iso(900), funding=_iso(3)), 8, True),
+    (_ev(pain=_iso(900), funding=_iso(3)), 5, True),                      # was 8
     (_ev(pain=_iso(900), website_problem=_iso(3)), 10, True),             # the newest counts
     (_ev(tech_stack=_iso(1)), 0, False),                                  # not a scored kind
     (_ev(pain=_iso(-5)), 0, False),                                       # dated after as_of
@@ -196,6 +207,42 @@ def test_live_evidence_rule(inputs, points, evidence):
     got = sg.rule_live_evidence(inputs)
     assert (got[0], got[1]) == (points, evidence)
     assert got[2]
+
+
+def test_the_gate_has_no_window_of_its_own():
+    assert sg.EVIDENCE_FRESH_DAYS == pain_freshness.FRESH_WINDOW_DAYS == 90
+    assert sg.STALE_POINTS == 0
+    assert not hasattr(sg, "PROBLEM_STALE_POINTS") and not hasattr(sg, "TIMING_STALE_POINTS")
+    stale = sg.rule_live_evidence(_ev(pain=_iso(120)))
+    assert stale[0] == 0 and "stale (120 days, not counted)" in stale[2].lower()
+
+
+def test_a_row_its_source_reports_closed_is_not_live_evidence():
+    """`still_open` False is `solved` for `pain_freshness`; the gate used to
+    score it as a fresh timing signal. Also: `fixed_at`, and a re-sighting."""
+    lead = SimpleNamespace(id=uuid.uuid4(), status=m.LeadStatus.VERIFIED, email="p@example.com",
+                           title="Owner", ai_score_factors=None, fpta_reasons_json=None,
+                           fpta_fit=None, fpta_problem=None, fpta_timing=None,
+                           fpta_access=None)
+
+    def row(kind, days, detail=None, fixed=None):
+        return SimpleNamespace(id=uuid.uuid4(), lead_id=lead.id, kind=kind, source="s",
+                               observed_at=NOW - timedelta(days=days), fixed_at=fixed,
+                               detail_json=detail)
+
+    rows = [row(le.HIRING_SIGNAL, 3, {"date_basis": "employer_posted", "still_open": False}),
+            row(le.PAIN, 2, fixed=NOW),
+            row(le.WEBSITE_PROBLEM, 300, {"last_seen_at": (NOW - timedelta(days=4)).isoformat()}),
+            row(le.NEWS, 500)]
+    result = sg.evaluate(lead, rows, NOW)
+    rule = _rule(result, sg.RULE_EVIDENCE)
+    assert rule.inputs["live_count"] == 2                 # the closed and the fixed are out
+    assert rule.inputs["newest"] == {
+        le.NEWS: (NOW - timedelta(days=500)).isoformat(),
+        # The LAST unsolved sighting, not the first one 300 days ago.
+        le.WEBSITE_PROBLEM: (NOW - timedelta(days=4)).isoformat()}
+    assert rule.points == 10
+    assert sg.recompute(result.to_json()) == []
 
 
 def test_the_pass_threshold_boundary():
@@ -213,7 +260,10 @@ def test_the_pass_threshold_boundary():
     under = copy.deepcopy(base)
     under[sg.RULE_EVIDENCE] = _ev(pain=_iso(sg.EVIDENCE_FRESH_DAYS + 1), hiring_signal=_iso(1))
     below = sg.score("lead-a", under, NOW)
-    assert (below.total, below.passed) == (48, False)
+    # REQUIREMENT CHANGED (M-62), review fix 2: a stale problem scored 3, so
+    # this total was 48. Stale now scores nothing: 25 + 15 + 0 + 5 = 45, still
+    # under the threshold, which is what the line is for.
+    assert (below.total, below.passed) == (45, False)
     over = copy.deepcopy(base)
     over[sg.RULE_INDUSTRY] = {"industry_match": 1.0}
     assert sg.score("lead-a", over, NOW).total == 65

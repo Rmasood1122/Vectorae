@@ -29,6 +29,13 @@ Status: built, called by nothing, switched off. No lead is checked by it today.
    own breakdown is never edited. Each one is recorded with the rule id, the correction
    type, the input, before and after, the points before and after, and `right: ai`.
 
+The gate it re-checks is `scoring_gate.VERSION` 2: the `live_evidence` rule takes fresh,
+stale and solved from `app/services/pain_freshness.py` (classify) and scores stale evidence
+0. The verifier's own description of that rule is built from the gate's constants
+(`app/services/gate_verifier.py` (_HOW)), so it cannot state a window the gate does not use.
+A real gate result over real evidence rows is passed through `review` in
+`tests/test_run_pipeline_v2_cross_module.py`.
+
 ## The AI cannot raise a lead from fail to pass on its opinion
 
 The model's words never become points. Every number in the final breakdown comes from

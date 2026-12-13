@@ -202,11 +202,13 @@ _HOW = {
         f"counted, weighted, up to {sg.MAX_FPTA}. A dimension with evidence false or null "
         "counts for nothing by design."),
     sg.RULE_EVIDENCE: (
-        f"the newest pain or website_problem dated on or before as_of gives "
-        f"{sg.PROBLEM_FRESH_POINTS} if {sg.EVIDENCE_FRESH_DAYS} days old or newer, else "
-        f"{sg.PROBLEM_STALE_POINTS}; the newest hiring_signal, funding or news gives "
-        f"{sg.TIMING_FRESH_POINTS} or {sg.TIMING_STALE_POINTS} the same way. A date that "
-        "is not a plain ISO timestamp is not counted."),
+        f"each date under newest is the last time that kind was seen unsolved. The most "
+        f"recent {' or '.join(sg.PROBLEM_KINDS)} gives {sg.PROBLEM_FRESH_POINTS} if it is "
+        f"under {sg.EVIDENCE_FRESH_DAYS} days before as_of, else {sg.STALE_POINTS}; the most "
+        f"recent {', '.join(sg.TIMING_KINDS)} gives {sg.TIMING_FRESH_POINTS} or "
+        f"{sg.STALE_POINTS} the same way. Exactly {sg.EVIDENCE_FRESH_DAYS} days is not fresh. "
+        "A date that is not a plain ISO timestamp, or is more than a day after as_of, is "
+        "not counted."),
 }
 
 _RULES = {rule.rule_id: rule for rule in sg.RULES}
