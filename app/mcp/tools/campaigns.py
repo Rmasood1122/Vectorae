@@ -86,7 +86,8 @@ def audit(call: ToolCall, tool: str, *, target_type: str, target_id, outcome: st
     if detail:
         details["detail"] = detail[:300]
     security_audit.record(call.db, action=security_audit.MCP_TOOL_PREFIX + tool,
-                          user_id=call.user.id, owner_user_id=call.user.id,
+                          user_id=(call.actor or call.user).id,
+                          owner_user_id=call.user.id,
                           target_type=target_type, target_id=target_id, details=details)
     call.db.commit()
 
