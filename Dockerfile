@@ -50,8 +50,22 @@ WORKDIR /code
 # what the card's system font stack resolves to in a slim image -- with no font
 # installed at all, every tile renders blank. Cairo is deliberately NOT here:
 # WeasyPrint dropped it in v53.
+#
+# ca-certificates matters here specifically because app/services/smtp_channel.py
+# (every custom SMTP send and the "Test" button's health_check) calls raw
+# smtplib + ssl.create_default_context() with no cafile/capath of its own, which
+# falls back to OpenSSL's OS default trust store at /etc/ssl/certs. Without this
+# package that directory is empty, so every STARTTLS/TLS handshake to every real
+# mail server fails cert verification -- universally, for any provider, not just
+# a misconfigured one -- while the rest of the app's outbound HTTPS (httpx /
+# requests, used for Anthropic, Hunter, Apollo, Gmail, Graph) keeps working
+# because those bundle their own certifi CA bundle instead of using the OS
+# store. health_check()'s broad except turns that into the same generic "SMTP
+# connection failed -- check host, port, credentials and TLS setting", which
+# reads like a user configuration mistake and is not one.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
+        ca-certificates \
         libpango-1.0-0 \
         libpangoft2-1.0-0 \
         libharfbuzz0b \
