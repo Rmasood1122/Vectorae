@@ -248,6 +248,53 @@ def evaluate(db: Session, lead: Lead, subject: str | None, body: str | None,
 # --------------------------------------------------------------------------
 
 
+#: Trigger recorded when the gate itself failed. Not one of the evidence
+#: triggers in `evaluate` -- it says the system could not decide, so a person
+#: must. Registered here so the queue can render it like any other reason.
+REVIEW_SYSTEM_ERROR = "review_system_error"
+
+#: Written on a message the gate deferred, so the lead timeline can say why
+#: this step has not gone out yet.
+DEFERRED_ERROR = "send review unavailable: holding rather than sending unreviewed copy"
+
+REVIEW_SYSTEM_ERROR_DETAIL = (
+    "The review system failed while checking this message, so nothing about it "
+    "was checked. Read the copy and approve or reject it by hand."
+)
+
+
+def _record_system_error(db: Session, lead: Lead, message: Message,
+                         subject: str | None, body: str | None) -> SendReview | None:
+    """Write a PENDING review for a message the gate could not decide.
+
+    Runs AFTER the gate has rolled back, in a transaction of its own, and
+    deliberately does NOT go through `review_for` -- the lookup is one of the
+    things that may have broken. Returns the row, or None when even this
+    fails, which is what makes the caller defer instead of hold.
+    """
+    try:
+        existing = db.execute(select(SendReview).where(
+            SendReview.message_id == message.id)).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        review = SendReview(message_id=message.id, lead_id=lead.id,
+                            user_id=_owner_id(db, lead), status=PENDING,
+                            triggers_json=[{"code": REVIEW_SYSTEM_ERROR,
+                                            "detail": REVIEW_SYSTEM_ERROR_DETAIL}])
+        _snapshot(review, subject, body, content_hash(subject, body))
+        db.add(review)
+        db.commit()
+        return review
+    except Exception:  # noqa: BLE001 -- the last resort before deferring
+        logger.exception("could not record a review for message %s",
+                         getattr(message, "id", None))
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
 def _owner_id(db: Session, lead: Lead):
     strategy = db.get(Strategy, lead.strategy_id)
     product = db.get(Product, strategy.product_id) if strategy else None
@@ -270,9 +317,23 @@ def gate(db: Session, lead: Lead, message: Message, subject: str | None,
       {"action": "hold",  "review": SendReview}          held for approval
       {"action": "cancel","reason": str}                 a reviewer rejected it
 
-    Never raises. On any internal failure it returns "send": a broken review
-    system must not silently stop outreach, and the triggers are a safety net
-    over an already-compliant pipeline, not the compliance layer itself.
+      {"action": "defer", "reason": str}                 try again later
+
+    Never raises. On an internal failure it FAILS CLOSED: the message is held
+    for a person, with a PENDING review written in a transaction of its own so
+    it is visible in the queue and can be approved or rejected by hand (the
+    gate has just rolled its own transaction back, so that row has to be
+    written deliberately -- a hold with no row could never be decided). If even
+    that cannot be written it returns "defer", so the message goes back to the
+    send queue rather than to the prospect.
+
+    This reverses the earlier rule, which returned "send" on any failure on the
+    grounds that "a broken review system must not silently stop outreach" and
+    that the triggers were "a safety net over an already-compliant pipeline,
+    not the compliance layer itself". That premise no longer holds: three of
+    the first twelve delivered emails carried false claims, so the queue is the
+    last thing between generated words and a prospect. Stopping outreach is
+    recoverable and visible; an unreviewed send is neither.
     """
     now = now or _now()
     try:
@@ -308,13 +369,17 @@ def gate(db: Session, lead: Lead, message: Message, subject: str | None,
         _notify(db, review, lead)
         return {"action": "hold", "review": review}
     except Exception:  # noqa: BLE001 -- see the docstring
-        logger.exception("send review gate failed for message %s — sending",
+        logger.exception("send review gate failed for message %s — holding",
                          getattr(message, "id", None))
         try:
             db.rollback()
         except Exception:  # noqa: BLE001
             pass
-        return {"action": "send", "subject": subject, "body": body}
+        review = _record_system_error(db, lead, message, subject, body)
+        if review is not None:
+            return {"action": "hold", "review": review}
+        return {"action": "defer",
+                "reason": "the review system is unavailable"}
 
 
 def _snapshot(review: SendReview, subject: str | None, body: str | None, digest: str) -> None:

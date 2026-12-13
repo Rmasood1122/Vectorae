@@ -6,7 +6,8 @@ The properties that matter:
   * what the reviewer approved is exactly what transmits, even when the next
     render produces different words (rendering is a model call),
   * a reviewer can fix the copy, not only veto it,
-  * a broken review system fails OPEN: it must not silently stop outreach.
+  * a broken review system fails CLOSED: it holds for a person rather than
+    transmitting copy nobody approved (see tests/test_send_review_fail_closed.py).
 """
 
 from __future__ import annotations
@@ -287,13 +288,20 @@ class TestGate:
         assert decision["action"] == "cancel"
         assert "Wrong moment" in decision["reason"]
 
-    def test_the_gate_fails_open_when_it_breaks(self, db_session, lead, email_sequence,
-                                                monkeypatch):
+    def test_the_gate_fails_closed_when_it_breaks(self, db_session, lead, email_sequence,
+                                                  monkeypatch):
+        """CHANGED REQUIREMENT. This asserted "send": a broken review system
+        was not to stop outreach, because the triggers were a safety net over
+        an already-compliant pipeline. Three of the first twelve delivered
+        emails carried false claims, so the queue is now the last thing between
+        generated words and a prospect, and an unchecked message is held for a
+        person instead. Visibility and recovery are pinned in
+        tests/test_send_review_fail_closed.py."""
         monkeypatch.setattr(send_review, "review_for",
                             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db gone")))
         message = _message(db_session, email_sequence, lead)
         assert send_review.gate(db_session, lead, message, "s", "b",
-                                now=NOW)["action"] == "send"
+                                now=NOW)["action"] == "hold"
 
 
 class TestDecisions:

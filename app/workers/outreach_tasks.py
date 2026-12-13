@@ -1247,6 +1247,18 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 message.error = None
                 session.commit()
                 return "held_for_review"
+            if decision["action"] == "defer":
+                # The gate could not decide AND could not record a review, so
+                # nobody can approve this message yet. Back to the send queue
+                # (M-85: a hold placed after the render must reset SENDING, or
+                # the row is stranded and never dispatched again) to be retried
+                # on the next sweep, rather than transmitted unreviewed.
+                message.status = MessageStatus.SCHEDULED
+                message.error = send_review.DEFERRED_ERROR
+                message.scheduled_at = now + timedelta(
+                    minutes=settings.beat_sweep_minutes or 30)
+                session.commit()
+                return "deferred_review_unavailable"
             if decision["action"] == "cancel":
                 message.status = MessageStatus.CANCELLED
                 message.error = f"{send_review.REJECTED_ERROR_PREFIX}{decision['reason']}"
@@ -1264,6 +1276,16 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 outbound.body = decision["body"]
                 message.subject = decision["subject"]
                 message.body = decision["body"]
+                # The HTML twin was built by _render_email_outbound from the
+                # words this edit has just replaced. Leaving it alone sends the
+                # reviewer's text in the part few people read and the original
+                # AI text in the part most people see -- open tracking is on by
+                # default outside the EU/EEA/UK, which is exactly where the
+                # twin exists. Rebuilt only when there already was one, so this
+                # never adds a pixel where tracking is off.
+                if (outbound.metadata or {}).get("html_body"):
+                    outbound.metadata["html_body"] = _html_twin(
+                        session, lead, message, decision["body"])
                 session.commit()
 
         # ---- F05: forbidden phrases, over the words that will ACTUALLY go
@@ -1548,6 +1570,27 @@ def _audit(session: Session, strategy: Strategy, lead: Lead, message: Message,
         logger.exception("compliance audit for message %s failed", message.id)
 
 
+def _html_twin(session: Session, lead: Lead, message: Message,
+               body: str) -> str | None:
+    """The HTML part of `body`, carrying the open pixel, or None when tracking
+    is off for this lead (EU/EEA/UK included).
+
+    One rule for every HTML twin: the first render builds it, and a reviewer's
+    edit rebuilds it from the approved words. Both call this, so the two parts
+    of the mail cannot say different things.
+    """
+    from app.services import open_tracking  # noqa: PLC0415
+
+    if not open_tracking.tracking_enabled(session, lead):
+        return None
+    # Feature A2: links in the HTML twin go through the click redirect when
+    # click tracking is on (off by default -- link rewriting is a spam signal).
+    click = ((lambda url: open_tracking.click_url(message.id, url))
+             if open_tracking.click_tracking_enabled(session, lead) else None)
+    return open_tracking.html_body(body, open_tracking.pixel_url(message.id),
+                                   click_url=click)
+
+
 def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
                            sequence: Sequence, message: Message,
                            now: datetime | None = None,
@@ -1612,13 +1655,9 @@ def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
     from app.services import open_tracking  # noqa: PLC0415
 
     metadata = {}
-    if open_tracking.tracking_enabled(session, lead):
-        # Feature A2: links in the HTML twin go through the click redirect when
-        # click tracking is on (off by default -- link rewriting is a spam signal).
-        click = ((lambda url: open_tracking.click_url(message.id, url))
-                 if open_tracking.click_tracking_enabled(session, lead) else None)
-        metadata["html_body"] = open_tracking.html_body(
-            body, open_tracking.pixel_url(message.id), click_url=click)
+    twin = _html_twin(session, lead, message, body)
+    if twin is not None:
+        metadata["html_body"] = twin
     return OutboundMessage(
         message_id=str(message.id),
         lead_id=str(lead.id),
