@@ -718,3 +718,86 @@ def prompt_context(lead: Lead) -> str:
     lines = [(label, _without_phones(value)) for label, value in lines]
     body = "\n".join(f"{label}: {value}" for label, value in lines if value)
     return prompt_safety.block(body) if body else ""
+
+
+# --------------------------------------------------------------------------
+# The run's own view of a batch (docs/features/run-pipeline-v2-website-stage.md)
+# The sweep above picks leads across every active strategy; the stage in the
+# run asks which leads OF THIS BATCH still have no record, and how many of
+# them it may open.
+# --------------------------------------------------------------------------
+
+#: The per-batch fetch budget an operator sets. 0 = off (M-82: a negative
+#: cannot be stored, and 0 is what every numeric setting there means by
+#: "off"). Named here, not at each reader, so one grep finds every use.
+STAGE_BUDGET_SETTING = "website_stage_fetch_budget"
+#: A ceiling the setting cannot exceed, whatever an operator types: five
+#: fetches a lead at most, so this bounds one batch's network work.
+STAGE_BUDGET_CEILING = 500
+
+
+def whole_number(value, default: int) -> int:
+    """A stored integer setting, read defensively. A hand edit or a migration
+    can leave a bool or a negative behind, which `_coerce` would refuse
+    (M-82): fall back to the DEFAULT, never to "unlimited"."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return default
+    return value
+
+
+def batch_due_lead_ids(db: Session, batch_id, *, now: datetime, refresh_days: int,
+                       limit: int) -> list:
+    """Up to `limit` leads OF THIS BATCH to open, oldest first: a domain on
+    record, no fresh record, not dropped. Scoped by `batch_id`, a batch of ONE
+    strategy of one owner, so no other tenant's lead can be returned (R-C4).
+    The sweep's campaign-state filter is deliberately NOT repeated: the run
+    was started for this batch, and nothing here sends."""
+    domain = Lead.enrichment_json["company_domain"].as_string()
+    fetched = Lead.enrichment_json[(KEY, "fetched_at")].as_string()
+    cutoff = _cutoff(now, refresh_days)
+    not_fresh = fetched.is_(None) if cutoff is None else or_(fetched.is_(None),
+                                                             fetched < cutoff)
+    rows = db.execute(
+        select(Lead.id)
+        .where(Lead.batch_id == batch_id,
+               Lead.status != LeadStatus.DROPPED,
+               domain.is_not(None), domain != "", not_fresh)
+        .order_by(Lead.created_at, Lead.id)
+        .limit(limit)
+    ).scalars().all()
+    return list(rows)
+
+
+def batch_opened_count(db: Session, batch_id) -> int:
+    """How many leads of this batch already hold a website record.
+
+    This is what makes the per-batch budget hold ACROSS handovers and runs
+    without a counter column: a lead that was opened carries the proof, so
+    `budget - opened` is how many more the batch may open. Counting records
+    rather than fetches also means a record copied from a same-owner lead for
+    the same domain (`settle`) spends budget: the stricter reading."""
+    fetched = Lead.enrichment_json[(KEY, "fetched_at")].as_string()
+    return int(db.execute(
+        select(func.count(Lead.id))
+        .where(Lead.batch_id == batch_id, fetched.is_not(None))
+    ).scalar_one() or 0)
+
+
+def batch_not_opened(db: Session, batch_id, *, now: datetime,
+                     refresh_days: int) -> dict:
+    """How many leads of this batch were NOT opened, and why.
+
+    `not_opened`: a domain on record and no fresh record, so the budget, the
+    time share or the chunk stopped short of them. `no_domain`: nothing to
+    open at all, which is P6.3's question, not this stage's. The owner asked
+    for EVERY website, so a run says what it left."""
+    pending = len(batch_due_lead_ids(db, batch_id, now=now, refresh_days=refresh_days,
+                                    limit=STAGE_BUDGET_CEILING + 1))
+    domain = Lead.enrichment_json["company_domain"].as_string()
+    without = db.execute(
+        select(func.count(Lead.id))
+        .where(Lead.batch_id == batch_id,
+               Lead.status != LeadStatus.DROPPED,
+               or_(domain.is_(None), domain == ""))
+    ).scalar_one()
+    return {"not_opened": pending, "no_domain": int(without or 0)}

@@ -25,6 +25,7 @@ import uuid
 from datetime import datetime, timezone
 
 from celery import chain
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1160,6 +1161,113 @@ def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
     return asked
 
 
+#: The same two bounds the find and verify stages carry: a batch of hundreds
+#: of leads cannot be read inside one task, and one pass over the whole batch
+#: before the next pass is what M-92 says cannot finish and cannot resume.
+WEBSITE_TIME_SHARE = 0.6
+WEBSITE_CHUNK = 100
+WEBSITE_TASK_NAME = "leadpilot.leads.websites"
+
+
+def read_lead_websites_impl(session: Session, batch_id: uuid.UUID) -> dict:
+    """Open the website of every lead of this batch that has a domain, one
+    lead completely before the next.
+
+    Spec: docs/features/run-pipeline-v2-website-stage.md carries the
+    reasoning. In short: this stage changes no lead status and no `BatchStage`
+    (no migration), calls no model and sends nothing; it cannot fail the batch
+    (`lead_website.read` makes every failure a stored status, and one lead's
+    exception is caught below -- a batch FAILED for an unreachable website
+    would stop the strategy being sourced, GAP-LV-18); and it reads no circuit
+    breaker because every fetch is to a DIFFERENT host through `safe_fetch`,
+    which has no breaker and no shared quota, so M-90 lands here as "store one
+    site's refusal and move to the next lead".
+    """
+    from app.services import lead_website, system_settings  # noqa: PLC0415
+
+    batch = session.get(LeadBatch, batch_id)
+    if batch is None:
+        return {"skipped": "no_batch"}
+    if system_settings.get(session, "website_reader_enabled") is not True:
+        # Unchanged default (False): moving a paid, network-touching path into
+        # the click is an operator's decision, not a deploy's (M-81). The flag
+        # is settable in /admin/settings with no deploy.
+        return {"skipped": "disabled"}
+    defaults = system_settings.DEFAULTS
+    refresh_days = lead_website.whole_number(
+        system_settings.get(session, "website_reader_refresh_days"),
+        defaults["website_reader_refresh_days"][0])
+    budget = min(
+        lead_website.whole_number(
+            system_settings.get(session, lead_website.STAGE_BUDGET_SETTING),
+            defaults[lead_website.STAGE_BUDGET_SETTING][0]),
+        lead_website.STAGE_BUDGET_CEILING)
+    now = _heartbeat_now()
+    if budget <= 0:
+        # 0 is off: nothing fetched and no lead changed, but the run still
+        # says how many it left (the owner asked for EVERY website).
+        return {"skipped": "zero_budget",
+                **lead_website.batch_not_opened(session, batch_id, now=now,
+                                                refresh_days=refresh_days)}
+
+    # The budget is a bound on the BATCH, not on one run: a handover must not
+    # be able to spend it again. The leads that already hold a record carry
+    # the proof of what was spent, so no counter column is needed.
+    remaining = budget - lead_website.batch_opened_count(session, batch_id)
+    if remaining <= 0:
+        return {"read": 0, "ok": 0, "copied": 0, "errors": 0,
+                **lead_website.batch_not_opened(session, batch_id, now=now,
+                                                refresh_days=refresh_days)}
+    take = min(remaining, WEBSITE_CHUNK)
+    lead_ids = lead_website.batch_due_lead_ids(
+        session, batch_id, now=now, refresh_days=refresh_days, limit=take + 1)
+    more_after_chunk = remaining > take and len(lead_ids) > take
+    lead_ids = lead_ids[:take]
+
+    deadline = _clock() + settings.pipeline_step_timeout_seconds * WEBSITE_TIME_SHARE
+    counts = {"read": 0, "ok": 0, "copied": 0, "errors": 0}
+    for index, lead_id in enumerate(lead_ids):
+        if index and _clock() >= deadline:
+            # The first lead is always settled, so a handover cannot loop
+            # without progress. `after` is not needed: the stored record IS
+            # the cursor -- a settled lead no longer matches the query (M-92).
+            raise StageIncomplete(lead_id, counts)
+        try:
+            lead = session.get(Lead, lead_id)
+            if lead is None or lead.status is LeadStatus.DROPPED:
+                continue
+            outcome = lead_website.settle(session, lead, now=now,
+                                          refresh_days=refresh_days)
+            # The heartbeat, per lead: a long read must not read as stalled
+            # (M-107). Written explicitly -- `onupdate` does not fire when no
+            # column of the batch changed.
+            batch.updated_at = now
+            session.commit()
+        except SoftTimeLimitExceeded:
+            # Out of time mid-lead: nothing of this lead is stored, the leads
+            # before it are committed, and a later run starts with this one.
+            session.rollback()
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one site never stops a batch
+            session.rollback()
+            counts["errors"] += 1
+            # The class only: the text can quote a URL or a page (ERRORS.md §5).
+            logger.error("website stage: lead %s could not be settled (%s)",
+                         lead_id, type(exc).__name__)
+            continue
+        if outcome == "copied":
+            counts["copied"] += 1
+        else:
+            counts["read"] += 1
+            counts["ok"] += outcome == lead_website.OK
+    if more_after_chunk:
+        raise StageIncomplete(lead_ids[-1] if lead_ids else batch_id, counts)
+    counts.update(lead_website.batch_not_opened(session, batch_id, now=now,
+                                               refresh_days=refresh_days))
+    logger.info("website stage finished for batch %s: %s", batch_id, counts)
+    return counts
+
+
 def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
                              resume: bool = False) -> dict:
     """Close the batch and score its leads. `resume=True` (a re-run of a
@@ -1383,6 +1491,18 @@ def verify_emails(self, _prev=None, *, batch_id: str, after: str | None = None):
         raise self.replace(verify_emails.s(batch_id=batch_id, after=str(more.after)))
 
 
+@celery_app.task(name=WEBSITE_TASK_NAME, bind=True, max_retries=3)
+def read_lead_websites(self, _prev=None, *, batch_id: str):
+    """Open every lead's own website, one lead at a time. Handed over as
+    find_emails is: no cursor, because the stored record is the cursor -- a
+    lead already read no longer matches the query (M-92). `replace()` keeps
+    the rest of the chain, so finalize still follows."""
+    try:
+        return _run_stage(read_lead_websites_impl, batch_id, self)
+    except StageIncomplete:
+        raise self.replace(read_lead_websites.s(batch_id=batch_id))
+
+
 @celery_app.task(name="leadpilot.leads.finalize", bind=True, max_retries=3)
 def finalize_lead_batch(self, _prev=None, *, batch_id: str, resume: bool = False):
     def impl(session: Session, bid: uuid.UUID) -> dict:
@@ -1504,13 +1624,26 @@ def start_recovery_chain(batch_id: str):
 
 
 def start_lead_chain(batch_id: str):
-    """Enqueue the full sourcing chain for a batch."""
+    """Enqueue the full sourcing chain for a batch.
+
+    The website stage sits AFTER verify and BEFORE finalize: the company
+    domain it needs is put on the lead by the find-emails stage, and finalize
+    is the stage that closes the batch and scores it, so reading the sites
+    before it keeps the batch open while the reading happens. It is a no-op
+    while `website_reader_enabled` is off, which is the default, so this
+    changes nothing about an existing deployment's run
+    (docs/features/run-pipeline-v2-website-stage.md).
+
+    The import, resume and recovery chains above are deliberately NOT changed
+    (R-C1): each finishes one stalled thing cheaply, and adding a network
+    stage to them is a separate decision."""
     return chain(
         source_leads.s(batch_id),
         enrich_leads.s(batch_id=batch_id),
         qualify_leads.s(batch_id=batch_id),
         find_missing_emails.s(batch_id=batch_id),
         verify_emails.s(batch_id=batch_id),
+        read_lead_websites.s(batch_id=batch_id),
         finalize_lead_batch.s(batch_id=batch_id),
     ).apply_async()
 

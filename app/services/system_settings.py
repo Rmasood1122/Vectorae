@@ -597,6 +597,14 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                                      "one hourly run. 0 = none."),
     "website_reader_refresh_days": (30, "Days before a lead's website is read "
                                     "again. 0 = read once, never again."),
+    # The same reader as a stage of the lead run
+    # (docs/features/run-pipeline-v2-website-stage.md). Gated by
+    # website_reader_enabled above, so this bounds the stage rather than
+    # switching it on: the stage reads nothing while the reader is off.
+    "website_stage_fetch_budget": (100, "Most leads of one lead batch whose "
+                                   "website the run opens. 0 = open none; the "
+                                   "run then reports every lead it did not "
+                                   "open and changes no lead."),
     # Monthly lead target (docs/features/monthly-lead-target.md). OFF by
     # default: while off a strategy's stored target paces nothing and lead
     # sourcing runs at its fixed size, as before.

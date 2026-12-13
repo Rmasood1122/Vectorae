@@ -689,8 +689,15 @@ class TestPromptContext:
         assert lead_website.prompt_context(failed) == ""
 
     def test_it_is_wired_into_no_prompt_and_no_score(self):
-        """This round stores facts only. A caller appearing is a founder
-        decision (page text is untrusted; a score change re-ranks leads)."""
+        """Still no prompt and no score. The ALLOWLIST grew by one on
+        2026-12-13 and the requirement that changed is P6.1 of
+        docs/program/run-pipeline-v2/STEPS.yaml: the reader also runs as a
+        stage of the lead run, per batch
+        (docs/features/run-pipeline-v2-website-stage.md). That caller stores
+        facts exactly as the hourly sweep does -- it calls no model, reads no
+        score and sends nothing -- so what this test exists to protect is
+        unchanged: a prompt or a scoring caller still cannot appear without
+        turning this red. `prompt_context` remains called by nobody."""
         from pathlib import Path
 
         root = Path(lead_website.__file__).resolve().parents[1]
@@ -698,7 +705,13 @@ class TestPromptContext:
         users = [str(path.relative_to(root)) for path in root.rglob("*.py")
                  if uses.search(path.read_text(encoding="utf-8"))
                  or path.name == "lead_website.py"]
-        assert sorted(users) == ["services/lead_website.py", "workers/website_tasks.py"]
+        assert sorted(users) == ["services/lead_website.py",
+                                 "workers/lead_tasks.py",
+                                 "workers/website_tasks.py"]
+        prompt_users = [str(path.relative_to(root)) for path in root.rglob("*.py")
+                        if "lead_website.prompt_context" in path.read_text(encoding="utf-8")
+                        and path.name != "lead_website.py"]
+        assert prompt_users == []
 
 
 # --------------------------------------------------------------------------
