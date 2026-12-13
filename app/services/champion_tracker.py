@@ -110,6 +110,13 @@ LEFT = "left"
 DISPUTED = "disputed"          # the provider still reports a move a person dismissed
 # role-check outcomes that change no state
 NOT_FOUND = "not_found"
+#: The lead source structurally cannot return a person, so there is nothing to
+#: compare and `not_found` would be a lie. A business-registry row names a
+#: company, not a human: DatasetLeadSource.enrich returns an `organization`
+#: block and no `person`, and `read_person` needs a `person`. Since #399 made
+#: sourcing dataset-only that was EVERY lead -- a budget unit and a ledger row
+#: each, re-spent every 7 days, for an answer that cannot exist.
+UNSUPPORTED_SOURCE = "unsupported_source"
 INCONCLUSIVE = "inconclusive"
 ERROR = "error"
 BUDGET_EXHAUSTED = "budget_exhausted"
@@ -675,6 +682,17 @@ def reverify(db: Session, lead: Lead, source, verifier=None, *, trigger: str,
                         last_outcome=BUDGET_EXHAUSTED)
         db.commit()
         return {"outcome": BUDGET_EXHAUSTED, "released": 0}
+
+    # A source with no person records is asked nothing. Checked BEFORE the
+    # budget and before `enrich`, because the limit is structural: re-asking
+    # weekly can never change the answer, so no retry is scheduled either.
+    # Defaults to True, so every existing adapter is untouched.
+    if not getattr(source, "provides_person", True):
+        _set_role_check(lead, attempted_at=now, retry_after=None,
+                        last_outcome=UNSUPPORTED_SOURCE,
+                        source=getattr(source, "provider", "lead_source"))
+        db.commit()
+        return {"outcome": UNSUPPORTED_SOURCE, "released": 0}
 
     raw = _raw_for(lead, source)
     if raw is None:

@@ -38,7 +38,7 @@ import re
 import uuid as uuid_module
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Lead, LeadStatus, Message, MessageStatus, Product, Strategy
@@ -615,10 +615,17 @@ def rescore_strategy(session: Session, strategy: Strategy, user, *,
 def score_for_enrollment(session: Session, lead_ids: list, now: datetime | None = None) -> int:
     """The enrollment hook (app/services/sequence_engine.enroll_leads).
 
-    Scores only leads that have never been scored -- re-enrolling a prospect
-    must not silently overwrite a score a person has already read and acted
-    on. Never raises: the enrollment has already been decided by the time
-    this runs, and a scoring failure must not undo it.
+    Scores leads that have never been scored, AND leads whose stored score is
+    baseline-only (`fpta_method == "heuristic"`). Re-enrolling a prospect must
+    not silently overwrite a score a person has already read and acted on --
+    but a heuristic-only score is not that. It is either the ranking pass's
+    automatic baseline (outreach_segment.score_for_ranking, no model call) or a
+    model attempt that failed, and both should be refined once the lead is
+    actually enrolled. A score the model did reach is "model" or "mixed" and is
+    left alone.
+
+    Never raises: the enrollment has already been decided by the time this
+    runs, and a scoring failure must not undo it.
     """
     try:
         ids = [i if isinstance(i, uuid_module.UUID) else uuid_module.UUID(str(i))
@@ -626,7 +633,9 @@ def score_for_enrollment(session: Session, lead_ids: list, now: datetime | None 
         if not ids:
             return 0
         leads = session.execute(
-            select(Lead).where(Lead.id.in_(ids), Lead.fpta_scored_at.is_(None))
+            select(Lead).where(Lead.id.in_(ids),
+                               or_(Lead.fpta_scored_at.is_(None),
+                                   Lead.fpta_method == "heuristic"))
         ).scalars().all()
         if not leads:
             return 0

@@ -85,6 +85,11 @@ class DatasetLeadSource(LeadSource):
             require_business=self.require_business)
         return [record_to_raw(r) for r in records]
 
+    #: A business-registry row names a company, never a person, so this source
+    #: cannot answer a champion/decision-maker role check. champion_tracker
+    #: reads this and spends nothing rather than recording a false `not_found`.
+    provides_person = False
+
     def enrich(self, lead: RawLead) -> EnrichedLead:
         # state and postal_code travel with the city: the United States is a
         # multi-zone country, so a payload naming only the country cannot give

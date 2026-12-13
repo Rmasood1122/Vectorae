@@ -36,7 +36,10 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from app.db.models import Lead
+from app.core.logging import get_logger
+from app.db.models import Lead, Strategy
+
+logger = get_logger(__name__)
 
 #: Admin settings (app/services/system_settings.py holds the defaults).
 SEGMENT_SETTING = "outreach_segment_max_recipients"
@@ -117,6 +120,47 @@ def cap_per_company(leads: list[Lead], limit: int | None) -> list[Lead]:
         seen[key] = seen.get(key, 0) + 1
         kept.add(id(lead))
     return [lead for lead in leads if id(lead) in kept]
+
+
+def score_for_ranking(session: Session, leads: list[Lead]) -> int:
+    """Give every unscored candidate its deterministic F-P-T-A baseline, so
+    `_rank` has real numbers to order by. Returns how many were scored.
+
+    `_rank` orders on `lead.fpta_overall` with NULL last, and the only
+    automatic scorer -- `fpta_scoring.score_for_enrollment` -- runs from
+    `sequence_engine.enroll_leads`, AFTER this module has already chosen who to
+    enrol. So the ranker read None for every candidate, every lead tied, the
+    order fell through to arrival order, and the score landed on leads that had
+    already been picked arbitrarily: the score never reached the decision it
+    exists for.
+
+    `use_model=False` is the point. Scoring the whole candidate pool rather
+    than the chosen few must not multiply model spend, so the ranking pass is
+    the deterministic baseline only -- no model call, nothing a spend cap can
+    refuse, nothing to meter. The model pass still happens at enrollment, which
+    upgrades a baseline-only score (fpta_scoring.score_for_enrollment).
+
+    Deliberately NOT called from `select_for`: `explain()` runs that to preview
+    a sweep for the UI and the launch record and promises it does not write.
+    The enrolling callers score first, then select.
+    """
+    from app.services import fpta_scoring  # noqa: PLC0415
+
+    pending = [lead for lead in leads if lead.fpta_scored_at is None]
+    if not pending:
+        return 0
+    strategy = session.get(Strategy, pending[0].strategy_id)
+    if strategy is None:
+        return 0
+    try:
+        return fpta_scoring.score_leads(session, strategy, pending, use_model=False)
+    except Exception:  # noqa: BLE001 -- ranking is an improvement, never a gate
+        logger.exception("ranking-pass scoring failed for strategy %s", strategy.id)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
 
 
 def select_for(session: Session, leads: list[Lead]) -> list[Lead]:

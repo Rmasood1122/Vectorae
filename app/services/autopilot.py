@@ -1224,6 +1224,11 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     # pool() excludes the enrolled, so the remainder is the next sweep's pool.
     from app.services import outreach_segment  # noqa: PLC0415
 
+    # Score the POOL before ranking it: _rank orders on fpta_overall and the
+    # only automatic scorer runs after enrollment, so without this every
+    # candidate ranks as unscored and the segment is arrival order. No model
+    # call (outreach_segment.score_for_ranking).
+    outreach_segment.score_for_ranking(db, leads)
     segment = outreach_segment.select_for(db, leads)
     if len(segment) != len(leads):
         # Logged, not stored: "only 50 of 542 enrolled" is the first question

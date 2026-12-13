@@ -1002,6 +1002,11 @@ def _run(db: Session, strategy: Strategy, now: datetime, result: dict) -> dict:
         per_sequence[sequence.id] = {lead.id for lead in mine}
         eligible_ids.update(lead.id for lead in mine)
     eligible = [lead for lead in candidates if lead.id in eligible_ids]
+    # Score the POOL before ranking it: _rank orders on fpta_overall and the
+    # only automatic scorer runs after enrollment, so without this every
+    # candidate ranks as unscored and the segment is arrival order. No model
+    # call (outreach_segment.score_for_ranking).
+    outreach_segment.score_for_ranking(db, eligible)
     segment = outreach_segment.select_for(db, eligible)
     held_back = len(eligible) - len(segment)
     result["held_back"] = held_back
