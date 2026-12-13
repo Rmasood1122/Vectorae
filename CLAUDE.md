@@ -131,7 +131,7 @@ Missing items ⇒ the work is NOT VERIFIED.
 ## Skills, commands and agents in this repo
 Skills (`.claude/skills/`): `tdd-refactor`, `grill-me`, `security-audit`, `bundle-optimizer`,
 `accessibility-check`, `doc-sync`, `migration-helper`, `perf-profiler`, `sql-explain`,
-`leadpilot-outbound` (customer-data connector skill).
+`leadpilot-outbound` (customer-data connector skill), `actions-budget` (CI spend).
 Commands (`.claude/commands/<name>.md` → `<name>.sh`): `/fix-issue`, `/test-diff`,
 `/compact-context`, `/changelog-gen`, `/pr-review`.
 Agents (`.claude/agents/`): see `AGENTS.md`.
