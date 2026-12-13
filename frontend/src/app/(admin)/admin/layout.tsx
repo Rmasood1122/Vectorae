@@ -86,12 +86,18 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <aside className="w-56 border-r bg-muted/30 flex flex-col p-4 gap-1 shrink-0">
         {/* The admin shell had no brand anchor at all; the mark ties it back
             to the main app shell without competing with the section label. */}
-        <div className="flex items-center gap-2 mb-4 px-2">
+        {/* The brand mark was not a link and no page here pointed back, so
+            the only way out of the admin panel was the browser's Back button
+            or retyping a URL. */}
+        <Link
+          href="/pipeline"
+          className="flex items-center gap-2 mb-4 px-2 rounded-md py-1 hover:bg-accent hover:text-accent-foreground transition-colors"
+        >
           <LogoMark size={20} />
           <span className="font-semibold text-sm text-muted-foreground uppercase tracking-widest">
             Admin Panel
           </span>
-        </div>
+        </Link>
         {navItems.map(({ href, label, icon: Icon }) => (
           <Link
             key={href}

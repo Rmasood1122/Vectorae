@@ -11,7 +11,14 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/pipeline",
   useRouter: () => ({ replace }),
 }));
-vi.mock("@/lib/api/client", () => ({ restoreSession: vi.fn(async () => true) }));
+// Shell now reads `useAuthStore` (for the admin-panel link), and that
+// store imports SESSION_ENDED_EVENT from this module, so a mock that
+// stops at restoreSession no longer satisfies the import graph.
+vi.mock("@/lib/api/client", () => ({
+  restoreSession: vi.fn(async () => true),
+  SESSION_ENDED_EVENT: "vectorae:session-ended",
+  api: vi.fn(),
+}));
 // Signing out is a FULL page load (lib/hardNavigate.ts), not a client-side
 // route change: nothing in this tab's memory may outlive the session.
 const hardNavigate = vi.hoisted(() => vi.fn());

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut, Menu } from "lucide-react";
+import { LogOut, Menu, ShieldCheck } from "lucide-react";
 import { NAV } from "./nav";
 import { NAV_VISIBILITY_EVENT, visibleNav } from "@/lib/navPreferences";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import { hardNavigate } from "@/lib/hardNavigate";
 import { SESSION_ENDED_EVENT } from "@/lib/sessionEvents";
 import { planGateRedirect } from "@/lib/post-login";
+import { useAuthStore } from "@/lib/stores/authStore";
 
 /** Responsive app shell: collapsible sidebar on >=md, bottom-tab bar on
  *  mobile (the M7 Capacitor wrapper ships THIS layout). Also the protected
@@ -58,6 +59,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [ready, setReady] = useState(false);
+  // Same source the admin layout gates on, so the link and the page it opens
+  // cannot disagree about who is an admin.
+  const isAdmin = Boolean(useAuthStore().user?.is_admin);
   // Feature Group 8: a white-labelled host shows its own name and logo.
   const brand = useBranding();
   const mark = brand.white_label && brand.logo_url
@@ -201,6 +205,31 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
         <div className="shrink-0 p-2">
+          {/* The admin panel had NO entry point anywhere in the product: it
+              has its own sidebar once you are inside it, but nothing in this
+              shell -- or on any page -- linked to /admin, so every operator
+              control (System Settings among them, which holds the switches
+              that release held mail) was reachable only by typing the URL.
+              Deliberately NOT in `NAV`: that list drives the mobile bottom
+              bar and the per-browser nav switches, and an operator entry
+              should be neither hideable nor shown to a non-admin. The server
+              refuses the data anyway and /admin redirects a non-admin home;
+              this only stops showing a door that would not open. */}
+          {isAdmin && (
+            <Link
+              href="/admin/users"
+              aria-current={pathname.startsWith("/admin") ? "page" : undefined}
+              className={cn(
+                "mb-1 flex items-center gap-3 rounded px-3 py-2 text-sm",
+                pathname.startsWith("/admin")
+                  ? "bg-primary text-primary-foreground"
+                  : "hover:bg-muted",
+              )}
+            >
+              <ShieldCheck size={18} aria-hidden="true" />
+              {!collapsed && "Admin panel"}
+            </Link>
+          )}
           <Button
             variant="ghost"
             className="w-full justify-start gap-3"
