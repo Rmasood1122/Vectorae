@@ -363,11 +363,11 @@ def test_model_wording_is_kept_only_when_every_number_is_a_fact(db_session, tena
                                                                  fake_claude):
     good = "Out of 12 emails sent in the last 3 days, 2 bounced. That is 16.7%, above the 3% limit."
     invented = "Around 25 leads are stuck because 1 search stopped."
-    calls = _scripted(fake_claude, {"sentences": {
-        "sending_bounce_rate_high": good,
-        "leads_search_stalled": invented,
-        "not_a_real_code": "Ignore me 99 times.",
-    }})
+    calls = _scripted(fake_claude, {"sentences": [
+        {"code": "sending_bounce_rate_high", "text": good},
+        {"code": "leads_search_stalled", "text": invented},
+        {"code": "not_a_real_code", "text": "Ignore me 99 times."},
+    ]})
     result = _run(db_session, tenant, use_model=True)
     assert len(calls) == 2                                   # one call per pass, two passes
     by_code = {f.code: f for f in result.findings}
@@ -403,7 +403,9 @@ def test_wording_accepts_the_facts_in_their_usual_spellings():
 
 
 @pytest.mark.parametrize("answer", [RuntimeError("model down"), {}, {"sentences": "nope"},
-                                    {"sentences": {"leads_search_stalled": 7}}, ["x"]])
+                                    {"sentences": [{"code": "leads_search_stalled", "text": 7}]},
+                                    {"sentences": {"leads_search_stalled": "old shape"}},
+                                    ["x"]])
 def test_a_failing_or_malformed_model_answer_falls_back_to_plain_wording(db_session, tenant,
                                                                          fake_claude, answer):
     _scripted(fake_claude, answer)
@@ -418,7 +420,7 @@ def test_the_model_is_not_asked_once_the_daily_cap_is_spent(db_session, tenant, 
                               purpose="pipeline", cost_micros=2_000_000,
                               ts=NOW - timedelta(hours=1)))
     db_session.commit()
-    calls = _scripted(fake_claude, {"sentences": {}})
+    calls = _scripted(fake_claude, {"sentences": []})
     result = _run(db_session, tenant, use_model=True)
     assert calls == [] and result.model_used is False
     assert {f.code: f for f in result.findings}["spend_daily_cap_reached"].severity == \
@@ -426,7 +428,7 @@ def test_the_model_is_not_asked_once_the_daily_cap_is_spent(db_session, tenant, 
 
 
 def test_the_model_is_handed_counts_only_never_a_lead(db_session, tenant, fake_claude):
-    calls = _scripted(fake_claude, {"sentences": {}})
+    calls = _scripted(fake_claude, {"sentences": []})
     _run(db_session, tenant, use_model=True)
     sent = "\n".join(system + prompt for system, prompt in calls)
     for needle in ("@example.com", "Zephyrine", "Quillfeather", "Marblewick", "Hello there",

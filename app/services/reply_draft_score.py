@@ -625,7 +625,9 @@ _SYSTEM = (
 
 SCORE_SCHEMA = {
     "type": "object",
-    "properties": {"score": {"type": "integer", "minimum": 0, "maximum": 100},
+    # No minimum/maximum: structured outputs refuse them (tests/test_output_schemas.py).
+    # The 0..100 range is enforced in `_naturalness`.
+    "properties": {"score": {"type": "integer"},
                    "reasons": {"type": "array", "items": {"type": "string"}}},
     "required": ["score", "reasons"],
     "additionalProperties": False,

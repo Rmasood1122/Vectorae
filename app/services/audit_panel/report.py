@@ -335,8 +335,24 @@ MODEL_SYSTEM = (
     "it is clear and easy to understand, in at most two short sentences on one line. Use "
     "ONLY the numbers in that finding's `facts`, written as digits. Never spell a number as "
     "a word, never add a number, a name, an address, a link, a cause or advice that is not "
-    "in the finding. Reply with JSON only: {\"sentences\": {\"<code>\": \"<text>\"}}."
+    "in the finding. Reply with JSON only: "
+    "{\"sentences\": [{\"code\": \"<code>\", \"text\": \"<text>\"}]}."
 )
+
+
+#: A list of pairs, not an object keyed by code: structured outputs need
+#: `additionalProperties: false`, which an object with free keys cannot have.
+WORDING_SCHEMA = {
+    "type": "object",
+    "properties": {"sentences": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"code": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["code", "text"],
+        "additionalProperties": False,
+    }}},
+    "required": ["sentences"],
+    "additionalProperties": False,
+}
 
 
 def _reword(db: Session, strategy_id, owner_id, audit_pass: AuditPass,
@@ -353,14 +369,18 @@ def _reword(db: Session, strategy_id, owner_id, audit_pass: AuditPass,
         with usage_meter.scope(db, strategy_id=strategy_id, user_id=owner_id,
                                purpose=MODEL_PURPOSE):
             answer = anthropic_client.get_client().complete_json(
-                MODEL_SYSTEM, json.dumps(payload, sort_keys=True), max_tokens=MODEL_MAX_TOKENS)
+                MODEL_SYSTEM, json.dumps(payload, sort_keys=True), max_tokens=MODEL_MAX_TOKENS,
+                schema=WORDING_SCHEMA)
     except Exception as exc:  # noqa: BLE001 - the audit never depends on the model
         logger.warning("audit_panel_wording_unavailable", auditor=audit_pass.key,
                        error_type=type(exc).__name__)
         return False
-    sentences = answer.get("sentences") if isinstance(answer, dict) else None
-    if not isinstance(sentences, dict):
+    rows = answer.get("sentences") if isinstance(answer, dict) else None
+    if not isinstance(rows, list):
         return False
+    sentences = {row["code"]: row["text"] for row in rows
+                 if isinstance(row, dict) and isinstance(row.get("code"), str)
+                 and isinstance(row.get("text"), str)}
     used = refused = 0
     for finding in findings:
         text = sentences.get(finding.code)
