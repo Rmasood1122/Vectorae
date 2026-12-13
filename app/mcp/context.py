@@ -129,6 +129,10 @@ def tool_call(*, scope: str = scopes.READ,
                     # tool now names its path and the grant is passed, so the
                     # connector and REST agree again for every role.
                     if scope == scopes.WRITE:
+ claude/fix-master-syntax-damage
+                        rbac.enforce(ctx.role, "POST", "/sequences",
+                                    can_manage_sequences=ctx.can_manage_sequences)
+
                         try:
                             rbac.enforce(ctx.role, "POST", rbac_path,
                                          can_manage_sequences=ctx.can_manage_sequences)
@@ -137,6 +141,7 @@ def tool_call(*, scope: str = scopes.READ,
                                 raise ToolError(f"{http_detail(exc)} "
                                                 f"{SEQUENCE_PERMISSION_MESSAGE}") from None
                             raise
+ master
                     owner = db.get(User, ctx.workspace.owner_user_id)
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")
