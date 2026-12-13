@@ -489,18 +489,37 @@ def test_the_send_path_does_not_mention_the_module():
     assert len(files) > 20
     offenders = [str(path.relative_to(ROOT)) for path in files
                  if "pain_freshness" in path.read_text(encoding="utf-8")]
-    assert offenders == []
+    # CHANGED 2026-12-13 (M-62): was `== []`. The requirement that changed is
+    # the one this docstring names: the stage is now wired into
+    # `app/workers/lead_tasks.py` (behind `pain_freshness_enabled`, default
+    # False, record-only), so that ONE file is the exception. Any other
+    # send-path file mentioning the module still turns this red.
+    assert offenders == ["app/workers/lead_tasks.py"]
 
 
-def test_only_the_scoring_gate_calls_it():
-    """REQUIREMENT CHANGED (M-62), review fix 2: this was "nothing calls it
-    yet". The scoring gate now takes its freshness verdict from `classify`
-    here instead of keeping a second, different rule (180 days against the
-    owner's 90), so it is the one expected caller. Anything else naming this
-    module still fails this test and has to be added on purpose."""
-    offenders = [str(path.relative_to(ROOT)) for path in sorted((ROOT / "app").rglob("*.py"))
-                 if path != MODULE and "pain_freshness" in path.read_text(encoding="utf-8")]
-    assert offenders == ["app/services/scoring_gate.py"]
+#: Every file under app/ that may mention the module, by name. ONE guard,
+#: changed twice on 2026-12-13 (M-62); it began as "nothing calls it yet",
+#: asserting an empty list. The two requirements that changed:
+#:   1. review fix 2: the scoring gate takes its freshness verdict from
+#:      `classify` here instead of keeping a second, different rule (180 days
+#:      against the owner's 90), so `app/services/scoring_gate.py` calls it;
+#:   2. the Run Pipeline v2 wiring: the flag is registered (default False) in
+#:      `app/services/system_settings.py`, and the lead chain records the
+#:      verdict (`app/workers/lead_tasks.py` (record_pain_freshness_impl)).
+#: `app/db/models.py` and `app/services/account_erasure.py` name only the
+#: column `leads.pain_freshness_json` (migration 0135): where the verdict is
+#: stored, and where an erased lead's copy is nulled.
+#: What the test protects is unchanged: anything else naming this module -- a
+#: prompt, a route, a send-path file -- fails it and has to be added on purpose.
+KNOWN_MENTIONS = ["app/db/models.py", "app/services/account_erasure.py",
+                  "app/services/scoring_gate.py", "app/services/system_settings.py",
+                  "app/workers/lead_tasks.py"]
+
+
+def test_only_the_named_files_mention_it():
+    mentions = [str(path.relative_to(ROOT)) for path in sorted((ROOT / "app").rglob("*.py"))
+                if path != MODULE and "pain_freshness" in path.read_text(encoding="utf-8")]
+    assert mentions == KNOWN_MENTIONS
 
 
 # --------------------------------------------------------------------------

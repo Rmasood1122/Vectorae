@@ -251,10 +251,12 @@ decision, not something code can do.
 
 ## Wiring (not done here)
 
-* **Flag.** `domain_search_enabled` is **not** registered in
-  `system_settings.DEFAULTS` by this change, so `enabled` answers False. The
-  wiring change registers it with default `False`, plus a
-  `domain_search_monthly_budget_usd` setting (default 0).
+* **Flag — registered 2026-12-13, still off, and no stage reads it.**
+  `domain_search_enabled` is in `app/services/system_settings.py` (DEFAULTS)
+  with a default of False, pinned by `tests/test_run_pipeline_v2_flags.py`.
+  The `domain_search_monthly_budget_usd` setting was **not** added: a float
+  setting has no ceiling and no negative check in `system_settings._coerce`,
+  and nothing would read it until the stage below exists.
 * **Call site.** In `app/workers/lead_tasks.py`, a stage **after
   `verify_emails` and before `read_lead_websites`**: after find-emails, so
   the existing lookup has already answered for email-less dataset leads and
@@ -291,3 +293,19 @@ decision, not something code can do.
 * STEPS.yaml names `app/services/domain_lookup.py` and
   `tests/test_website_stage.py` for P6.3; this change edits neither, so the
   step's two named tests do not exist yet.
+
+## Not wired on 2026-12-13, and exactly what is missing
+
+The lead-chain wiring of 2026-12-13 registered `domain_search_enabled` (default
+False) and wired nothing:
+
+1. **Month-to-date lead-data spend in dollars.** `allowance` and `plan` need
+   `spent_this_month_usd`. `enrichment_attempts` counts calls and
+   `spend_guard` meters a batch, but the price per call is 0 by default, so no
+   honest dollar figure exists. A ledger was not invented.
+2. **The monthly budget as a setting.** A float setting has no ceiling and no
+   negative check in `system_settings._coerce`; the module's default constant
+   stands until that is decided.
+3. **Persistence.** The module writes nothing by design; storing an accepted
+   domain means repeating what `resolve_domains` does (domain, geography
+   basis, attempt row), which belongs in one place.

@@ -249,9 +249,10 @@ not wrapping the mail (1), and reading only the text above the quote (11).
 
 ## Wiring (not done here)
 
-1. **Flag.** `reply_draft_scoring_enabled`, default **False**, to be added to
-   `system_settings.DEFAULTS`. Until it exists
-   `app/services/reply_draft_score.py:166` (enabled) returns False.
+1. **Flag — registered 2026-12-13, still off.** `reply_draft_scoring_enabled`,
+   default **False**, is in `app/services/system_settings.py` (DEFAULTS); the
+   default is pinned by `tests/test_run_pipeline_v2_flags.py`. Nothing calls
+   `score` yet, so switching it on changes nothing until step 2 exists.
 2. **Call site.** After `reply_copilot.draft_for_reply` creates a draft
    (`app/workers/reply_tasks.py:89` (draft_for_reply)): sign it with
    `with_signature(draft_body, sender_identity.for_strategy(...))`, store the

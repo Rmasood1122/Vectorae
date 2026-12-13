@@ -236,6 +236,9 @@ EXCLUDED: dict[str, str] = {
     "oauth_clients": ("connector OAuth client registrations (RFC 7591): anonymous, no "
                       "owner column; the person is bound at consent, in "
                       "oauth_authorization_codes and auth_sessions"),
+    "pipeline_claims": ("Run Pipeline v2 once-only markers (a run or strategy id as "
+                        "text and a short key such as kickoff:owner); no owner "
+                        "column, no foreign key, nothing personal"),
     "voice_clone_deletions": ("voice twin: provider voice ids still to be deleted at "
                               "ElevenLabs after an erasure; no owner column, nothing "
                               "personal"),

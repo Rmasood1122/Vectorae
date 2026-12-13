@@ -118,11 +118,11 @@ a compliance decision for the owner, not something this module does.
 
 ## Wiring (not done here)
 
-- **Flag.** `lead_send_slot_model_enabled`, default **False**. It is named in
-  `app/services/lead_send_slot.py:77 (FLAG)` and is **not registered** in
-  `system_settings.DEFAULTS`, so `app/services/lead_send_slot.py:149 (model_enabled)`
-  reads False everywhere. Registering it is a one-line change in a file this
-  change was told not to touch.
+- **Flag — registered 2026-12-13, still off.** `lead_send_slot_model_enabled`,
+  default **False**, is named in `app/services/lead_send_slot.py` (FLAG) and
+  registered in `app/services/system_settings.py` (DEFAULTS); the default is
+  pinned by `tests/test_run_pipeline_v2_flags.py`. Nothing calls `propose`
+  yet, so switching it on changes nothing until the call site below exists.
 - **Call site.** One: `app/services/sequence_engine.py:521 (_schedule_step_message)`,
   after its `send_windows.next_smart_slot` line and before `Message(...)` is
   built — `when = lead_send_slot.propose(session, sequence.strategy, lead,

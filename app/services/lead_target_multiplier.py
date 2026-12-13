@@ -8,10 +8,11 @@ target into a monthly SOURCING goal (target x 3) and into `this_run`: how many
 leads one run may ask for now. It only reads and does arithmetic. It starts no
 batch, calls no provider, calls no model and writes nothing.
 
-NOTHING CALLS IT YET, AND IT IS OFF. `ENABLED` is False; while it is, `this_run`
-is 0 with reason FLAG_OFF and a caller keeps the number it uses today. The
-spec (docs/features/run-pipeline-v2-lead-target.md, "Wiring") says where it
-would replace that number, and what stands in the way of 270,000 a month.
+IT IS OFF. `ENABLED` is False and the setting `lead_target_multiplier_enabled`
+defaults to False; while both are, `this_run` is 0 with reason FLAG_OFF and a
+caller keeps the number it uses today. The spec
+(docs/features/run-pipeline-v2-lead-target.md, "Wiring") names the two callers
+and what stands in the way of 270,000 a month.
 
 IT SITS BESIDE `app/services/lead_target.py`, NOT IN IT. That module already
 paces the discovery job toward the target itself (1x) and is live code with
@@ -61,9 +62,14 @@ from app.services import business_dataset
 #: delivered (docs/program/run-pipeline-v2/OWNER-ANSWERS.md, answer 1).
 SOURCING_MULTIPLIER = 3
 
-#: Off. A constant, not a system setting: switching this on is a code change
-#: someone reviews, because it triples a strategy's sourcing. Read by
-#: `enabled()`, which accepts the literal True and nothing else.
+#: The operator's switch, registered in `system_settings.DEFAULTS` with a
+#: default of False by the wiring change (tests/test_run_pipeline_v2_flags.py
+#: pins that default). Read by `enabled(db)`, defensively (M-82).
+FLAG = "lead_target_multiplier_enabled"
+
+#: Off. The code-side switch, kept beside the setting: the literal True here
+#: turns the layer on for every caller, with or without a session (tests use
+#: it). Read by `enabled()`, which accepts the literal True and nothing else.
 ENABLED = False
 
 #: Most leads one run asks for. Equal to lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN,
@@ -85,7 +91,7 @@ FREE_SOURCES = frozenset({business_dataset.SOURCE})
 # Why `this_run` is 0.
 NO_TARGET = "no_target"                  # no monthly target stored; there is no default
 NOT_OWNER = "not_owner"                  # the strategy is not this account's (R-C4)
-FLAG_OFF = "flag_off"                    # ENABLED is not True
+FLAG_OFF = "flag_off"                    # neither ENABLED nor the setting is True
 GOAL_MET = "goal_met"                    # the month's sourcing goal is reached
 PLAN_ROOM_FULL = "plan_lead_room_full"   # the plan allows this strategy no more leads
 DATASET_EMPTY = "dataset_has_no_match"   # the dataset holds nothing for the criteria
@@ -107,9 +113,20 @@ SHORT_THROUGHPUT = "runs_left_below_goal"
 PAID_SOURCE_NOT_MULTIPLIED = "paid_source_not_multiplied"
 
 
-def enabled() -> bool:
-    """True only for the literal True (a junk value is off)."""
-    return ENABLED is True
+def enabled(db: Session | None = None) -> bool:
+    """True when the module constant is the literal True, or -- given a
+    session -- when the stored setting is the bool True. An unregistered key,
+    an unreadable table and a junk value of either all answer False."""
+    if ENABLED is True:
+        return True
+    if db is None:
+        return False
+    from app.services import system_settings  # noqa: PLC0415
+
+    try:
+        return system_settings.get(db, FLAG) is True
+    except Exception:  # noqa: BLE001 -- a switch that cannot be read is off
+        return False
 
 
 @dataclass(frozen=True)
@@ -213,7 +230,7 @@ def plan_for_run(db: Session, strategy: Strategy, *, now: dt.datetime,
     month_end = month_start + dt.timedelta(days=days_in_month)
     days_left = days_in_month - now.day + 1
     allowance = allowance_for_source(0, source)
-    on = enabled()
+    on = enabled(db)
 
     def answer(**fields) -> RunPlan:
         base = dict(enabled=on, source=source, multiplier=allowance.multiplier,

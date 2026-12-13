@@ -187,6 +187,11 @@ and `structlog.testing.capture_logs()`.
 
 ## Not built
 
-A deployment flag (default off), the weekly beat entry, the task, the mail
+The weekly beat entry, the task, the mail
 call, once-a-week de-duplication, the account-zone week boundary, and any
 screen. P12.3 in `STEPS.yaml` owns them.
+
+The two flags exist since 2026-12-13 and are off: `send_health_enabled` and
+`send_health_rca_model_enabled` (what a caller passes as `use_model=`), in
+`app/services/system_settings.py` (DEFAULTS), pinned by
+`tests/test_run_pipeline_v2_flags.py`. Nothing reads either yet.

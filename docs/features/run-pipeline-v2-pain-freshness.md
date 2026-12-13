@@ -233,7 +233,7 @@ None of this is done here.
 
 | What | Where | Default |
 |---|---|---|
-| Flag `pain_freshness_enabled` | `app/services/system_settings.py` `DEFAULTS`, beside `website_reader_enabled` | **False** |
+| Flag `pain_freshness_enabled` — **registered 2026-12-13** | `app/services/system_settings.py` (DEFAULTS); default pinned by `tests/test_run_pipeline_v2_flags.py` | **False** |
 | The no-evidence policy, if the owner wants it switchable | same place, a string setting | `advance` (the owner's decision, 2026-12-13) |
 
 `app/services/pain_freshness.py` (enabled) already reads the flag defensively:
@@ -257,3 +257,30 @@ is the single named exception to add to
 `tests/test_pain_freshness.py::test_the_send_path_does_not_mention_the_module`
 (`app.workers` is in its list) and
 `::test_nothing_calls_it_yet` is replaced by a test of the stage.
+
+## Wired 2026-12-13: RECORDED, acted on by nothing (still off)
+
+`app/workers/lead_tasks.py` (record_pain_freshness_impl) runs as an optional
+step of the finalize stage, before the batch is closed, only while
+`pain_freshness_enabled` is stored `true`. It is not a Celery task of its own:
+a new task name is unknown to the old worker during a deploy overlap (M-35),
+and finalize already runs behind `_stage_may_run` (M-107).
+
+* **Owner decision 2026-12-13: a lead with NO recorded pain moves forward.**
+  The step passes `POLICY_ADVANCE` explicitly, which is also the module's own
+  default since the same day. A verdict of `evidence_truncated` is stored as
+  it is and is never read as "no evidence".
+* Per lead, `leads.pain_freshness_json` (migration `0135_run_pipeline_v2_wiring`,
+  not inside `enrichment_json`, M-52): `decision`, `reason`, `counts`,
+  `no_evidence_policy`, `as_of`. Per batch, `summary_json["pain_freshness"]`
+  with the selection's counts and `acted_on: false`; `search_cursor` is kept.
+* **It changes no lead's status and holds nothing back.** What a HELD-BACK
+  lead (every pain on record solved, stale or undated) then does is an OPEN
+  owner decision; until it is made the verdict is only recorded.
+* A step that raises is answered as `{"stopped": "stage_error"}` in the
+  summary and the batch still finalizes (`app/workers/lead_tasks.py` (_v2_step)).
+* It runs for every chain that ends in finalize: sourcing, import, resume and
+  recovery.
+
+`app/workers/lead_tasks.py` is the one send-path file that may name this
+module (`tests/test_pain_freshness.py` names it).

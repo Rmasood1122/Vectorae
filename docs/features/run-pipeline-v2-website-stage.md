@@ -142,3 +142,30 @@ stricter, not weaker (R-G2).
   the record should move there, and this change deliberately does not touch
   that file or import from it.
 * A lead with no domain is counted and left alone — P6.3 answers it.
+
+## Amended 2026-12-13: it is now unable to fail a batch, and a run stores something or stops
+
+A review found the heading above was a statement, not a property. Two defects,
+both fixed with a test that failed first
+(`tests/test_run_pipeline_v2_lead_chain.py`):
+
+* **A. An escaping error still failed the batch.** `SoftTimeLimitExceeded` with
+  nothing stored, and any exception outside the per-lead `try`, reached
+  `_run_stage`, which wrote `batch.error`, retried, and on the last retry set
+  `BatchStage.FAILED`. The task now runs through
+  `app/workers/lead_tasks.py` (_run_stage) with `optional=True`: the error is
+  rolled back, logged by its class only, and answered as
+  `{"stopped": "time_limit" | "stage_error", "error_class": ...}`. No retry, no
+  `batch.error`, never FAILED, and the chain goes on to finalize. Mandatory
+  stages are unchanged (a control test pins that they still fail their batch).
+* **B. A lead whose read raised left no record**, so a chunk of such leads was
+  selected again on every handover, for ever. Such a lead now gets the reader's
+  own failure record, status `error`, reason `unexpected`
+  (`app/services/lead_website.py` (mark_unreadable)), in a commit of its own.
+  A handover is raised only when the run stored at least one record; a run
+  that stored none (even the mark failed, counted as `unmarked`) ends with
+  `stopped: "no_progress"` instead of handing over. Every stored record spends
+  the per-batch budget, so the handovers of one batch are bounded by it.
+
+Not changed: the result's keys on a clean run, the reader, the budget, the
+flag (still off).

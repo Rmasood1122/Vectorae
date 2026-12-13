@@ -722,6 +722,23 @@ LEAD_SCRUB: dict[str, dict | str] = {
 }
 
 
+#: Columns of the LEAD'S OWN ROW that the lead-level erasure clears here
+#: (migration 0135, Run Pipeline v2): the scoring-gate breakdown, the
+#: verifier's answer and the pain-freshness verdict. Each is derived from the
+#: person's data -- a job title, an email status, scores, what was observed
+#: about them -- so it goes with the rest, as the scores do. The route
+#: (app/api/leads.py) clears the row's older columns itself; these are
+#: cleared by erase_lead_correspondence, which that route calls, so the list
+#: of what a v2 stage stores and the list of what an erasure clears sit in
+#: files that change together. A new v2 record column on `leads` belongs here.
+#: Not part of LEAD_SCRUB: that dict is keyed by tables that hang off a lead.
+LEAD_ROW_SCRUB: dict[str, None] = {
+    "scoring_gate_json": None,
+    "gate_verification_json": None,
+    "pain_freshness_json": None,
+}
+
+
 def _lead_rows(name: str, lead_id: uuid.UUID):
     """WHERE clause: the rows of `name` that belong to this lead."""
     table = _table(name)
@@ -800,6 +817,9 @@ def erase_lead_correspondence(db: Session, lead_id: uuid.UUID,
         else:
             counts[name] = db.execute(update(table).where(where).values(action)
                                       .execution_options(synchronize_session=False)).rowcount or 0
+    leads = _table("leads")
+    db.execute(update(leads).where(leads.c.id == lead_id).values(LEAD_ROW_SCRUB)
+               .execution_options(synchronize_session=False))
     # A plan to come back to the person later is cancelled, not just blanked.
     db.execute(update(ReengagementPlan)
                .where(ReengagementPlan.lead_id == lead_id,

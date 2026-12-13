@@ -141,7 +141,14 @@ class TestBaseline:
 
     def test_the_model_flag_is_unregistered_and_reads_false(
             self, db_session, verified_strategy, lead, fake_claude):
-        assert slot.FLAG not in system_settings.DEFAULTS
+        # CHANGED 2026-12-13 (M-62). The requirement that changed: the Run
+        # Pipeline v2 wiring registers every v2 switch in
+        # system_settings.DEFAULTS with a default of False ("Build it But turn
+        # off in Production"), so "not registered" became "registered, off".
+        # What this test protects is unchanged and still asserted below: with
+        # nothing stored the flag reads False and no model is called. (The
+        # test's name is kept so its history stays findable.)
+        assert system_settings.DEFAULTS[slot.FLAG][0] is False
         assert slot.model_enabled(db_session) is False
         _script(fake_claude, {"local_time": "2026-08-11T10:30", "reason": "x"})
         got = slot.propose(db_session, verified_strategy, lead, "email", EARLIEST,

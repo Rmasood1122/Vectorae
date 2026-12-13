@@ -1410,6 +1410,18 @@ class Lead(TimestampMixin, Base):
     first_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # --- migration 0135: Run Pipeline v2 records ----------------------------
+    # Each is written by exactly ONE lead stage and is its own column, not a
+    # key of `enrichment_json`, which the stages rewrite wholesale (MEMORY
+    # M-52). NULL = never evaluated: every row while the v2 flags are off.
+    # Derived from the person's data, so the lead-level erasure clears all
+    # three (app/services/account_erasure.py LEAD_ROW_SCRUB).
+    # scoring_gate.GateResult.to_json(): status, title, scores, dates, counts.
+    scoring_gate_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # gate_verifier.Verification.to_json() for that breakdown.
+    gate_verification_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # The pain-freshness verdict: decision, reason, policy, as_of, counts.
+    pain_freshness_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     strategy: Mapped["Strategy"] = relationship(back_populates="leads")
     batch: Mapped["LeadBatch | None"] = relationship(back_populates="leads")
@@ -7610,6 +7622,33 @@ class LeadEvidence(Base):
     )
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     detail_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class PipelineClaim(Base):
+    """A once-only claim: "this thing, for this scope, has been taken"
+    (app/services/pipeline_claims.py).
+
+    Written and COMMITTED before the thing it guards is done, so a worker
+    killed after a mail went out does not send it again (MEMORY M-110), and
+    UNIQUE so the database decides between two workers claiming at once.
+    `scope` names the kind of owner of the claim ("run", "strategy"),
+    `scope_id` is that owner's id as text, `key` is what was claimed
+    ("kickoff:owner", "weekly:3:manager"). No foreign key on purpose: one
+    column holds ids of different tables. Holds no personal data.
+    """
+
+    __tablename__ = "pipeline_claims"
+    __table_args__ = (
+        UniqueConstraint("scope", "scope_id", "key", name="uq_pipeline_claims_once"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    scope: Mapped[str] = mapped_column(String(40), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    key: Mapped[str] = mapped_column(String(60), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new

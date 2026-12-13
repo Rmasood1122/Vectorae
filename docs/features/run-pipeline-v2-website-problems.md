@@ -166,10 +166,9 @@ P5.2).
 
 ## Wiring (none of it done here)
 
-1. **Flag.** Add `"website_problems_enabled": (False, "...")` to
-   `system_settings.DEFAULTS`. Until then `website_problems.enabled()` answers
-   False for every deployment — `system_settings.get` raises `KeyError` for an
-   unknown key, which is caught.
+1. **Flag — done 2026-12-13, still off.** `website_problems_enabled` is in
+   `app/services/system_settings.py` (DEFAULTS) with a default of False,
+   pinned by `tests/test_run_pipeline_v2_flags.py`.
 2. **Call site.** In `app/workers/lead_tasks.py` (read_lead_websites_impl),
    inside the per-lead `try`, after the reader has settled the lead and before
    that lead's commit: when the flag is on, call `check_lead(session, lead,
@@ -185,3 +184,20 @@ P5.2).
    `tests/test_lead_website.py` (test_it_is_wired_into_no_prompt_and_no_score)
    lists every file under `app/` that mentions `lead_website.` — a comment
    counts. This module avoids the string for that reason.
+
+## Wired 2026-12-13 (still off)
+
+`app/workers/lead_tasks.py` (_WebsiteProblems) calls `check_lead` for each lead
+of the website stage, right AFTER that lead's website record is committed and
+in a commit of its own, only while `website_problems_enabled` is stored `true`
+(default **False**, `app/services/system_settings.py` (DEFAULTS)). Off: the
+module is not imported by the stage and the stage's result has no key of it.
+On: the result gains `problems_checked`, `problems_new`, `problems_fixed`,
+`problem_errors`. A check that raises costs neither the record nor the batch
+(counted in `problem_errors`). It changes no lead status and no score. The
+owner is the batch's strategy's owner (R-C4).
+
+Still not done: `has_viewport` is not added to the reader's record, no
+`pipeline_run_id` is passed (the lead chain has none), and no prompt, route or
+connector tool reads a finding (M-86) -- `tests/test_website_problems.py`
+(test_only_the_website_stage_calls_it) refuses any other caller.

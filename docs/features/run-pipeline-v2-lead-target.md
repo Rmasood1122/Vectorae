@@ -199,9 +199,12 @@ for any strategy whose leads may be in the EU or UK.
 
 ## Wiring (not done)
 
-1. **Flag.** `lead_target_multiplier.ENABLED`. To make it operator-settable it
-   becomes a row in `app/services/system_settings.py` (P3.2), default off; 0
-   or off, never -1 (M-82).
+1. **Flag — done 2026-12-13, still off.** `lead_target_multiplier_enabled` is
+   in `app/services/system_settings.py` (DEFAULTS), default False, pinned by
+   `tests/test_run_pipeline_v2_flags.py`.
+   `app/services/lead_target_multiplier.py` (enabled) reads it defensively
+   when given a session (only a stored bool True is on, M-82); the module
+   constant `ENABLED` stays as a code-side switch and is still False.
 2. **The daily job and the hourly top-up** share one step,
    `app/workers/lead_tasks.py` (_discover_for). Where it reads
    `lead_target.paced_size`, it would instead call `plan_for_run` with the
@@ -242,3 +245,24 @@ statement issued is a `SELECT` and every table is unchanged.
 - The comment above `AUTO_DISCOVERY_LEADS_PER_RUN` says "For 90k leads/month:
   schedule runs 6x/day"; the job is scheduled once a day, and 6 × 500 × 30 is
   90,000 only if nothing is tripled.
+
+## Wired 2026-12-13 (still off)
+
+The switch is now a registered setting, `lead_target_multiplier_enabled`
+(default **False**), read defensively by `app/services/lead_target_multiplier.py`
+(enabled); the module constant `ENABLED` still forces it on for a test.
+
+* Daily job: `app/workers/lead_tasks.py` (_multiplied_size), called from
+  `_discover_for` only for a strategy that is already paced (monthly targets
+  on and a target stored). The batch asks for `plan_for_run(...).this_run`; a
+  plan that answers 0 starts nothing (reported as target met).
+* The click: `app/services/pipeline_run.py` (_multiplied_request), under the
+  same two switches. A plan that answers 0 is refused with the new sourcing
+  reason `lead_target_met`.
+* Off, no target, no owner, criteria that name no source, or the plan raising:
+  the number used today is used, unchanged.
+
+Not done: the web client's list of sourcing reasons does not know
+`lead_target_met` (it shows the server's message); the per-run ceiling, the
+runs per day and the plan limits in "Ceilings" above are unchanged, so the
+arithmetic there still bounds what ON can source.

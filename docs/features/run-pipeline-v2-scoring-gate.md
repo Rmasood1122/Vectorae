@@ -160,7 +160,62 @@ rows from a caller that already holds them.
 
 ## Wiring, not done here
 
-Register `scoring_gate_enabled` (default off) in the settings table, call `evaluate` for
+`scoring_gate_enabled` was registered on 2026-12-13 in
+`app/services/system_settings.py` (DEFAULTS), default False, pinned by
+`tests/test_run_pipeline_v2_flags.py`. Still to do when this was written: call `evaluate` for
 each surviving lead after the existing scorers have run in the lead batch's finalize
 stage, and add a JSON column for the breakdown through a new migration (R-C5). Whether a
 failing lead is held, dropped or only reported is a product decision not taken here.
+
+## Wired 2026-12-13: a failing lead is DROPPED (still off)
+
+`app/workers/lead_tasks.py` (apply_scoring_gate_impl) runs as an optional step
+of the finalize stage, after the existing lead scoring and before the
+`lead_sourced` webhook, only while `scoring_gate_enabled` is stored `true`.
+
+* Each lead of the batch that is not already dropped is scored with
+  `score_lead`; the breakdown is stored in `leads.scoring_gate_json`
+  (migration `0135_run_pipeline_v2_wiring`).
+* **Owner decision 2026-12-13: a lead that fails is dropped.** Status
+  `dropped`, `enrichment_json["dropped_reason"] = "failed_scoring_gate"`, the
+  status it held kept in `scoring_gate_dropped_from`, live enrolments stopped
+  by `sequence_engine.stop_for_status`. `lead_recovery` classifies the reason
+  as terminal: its recovery re-runs the email chain, which would pay the
+  verifier again and undo the gate without asking it. Nothing re-gates a lead.
+* **Dropped only from `verified` or `flagged`.** Three failing leads are
+  recorded and left (`failed_not_dropped`): one whose email is not settled
+  (`email_found`), a call-only lead, an imported customer.
+* `summary_json["scoring_gate"]`: `evaluated`, `passed`, `failed`, `dropped`,
+  `failed_not_dropped`, `threshold`, `verifier`. The owner's target is stated
+  in leads PASSING the gate, so `passed` per batch is the number to add up.
+  The threshold is the module's and was not changed.
+* A gate that raises drops nobody and the batch stays finalized.
+
+## Order of scoring (OPEN, owner decision)
+
+F-P-T-A is scored at ENROLMENT (`app/services/sequence_engine.py`, through
+`fpta_scoring.score_for_enrollment`). The gate runs in finalize, which is
+BEFORE enrolment. So for a freshly sourced lead the gate's F-P-T-A rule has
+nothing to read and gives 0 of its 25 points, every time. This is M-52's
+shape: the evidence the gate asks for is produced one step later.
+
+What that does to the pass rate, measured by running `score` on 2026-12-13
+(VERSION 2, pass mark `PASS_THRESHOLD` = 50 of 95):
+
+* **Maximum reachable at gate time: 70 of 95** (email 25 + title 15 +
+  industry 15 + live evidence 15). The pass mark IS reachable.
+* With no live evidence on record -- every lead while the website reader or
+  website problems is off -- the maximum is **55**: a `verified` lead passes
+  only with BOTH a full title score and a full industry match (25 + 15 + 15);
+  losing either one leaves 40 and it is dropped.
+* A `flagged` lead scores 10 for email, so its maximum is 40 without live
+  evidence (always dropped) and 55 with it.
+
+So with the gate ON as wired, the pass rate is set almost entirely by title,
+industry match and whether the evidence stages are on, not by F-P-T-A. The
+choices: move the gate to enrolment (after F-P-T-A exists), score F-P-T-A in
+finalize before the gate (a model call per lead, paid at sourcing time), or
+lower the pass mark for the finalize gate. None was taken here, and the
+threshold was not changed. Until one is, the owner's 90,000 passing leads a
+month should be read against `summary_json["scoring_gate"]["passed"]` with
+this ceiling in mind.
