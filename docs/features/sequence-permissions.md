@@ -2,7 +2,7 @@
 
 Spec for the change that lets a team member handle sequences (create, edit,
 launch, enroll, delete) only if their role is owner/manager, or an owner or
-manager has granted `can_manage_sequences` — and for two connector defects a
+manager granted `can_manage_sequences` — and for two connector defects a
 security review raised, fixed alongside it (R-C6).
 
 ## What was asked for
@@ -32,8 +32,8 @@ Backend:
 
 - `workspace_members.can_manage_sequences` (migration `0132`, default
   `False`), never consulted for owner/manager. `workspaces.Context
-  .can_manage_sequences`, computed once in `resolve()`, is what
-  `rbac.enforce`, the sequences routes and the MCP tools all read.
+  .can_manage_sequences`, computed once in `resolve()`, is what `rbac`,
+  the sequences routes and the MCP tools all read.
 - `workspaces.set_sequence_permission(db, ctx, user_id, can_manage)`: same
   grantor rule as a role change (owner manages anyone but the owner; manager
   manages sdr/viewer only). Targeting an owner/manager is 409
@@ -54,14 +54,12 @@ Backend:
   basis, phone, deliverability, plan limits, red-team review) stay
   web-only, not replicated here (reported below, R-C1).
 - `ToolCall` gained `role`/`can_manage_sequences` (defaults `"owner"`/
-  `True`); `tool_call()` now assigns them from `workspaces.resolve()`
-  instead of discarding them.
-- `campaigns.require_can_manage_sequences(call, tool, *, target_id)`: the
-  connector's version of the check, auditing its own refusal first
-  (CONN-AUDIT wants one row per call, done or refused).
-- `campaigns.audit()` now writes `user_id=(call.actor or call.user).id`, not
-  `call.user.id`. `workspace_operations.py` keeps its own separate `audit()`
-  (never imported this one) and gets the identical fix.
+  `True`); `tool_call()` assigns them from `workspaces.resolve()` instead
+  of discarding them. `campaigns.require_can_manage_sequences(call, tool,
+  *, target_id)` is the connector's version, auditing its own refusal
+  (CONN-AUDIT). `campaigns.audit()` now writes
+  `user_id=(call.actor or call.user).id`, not `call.user.id`;
+  `workspace_operations.py`'s own separate `audit()` gets the same fix.
 - `enroll_leads_in_sequence` / `approve_sequence` (`sequence_ops.py`) and
   `enroll_leads_in_sequence_cross_workspace` /
   `activate_sequence_in_workspace` (`workspace_operations.py`, the latter
@@ -73,10 +71,9 @@ Backend:
   owner/manager).
 
 Frontend (Team → Members): `Member.can_manage_sequences`;
-`setSequencePermission(userId, canManage, twoStep?)`; the members list shows
-a static "always" for owner/manager, a checkbox (same 2-step step-up as the
-role control) for an sdr/viewer the signed-in user may manage, else a plain
-label.
+`setSequencePermission(userId, canManage, twoStep?)`; the members list
+shows a static "always" for owner/manager, a checkbox (same 2-step step-up
+as the role control) for a manageable sdr/viewer, else a plain label.
 
 ## What this does not do (reported, not fixed — R-C1)
 
@@ -92,7 +89,7 @@ label.
 `tests/test_workspaces.py`: grant/revoke (403/409/422); REST 403
 `sequence_permission_required` for an ungranted sdr/viewer on every gated
 route, 2xx once granted (a granted **viewer** included); a granted sdr's
-launch skipping the approval queue. `tests/mcp/test_sequence_review_tools.py`,
-`tests/mcp/test_workspace_operations_tools.py`: the launch-check refusal on
-an unverified strategy; a cross-workspace sdr/viewer refused without a grant,
+launch skipping the approval queue. `tests/mcp/test_sequence_review_tools.py`
+and `test_workspace_operations_tools.py`: the launch-check refusal on an
+unverified strategy; a cross-workspace sdr/viewer refused without a grant,
 succeeding with one; the audit row for both naming the real actor.

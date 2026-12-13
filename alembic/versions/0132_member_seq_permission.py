@@ -13,7 +13,7 @@ DOWNGRADE drops the column. Every grant is lost; sdr/viewer members who had
 it return to being blocked from handling sequences, exactly as before this
 migration.
 
-Revision ID: 0132_workspace_member_sequence_permission
+Revision ID: 0132_member_seq_permission
 Revises: 0131_lead_first_verified_at
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0132_workspace_member_sequence_permission"
+revision = "0132_member_seq_permission"
 down_revision = "0131_lead_first_verified_at"
 branch_labels = None
 depends_on = None

@@ -1219,8 +1219,8 @@ def append_steps(
     receives them when its current last step sends. One that already
     COMPLETED is not re-activated (`enrollments.completed_not_resumed`).
     """
-    _require_sequence_permission(request)
     enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
+    _require_sequence_permission(request)
     sequence = _owned_sequence(db, sequence_id, current_user)
     try:
         return sequence_admin.append_steps(db, sequence, body.steps, owner=current_user)

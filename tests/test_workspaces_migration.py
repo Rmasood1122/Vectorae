@@ -35,7 +35,8 @@ _FUTURE_COLUMNS = {"strategies": ["client_workspace_id"]}
 #: always going to fail test_new_tables_match. 0130 was that migration.
 #: test_no_follow_up_migration_is_missing fails, naming the file, if one is
 #: left out. Replayed in order, oldest first.
-FOLLOW_UPS = ("0130_workspace_domain_routing.py",)
+FOLLOW_UPS = ("0130_workspace_domain_routing.py",
+              "0132_member_seq_permission.py")
 
 
 def _load(name):
