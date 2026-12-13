@@ -18,8 +18,11 @@ crash — it looks like the app working, until it doesn't:
 * **PUBLIC_BASE_URL unset** — unsubscribe links, WhatsApp opt-in links and
   media URLs are built from it and default to `http://localhost:8000`. Real
   email would ship with an unsubscribe link no recipient can use (CAN-SPAM).
-* **SENDER_IDENTITY unset** — the CAN-SPAM footer address defaults to the
-  literal placeholder "123 Main St, City, Country".
+* **SENDER_IDENTITY unset** — the CAN-SPAM footer address falls back to the
+  `sender_identity` default in `app/config.py`, which is a REAL postal address,
+  not a placeholder. So an unset variable does not look wrong: every email
+  ships a valid-looking footer carrying the address of whoever that default was
+  last set for. That is why the variable is required even though it parses.
 
 All problems are collected and reported together — fixing one env var,
 redeploying, and discovering the next one is a slow way to learn about three.
@@ -284,17 +287,22 @@ _PLACEHOLDER_SENDER_MARKERS = ("123 main st", "city, country", "your address")
 def _check_sender_identity(problems: list[str]) -> None:
     """CAN-SPAM requires a real physical postal address in the footer.
 
-    The default is the literal placeholder
-    "Vectorae User, 123 Main St, City, Country", and it was absent from every
-    env template — so it would have shipped verbatim in production email.
+    The variable is REQUIRED, not merely screened for junk. The
+    `sender_identity` default in `app/config.py` is a real postal address, so an
+    unset variable fails quietly: the footer looks valid while carrying the
+    address of whoever that default was last set for.
+    `_PLACEHOLDER_SENDER_MARKERS` still rejects the old template values, which
+    is also what `.env.example` ships, so copying the template verbatim into a
+    production deployment is refused here rather than mailed.
     """
     value = os.getenv("SENDER_IDENTITY", "").strip()
     if not value:
         problems.append(
-            "SENDER_IDENTITY is not set. It defaults to the placeholder "
-            "'Vectorae User, 123 Main St, City, Country', which would appear "
-            "as the CAN-SPAM physical address in every outbound email. Set it "
-            "to a real postal address."
+            "SENDER_IDENTITY is not set. It falls back to the sender_identity "
+            "default in app/config.py -- a real postal address, which would then "
+            "appear as the CAN-SPAM physical address on every email this "
+            "deployment sends, whoever it belongs to. Set it to the postal "
+            "address of the business whose service the email advertises."
         )
         return
     lowered = value.lower()
