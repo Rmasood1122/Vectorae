@@ -9,10 +9,14 @@ import {
 } from "../lib/crm/assignment";
 
 const members = [
-  { user_id: "owner-1", email: "owner@team.dev", role: "owner" as const, joined_at: null },
-  { user_id: "mgr-1", email: "mgr@team.dev", role: "manager" as const, joined_at: null },
-  { user_id: "sdr-1", email: "sdr@team.dev", role: "sdr" as const, joined_at: null },
-  { user_id: "sdr-2", email: "sdr2@team.dev", role: "sdr" as const, joined_at: null },
+  { user_id: "owner-1", email: "owner@team.dev", role: "owner" as const, joined_at: null,
+    can_manage_sequences: true },
+  { user_id: "mgr-1", email: "mgr@team.dev", role: "manager" as const, joined_at: null,
+    can_manage_sequences: true },
+  { user_id: "sdr-1", email: "sdr@team.dev", role: "sdr" as const, joined_at: null,
+    can_manage_sequences: false },
+  { user_id: "sdr-2", email: "sdr2@team.dev", role: "sdr" as const, joined_at: null,
+    can_manage_sequences: false },
 ];
 
 const as = (meId: string, role: TeamContext["role"]): TeamContext => ({ members, meId, role });

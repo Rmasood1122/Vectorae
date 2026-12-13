@@ -42,6 +42,12 @@ class ToolCall:
     user: User        # The user whose data is being accessed (workspace owner when acting in another workspace)
     token: AccessToken
     actor: User | None = None  # The signed-in user; equals user unless acting in another workspace
+    # sequence-permissions: the actor's workspace role ("owner" acting on
+    # their own data when no workspace_id was given) and whether they may
+    # handle sequences there -- owner/manager always, an sdr/viewer only
+    # with an explicit grant (workspaces.Context.can_manage_sequences).
+    role: str = "owner"
+    can_manage_sequences: bool = True
 
 
 def http_detail(exc: HTTPException) -> str:
@@ -76,6 +82,7 @@ def tool_call(*, scope: str = scopes.READ,
             raise ToolError(f"Vectorae refused this account: {exc}.") from None
         try:
             acting_user = actor
+            role, can_manage_sequences = "owner", True
             if workspace_id:
                 from app.services import workspaces  # noqa: PLC0415
                 try:
@@ -84,9 +91,11 @@ def tool_call(*, scope: str = scopes.READ,
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")
                     acting_user = owner
+                    role, can_manage_sequences = ctx.role, ctx.can_manage_sequences
                 except HTTPException as exc:
                     raise ToolError(http_detail(exc)) from None
-            yield ToolCall(db=db, user=acting_user, token=token, actor=actor)
+            yield ToolCall(db=db, user=acting_user, token=token, actor=actor,
+                           role=role, can_manage_sequences=can_manage_sequences)
         except HTTPException as exc:
             db.rollback()
             raise ToolError(http_detail(exc)) from None

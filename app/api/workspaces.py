@@ -4,7 +4,8 @@
     GET    /workspaces/current                           the selected one + my role
     PATCH  /workspaces/current                           {name?, approval_required?} (owner)
     GET    /workspaces/current/members
-    PATCH  /workspaces/current/members/{user_id}         {role, two_step_code?}
+    PATCH  /workspaces/current/members/{user_id}         {role?, can_manage_sequences?,
+                                                           two_step_code?} -- at least one
     DELETE /workspaces/current/members/{user_id}         remove (or leave) -> 204
     GET    /workspaces/current/invitations               (manager+)
     POST   /workspaces/current/invitations               {email, role, two_step_code?} -> 201
@@ -88,7 +89,11 @@ def list_members(request: Request, db: Session = Depends(get_db),
 
 
 class RoleIn(BaseModel):
-    role: str
+    role: str | None = None
+    # sequence-permissions: an owner or manager may grant/revoke an sdr or
+    # viewer member's ability to handle sequences, independently of a role
+    # change. None of `role`/`can_manage_sequences` sent is a 422.
+    can_manage_sequences: bool | None = None
     # 2-step verification step-up (see _step_up). No length constraint: a 422
     # would echo the code back (M-101).
     two_step_code: str | None = None
@@ -121,11 +126,17 @@ def _step_up(request: Request, db: Session, ctx: workspaces.Context, code: str |
 def change_role(user_id: uuid.UUID, body: RoleIn, request: Request,
                 db: Session = Depends(get_db),
                 current_user: User = Depends(get_current_user)) -> list[dict]:
+    if body.role is None and body.can_manage_sequences is None:
+        raise HTTPException(status_code=422,
+                            detail="send role and/or can_manage_sequences")
     ctx = _ctx(request, db, current_user)
     enforce_rate_limit(str(current_user.id), "workspace_role", "RATE_LIMIT_AI_ACTION")
     _step_up(request, db, ctx, body.two_step_code, body.two_step_method,
              "workspace_role_change")
-    workspaces.set_role(db, ctx, user_id, body.role)
+    if body.role is not None:
+        workspaces.set_role(db, ctx, user_id, body.role)
+    if body.can_manage_sequences is not None:
+        workspaces.set_sequence_permission(db, ctx, user_id, body.can_manage_sequences)
     return workspaces.members(db, ctx.workspace)
 
 

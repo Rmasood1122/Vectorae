@@ -47,7 +47,7 @@ from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
-from app.services import crm_service, lead_status, sequence_admin, sequence_engine
+from app.services import crm_service, lead_status, sequence_admin, sequence_engine, sequence_launch
 from mcp.server.mcpserver.exceptions import ToolError
 
 WRITE_TOOLS = frozenset({"create_sequence", "enroll_leads_in_sequence",
@@ -295,6 +295,8 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 seq = _owned_sequence(call.db, sequence_uuid, call.user)
+                # Same launch gate the REST route applies (sequence-permissions).
+                sequence_launch.launch_checks(call.db, seq)
                 enrolled = sequence_engine.enroll_leads(call.db, seq)
             except (ValueError, HTTPException) as exc:
                 if isinstance(exc, ValueError):
@@ -684,6 +686,9 @@ def register(server) -> None:
                     raise HTTPException(
                         status_code=409,
                         detail={"error": "cannot_activate", "message": f"Status is {sequence.status.value}"})
+
+                # Same launch gate the REST route applies (sequence-permissions).
+                sequence_launch.launch_checks(call.db, sequence)
 
                 sequence.status = SequenceStatus.ACTIVE
                 sequence.approved_by_user_id = call.user.id
