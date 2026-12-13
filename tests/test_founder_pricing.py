@@ -71,11 +71,12 @@ class TestPrices:
         # left at 10000 leads/strategy while Growth, the tier below it, sat at
         # 100000. A cheaper plan outselling the one above it on its headline
         # number is the "inverted ladder" the 2026-12-13 audit named (item 23).
-        # Scale is now 10,000,000, restoring Scale >= Growth.
+        # Scale is 1,000,000 (founder's number, 2026-12-13; 10,000,000 was
+        # written first in error), restoring Scale >= Growth.
         expected = {
             "starter": (10, 500, 10, ["gmail", "whatsapp"], True, True, False, 90, 9.0),
             "growth": (25, 100000, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 18.0),
-            "scale": (-1, 10_000_000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
+            "scale": (-1, 1_000_000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
                       True, True, True, -1, 53.0),
             "leads_only": (10, 1000, 0, [], False, False, False, 90, 8.3),
         }
