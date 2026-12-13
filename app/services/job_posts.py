@@ -24,7 +24,11 @@ THREE LAYERS, CHEAPEST FIRST, each only for what the one above missed:
      in the careers page's own links (`discover_boards`). A token is never
      guessed, derived from a company name or enumerated: one board was
      measured answering 429 and blocking after a handful of wrong names, and
-     at any real volume a guess is almost always a miss.
+     at any real volume a guess is almost always a miss. A token that IS
+     found must also be the LEAD'S (`is_leads_board`): a page can link a
+     supplier's or a parent company's board, and those vacancies are not this
+     lead's hiring evidence. The name is used only to CHECK a token the page
+     gave, never to make one.
   3. A paid, domain-keyed adapter (`PredictLeadsSource`) that is present and
      DISABLED. It refuses unless an explicit setting is on AND a spend check
      handed in by the caller returns True. Under the $50 cap it stays off.
@@ -45,6 +49,7 @@ of job-site content. No LinkedIn job data either (R-L3).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -53,6 +58,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlparse
+
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.config import settings
 from app.core.logging import get_logger
@@ -172,18 +179,62 @@ def is_fresh(result: JobPost | JobPostResult, now: datetime, window_days: int = 
     return -_FUTURE_SKEW <= age < timedelta(days=window_days)
 
 
+# `lead_evidence`'s row identity is (lead, kind, source, observed_at). Two
+# vacancies one board published on one date share the first, the second and
+# the fourth, so with the bare provider name as `source` the second write
+# REPLACED the first row. The posting is therefore carried in `source`, as
+# `website_problems` carries its check there: "<provider>:<posting key>".
+# `lead_evidence.source` is String(60); the longest provider name (19) + the
+# separator (1) + the key (16) is 36. Counted by the tests (M-100).
+SOURCE_SEPARATOR = ":"
+POSTING_KEY_CHARS = 16
+
+
+def posting_key(post: JobPost) -> str:
+    """A stable name for ONE posting: the same posting read on a later run
+    gets the same key, so it refreshes its row instead of adding one.
+
+    Made from the posting's address and title -- a board gives each posting
+    its own address; schema.org postings on one careers page share the page's
+    and differ by title. NOT from the date (already in the identity) and not
+    from `still_open` (a posting that closes is the same posting). A digest,
+    so no word of the posting is stored in `source`. Two postings with the
+    same address AND the same title on the same date are one row: nothing
+    tells them apart."""
+    material = f"{post.url or ''}\n{post.title or ''}".encode("utf-8", "replace")
+    return hashlib.sha256(material).hexdigest()[:POSTING_KEY_CHARS]
+
+
+def evidence_source(post: JobPost) -> str:
+    """`lead_evidence.source` for this posting: "<provider>:<posting key>"."""
+    return f"{post.source}{SOURCE_SEPARATOR}{posting_key(post)}"
+
+
+def provider_of(source: str | None) -> str:
+    """The provider part of a stored `source`. Also right for a row written
+    before the posting key existed (the bare provider name) and for any other
+    "<who>:<what>" source."""
+    return (source or "").split(SOURCE_SEPARATOR, 1)[0]
+
+
 def evidence_fields(post: JobPost) -> dict | None:
     """Keyword arguments for `lead_evidence.record`, or None for an undated
-    post: the store refuses a row with no `observed_at`, and so does this."""
+    post: the store refuses a row with no `observed_at`, and so does this.
+
+    `source` is `evidence_source(post)`, unique per posting. FOR A CONSUMER:
+    it is NOT the bare provider name, so never filter `source == "lever"`.
+    Use `provider_of(source)`, a prefix match (`LIKE 'lever:%'`), or
+    `detail["provider"]`, which carries the bare name."""
     if not _dated(post):
         return None
     return {
         "kind": "hiring_signal",            # lead_evidence.HIRING_SIGNAL
-        "source": post.source,
+        "source": evidence_source(post),
         "observed_at": post.posted_at,
         "summary": post.title,
         "source_ref": post.url,
         "detail": {
+            "provider": post.source,
             "date_basis": post.date_basis,
             "still_open": post.still_open,
             "valid_through": post.valid_through.isoformat() if post.valid_through else None,
@@ -346,7 +397,9 @@ def parse_careers_page(html: str | None, *, now: datetime,
 # Layer 2: free ATS boards, by a token DISCOVERED on the page
 # --------------------------------------------------------------------------
 
-_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+# Matched with `fullmatch`. NOT `^...$` with `match`: `$` also matches just
+# before a trailing newline, which let "name\n" through and into a URL.
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 #: First path segments (or subdomains) that are the vendor's own, not a customer.
 _RESERVED = frozenset({
     "embed", "api", "j", "jobs", "job", "careers", "search", "login", "signup", "www",
@@ -415,7 +468,7 @@ SOURCES: tuple[str, ...] = (SOURCE_CAREERS_PAGE, *_BOARDS, SOURCE_PREDICTLEADS)
 
 
 def _token(value) -> str | None:
-    if isinstance(value, str) and _TOKEN.match(value) and value.lower() not in _RESERVED:
+    if isinstance(value, str) and _TOKEN.fullmatch(value) and value.lower() not in _RESERVED:
         return value
     return None
 
@@ -445,17 +498,79 @@ def _ref(link) -> BoardRef | None:
     return None
 
 
-def discover_boards(html: str | None, page_url: str | None = None) -> list[BoardRef]:
-    """Board tokens the careers page itself links to, in page order, at most
-    `MAX_BOARDS`. The ONLY way a token is made: nothing here reads a company
-    name, and `BoardReader.read` accepts nothing this would not have produced."""
+#: The note for a board link that is not shown to be the lead's own.
+NOT_THE_LEADS_BOARD = "not_the_leads_board"
+
+
+def _label(value) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower()) if isinstance(value, str) else ""
+
+
+def _domain_label(domain) -> str:
+    """The first label of the lead's domain, without a leading `www.`."""
+    host = domain.strip().lower() if isinstance(domain, str) else ""
+    if host.startswith("www."):
+        host = host[4:]
+    return _label(host.split(".")[0])
+
+
+def is_leads_board(ref: BoardRef, *, company_name: str | None = None,
+                   company_domain: str | None = None) -> bool:
+    """Is this discovered board the LEAD'S own? True only when its token
+
+      * spells the lead's company name, by the repo's existing rule for "does
+        this label spell this business" (`domain_lookup.names_match`, called
+        with the token where a domain goes -- called, not copied); or
+      * equals the first label of the lead's domain once both are folded to
+        letters and digits ("northwind-example" and northwindexample.example).
+
+    Exact on purpose, as that rule is: half a name, or a name with a word
+    added, is not a match. A missed match costs one lead its board; a wrong
+    match files another company's vacancies as this lead's. With neither a
+    name nor a domain the answer is False: nothing shows whose board it is."""
+    token = getattr(ref, "token", None)
+    if not isinstance(token, str) or not token:
+        return False
+    label = _domain_label(company_domain)
+    if label and label == _label(token):
+        return True
+    if isinstance(company_name, str) and company_name.strip():
+        from app.services import domain_lookup  # noqa: PLC0415 -- pulls the ORM in
+
+        return domain_lookup.names_match(company_name, None, token) is True
+    return False
+
+
+def discover_boards(html: str | None, page_url: str | None = None, *,
+                    company_name: str | None = None, company_domain: str | None = None,
+                    skipped: list[str] | None = None) -> list[BoardRef]:
+    """Board tokens the careers page itself links to AND that are the lead's
+    own (`is_leads_board`), in page order, at most `MAX_BOARDS`. The ONLY way
+    a token is made: the company name and domain are used to check a token the
+    page gave, never to make one, and `BoardReader.read` accepts nothing this
+    would not have produced.
+
+    A board link that is not shown to be the lead's is left out and, when the
+    caller hands in `skipped`, noted there once per provider as
+    "<provider>:not_the_leads_board" -- the provider's name only, never the
+    token, which is the page's text. With no `company_name` and no
+    `company_domain` every board is left out: a page that links a supplier's
+    board must not make that supplier's vacancies this lead's."""
     refs: list[BoardRef] = []
+    seen: list[BoardRef] = []
     for link in (page_url, *_markup(html).links):
         ref = _ref(link)
-        if ref and ref not in refs:
-            refs.append(ref)
-            if len(refs) >= MAX_BOARDS:
-                break
+        if ref is None or ref in seen:
+            continue
+        seen.append(ref)
+        if not is_leads_board(ref, company_name=company_name, company_domain=company_domain):
+            note = f"{ref.provider}:{NOT_THE_LEADS_BOARD}"
+            if skipped is not None and note not in skipped:
+                skipped.append(note)
+            continue
+        refs.append(ref)
+        if len(refs) >= MAX_BOARDS:
+            break
     return refs
 
 
@@ -487,6 +602,8 @@ def _failure(exc: Exception) -> str:
         return "not_found"
     if isinstance(exc, ExternalAPIError):
         return "error"
+    if type(exc).__name__ == "InvalidURL":     # the client could not build the address
+        return "bad_url"
     return "bad_answer"
 
 
@@ -515,10 +632,16 @@ class BoardReader:
         try:
             data = self._adapter(ref.provider, url).call(
                 "GET", url, cache_ttl=BOARD_CACHE_SECONDS, cost_units=0)
-        except (ExternalAPIError, CircuitOpenError, ValueError) as exc:
+        except SoftTimeLimitExceeded:
+            raise                       # the task's own deadline is not a board failure
+        except Exception as exc:  # noqa: BLE001 -- ANY failure is a note, never a crash
+            # Includes the HTTP client refusing to BUILD the URL, which is
+            # none of the plumbing errors. The class name only: an error's
+            # text can carry the URL, and the URL carries the page's token.
             reason = _failure(exc)
-            logger.warning("job_posts_board_unavailable", provider=ref.provider, reason=reason)
-            raise BoardUnavailable(ref.provider, reason) from exc
+            logger.warning("job_posts_board_unavailable", provider=ref.provider, reason=reason,
+                           error=type(exc).__name__)
+            raise BoardUnavailable(ref.provider, reason) from None
         rows = board.rows(data)
         posts: list[JobPost] = []
         for row in rows[:MAX_POSTS] if isinstance(rows, list) else []:
@@ -668,13 +791,19 @@ def _result(posts: list[JobPost], layers: list[str], notes: list[str], reason: s
 def check(*, company_domain: str | None, careers_html: str | None, now: datetime,
           careers_url: str | None = None, boards: BoardReader | None = None,
           paid: PredictLeadsSource | None = None,
-          spend_check: Callable[[float], bool] | None = None) -> JobPostResult:
+          spend_check: Callable[[float], bool] | None = None,
+          company_name: str | None = None) -> JobPostResult:
     """Job posts for one lead. Never raises for a source that failed: a lead
     always gets an answer, and what went wrong is a note.
 
     `careers_html` is markup the caller already fetched through safe_fetch
     (None = the lead has no careers page we could read). `boards` and `paid`
     are the two network layers; leaving either out leaves that layer unrun.
+
+    `company_name` (the lead's company) and `company_domain` are what a
+    discovered board is checked against (`is_leads_board`). A board link that
+    matches neither is not asked and is a note; pass the name, or a lead whose
+    board token spells its name rather than its domain loses that layer.
     """
     now = _aware(now)
     domain = company_domain.strip() if isinstance(company_domain, str) else ""
@@ -693,7 +822,9 @@ def check(*, company_domain: str | None, careers_html: str | None, now: datetime
         if any(_dated(post) for post in posts):
             return _result(posts, layers, notes, reason)
 
-        refs = discover_boards(careers_html, careers_url) if boards is not None else []
+        refs = (discover_boards(careers_html, careers_url, company_name=company_name,
+                                company_domain=domain, skipped=notes)
+                if boards is not None else [])
         if refs:
             layers.append(LAYER_BOARDS)
         for ref in refs:

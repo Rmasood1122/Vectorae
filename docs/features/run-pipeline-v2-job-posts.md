@@ -34,20 +34,20 @@ cannot date a posting cannot answer it. A careers page can sit unchanged for
 years, so **"there is a jobs page" is not evidence** — it is exactly the stale
 signal the owner is complaining about.
 
-So every post (`app/services/job_posts.py:133` (JobPost)) carries four things:
+So every post (`app/services/job_posts.py` (JobPost)) carries four things:
 
 | Field | Values |
 |---|---|
 | `posted_at` | an aware UTC datetime, or `None` |
 | `date_basis` | `employer_posted` · `vendor_first_seen` · `none` |
-| `source` | `careers_page_jsonld`, one of the six board names, or `predictleads` |
+| `source` | `careers_page_jsonld`, one of the six board names, or `predictleads` (the posting's own field; the evidence **row's** `source` adds a per-posting key, see "One evidence row per posting") |
 | `still_open` | `True` · `False` · `None` (nobody says either way) |
 
 `employer_posted` is the employer's own publication date. `vendor_first_seen`
 is when a vendor's crawler first saw the posting, which is a later date and a
 different fact; a post dated that way says so. `none` means no date.
 
-A lead's answer (`app/services/job_posts.py:144` (JobPostResult)) has a
+A lead's answer (`app/services/job_posts.py` (JobPostResult)) has a
 `status`:
 
 * `dated_evidence` — at least one post has a date.
@@ -59,31 +59,31 @@ A lead's answer (`app/services/job_posts.py:144` (JobPostResult)) has a
 
 ### Freshness
 
-`app/services/job_posts.py:162` (is_fresh) takes `now` as an argument — the
+`app/services/job_posts.py` (is_fresh) takes `now` as an argument — the
 module never reads a clock (a test fails if it does) — and returns true only
 when **all** of these hold:
 
 * the post has a date and its basis is not `none`;
 * the date is **strictly under** `window_days` old (default 90,
-  `app/services/job_posts.py:87` (WINDOW_DAYS)): 89.99 days is fresh, 90 is not;
+  `app/services/job_posts.py` (WINDOW_DAYS)): 89.99 days is fresh, 90 is not;
 * the date is not more than one day in the future (a date-only `datePosted` is
   midnight in the employer's zone, which can be most of a day ahead of UTC);
 * `still_open` is not `False`.
 
 An undated post is never fresh at any window, and
-`app/services/job_posts.py:175` (evidence_fields) returns `None` for it, so it
+`app/services/job_posts.py` (evidence_fields) returns `None` for it, so it
 cannot become a `lead_evidence` row either
 (`app/services/lead_evidence.py:67` (record) refuses a row with no
 `observed_at` in any case).
 
 ## Three layers, cheapest first
 
-`app/services/job_posts.py:668` (check) runs them in order, and each runs only
+`app/services/job_posts.py` (check) runs them in order, and each runs only
 for what the one above missed — "missed" meaning it produced no dated post.
 
 ### 1. The lead's own careers page
 
-`app/services/job_posts.py:319` (parse_careers_page) reads schema.org
+`app/services/job_posts.py` (parse_careers_page) reads schema.org
 `JobPosting` JSON-LD — `title`, `datePosted`, `validThrough` — out of markup
 **the caller hands in**. This module fetches no lead site. The caller fetches
 through `app/services/safe_fetch.py:203` (fetch_page), which R-L7 requires and
@@ -102,15 +102,30 @@ postings at most.
 
 Greenhouse, Lever, Ashby, SmartRecruiters, Workable and Recruitee publish
 unauthenticated board feeds, keyed by the employer's **board token**, not by
-domain. `app/services/job_posts.py:448` (discover_boards) finds a token only
+domain. `app/services/job_posts.py` (discover_boards) finds a token only
 in a link (`href` or `src`) on the careers page itself, or in the page's own
 final URL, on an exact vendor host over https.
+
+**The board must be the lead's own.** A page can link another company's
+board — a parent group, a staffing agency, a "we use Greenhouse" badge, a
+partner — and that company's vacancies are not this lead's hiring. So a
+discovered board is kept only when `app/services/job_posts.py`
+(is_leads_board) finds evidence it belongs to the lead: its token equals the
+first label of the lead's own domain, or it matches the lead's company name
+by the repo's existing matcher, `app/services/domain_lookup.py` (names_match)
+— the same rule that decides whether a domain belongs to a business; no new
+fuzzy matcher. Anything else is skipped with the note
+`<provider>:not_the_leads_board` and is **not asked**. A caller that passes
+neither `company_name` nor a domain gets no boards at all: with nothing to
+compare against, ownership cannot be shown. `check` takes `company_name=` for
+this. The cost is recall: a company whose board token is an abbreviation the
+matcher does not accept is skipped.
 
 **A token is never guessed, derived from a company name or enumerated.** The
 research measured Workable answering HTTP 429 — "Too many requests for
 resources that do not exist (404). Access is temporarily blocked" — after a
 handful of wrong names. `BoardReader.read`
-(`app/services/job_posts.py:508` (read)) refuses any reference that discovery
+(`app/services/job_posts.py` (read)) refuses any reference that discovery
 would not have produced, before any call. At most two boards are asked per
 lead, each **once**: there is no retry, so a board that answers 429 or 404 is
 left alone. A failure is a note on the result (`lever:rate_limited`), never an
@@ -133,9 +148,13 @@ shapes.
 `safe_fetch` exists for user-supplied URLs and accepts only HTML and plain
 text (`app/services/safe_fetch.py:59` (_ALLOWED_TYPES)), while a board feed is
 JSON on a fixed vendor host. The host of every board URL is a constant in
-`app/services/job_posts.py:383` (_BOARDS); the only part a page can influence
-is a token that matched `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, so it cannot
-change the host or the path. They go through the repo's own HTTP layer,
+`app/services/job_posts.py` (_BOARDS); the only part a page can influence
+is a token that matched `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` **in full**
+(`fullmatch`: the earlier `$` accepted a trailing newline, and the URL
+library's error then escaped `read`), so it cannot change the host or the
+path. Any failure to build or send the request — an invalid URL included,
+noted as `<provider>:bad_url` — is a note on the result, never an exception;
+only the worker's own time-limit signal is let through. They go through the repo's own HTTP layer,
 `app/integrations/plumbing.py:167` (BaseHttpAdapter): one log line per call, a
 six-hour cache so the same board is not read twice, and a circuit breaker per
 vendor. An open breaker raises `app/integrations/plumbing.py:66`
@@ -144,10 +163,10 @@ caught.
 
 ### 3. PredictLeads — present, disabled, refusing
 
-`app/services/job_posts.py:585` (PredictLeadsSource) is the only domain-keyed
+`app/services/job_posts.py` (PredictLeadsSource) is the only domain-keyed
 option here, and it is paid: one credit per lookup, $0.04 a credit at the
 smallest top-up. Under a $50 total cap it stays off. `lookup`
-(`app/services/job_posts.py:613` (lookup)) raises `PaidLookupRefused` **before
+(`app/services/job_posts.py` (lookup)) raises `PaidLookupRefused` **before
 any call** unless every one of these holds:
 
 1. the source is enabled — the setting `job_posts_predictleads_enabled`, which
@@ -159,7 +178,7 @@ any call** unless every one of these holds:
    dearest price of one lookup. No check, a falsy answer, a truthy-but-not-True
    answer or a check that raises all refuse.
 
-`app/services/job_posts.py:565` (fits_budget) is the arithmetic for that
+`app/services/job_posts.py` (fits_budget) is the arithmetic for that
 check: the default budget is $0.00, which nothing fits, and a budget above the
 owner's $50 cap is refused as a mistake rather than honoured.
 
@@ -177,9 +196,27 @@ names (`X-Api-Key`, `X-Api-Token`) and the `data[].attributes` envelope are
 from the vendor's reference as the research read it, not from a recording.
 Whoever switches this on must check both against one real answer first.
 
+## One evidence row per posting
+
+`lead_evidence`'s identity is `(lead_id, kind, source, observed_at)`. With
+`source=<provider>` and `observed_at=posted_at`, two vacancies published by
+one board on one date were **one** row: the second overwrote the first.
+`app/services/job_posts.py` (evidence_fields) now writes
+`source = "<provider>:<key>"`, where the key is the first 16 hex characters
+of a SHA-256 over the posting's URL and title (`posting_key`) — stable across
+runs, so the same posting seen again is still the same row. Lengths are
+counted, not assumed (M-100): the longest provider name is 19 characters,
+plus a colon and 16, is 36 of the column's `String(60)`; a test counts it.
+
+**Consequence for a consumer.** `source == "greenhouse"` matches **nothing**
+now. Read the provider from `detail["provider"]`, or with
+`app/services/job_posts.py` (provider_of), or filter on the prefix
+`"greenhouse:"`. Two postings with the same URL, title and date are one
+posting and stay one row. The schema did not change.
+
 ## Excluded on purpose
 
-Named in `app/services/job_posts.py:119` (EXCLUDED) so the next reader does
+Named in `app/services/job_posts.py` (EXCLUDED) so the next reader does
 not add "the obvious one":
 
 * **Indeed** — its terms require express written permission for any automated
@@ -192,7 +229,7 @@ not add "the obvious one":
   site's terms.
 
 LinkedIn job data is out under R-L3 as well. No host of any of these is in
-`app/services/job_posts.py:412` (BOARD_HOSTS), and a test says so.
+`app/services/job_posts.py` (BOARD_HOSTS), and a test says so.
 
 ## Untrusted text (R-L5)
 
@@ -217,6 +254,9 @@ Whoever adds one, here or downstream, must pass every title through
 * Board hosts outside the listed ones are not discovered: Greenhouse's and
   Lever's EU hosts, a company's own domain proxying a board, a board embedded
   by script with no link. A token with a dot or a space in it is refused.
+* Board ownership rests on the token resembling the lead's name or domain.
+  A lead whose board token is unrelated to both is skipped, and a different
+  company with a near-identical name would be accepted.
 * `plumbing` has no response-size cap. One Ashby board measured 2.7 MB; on a
   512 MiB worker (M-38) that is a spike per call. Only 60 postings are kept,
   but the whole answer is parsed first.
