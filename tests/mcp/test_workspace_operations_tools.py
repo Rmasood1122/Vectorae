@@ -261,11 +261,27 @@ class TestSequencePermissionsCrossWorkspace:
         result = call_tool(viewer, "activate_sequence_in_workspace",
                            {"sequence_id": str(world.mine.sequence.id),
                             "workspace_id": ws_id}, scope=WRITE)
-        assert "owner" in error_text_safe(result).lower(), result
+        # The refusal is the ROLE gate (rbac.enforce), whose message is about
+        # read-only access; it fires before the owner/manager grant gate is
+        # consulted, so it never mentions an owner (M-62: the assertion named
+        # the wrong gate's wording and could not pass).
+        assert "read-only" in error_text_safe(result).lower(), result
         db_session.refresh(world.mine.sequence)
         assert world.mine.sequence.status is not m.SequenceStatus.ACTIVE
 
-    def test_granted_viewer_can_activate(self, world, db_session):
+    def test_granted_viewer_is_still_refused(self, world, db_session):
+        """CHANGED REQUIREMENT (owner decision 2026-12-13, R-G2/M-62): a viewer
+        stays read-only even when granted `can_manage_sequences`.
+
+        This test previously expected the grant to let a viewer activate a
+        sequence. It never could: `rbac.enforce(role, "POST", "/")` in
+        `app/mcp/context.py` refuses every viewer before any tool runs, which
+        mirrors the REST API exactly. The owner was asked which of the two was
+        right and chose the code -- activating a sequence starts mail to real
+        prospects, and a viewer is a guest. So the grant is a finer gate ON TOP
+        of the role, never a way round it: to let someone handle sequences,
+        make them an sdr and grant it.
+        """
         from app.db import models as m
 
         ws_id = _ws(world.me)
@@ -278,10 +294,13 @@ class TestSequencePermissionsCrossWorkspace:
                                          can_manage_sequences=True))
         db_session.commit()
 
-        out = data(call_tool(viewer, "activate_sequence_in_workspace",
-                             {"sequence_id": str(world.mine.sequence.id),
-                              "workspace_id": ws_id}, scope=WRITE))
-        assert out["status"] == "active", out
+        result = call_tool(viewer, "activate_sequence_in_workspace",
+                           {"sequence_id": str(world.mine.sequence.id),
+                            "workspace_id": ws_id}, scope=WRITE)
+        assert result.is_error, result
+        assert "read-only" in error_text_safe(result).lower(), result
+        db_session.refresh(world.mine.sequence)
+        assert world.mine.sequence.status is not m.SequenceStatus.ACTIVE
 
 
 # ---------------------------------------------------------------------------

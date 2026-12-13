@@ -31,13 +31,25 @@ WRITE = "leadpilot:read leadpilot:write"
 
 
 def _their_workspace(db, world, role: str) -> str:
-    """`me` joins the OTHER account's workspace with `role`."""
+    """`me` joins the OTHER account's workspace with `role`.
+
+    `can_manage_sequences=True` for every role on purpose. That grant is the
+    SECOND, finer gate (`require_can_manage_sequences`), and these tests are
+    about the FIRST one -- the role. Granting it to everyone means a role that
+    is refused here is refused by `rbac.enforce` and by nothing else, which is
+    what a viewer being read-only has to mean.
+    """
     from app.services import workspaces
 
     ws = workspaces.personal_workspace(db, world.other)
-    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=world.me.id, role=role))
+    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=world.me.id, role=role,
+                             can_manage_sequences=True))
     db.add(m.SequenceStep(sequence_id=world.theirs.sequence.id, step_no=1,
                           template="brief", delay_days=0))
+    # `sequence_launch.launch_checks` refuses a strategy that has not passed
+    # verification, so without this every enrolment fails on a precondition
+    # that has nothing to do with the role being tested.
+    world.theirs.strategy.status = m.StrategyStatus.VERIFIED
     db.commit()
     return str(ws.id)
 
@@ -48,6 +60,7 @@ def _my_workspace(db, world) -> str:
     ws = workspaces.personal_workspace(db, world.me)
     db.add(m.SequenceStep(sequence_id=world.mine.sequence.id, step_no=1,
                           template="brief", delay_days=0))
+    world.mine.strategy.status = m.StrategyStatus.VERIFIED
     db.commit()
     return str(ws.id)
 
