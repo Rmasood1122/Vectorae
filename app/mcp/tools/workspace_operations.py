@@ -25,6 +25,11 @@ from app.services import (crm_service, strategy_read, sequence_engine, sequence_
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+# What the two sequence tools are to `rbac.enforce`: a write on a sequence
+# path, so a member holding the `can_manage_sequences` grant passes the coarse
+# gate in `tool_call` exactly as they do in the REST API.
+SEQUENCE_RBAC_PATH = "/sequences"
+
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence_cross_workspace",
                           "activate_sequence_in_workspace",
                           "run_outbound_in_workspace"})
@@ -339,12 +344,7 @@ def register(server) -> None:
         if detail:
             details["detail"] = detail[:300]
         security_audit.record(call.db, action="mcp." + tool,
- claude/dreamy-edison-80jijs
-                              user_id=(call.actor or call.user).id,
-                              owner_user_id=call.user.id,
-
                               user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
- master
                               target_type=target_type, target_id=target_id, details=details)
         call.db.commit()
 
@@ -370,7 +370,8 @@ def register(server) -> None:
             description="Workspace id from list_workplaces")],
     ) -> dict[str, Any]:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
-        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id,
+                       rbac_path=SEQUENCE_RBAC_PATH) as call:
             try:
                 # tool_call() used to discard the caller's role, so any
                 # write-scoped token could enroll regardless (sequence-permissions).
@@ -422,7 +423,8 @@ def register(server) -> None:
             description="Workspace id from list_workplaces")],
     ) -> dict[str, Any]:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
-        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id,
+                       rbac_path=SEQUENCE_RBAC_PATH) as call:
             try:
                 from datetime import datetime, timezone  # noqa: PLC0415
 

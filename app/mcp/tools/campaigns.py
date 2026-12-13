@@ -29,7 +29,7 @@ from pydantic import Field
 from app.core.rate_limiting import enforce_rate_limit
 from app.db.models import FlowType
 from app.mcp import scopes
-from app.mcp.context import ToolCall, http_detail, tool_call
+from app.mcp.context import SEQUENCE_PERMISSION_MESSAGE, ToolCall, http_detail, tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
 from app.mcp.tools.strategies import strategy_url
 from app.services import (
@@ -90,12 +90,7 @@ def audit(call: ToolCall, tool: str, *, target_type: str, target_id, outcome: st
     if detail:
         details["detail"] = detail[:300]
     security_audit.record(call.db, action=security_audit.MCP_TOOL_PREFIX + tool,
- claude/dreamy-edison-80jijs
-                          user_id=(call.actor or call.user).id,
-                          owner_user_id=call.user.id,
-
                           user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
- master
                           target_type=target_type, target_id=target_id, details=details)
     call.db.commit()
 
@@ -105,8 +100,7 @@ def require_can_manage_sequences(call: ToolCall, tool: str, *, target_id) -> Non
     explicit grant. Audits the refusal itself too (CONN-AUDIT: every call,
     done or refused, writes one row)."""
     if not call.can_manage_sequences:
-        message = ("Handling sequences needs the owner or a manager of this "
-                   "workspace, or a permission one of them has granted you.")
+        message = SEQUENCE_PERMISSION_MESSAGE
         audit(call, tool, target_type="sequence", target_id=target_id,
               outcome="refused_403", detail=message)
         raise ToolError(message)
