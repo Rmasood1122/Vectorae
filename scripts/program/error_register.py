@@ -338,6 +338,48 @@ def cmd_report(args: argparse.Namespace) -> str:
         out.append(f"| {st} | {by_status.get(st, 0)} |")
     out.append("")
 
+    out.append("## Who introduced what")
+    out.append("")
+    out.append(
+        "Counted from the `introduced_by` column. The owner asked for a record of who makes "
+        "each error, so this is that record. `PRE-EXISTING` and `UNKNOWN` are not agents."
+    )
+    out.append("")
+    out.append("| introduced_by | defects | big | medium | small |")
+    out.append("|---|---|---|---|---|")
+    origins = Counter(r["introduced_by"] or "UNKNOWN" for r in rows)
+    for origin, count in sorted(origins.items(), key=lambda kv: (-kv[1], kv[0])):
+        sevs = Counter(
+            r["severity"] for r in rows if (r["introduced_by"] or "UNKNOWN") == origin
+        )
+        out.append(
+            f"| {origin} | {count} | {sevs.get('big', 0)} | {sevs.get('medium', 0)} | "
+            f"{sevs.get('small', 0)} |"
+        )
+    out.append("")
+    out.append(
+        "**A screen is not a verification.** Several rows here were caught only because two "
+        "controls disagreed about the same work: a high output-quality score, or a "
+        "`CONFIRMED` self-label, sat on top of a claim that a source check then falsified. "
+        "Those controls measure different things -- whether a document is well-evidenced in "
+        "FORM, and whether its claims hold in SUBSTANCE -- and the gap between them is itself "
+        "the finding. It is why the programme runs separate verifiers rather than one "
+        "reviewer. A row whose `confidence` is `confirmed` is a claim about evidence, not a "
+        "guarantee: read its `proof` field before you rely on it."
+    )
+    out.append("")
+    out.append(
+        "**Where the defects actually are.** In every verified document so far the CONCLUSION "
+        "survived and the REASONING did not: headline numbers understated in the author's own "
+        "favour, absolute claims falsified by the author's own bibliography, quotes absent "
+        "from the pages they cite, and prices mislabelled MEASURED. So this fleet's documents "
+        "are more reliable than their citations, and it is the citations that need checking, "
+        "not the conclusions. Two claims relayed to the owner have had to be REVERSED after a "
+        "verifier re-checked them, which is why a relayed finding is recorded here against "
+        "whoever asserted it, not only against the code it was asserted about."
+    )
+    out.append("")
+
     out.append("## Age histogram (unfixed defects only)")
     out.append("")
     buckets = {"0 days": 0, "1-3 days": 0, "4-7 days": 0, "8-30 days": 0, "over 30 days": 0}

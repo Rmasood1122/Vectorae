@@ -407,6 +407,27 @@ def test_report_says_none_when_every_fix_is_proved(register: Path, tmp_path: Pat
     assert "None." in section
 
 
+def test_report_tallies_who_introduced_what(register: Path, tmp_path: Path) -> None:
+    add(register, "E-0001", severity="big", extra=("--introduced-by", "A9"))
+    add(register, "E-0002", severity="small", extra=("--introduced-by", "A9"))
+    add(register, "E-0003", severity="medium", extra=("--introduced-by", "PRE-EXISTING"))
+    out_md = tmp_path / "r.md"
+    assert run("report", "--csv", str(register), "--out", str(out_md), "--today", TODAY) == 0
+    section = out_md.read_text(encoding="utf-8").split("## Who introduced what")[1].split("\n## ")[0]
+    # A9 has the most defects, so it sorts first; its row is 2 defects, 1 big, 0 medium, 1 small.
+    assert "| A9 | 2 | 1 | 0 | 1 |" in section
+    assert "| PRE-EXISTING | 1 | 0 | 1 | 0 |" in section
+    assert "A screen is not a verification." in section
+
+
+def test_report_counts_a_blank_origin_as_unknown(register: Path, tmp_path: Path) -> None:
+    add(register, "E-0001", extra=("--introduced-by", ""))
+    out_md = tmp_path / "r.md"
+    run("report", "--csv", str(register), "--out", str(out_md), "--today", TODAY)
+    section = out_md.read_text(encoding="utf-8").split("## Who introduced what")[1].split("\n## ")[0]
+    assert "| UNKNOWN | 1 |" in section
+
+
 def test_report_refuses_a_missing_csv(tmp_path: Path, capsys) -> None:
     assert run("report", "--csv", str(tmp_path / "gone.csv"), "--out", str(tmp_path / "o.md")) != 0
     assert "no register at" in capsys.readouterr().err
