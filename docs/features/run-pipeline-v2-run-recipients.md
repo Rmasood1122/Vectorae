@@ -17,8 +17,8 @@ manager together, and the roles themselves are only a tuple at
 
 ## What it does
 
-`app/services/run_recipients.py:82` (recipients_for) takes a strategy and
-returns `app/services/run_recipients.py:60` (Recipients):
+`app/services/run_recipients.py:83` (recipients_for) takes a strategy and
+returns `app/services/run_recipients.py:61` (Recipients):
 
 | Field | Meaning |
 |---|---|
@@ -28,7 +28,7 @@ returns `app/services/run_recipients.py:60` (Recipients):
 | `workspace_id` | The owner's workspace, or `None` when no row exists yet. |
 | `manager_fallback` | `True` when `manager` is `None`: the owner is told in the manager's place. |
 
-It raises `app/services/run_recipients.py:55` (RecipientsUnavailable) when the
+It raises `app/services/run_recipients.py:56` (RecipientsUnavailable) when the
 strategy's product or owner row is missing. Nobody is guessed.
 
 ## Tenant isolation (R-C4)
@@ -42,7 +42,7 @@ with the strategy's owner holding a `manager` role in a stranger's workspace.
 
 ## Who is left out
 
-`app/services/run_recipients.py:75` (mailable): a suspended account, or one
+`app/services/run_recipients.py:76` (mailable): a suspended account, or one
 whose address is unverified, is not a recipient. A manager like that is
 dropped from `managers`. The owner is still returned, and the caller checks
 `mailable(owner)` before mailing, so "nobody could be told" stays visible.
@@ -60,11 +60,16 @@ One line per resolution, carrying the strategy id, the owner's user id, a
 manager count and whether a workspace exists. Never an address or a name;
 asserted over both `caplog` and structlog's capture (M-108).
 
+## Decided: every manager is mailed (owner, 2026-12-13)
+
+When a workspace has several managers, **all** of them are mailed, not only
+the longest-standing one. `managers` is the list the senders read
+(`docs/features/run-pipeline-v2-run-notice.md`); `manager` is still the
+longest-standing one, for a caller that needs a single name. With no manager
+the owner alone is told, as before.
+
 ## Not decided here
 
-- **Which manager, when there are several.** `manager` is the longest-standing
-  one and `managers` lists all of them. Whether every manager should be mailed
-  is the owner's decision (STEPS.yaml, P2 `blocked_by`).
 - **A client workspace's own contacts.** A strategy filed under a client is
   resolved through the account that owns it, like every other strategy.
 

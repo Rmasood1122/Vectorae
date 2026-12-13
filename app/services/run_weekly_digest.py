@@ -16,8 +16,8 @@ and no week that ends after `ends_at` is ever due. What `ends_at` is -- the
 run record's own finish, a campaign's end date, or nothing -- is the caller's
 to decide; it is not decided here.
 
-WHO. The same two readers as the kickoff, through the same code
-(run_notice.deliver), so they cannot drift apart.
+WHO. The same readers as the kickoff -- the owner and every manager --
+through the same code (run_notice.deliver), so they cannot drift apart.
 
 WHAT. Counts for ONE strategy, never a name or an address: what was added and
 sent inside the week, and where things stand now. `counts_for` filters by the
@@ -26,8 +26,10 @@ the stated owner's counts zero. Counts handed in by the caller are read
 through the same whitelist (`COUNT_KEYS`), so nothing else in that dict can
 reach the mail.
 
-ONCE PER WEEK. The claim key is `weekly:<week>:<role>`; see run_notice for the
-`claim` / `release` contract (recorded before the send, M-110).
+ONCE PER WEEK, PER RECIPIENT. The claim key is `weekly:<week>:owner` for the
+owner and `weekly:<week>:manager:<user id>` for each manager
+(run_notice.claim_key); see run_notice for the `claim` / `release` contract
+(recorded before the send, M-110).
 """
 
 from __future__ import annotations
@@ -179,7 +181,7 @@ def send_weekly(db: Session, strategy: Strategy, *, run_id, started_at: datetime
     `now` is required: the caller's one clock decides the week.
     """
     blank = {"week": None, template.OWNER: None, template.MANAGER: None,
-             "manager_fallback": None, "failed": []}
+             "managers": {}, "manager_fallback": None, "failed": []}
     if not enabled:
         return {"status": run_notice.OFF, **blank}
     week = week_due(started_at, now, last_week_sent=last_week_sent, ends_at=ends_at)

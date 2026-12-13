@@ -283,7 +283,10 @@ def test_one_notice_per_run_even_when_the_run_is_repeated(world, mailbox):
     assert second["status"] == rn.ALREADY_SENT
     assert len(mailbox) == 2, "two mails for the run, not four"
     assert order[0] == "claim:kickoff:owner:0", "claimed before anything was sent"
-    assert claimed == {(RUN_ID, "kickoff:owner"), (RUN_ID, "kickoff:manager")}
+    # REQUIREMENT CHANGED 2026-12-13 (M-62): every manager is mailed, so a
+    # manager's claim key names WHICH manager. It was "kickoff:manager".
+    assert claimed == {(RUN_ID, "kickoff:owner"),
+                       (RUN_ID, f"kickoff:manager:{world['manager'].id}")}
 
 
 def test_a_failed_send_gives_its_claim_back_so_a_retry_can_send(world, monkeypatch, mailbox):
@@ -337,3 +340,103 @@ def test_nothing_private_reaches_a_log_line(world, monkeypatch, caplog, mailbox)
         for private in ("olive", "max manager", "synthetic hvac", "run pipeline started",
                         "what happened", "lena"):
             assert private not in line, line
+
+
+# -- every manager is mailed (owner decision 2026-12-13) ----------------------
+
+
+def _second_manager(world, email="manager2@example.com", days=10, **fields):
+    db = world["db"]
+    user = _user(db, email, full_name="Mina Manager", **fields)
+    db.add(m.WorkspaceMember(workspace_id=world["ws"].id, user_id=user.id, role="manager",
+                             created_at=STARTED - timedelta(days=days)))
+    db.commit()
+    return user
+
+
+def _claims():
+    claimed: set[tuple[str, str]] = set()
+
+    def claim(run_id, key):
+        if (run_id, key) in claimed:
+            return False
+        claimed.add((run_id, key))
+        return True
+
+    return claimed, claim, lambda run_id, key: claimed.discard((run_id, key))
+
+
+def test_two_managers_get_a_mail_each_and_a_claim_each(world, mailbox):
+    second = _second_manager(world)
+    claimed, claim, release = _claims()
+    out = _send(world, claim=claim, release=release)
+    assert out["status"] == rn.SENT and out["manager"] == rn.SENT
+    assert sorted(msg["to"] for msg in mailbox) == [
+        "manager2@example.com", "manager@example.com", "owner@example.com"]
+    assert out["managers"] == {str(world["manager"].id): rn.SENT, str(second.id): rn.SENT}
+    assert claimed == {(RUN_ID, "kickoff:owner"),
+                       (RUN_ID, f"kickoff:manager:{world['manager'].id}"),
+                       (RUN_ID, f"kickoff:manager:{second.id}")}
+    for msg in mailbox:
+        if msg["to"] != "owner@example.com":
+            assert "as the manager" in msg["text"]
+    assert "Hi Mina Manager," in _by_to(mailbox)["manager2@example.com"]["text"]
+
+
+def test_a_manager_who_cannot_be_mailed_is_skipped_and_the_other_is_mailed(world, mailbox):
+    _second_manager(world, email="suspended@example.com", is_suspended=True)
+    _second_manager(world, email="unverified@example.com", days=8, email_verified=False)
+    claimed, claim, release = _claims()
+    out = _send(world, claim=claim, release=release)
+    assert out["status"] == rn.SENT
+    assert sorted(msg["to"] for msg in mailbox) == ["manager@example.com", "owner@example.com"]
+    assert list(out["managers"]) == [str(world["manager"].id)]
+    assert len(claimed) == 2, "no claim is taken for someone who is not mailed"
+
+
+def test_a_retry_after_a_partial_failure_mails_only_the_one_that_failed(
+        world, monkeypatch, mailbox):
+    second = _second_manager(world)
+    claimed, claim, release = _claims()
+
+    def flaky(*, to, subject, html, text):
+        if to == "manager2@example.com":
+            raise EmailSendError("smtp send failed: SMTPServerDisconnected")
+        mailbox.append({"to": to, "subject": subject, "html": html, "text": text})
+        return "ok"
+
+    monkeypatch.setattr(rn, "send_email", flaky)
+    first = _send(world, claim=claim, release=release)
+    assert first["status"] == rn.PARTIAL and first["manager"] == rn.PARTIAL
+    assert first["owner"] == rn.SENT and first["failed"] == ["manager"]
+    assert first["managers"] == {str(world["manager"].id): rn.SENT, str(second.id): rn.FAILED}
+    assert (RUN_ID, f"kickoff:manager:{second.id}") not in claimed
+    assert (RUN_ID, f"kickoff:manager:{world['manager'].id}") in claimed
+
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "email_provider", "memory")
+    mailbox.clear()
+    retry = _send(world, claim=claim, release=release)
+    assert [msg["to"] for msg in mailbox] == ["manager2@example.com"], "nobody mailed twice"
+    assert retry["status"] == rn.SENT
+    assert retry["owner"] == rn.ALREADY_SENT
+    assert retry["managers"] == {str(world["manager"].id): rn.ALREADY_SENT,
+                                 str(second.id): rn.SENT}
+
+
+def test_no_manager_still_means_the_owner_alone(world, mailbox):
+    world["db"].query(m.WorkspaceMember).filter_by(role="manager").delete()
+    world["db"].commit()
+    out = _send(world)
+    assert [msg["to"] for msg in mailbox] == ["owner@example.com"]
+    assert out["manager"] == rn.NO_MANAGER and out["managers"] == {}
+
+
+def test_every_claim_key_fits_the_60_character_column(world):
+    import uuid
+
+    longest = rn.claim_key("weekly:9999", tpl.MANAGER, uuid.uuid4())
+    assert len(longest) <= rn.CLAIM_KEY_MAX == 60
+    assert rn.claim_key(rn.KICKOFF, tpl.OWNER, uuid.uuid4()) == "kickoff:owner"
+    with pytest.raises(ValueError):
+        rn.claim_key("k" * 40, tpl.MANAGER, uuid.uuid4())

@@ -1,4 +1,4 @@
-"""Who is told about a Run Pipeline: the owner, and the workspace's manager.
+"""Who is told about a Run Pipeline: the owner, and the workspace's managers.
 
     recipients_for(db, strategy) -> Recipients(owner, manager | None, ...)
 
@@ -28,8 +28,9 @@ rather than an empty result.
 
 WHICH MANAGER. A workspace may hold any number of managers. `managers` is all
 of them, longest-standing first (ties broken by user id, so the order never
-depends on the database); `manager` is the first. Whether every manager
-should be mailed is the owner's decision and is not taken here.
+depends on the database); `manager` is the first. The owner decided on
+2026-12-13 that EVERY manager is mailed: the senders (run_notice.deliver) read
+`managers`, and `manager` remains for callers that need one name.
 
 Log lines carry ids and counts only: never an address or a name.
 """

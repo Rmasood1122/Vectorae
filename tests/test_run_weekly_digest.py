@@ -264,3 +264,31 @@ def test_nothing_private_reaches_a_log_line(world, caplog):
         assert "@" not in line and "example.com" not in line, line
         for private in ("olive", "max manager", "synthetic plumbing", "person"):
             assert private not in line, line
+
+
+# -- every manager is mailed (owner decision 2026-12-13) ----------------------
+
+
+def test_the_weekly_update_goes_to_every_manager_with_a_claim_each(world, mailbox):
+    db = world["db"]
+    second = _user(db, "manager2@example.com", full_name="Mina Manager")
+    ws = db.query(m.Workspace).one()
+    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=second.id, role="manager",
+                             created_at=STARTED - timedelta(days=3)))
+    db.commit()
+    claimed: set[tuple[str, str]] = set()
+
+    def claim(run_id, key):
+        if (run_id, key) in claimed:
+            return False
+        claimed.add((run_id, key))
+        return True
+
+    out = _send(world, STARTED + timedelta(days=8), claim=claim)
+    assert out["status"] == rn.SENT and out["week"] == 1
+    assert sorted(msg["to"] for msg in mailbox) == [
+        "manager2@example.com", "manager@example.com", "owner@example.com"]
+    assert {key for _, key in claimed} == {
+        "weekly:1:owner", f"weekly:1:manager:{world['manager'].id}",
+        f"weekly:1:manager:{second.id}"}
+    assert all(len(key) <= rn.CLAIM_KEY_MAX for _, key in claimed)

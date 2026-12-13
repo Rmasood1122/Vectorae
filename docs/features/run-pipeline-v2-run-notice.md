@@ -12,10 +12,15 @@ His answer 5: *"two tailored mails"*.
 
 ## The two kickoff mails
 
-`app/services/run_notice.py:157` (send_kickoff) mails the strategy's owner and
-the manager of the owner's workspace, each their own mail. Who they are is
-decided by `app/services/run_recipients.py:82` (recipients_for)
+`app/services/run_notice.py:204` (send_kickoff) mails the strategy's owner and
+**every** mailable manager of the owner's workspace, each their own mail. Who
+they are is decided by `app/services/run_recipients.py:83` (recipients_for)
 (`docs/features/run-pipeline-v2-run-recipients.md`).
+
+**All managers (owner decision, 2026-12-13).** When a workspace has several
+managers, all of them are mailed, not only the longest-standing one. A manager
+whose account is suspended or whose address is unverified is not a recipient
+and takes no claim.
 
 Both mails have the same five sections, in the owner's order:
 
@@ -60,35 +65,45 @@ and escaped in the HTML part.
   account's own people. No lead is involved and no outreach channel is used.
 - **Off by default.** `enabled` defaults to `False`; while it is `False`
   nothing is read and nothing is sent. The module reads no setting itself.
-- **Never stops a run.** `app/services/run_notice.py:99` (deliver) does not
+- **Never stops a run.** `app/services/run_notice.py:122` (deliver) does not
   raise. A failed lookup, render or send is an outcome in the returned dict,
-  named by reader (`failed: ["manager"]`).
+  named by role (`failed: ["manager"]`) and, for managers, per person in
+  `managers` (user id → outcome).
 - **Once per run, recorded before the send (M-110).** The caller owns the run
   record, so the caller passes `claim(run_id, key) -> bool` and
   `release(run_id, key)`. `claim` runs before the mail is handed over; `False`
-  means `already_sent`. A failed send calls `release`. Keys are
-  `kickoff:owner`, `kickoff:manager`, `weekly:<week>:owner`,
-  `weekly:<week>:manager`. **With no `claim` there is no once-only guarantee.**
+  means `already_sent`. A failed send calls `release`. **With no `claim` there
+  is no once-only guarantee.**
+- **One claim per recipient.** `app/services/run_notice.py:110` (claim_key):
+  `kickoff:owner` and `weekly:<week>:owner` for the owner;
+  `kickoff:manager:<user id>` and `weekly:<week>:manager:<user id>` for each
+  manager. When one manager's send fails, only that manager's slot is
+  released, so a retry mails that manager alone and nobody twice. The widest
+  key is 56 characters (a four-digit week); the function refuses one over 60,
+  the width of the key column the caller stores it in.
 
 Outcomes: `off`, `sent`, `already_sent`, `partial`, `failed`, `no_recipient`
-for the call; per reader also `not_eligible` and `no_manager`.
+for the call. `owner` is the owner's own (also `not_eligible`); `manager` sums
+up the managers (`no_manager` when there is none, `partial` when some were
+sent and some failed); `managers` holds each manager's.
 
 ## The weekly update
 
 `app/services/run_notice_template.py:47` (WEEKLY_PROMISE) is the sentence both
-kickoff mails carry. `app/services/run_weekly_digest.py:170` (send_weekly) is
+kickoff mails carry. `app/services/run_weekly_digest.py:172` (send_weekly) is
 what keeps it, and a test fails if the sentence exists without the sender.
 
-- **When.** `app/services/run_weekly_digest.py:79` (week_due): week N ends
+- **When.** `app/services/run_weekly_digest.py:81` (week_due): week N ends
   N x 7 days after the run started. The latest finished week not yet sent is
   due, so a sweep that missed three weeks sends one update. No week ending
   after `ends_at` is due.
-- **Who.** The kickoff's readers, through the same `deliver`.
-- **What.** `app/services/run_weekly_digest.py:96` (counts_for): counts for
+- **Who.** The kickoff's readers — the owner and every manager — through the
+  same `deliver`.
+- **What.** `app/services/run_weekly_digest.py:98` (counts_for): counts for
   one strategy, filtered by the strategy and by its owner in every query
   (R-C4). Two are for the week (leads added, messages sent); six are where
   things stand now. Counts passed in by the caller go through the same
-  whitelist, `app/services/run_weekly_digest.py:62` (COUNT_KEYS).
+  whitelist, `app/services/run_weekly_digest.py:64` (COUNT_KEYS).
 
 ## Logging (R-S1)
 
@@ -106,7 +121,9 @@ address, a name, a subject, a body or an exception's text. Asserted over
 - **"Until it ends" is the caller's `ends_at`.** A run record finishes within
   minutes of starting; if that is passed as `ends_at`, no weekly update is
   ever due. Per run or per strategy is still the owner's question (P2-A5).
-- **One manager is mailed** when a workspace has several.
+- **A manager added after the kickoff** gets the next weekly update and,
+  if the kickoff is retried under the same `claim`, the kickoff too: their
+  slot was never taken.
 - **Current-status counts move.** "Leads verified and waiting now" is a
   reading at send time, not a total for the week.
 - **These mails pass no send cap, approval or review queue** (P2-A6 is open).
