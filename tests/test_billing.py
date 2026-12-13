@@ -132,8 +132,9 @@ def lead(db_session, verified_strategy):
     return row
 
 
-def _book(db_session, lead, channel="calendly"):
-    db_session.add(m.Outcome(lead_id=lead.id, event=m.OutcomeEvent.BOOKED, channel=channel))
+def _book(db_session, lead, channel="calendly", meta=None):
+    db_session.add(m.Outcome(lead_id=lead.id, event=m.OutcomeEvent.BOOKED, channel=channel,
+                             meta_json=meta))
     db_session.commit()
 
 
@@ -419,6 +420,32 @@ class TestMetering:
         assert grace == timedelta(hours=48)
         outcome = db_session.execute(select(m.Outcome)).scalar_one()
         assert meeting.outcome_id == outcome.id
+
+    def test_a_meeting_booked_for_the_future_is_charged_from_when_it_is_held(
+        self, db_session, ppm_account, lead,
+    ):
+        """GAP-PRICE-05. A meeting booked today for two weeks out must not be
+        charged 48h after BOOKING -- it is charged 48h after it would be HELD,
+        using the scheduled end time the BOOKED writer recorded."""
+        held_at = datetime.now(timezone.utc) + timedelta(days=14)
+        _book(db_session, lead, meta={"start_at": (held_at - timedelta(minutes=30)).isoformat(),
+                                      "end_at": held_at.isoformat()})
+        (meeting,) = _meetings(db_session)
+        # SQLite drops tzinfo on round-trip; compare naive-to-naive.
+        expected = (held_at + timedelta(hours=48)).replace(tzinfo=None)
+        assert meeting.charge_after == expected
+        # Not the old, wrong behaviour: charged within 48h of the booking call.
+        assert meeting.charge_after - meeting.occurred_at > timedelta(hours=48)
+
+    def test_with_no_scheduled_time_on_record_it_falls_back_to_booking_time(
+        self, db_session, ppm_account, lead,
+    ):
+        """The native calendar and Calendly both record a scheduled time now,
+        but a future BOOKED writer might not -- that must not crash, and must
+        keep the pre-fix behaviour rather than silently never charging."""
+        _book(db_session, lead, meta={"calendly_event": "evt_no_time"})
+        (meeting,) = _meetings(db_session)
+        assert meeting.charge_after - meeting.occurred_at == timedelta(hours=48)
 
     def test_once_per_prospect(self, db_session, ppm_account, lead):
         _book(db_session, lead)

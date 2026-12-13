@@ -189,7 +189,7 @@ segments respond before hiring.
 
 ### 25. Is Vectorae cheaper than a lead-generation agency?
 Usually, but check the fit. Vectorae's monthly plans run from $149 to $1,499 per account, or
-$0 a month plus $179 per booked meeting. Agencies typically charge a retainer, a per-meeting
+$0 a month plus $109 per booked meeting. Agencies typically charge a retainer, a per-meeting
 fee or both, and they write and send in their own style. With Vectorae the emails go from
 your own Gmail in your name, and you approve sending daily. An agency also brings human
 judgment and calling that Vectorae doesn't.
@@ -199,12 +199,12 @@ judgment and calling that Vectorae doesn't.
 ### 26. How much does Vectorae cost?
 There are two ways to pay, in US dollars. Monthly plans: Starter $149, Growth $349, Scale
 $699, Enterprise $1,499 per month, each a flat price per account rather than per seat.
-Pay per meeting: no monthly fee and $179 for each prospect who books a meeting. Plans differ
+Pay per meeting: no monthly fee and $109 for each prospect who books a meeting. Plans differ
 in strategies, leads per strategy, sequence length, channels and daily AI usage. Online
 checkout is not live yet; contact Calendarharvest to start.
 
 ### 27. How does pay-per-meeting pricing work?
-You pay $0 a month and $179 when a prospect books a meeting through Vectorae. The charge waits
+You pay $0 a month and $109 when a prospect books a meeting through Vectorae. The charge waits
 48 hours and is waived if the meeting is cancelled in that time. You're charged once per
 prospect, so a second booking by the same person is free. Pay per meeting includes up to 10
 strategies, 1,000 leads per strategy and 10 sequence steps. Online card payment is not live

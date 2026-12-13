@@ -104,6 +104,22 @@ async def calendly_webhook(request: Request, db: Session = Depends(get_db)) -> d
         raise
 
 
+def _booked_meta(event_id: str, invitee: dict) -> dict:
+    """Outcome.meta_json for a BOOKED event: the Calendly event id plus the
+    scheduled meeting's own start/end time, when Calendly sent them, so
+    usage_meter.record_meeting_usage can charge a pay-per-meeting account
+    after the meeting is HELD rather than after it was merely booked
+    (GAP-PRICE-05)."""
+    meta = {"calendly_event": event_id}
+    scheduled = invitee.get("event")
+    if isinstance(scheduled, dict):
+        if scheduled.get("start_time"):
+            meta["start_at"] = scheduled["start_time"]
+        if scheduled.get("end_time"):
+            meta["end_at"] = scheduled["end_time"]
+    return meta
+
+
 def _already_recorded(db: Session, lead: Lead, event: OutcomeEvent, event_id: str) -> bool:
     """True if this lead already has this outcome for this Calendly event --
     a retry of a delivery that failed after the outcome was committed."""
@@ -157,7 +173,7 @@ def _process_calendly_event(db: Session, payload: dict, event_id: str) -> dict:
         if not _already_recorded(db, lead, OutcomeEvent.BOOKED, event_id):
             db.add(Outcome(lead_id=lead.id, event=OutcomeEvent.BOOKED,
                            channel="calendly",
-                           meta_json={"calendly_event": event_id}))
+                           meta_json=_booked_meta(event_id, invitee)))
         db.commit()
         enrollments = db.execute(
             select(SequenceEnrollment).where(SequenceEnrollment.lead_id == lead.id)

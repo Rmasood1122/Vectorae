@@ -39,7 +39,7 @@ excerpt of its official page on 2026-10-15; confirm on the live page before publ
 | Approval before sending | ✅ daily approval required | ⚠️ optional manual steps |
 | LinkedIn | ❌ not live (simulated only) | ✅ LinkedIn task steps |
 | Dialer | ❌ (AI phone off by default) | ✅ built in |
-| Pricing | $149–$1,499/mo flat per account, or $0 + $179 per booked meeting | Free; $49 / $79 / $119 per user/mo billed annually (verify) |
+| Pricing | $149–$1,499/mo flat per account, or $0 + $109 per booked meeting | Free; $49 / $79 / $119 per user/mo billed annually (verify) |
 | Reviews | None yet | G2 ~4.7 from ~3,900 reviews (verify) |
 | Best for | Founder-led firms of 5–50 with no sales team | Teams who want data + sequences and will operate them |
 | Weakness | New, unproven, no LinkedIn, low volume | You still build the list and write the copy |
@@ -101,7 +101,7 @@ excerpt of its official page on 2026-10-15; confirm on the live page before publ
 | Data | Sourced per strategy | "300M+ contacts" claim (verify) |
 | Channels | Email live; WhatsApp live with opt-in; LinkedIn not live | Email + social; dialer extra (verify) |
 | Calendar integration | ✅ own booking pages + Calendly | ✅ meeting booking (verify) |
-| Pricing | $149–$1,499/mo flat, or $0 + $179 per booked meeting | Self-serve from $250/mo, usage credits; enterprise via sales (verify) |
+| Pricing | $149–$1,499/mo flat, or $0 + $109 per booked meeting | Self-serve from $250/mo, usage credits; enterprise via sales (verify) |
 | Best for | Firms that want control and their own voice; pay-per-result | Teams wanting maximum autonomy and breadth |
 | Weakness | New, narrower, no auto-reply | Less human control over replies; reported LinkedIn ban and reinstatement (TechCrunch, 2026-01-07) |
 

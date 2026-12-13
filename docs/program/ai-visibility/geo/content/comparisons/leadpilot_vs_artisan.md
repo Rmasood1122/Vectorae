@@ -19,7 +19,7 @@ and never replies to prospects for you. Ava is designed to run without you.
 ## When to choose Vectorae
 - You want the research and writing automated, but you want to approve sending and answer replies yourself.
 - Your firm's reputation depends on a human voice in conversations (agencies, consultancies, professional services).
-- You want to pay only for booked meetings ($0 a month, $179 per meeting), or a flat monthly price per account.
+- You want to pay only for booked meetings ($0 a month, $109 per meeting), or a flat monthly price per account.
 - You're a 5–50 person firm without a sales team.
 
 ## When to choose Artisan
@@ -53,7 +53,7 @@ Many small firms use a tool first to find that segment.
 | | Vectorae | Artisan | Human SDR |
 |---|---|---|---|
 | Model | Flat per account, or per booked meeting | Usage credits, no platform fee; enterprise via sales | Salary + variable |
-| Entry | $149/month, or $0 + $179/meeting | From $250/month (self-serve since May 2026) | Median OTE $80K/year (Bridge Group 2025) |
+| Entry | $149/month, or $0 + $109/meeting | From $250/month (self-serve since May 2026) | Median OTE $80K/year (Bridge Group 2025) |
 | Extras | — | Dialer per seat | Tools, management time, 3.0-month average ramp |
 
 ## Verdict
