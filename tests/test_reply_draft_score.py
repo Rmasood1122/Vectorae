@@ -233,6 +233,92 @@ class TestAnOptOutIsNeverAnswered:
 
 
 # --------------------------------------------------------------------------
+# HARD LINE 1b -- the gate fails SAFE on a reply it cannot read
+#
+# `reply_copilot.new_text` keeps only what stands ABOVE the first quote
+# header. A prospect who answers BELOW the quote, or between quoted lines,
+# was therefore read as having written nothing: no opt-out signal, and the
+# draft went on to be scored. These pin the other half.
+# --------------------------------------------------------------------------
+
+HEADER = "On Tue, Aug 11, 2026 at 9:00 AM Dana <dana@mail.example.com> wrote:"
+OUR_FOOTER = ("Don't want these emails? Unsubscribe instantly: "
+              "https://app.leadpilot.dev/unsubscribe/token")
+BOTTOM_POSTED_STOP = f"{HEADER}\n> Hi Sam,\n> Would Thursday suit?\n\nPlease stop emailing me.\n"
+INTERLEAVED_STOP = (f"Hi Dana,\n\n{HEADER}\n> Hi Sam,\n> Would Thursday suit?\n\n"
+                    "No. Take me off your list.\n\n> We help with inspections.\n\nSam")
+WRAPPED_HEADER_STOP = ("On Tue, Aug 11, 2026 at 9:00 AM Dana\n<dana@mail.example.com> wrote:\n"
+                       "> Hi Sam\n\nunsubscribe")
+OUTLOOK = ("-----Original Message-----\nFrom: Dana Whitfield <dana@mail.example.com>\n"
+           "Sent: Tuesday, August 11, 2026 9:00 AM\nTo: Sam\nSubject: A quick question\n\n")
+
+
+class TestTheGateFailsSafe:
+    @pytest.mark.parametrize("text", [BOTTOM_POSTED_STOP, INTERLEAVED_STOP,
+                                      WRAPPED_HEADER_STOP])
+    def test_a_stop_written_below_or_between_the_quote_is_refused(self, text, model):
+        assert rds.is_opt_out("Re: A quick question", text) == rds.SIGNAL_WORDING
+        verdict = score(inbound=text)
+        assert verdict.outcome == rds.REFUSED_OPT_OUT
+        assert verdict.next_step == rds.NEXT_UNSUBSCRIBE_PATH
+        assert verdict.passed is False and model.calls == []
+
+    def test_a_top_posted_answer_above_a_quote_still_scores(self, model):
+        verdict = score(inbound=f"{ASK}\n\n{HEADER}\n> Hi Sam,\n> {OUR_FOOTER}\n")
+        assert verdict.outcome == rds.PASSED and len(model.calls) == 1
+
+    @pytest.mark.parametrize("quoted", [
+        f"{HEADER}\n> Hi Sam,\n> Not interested? Just say so.\n> {OUR_FOOTER}\n",
+        f"{HEADER}\n> Hi Sam,\n> You can unsubscribe at any time with the link below or "
+        "by replying \"stop\".\n",
+        f"{OUTLOOK}Hi Sam,\nWould Thursday suit?\n{OUR_FOOTER}\n",
+    ])
+    def test_our_own_quoted_footer_alone_is_not_an_opt_out(self, quoted, model):
+        """Our mail says "unsubscribe". Quoted back at us it is not their wish."""
+        text = f"{ASK}\n\n{quoted}"
+        assert rds.is_opt_out("Re: A quick question", text) is None
+        assert score(inbound=text).outcome == rds.PASSED
+
+    @pytest.mark.parametrize("text", [
+        f"{HEADER}\n> Hi Sam,\n> Would Thursday suit?\n",            # a quote and nothing else
+        f"{HEADER}\n> Hi Sam,\n> Would Thursday suit?\n\nWhat does it cost?\n",  # bottom-posted
+        "", "   \n\n", None,
+        f"{OUTLOOK}Hi Sam,\nWould Thursday suit?\n",
+    ])
+    def test_no_new_text_is_held_for_a_person_never_passed(self, text, model):
+        verdict = score(inbound=text)
+        assert verdict.outcome == rds.NOT_SCORED and verdict.passed is False
+        assert verdict.next_step == rds.NEXT_HOLD_FOR_PERSON
+        assert verdict.problems == (rds.PROBLEM_UNREADABLE,)
+        assert verdict.hold_reason == rds.HOLD_UNREADABLE
+        assert "could not be read with confidence" in verdict.hold_reason
+        assert verdict.as_dict()["hold_reason"] == rds.HOLD_UNREADABLE
+        assert model.calls == [], "an unreadable reply must never reach the model"
+
+    def test_stop_wording_nobody_can_attribute_is_held_not_passed_and_not_refused(
+            self, model):
+        """An unmarked quote (Outlook, or HTML turned to text) cannot be told
+        from words typed under it. Opt-out wording there may be ours ("not
+        interested? just say so") or theirs: a person reads it. It is never
+        `passed`, and it is not handed to the unsubscribe path on a guess."""
+        text = f"{ASK}\n\n{OUTLOOK}Hi Sam,\nWould Thursday suit?\n\nPlease remove me.\n"
+        verdict = score(inbound=text)
+        assert verdict.outcome == rds.NOT_SCORED and verdict.passed is False
+        assert verdict.next_step == rds.NEXT_HOLD_FOR_PERSON
+        assert verdict.hold_reason == rds.HOLD_UNREADABLE and model.calls == []
+
+    def test_a_perfect_draft_cannot_pass_an_unreadable_reply(self, fake_claude):
+        model = Model(fake_claude, {"score": 100, "reasons": ["flawless"]})
+        verdict = score(inbound=f"{HEADER}\n> Hi Sam\n\nOk then.\n", pass_score=0)
+        assert verdict.passed is False and model.calls == []
+
+    def test_a_hold_is_never_handed_to_the_unsubscribe_path(self, db_session, verified_leads,
+                                                           model):
+        verdict = score(inbound=f"{HEADER}\n> Hi Sam\n")
+        assert rds.hand_to_unsubscribe(db_session, verified_leads[0], verdict) is False
+
+
+# --------------------------------------------------------------------------
 # HARD LINE 2 -- nothing here sends
 # --------------------------------------------------------------------------
 

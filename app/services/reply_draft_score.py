@@ -22,6 +22,13 @@ THE ORDER IS THE DESIGN
      wording itself -- Reply Copilot's detector plus the wider list here.
      Broad on purpose: a false positive costs one answer a person can still
      write by hand; a false negative answers someone who told us to stop.
+  1b. THE GATE FAILS SAFE. `reply_copilot.new_text` keeps only what stands
+     above the first quote header, so a reply typed BELOW the quote or
+     between quoted lines used to read as empty and was scored. Now every
+     line the prospect typed anywhere in a ">"-quoted thread is checked for
+     opt-out wording too (`read_inbound`); and a mail with no new text at
+     all, or with opt-out wording in an UNMARKED quote where ours cannot be
+     told from theirs, is `not_scored` and held for a person. Never passed.
   2. DETERMINISTIC CHECKS on the draft. All of them run and every failure
      is reported. A draft with any failure is NEVER scored.
   3. NATURALNESS SCORE, one model call. The score can only LOWER a clean
@@ -83,6 +90,7 @@ PASS_SCORE = 70
 MIN_PASS_SCORE = 60
 
 PROBLEM_OPT_OUT = "inbound_is_opt_out"
+PROBLEM_UNREADABLE = "inbound_could_not_be_read"
 PROBLEM_EMPTY = "draft_empty"
 PROBLEM_NOT_AN_EMAIL = "draft_is_not_an_email"
 PROBLEM_DOES_NOT_ANSWER = "does_not_answer_what_was_asked"
@@ -99,6 +107,11 @@ PROBLEM_LOW_NATURALNESS = "naturalness_below_the_bar"
 #: The same source `route_inbound_impl` passes for an unsubscribe reply, so
 #: the suppression reason and the consent ledger read the same either way.
 UNSUBSCRIBE_SOURCE = "reply"
+
+#: Why a `not_scored` verdict waits for a person. Fixed sentences of ours:
+#: never text from the mail, the draft or a model.
+HOLD_UNREADABLE = ("The reply could not be read with confidence: its own words could "
+                   "not be told apart from the quoted thread, so a person must read it.")
 
 MAX_TOKENS = 300
 MAX_INBOUND_CHARS = 4000
@@ -119,6 +132,8 @@ class Verdict:
     pass_score: int = PASS_SCORE
     #: Which signal made this an opt-out (`refused_opt_out` only).
     opt_out_signal: str | None = None
+    #: Why a `not_scored` verdict waits for a person (one of the HOLD_* texts).
+    hold_reason: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -136,7 +151,7 @@ class Verdict:
                 "next_step": self.next_step, "problems": list(self.problems),
                 "naturalness": self.naturalness, "reasons": list(self.reasons),
                 "pass_score": self.pass_score, "opt_out_signal": self.opt_out_signal,
-                "auto_send": False}
+                "hold_reason": self.hold_reason, "auto_send": False}
 
 
 def enabled(session: Session) -> bool:
@@ -212,17 +227,116 @@ def _wording_opts_out(text: str | None) -> bool:
     return bool(_MORE_OPT_OUT.search(reply_copilot.new_text(text)))
 
 
+@dataclass(frozen=True)
+class Reading:
+    """One inbound body, split by whose words each part can be shown to be."""
+    #: Above the first quote header: `reply_copilot.new_text`, unchanged.
+    new: str
+    #: Typed below or between ">"-quoted lines. In a thread whose quote is
+    #: marked with ">", a line without the mark is the prospect's own.
+    own_below: str
+    #: Below a quote header in a part with NO ">" marks (Outlook, or HTML
+    #: turned to text). Our quoted mail and words typed under it look alike.
+    unmarked_below: str
+
+
+def _header_lines(lines: list[str], i: int) -> int:
+    """How many lines the quote header starting at line `i` takes; 0 when
+    line `i` starts none. The same three tests `reply_copilot.new_text` cuts
+    on, read from that module so the two cannot disagree about a header."""
+    line = lines[i]
+    headers = reply_copilot._QUOTE_HEADERS  # noqa: SLF001 -- see docstring
+    if any(h.match(line) for h in headers):
+        return 1
+    if (i + 1 < len(lines) and re.match(r"^\s*On\b", line, re.I)
+            and not line.rstrip().endswith("wrote:")
+            and headers[0].match(f"{line} {lines[i + 1]}")):
+        return 2
+    if reply_copilot._OUTLOOK_FROM.match(line) and any(  # noqa: SLF001
+            reply_copilot._OUTLOOK_NEXT.match(nxt)  # noqa: SLF001
+            for nxt in lines[i + 1:i + 5]):
+        return 1
+    return 0
+
+
+def _ours_removed(lines: list[str]) -> str:
+    text = reply_copilot._OUR_FOOTER.sub("", "\n".join(lines))  # noqa: SLF001
+    return re.sub(r"^--\s*$", "", text, flags=re.M).strip()
+
+
+def read_inbound(body: str | None) -> Reading:
+    """Split an inbound body into what is the prospect's and what cannot be
+    attributed. Pure.
+
+    Everything from the first quote header down is cut into parts at each
+    further header. Header lines and ">" lines are never anyone's new words.
+    The lines left in a part are the prospect's own when that part marks its
+    quote with ">" (a bottom-posted or interleaved reply), and unattributable
+    when it does not. Our own footer and region notice are removed from both."""
+    lines = (body or "").replace("\r\n", "\n").replace("\r", "\n").translate(
+        _APOSTROPHES).split("\n")
+    new = reply_copilot.new_text(body)
+    cut = next((i for i in range(len(lines)) if _header_lines(lines, i)), None)
+    if cut is None:
+        return Reading(new=new, own_below="", unmarked_below="")
+    own: list[str] = []
+    unmarked: list[str] = []
+    part: list[str] = []
+    marked = False
+
+    def close() -> None:
+        (own if marked else unmarked).extend(part)
+
+    i = cut
+    while i < len(lines):
+        span = _header_lines(lines, i)
+        if span:
+            close()
+            part, marked = [], False
+            i += span
+            continue
+        line = lines[i]
+        i += 1
+        if line.lstrip().startswith(">"):
+            marked = True
+        elif not reply_copilot._OUTLOOK_NEXT.match(line):  # noqa: SLF001
+            part.append(line)
+    close()
+    return Reading(new=new, own_below=_ours_removed(own),
+                   unmarked_below=_ours_removed(unmarked))
+
+
+def cannot_be_read(body: str | None) -> str | None:
+    """`HOLD_UNREADABLE` when this body cannot be answered on a machine's
+    reading of it, else None. Two cases, both held for a person:
+
+    * there is no new text above the quote -- the mail is empty, is only a
+      quote, or was answered below it, and what was asked is not established;
+    * opt-out wording stands in an unmarked quote, where it may be our own
+      mail quoted back or the prospect's wish typed under it."""
+    reading = read_inbound(body)
+    if not reading.new.strip():
+        return HOLD_UNREADABLE
+    if _wording_opts_out(reading.unmarked_below):
+        return HOLD_UNREADABLE
+    return None
+
+
 def is_opt_out(subject: str | None, body: str | None, *,
                classification: str | None = None,
                intent_label: str | None = None) -> str | None:
     """The signal that makes this mail an opt-out, a decline or an objection,
-    or None. Deterministic; reads only the prospect's NEW words (quoted
-    thread and our own footer removed by `reply_copilot.new_text`)."""
+    or None. Deterministic. Reads the prospect's words wherever they stand:
+    above the quote (`reply_copilot.new_text`) and below or between ">"-quoted
+    lines (`read_inbound`). Our own quoted mail and footer are never read as
+    their wish; wording that cannot be attributed is `cannot_be_read`'s."""
     if (classification or "").strip().lower() in OPT_OUT_ROUTING:
         return SIGNAL_ROUTING
     if (intent_label or "").strip().lower() in OPT_OUT_INTENT:
         return SIGNAL_INTENT
     if _wording_opts_out(body) or _wording_opts_out(subject):
+        return SIGNAL_WORDING
+    if _wording_opts_out(read_inbound(body).own_below):
         return SIGNAL_WORDING
     return None
 
@@ -557,6 +671,11 @@ def score(*, inbound_subject: str | None, inbound_body: str | None,
         return _done(Verdict(outcome=REFUSED_OPT_OUT, next_step=NEXT_UNSUBSCRIBE_PATH,
                              problems=(PROBLEM_OPT_OUT,), pass_score=bar,
                              opt_out_signal=signal))
+
+    if cannot_be_read(inbound_body) is not None:
+        return _done(Verdict(outcome=NOT_SCORED, next_step=NEXT_HOLD_FOR_PERSON,
+                             problems=(PROBLEM_UNREADABLE,), pass_score=bar,
+                             hold_reason=HOLD_UNREADABLE))
 
     new_text = reply_copilot.new_text(inbound_body)
     problems = draft_problems(inbound_new_text=new_text, draft_subject=draft_subject,

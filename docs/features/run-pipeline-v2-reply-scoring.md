@@ -16,14 +16,14 @@ wrote it **fails** a rule.
 
 One module, `app/services/reply_draft_score.py`. It takes one inbound mail and
 one drafted answer and returns a verdict
-(`app/services/reply_draft_score.py:541` (score)). It sends nothing, queues
+(`app/services/reply_draft_score.py:655` (score)). It sends nothing, queues
 nothing, approves nothing. Nothing calls it yet (see "Wiring").
 
 ## "If reply passed it send reply" is built as: passed → a person's queue
 
 There is **no auto-send**. A passing verdict's next step is `review_queue`.
 `Verdict.auto_send` is a property that always returns `False` and has no
-setter (`app/services/reply_draft_score.py:111` (Verdict)). A test reads the
+setter (`app/services/reply_draft_score.py:124` (Verdict)). A test reads the
 module's source and fails if it gains a way to transmit.
 
 Reply Copilot's own switch, `reply_copilot_enabled`, still defaults to False
@@ -41,18 +41,56 @@ in any wording, the verdict is `refused_opt_out` and the next step is
 or threshold changes this.
 
 Three independent signals; any one is enough
-(`app/services/reply_draft_score.py:215` (is_opt_out)):
+(`app/services/reply_draft_score.py:325` (is_opt_out)):
 
 - the stored routing class is `unsubscribe_request` or `not_interested`;
 - the stored intent label is `unsubscribe`;
 - the wording — Reply Copilot's detector
   (`app/services/reply_copilot.py:271` (opt_out_language)) **plus** a wider
-  list here (`app/services/reply_draft_score.py:168` (_MORE_OPT_OUT)).
+  list here (`app/services/reply_draft_score.py:183` (_MORE_OPT_OUT)).
 
-Only the prospect's new words are read: the quoted thread and our own footer
-("Unsubscribe instantly…") are removed first by
-`app/services/reply_copilot.py:240` (new_text), so our own footer quoted back
-at us is not an opt-out.
+The prospect's words are read wherever they stand. Above the quote: the
+quoted thread and our own footer ("Unsubscribe instantly…") are removed first
+by `app/services/reply_copilot.py:240` (new_text), so our own footer quoted
+back at us is not an opt-out. Below or between quoted lines: see the next
+section.
+
+### 1b. The gate fails safe (fixed 2026-12-13)
+
+`new_text` keeps only what stands **above** the first quote header. A reply
+typed below the quote —
+
+    On Tue, Aug 11, 2026 at 9:00 AM Dana wrote:
+    > Would Thursday suit?
+
+    Please stop emailing me.
+
+— therefore read as empty: no opt-out signal, and the draft went on to be
+scored. `reply_copilot.py` was not to be edited, so the repair is here
+(`app/services/reply_draft_score.py:267` (read_inbound)). Everything from the
+first quote header down is cut into parts at each further header:
+
+- header lines and `>` lines are nobody's new words;
+- in a part whose quote is marked with `>`, a line without the mark is the
+  prospect's own (a bottom-posted or interleaved reply). It is checked for
+  opt-out wording and, if found, the verdict is `refused_opt_out` exactly as
+  above;
+- in a part with **no** `>` marks (Outlook's "Original Message", or HTML
+  turned to text) our quoted mail and words typed under it look alike.
+  Opt-out wording there is neither ours nor theirs on a machine's reading —
+  our own copy may say "not interested? just say so" — so the mail is
+  **held for a person**: not passed, and not unsubscribed on a guess.
+
+A mail with no new text above the quote at all (empty, only a quote, or
+answered below it) is also held: what was asked is not established
+(`app/services/reply_draft_score.py:309` (cannot_be_read)). The verdict is
+`not_scored`, next step `hold_for_person`, problem
+`inbound_could_not_be_read`, and `hold_reason` carries a fixed sentence saying
+the reply could not be read with confidence. No model is called.
+
+Our own footer and region notice are removed from both kinds of part, quoted
+with `>` or not, so a quoted copy of our unsubscribe line alone triggers
+nothing.
 
 The wider list exists because the existing detector, measured on 2026-12-13,
 returns False for "pls stop", "quit emailing me", "this is spam", "I object to
@@ -67,7 +105,7 @@ that must stay answerable ("can you stop by Thursday", "a non-stop line",
 "we opted for the bigger unit", "it went to my spam folder", "I'll pass this
 along to Sara", "I was not interested last year, but things changed").
 
-`app/services/reply_draft_score.py:230` (hand_to_unsubscribe) hands a refused
+`app/services/reply_draft_score.py:344` (hand_to_unsubscribe) hands a refused
 verdict's lead to the existing path,
 `app/services/sequence_engine.py:775` (unsubscribe_lead): suppression on every
 channel, the consent ledger, every enrollment stopped. For any other verdict
@@ -77,7 +115,7 @@ it can only stop contact.
 ### 2. Deterministic checks on the draft
 
 All run; every failure is reported; a draft with any failure is **never
-scored** (`app/services/reply_draft_score.py:414` (draft_problems)).
+scored** (`app/services/reply_draft_score.py:528` (draft_problems)).
 
 | Code | Fails when |
 |---|---|
@@ -100,7 +138,7 @@ what those words are.
 
 Times read as times: "3pm", "2:30 PM", "14:30", "noon", and a bare hour after
 "at" in a sentence naming a day ("Thursday at 10"). "At 10 sites" is not a
-time (`app/services/reply_draft_score.py:333` (unoffered_times)). This is
+time (`app/services/reply_draft_score.py:447` (unoffered_times)). This is
 stricter than Reply Copilot's own check, which only looks when times were
 offered and only at am/pm forms.
 
@@ -108,13 +146,13 @@ offered and only at am/pm forms.
 
 One model call, only for an answerable mail and a clean draft. It returns an
 integer 0–100 and up to five short reasons
-(`app/services/reply_draft_score.py:503` (_naturalness)).
+(`app/services/reply_draft_score.py:617` (_naturalness)).
 
 - The score can only **lower** a clean draft to a fail. It cannot promote a
   draft a rule rejected — such a draft never reaches it.
 - A call that raises, or returns anything but an integer 0–100, leaves the
   draft `not_scored`: waiting for a person, not approved.
-- The bar is 70 (`app/services/reply_draft_score.py:81` (PASS_SCORE)). A
+- The bar is 70 (`app/services/reply_draft_score.py:88` (PASS_SCORE)). A
   caller may raise it; nothing may set it below 60.
 
 **70 is a starting value, not the owner's decision.** He has not said what
@@ -123,7 +161,7 @@ integer 0–100 and up to five short reasons
 The instruction scores writing quality only: answers what was asked, specific
 to this mail, plain words, no filler, no hype. It tells the model in so many
 words not to reward a draft for hiding or denying AI involvement
-(`app/services/reply_draft_score.py:453` (_SYSTEM)).
+(`app/services/reply_draft_score.py:567` (_SYSTEM)).
 
 ## Untrusted text (R-L5)
 
@@ -156,6 +194,14 @@ or address (M-108; the test reads both `caplog` and structlog).
 - **A decline is handed to the unsubscribe path**, which suppresses the
   address. Today "not interested" stops the sequence without suppressing.
   This is stricter and takes effect only if `hand_to_unsubscribe` is wired.
+- **A reply answered only below the quote is held, not scored**, even when it
+  is an ordinary question. A person reads it.
+- **A top-posted reply that ALSO writes between the quoted lines** is scored
+  against its top part only; the lines in between are checked for opt-out
+  wording and nothing else.
+- **A quote whose `>` mark was lost on a wrapped line** reads as the
+  prospect's own line. If that fragment holds opt-out wording the mail is
+  refused as an opt-out. Rare, and it errs toward stopping contact.
 - **A bare "No." is not treated as an opt-out.** It may be answering a
   question we asked. The routing class is expected to carry that case.
 - **A wrong but well-formed sender name** in the body (not the sign-off) is
@@ -169,16 +215,16 @@ or address (M-108; the test reads both `caplog` and structlog).
 
 ## Tests
 
-`tests/test_reply_draft_score.py` — 369 tests, offline, synthetic data,
-`fake_claude`. Four sabotages were each run and each turned tests red:
-removing the opt-out gate (146), ignoring rule failures (20), treating a
-model failure as a pass (13), not wrapping the mail (1).
+`tests/test_reply_draft_score.py` — offline, synthetic data, `fake_claude`.
+Sabotages were each run and each turned tests red: removing the opt-out gate
+(146), ignoring rule failures (20), treating a model failure as a pass (13),
+not wrapping the mail (1), and reading only the text above the quote (11).
 
 ## Wiring (not done here)
 
 1. **Flag.** `reply_draft_scoring_enabled`, default **False**, to be added to
    `system_settings.DEFAULTS`. Until it exists
-   `app/services/reply_draft_score.py:142` (enabled) returns False.
+   `app/services/reply_draft_score.py:157` (enabled) returns False.
 2. **Call site.** After `reply_copilot.draft_for_reply` creates a draft
    (`app/workers/reply_tasks.py:89` (draft_for_reply)), inside the
    account-capped `reply_copilot` usage scope: call `score(...)` with
