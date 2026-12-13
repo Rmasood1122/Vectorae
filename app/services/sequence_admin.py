@@ -289,9 +289,13 @@ class StepConflict(ValueError):
 class StepReviewBlocked(ValueError):
     """Refused: the launch review's blocking rules fire on a new step."""
 
-    def __init__(self, findings: list[dict]) -> None:
+    def __init__(self, findings: list[dict], *, what: str = "the new step(s)") -> None:
         self.findings = findings
-        super().__init__("The pre-send review blocks the new step(s): " + "; ".join(
+        # `what` names what was actually refused. remove_step and
+        # reorder_steps pass their own wording: a renumbered step is neither
+        # new nor edited, and calling it "new" sent the reader looking for a
+        # step that does not exist.
+        super().__init__(f"The pre-send review blocks {what}: " + "; ".join(
             f"step {f['step_no']}: {f['message']}" for f in findings))
 
 
@@ -389,6 +393,378 @@ def append_steps(db: Session, sequence: Sequence, steps: list[NewStep], *, owner
             "completed_not_resumed": by_status.get(EnrollmentStatus.COMPLETED, 0),
             "stopped": by_status.get(EnrollmentStatus.STOPPED, 0),
         },
+    }
+    if commit:
+        db.commit()
+    return summary
+
+
+# --------------------------------------------------------------------------
+# Changing a sequence's SHAPE: removing and reordering steps
+# (docs/features/sequence-step-shape-editing.md)
+# --------------------------------------------------------------------------
+#
+# WHY THESE TWO ARE GATED AND append_steps IS NOT
+#     `Message.step_no` is a plain int with NO foreign key to
+#     `sequence_steps` (`app/db/models.py` (Message)). The body is rendered at
+#     SEND time: `outreach_tasks._step_of` re-reads the LIVE `SequenceStep`
+#     by (sequence_id, step_no) and only falls back to the message's own
+#     `template` snapshot when no such row exists. So RENUMBERING a step
+#     while a message is queued against the old number silently rewrites what
+#     that prospect receives -- a message queued as step 3 would render from
+#     whatever step holds number 3 after the change. That is a wrong email to
+#     a real person, not a cosmetic bug.
+#
+#     The no-reply sweep keys on `Message.step_no` too
+#     (`app/workers/outreach_tasks.py`, `_next_followup_step` /
+#     `check_followup_due_impl`): with the step row gone it falls back to a
+#     hard-coded 72 h with follow-up re-enabled, and `send_followup_impl`
+#     INVENTS a model-written auto-DM for a step number that no longer
+#     exists. `uq_messages_live_first_touch` (`app/db/models.py`) also
+#     arbitrates first touches on (lead_id, channel, step_no).
+#
+#     Hence the rule: CONTENT may be edited at any status (update_step,
+#     which only rewrites words a renderer reads fresh), and SHAPE may be
+#     changed only while no mail is at stake. Appending is unaffected --
+#     it moves no existing step, so no queued message changes meaning.
+#
+# WHAT THE GATE IS NOT: A TRANSACTION BOUNDARY
+#     `require_editable_shape` is a CHECK, not a lock. It is read at the top
+#     of each operation and re-read before the commit (`_recheck_shape`),
+#     which narrows the check-then-act window to the commit itself but does
+#     NOT close it: a transaction that commits a pending message after the
+#     re-read is not seen. `_recheck_shape`'s docstring records the bound on
+#     the residual harm and why a lock is not used here (M-99: the enrolment
+#     path commits per lead, and production is Neon's pooled endpoint).
+
+
+class ShapeLocked(ValueError):
+    """Remove/reorder refused: mail is at stake. Carries .sent and .pending."""
+
+    def __init__(self, *, sent: int, pending: int) -> None:
+        self.sent = sent
+        self.pending = pending
+        parts = []
+        if sent:
+            parts.append(f"has already sent {sent} message(s)")
+        if pending:
+            parts.append(f"has {pending} message(s) still to go out")
+        super().__init__(
+            "Steps cannot be removed or reordered because this sequence "
+            + " and ".join(parts) + ": a queued message records its step by number only, "
+            "so renumbering would change what a prospect receives. The brief, variant, "
+            "delays and follow-up settings are still editable at any status, and steps "
+            "can still be appended to the end.")
+
+
+class LastStep(ValueError):
+    """Refused: that is the only remaining step, and a sequence needs one."""
+
+    def __init__(self) -> None:
+        super().__init__("a sequence must keep at least one step; this is the only one "
+                         "left. Delete the sequence instead, or edit this step's brief.")
+
+
+class StepOrderInvalid(ValueError):
+    """Refused: `order` is not a permutation of the sequence's step numbers."""
+
+    def __init__(self, *, order: list[int], existing: list[int]) -> None:
+        self.order = order
+        self.existing = existing
+        super().__init__(
+            f"order must name every step of this sequence exactly once. This sequence's "
+            f"steps are {sorted(existing)}; the order given was {list(order)}.")
+
+
+def pending_count(db: Session, sequence_id: uuid.UUID) -> int:
+    """How many of the sequence's messages are still to go out -- SCHEDULED,
+    SENDING, AWAITING_REVIEW, or held by a copy guard. One definition, the
+    send path's own (`app/services/send_holds.py` (pending_clause)), so this
+    gate and the dispatcher cannot drift apart about what "pending" means."""
+    from app.services import send_holds  # noqa: PLC0415
+
+    return len(db.execute(
+        select(Message.id).where(Message.sequence_id == sequence_id,
+                                 send_holds.pending_clause())
+    ).scalars().all())
+
+
+def require_editable_shape(db: Session, sequence: Sequence) -> tuple[int, int]:
+    """Raise ShapeLocked unless the sequence has sent nothing and has nothing
+    pending. See the section comment above for why this is not advisory.
+
+    Returns the two counts it read (both 0 when it does not raise), so the
+    caller can re-read them before it commits -- see `_recheck_shape`.
+    """
+    sent = sent_count(db, sequence.id)
+    pending = pending_count(db, sequence.id)
+    if sent or pending:
+        raise ShapeLocked(sent=sent, pending=pending)
+    return sent, pending
+
+
+def _recheck_shape(db: Session, sequence: Sequence, before: tuple[int, int]) -> None:
+    """Re-read `sent_count` and `pending_count` after the renumbering has been
+    flushed and BEFORE the commit; raise ShapeLocked if either has moved.
+
+    WHY THIS EXISTS. `require_editable_shape` runs at the top of
+    `remove_step` / `reorder_steps`; the renumbering, the blocking review and
+    the commit all happen after it. Without this re-read that is a
+    check-then-act window of milliseconds to tens of milliseconds in which
+    another transaction can schedule a message against the OLD numbering,
+    which the renumber then silently changes the meaning of (the section
+    comment above says why that is a wrong email to a real person). With it,
+    an interleaving becomes a REFUSAL that changes nothing instead.
+
+    WHAT IT DOES NOT DO. It NARROWS the window; it does not close it. A
+    transaction that commits its own pending row AFTER this re-read and
+    before (or during) our commit is still not seen, and nothing here
+    serialises the two. The residual harm is bounded rather than excluded:
+    the only concurrent creator of a pending row on a sequence with nothing
+    sent is `sequence_engine.enroll_leads`, which only ever schedules
+    `steps[0]` -- `step_no = 1` -- and a step-1 row caught in the window
+    renders from whatever is step 1 afterwards, which is what the user just
+    asked for. Second-order effect, also not closed: such an enrollment is
+    created with `planned_steps = len(old steps)` while `_bump_planned_steps`
+    has already run, so its completion accounting is stale in the opposite
+    direction to the removal's (see the spec).
+
+    WHY NOT A LOCK. A row lock taken here does not survive the span:
+    `sequence_engine.enroll_leads` commits after every lead (M-99), so a lock
+    taken before it is released by the first lead's commit. And a
+    session-level advisory lock is unsafe on this deployment -- production's
+    `DATABASE_URL` is Neon's POOLED endpoint, so the lock can be taken on one
+    backend and released on another (M-99 again, which is also why
+    GAP-OUT-21 rejected `pg_try_advisory_xact_lock` on a committing span).
+    Holding a transaction-scoped advisory lock on a separate connection for
+    the whole operation is the durable fix and is a larger change than this
+    one.
+    """
+    now = (sent_count(db, sequence.id), pending_count(db, sequence.id))
+    if now != before:
+        db.rollback()
+        raise ShapeLocked(sent=now[0], pending=now[1])
+
+
+def _ordered_steps(db: Session, sequence_id: uuid.UUID) -> list[SequenceStep]:
+    return list(db.execute(
+        select(SequenceStep).where(SequenceStep.sequence_id == sequence_id)
+        .order_by(SequenceStep.step_no)).scalars().all())
+
+
+def _renumber(db: Session, steps: list[SequenceStep], wanted: dict[uuid.UUID, int]) -> None:
+    """Give each step in `steps` its number from `wanted`, in two passes.
+
+    THE TRAP: UniqueConstraint("sequence_id", "step_no", name="sequence_step")
+    (`app/db/models.py` (SequenceStep)) is NOT deferrable, so PostgreSQL
+    checks it per statement -- a direct swap (3 -> 2 while 2 is still 2)
+    raises before the second row moves. So every row that is moving goes to
+    the NEGATIVE of its target first (-1 * new_no), which no real step_no can
+    collide with because step numbers are 1-based everywhere in this codebase
+    (creation refuses anything but 1..n, `app/api/sequences.py`), then to the
+    final number. Negatives are used rather than new_no + 1000 because
+    SEQUENCE_STEP_CAP could in principle be raised past an offset, while
+    nothing will ever make a step number negative.
+    """
+    moving = [s for s in steps if wanted[s.id] != s.step_no]
+    if not moving:
+        return
+    for step in moving:
+        step.step_no = -1 * wanted[step.id]
+    db.flush()
+    for step in moving:
+        step.step_no = wanted[step.id]
+    db.flush()
+
+
+def _bump_planned_steps(db: Session, sequence_id: uuid.UUID, total: int) -> int:
+    """Set `planned_steps` to the sequence's new length for every running
+    enrollment -- the same ONE write append_steps makes, for the same reason:
+    left stale, `sequence_completion` judges an enrollment against a cadence
+    that no longer exists. A REMOVAL LOWERS it, so an enrollment that has
+    already had `total` steps now reads as having received every step it is
+    enrolled into; that is the deliberate reading (see the spec). A finished
+    enrollment keeps its snapshot; NULL stays NULL.
+
+    Returns how many rows were updated.
+    """
+    return db.execute(update(SequenceEnrollment).where(
+        SequenceEnrollment.sequence_id == sequence_id,
+        SequenceEnrollment.status.in_(_RUNNING),
+        SequenceEnrollment.planned_steps.is_not(None),
+    ).values(planned_steps=total),
+        execution_options={"synchronize_session": False}).rowcount or 0
+
+
+def _refuse_customer_audience(sequence: Sequence) -> None:
+    if sequence.audience == "customers":
+        # Creation applies a legal guard to a win-back sequence (owner-written
+        # copy, no automatic follow-up); refused here rather than half-applied,
+        # exactly as append_steps refuses it.
+        raise StepInvalid("steps cannot be reshaped on a customer (win-back) sequence")
+
+
+def _delays(db: Session, sequence_id: uuid.UUID) -> list[dict]:
+    """The sequence's per-step `delay_days` as it now STANDS, in step order.
+
+    Reported because `delay_days` travels WITH its step: a reorder moves the
+    numbers and leaves every delay on the step that carried it. The default
+    cadence is 0/3/4, so `order=[3, 1, 2]` stores [(1, 4), (2, 0), (3, 3)] --
+    the old step 3's 4 days lands on step 1, where it is harmlessly IGNORED
+    (`app/services/sequence_engine.py` -- `step.delay_days if step.step_no > 1
+    else 0`), but the old step 1's **0** lands on step 2, where it IS
+    honoured: touch 2 is then scheduled `base_time + 0 days` after touch 1,
+    i.e. two cold emails to one prospect in the same send window.
+
+    Renumbering the delays alongside the steps would silently rewrite the
+    user's own numbers, which is a PRODUCT DECISION and is not taken here
+    (R-C1). So the consequence is made visible instead: the route, the
+    connector tool and the UI all get these numbers back, and
+    `_warn_about_a_zero_delay` logs the dangerous case.
+    """
+    return [{"step_no": s.step_no, "delay_days": s.delay_days}
+            for s in _ordered_steps(db, sequence_id)]
+
+
+def _warn_about_a_zero_delay(sequence: Sequence, delays: list[dict]) -> None:
+    """WARNING when a step above 1 is left with `delay_days == 0`: that is a
+    follow-up due the instant the touch before it sends."""
+    zeros = [d["step_no"] for d in delays
+             if d["step_no"] > 1 and not d["delay_days"]]
+    if zeros:
+        logger.warning(
+            "sequence_reorder_zero_delay sequence_id=%s steps=%s delay_days=0 "
+            "effect=a follow-up is due in the same send window as the touch before it",
+            sequence.id, zeros)
+
+
+def _changed_numbers(renumbered: dict[str, int]) -> set[int]:
+    """The step numbers to re-review: ONLY the steps whose NUMBER changed.
+
+    `adversarial_review.content_hash` hashes `step_no` alongside `template`
+    (`app/services/adversarial_review.py` (content_hash)), so a step whose
+    number moved has a changed hash and must be re-reviewed -- while a step
+    that did not move was already reviewed under the number it still has.
+
+    The first version passed EVERY surviving number, so a pre-existing
+    blocked brief on a step nobody touched refused the whole operation, with
+    a message that called it a "new" step. `append_steps` pins the opposite
+    rule for its own path
+    (`tests/test_sequence_append_steps.py::
+    test_an_existing_steps_finding_does_not_freeze_the_cadence_again`), so the
+    two sibling operations disagreed with nothing saying why. Existing steps
+    stay the launch gate's business, as `_blocking_findings` says.
+    """
+    return set(renumbered.values())
+
+
+def remove_step(db: Session, sequence: Sequence, step_no: int, *,
+                commit: bool = True) -> dict:
+    """Delete one step and renumber the survivors to a contiguous 1..n.
+
+    Raises ShapeLocked (mail at stake), StepInvalid (no such step, or a
+    win-back sequence), LastStep, StepConflict or StepReviewBlocked.
+    Contiguity is this repo's own invariant: creation refuses a gap
+    (`app/api/sequences.py`, "steps must be numbered 1..n with no gaps") and
+    `sequence_engine.schedule_next_step` walks the numbers in order.
+    """
+    counted = require_editable_shape(db, sequence)
+    _refuse_customer_audience(sequence)
+    steps = _ordered_steps(db, sequence.id)
+    victim = next((s for s in steps if s.step_no == step_no), None)
+    if victim is None:
+        raise StepInvalid(f"step {step_no}: not found")
+    if len(steps) == 1:
+        raise LastStep()
+
+    survivors = [s for s in steps if s.id != victim.id]
+    wanted = {s.id: i for i, s in enumerate(survivors, start=1)}
+    renumbered = {str(s.step_no): wanted[s.id] for s in survivors
+                  if wanted[s.id] != s.step_no}
+    db.delete(victim)
+    db.flush()
+    try:
+        _renumber(db, survivors, wanted)
+    except IntegrityError:
+        db.rollback()
+        raise StepConflict() from None
+    db.refresh(sequence)
+
+    total = len(survivors)
+    # Only the renumbered survivors (see _changed_numbers). Removing the LAST
+    # step renumbers nobody, so nothing is re-reviewed.
+    blocked = _blocking_findings(db, sequence, _changed_numbers(renumbered))
+    if blocked:
+        db.rollback()
+        raise StepReviewBlocked(blocked, what="step(s) whose number changed")
+    updated = _bump_planned_steps(db, sequence.id, total)
+    delays = _delays(db, sequence.id)
+    _warn_about_a_zero_delay(sequence, delays)
+    # The gate again, on the renumbered state and before the commit: an
+    # interleaved send becomes a refusal rather than a silent renumber.
+    _recheck_shape(db, sequence, counted)
+    summary = {
+        "sequence_id": str(sequence.id), "name": sequence.name,
+        "status": sequence.status.value, "removed_step_no": step_no,
+        "step_count": total, "renumbered": renumbered, "delays": delays,
+        "enrollments_updated": updated,
+    }
+    if commit:
+        db.commit()
+    return summary
+
+
+def reorder_steps(db: Session, sequence: Sequence, order: list[int], *,
+                  commit: bool = True) -> dict:
+    """Renumber the sequence's steps so that `order[0]` becomes step 1.
+
+    `order` is the EXISTING step numbers in their desired new order, and must
+    name every one of them exactly once (StepOrderInvalid otherwise) -- a
+    partial order would leave the sequence's numbering ambiguous.
+
+    Raises ShapeLocked (mail at stake), StepInvalid (a win-back sequence),
+    StepOrderInvalid, StepConflict or StepReviewBlocked.
+    """
+    counted = require_editable_shape(db, sequence)
+    _refuse_customer_audience(sequence)
+    steps = _ordered_steps(db, sequence.id)
+    existing = [s.step_no for s in steps]
+    if sorted(order) != sorted(existing):
+        raise StepOrderInvalid(order=order, existing=existing)
+
+    by_no = {s.step_no: s for s in steps}
+    wanted = {by_no[old].id: new for new, old in enumerate(order, start=1)}
+    mapping = {str(old): new for new, old in enumerate(order, start=1)}
+    try:
+        _renumber(db, steps, wanted)
+    except IntegrityError:
+        db.rollback()
+        raise StepConflict() from None
+    db.refresh(sequence)
+
+    # Only the steps that MOVED (see _changed_numbers): their
+    # adversarial_review.content_hash changed because it hashes step_no
+    # alongside template, so a rule that reads step 1 (the opener) now reads
+    # different words. A step left on its own number was already reviewed
+    # there, and refusing on it froze a cadence over a brief nobody touched.
+    moved = _changed_numbers({str(old_no): new_no
+                              for old_no, new_no in mapping.items()
+                              if int(old_no) != new_no})
+    blocked = _blocking_findings(db, sequence, moved)
+    if blocked:
+        db.rollback()
+        raise StepReviewBlocked(blocked, what="step(s) whose number changed")
+    total = len(steps)
+    updated = _bump_planned_steps(db, sequence.id, total)
+    delays = _delays(db, sequence.id)
+    _warn_about_a_zero_delay(sequence, delays)
+    # The gate again, on the renumbered state and before the commit: see
+    # `_recheck_shape`, including why a lock is not used here.
+    _recheck_shape(db, sequence, counted)
+    summary = {
+        "sequence_id": str(sequence.id), "name": sequence.name,
+        "status": sequence.status.value, "step_count": total,
+        "mapping": mapping, "delays": delays, "enrollments_updated": updated,
     }
     if commit:
         db.commit()

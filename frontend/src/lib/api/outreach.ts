@@ -1,5 +1,5 @@
 import { ApiError, api } from "./client";
-import type { SequenceOut } from "./types";
+import type { SequenceOut, SequenceStepOut } from "./types";
 
 /** One email step. `template` is a messaging brief; the server personalizes it
  *  per lead. */
@@ -238,4 +238,199 @@ export function deleteSequenceErrorMessage(error: unknown): string {
   const err = error as { code?: string; detail?: string; message?: string };
   if (err?.code === "sequence_has_sent_mail" && err.detail) return err.detail;
   return err?.detail ?? err?.message ?? "Could not delete the sequence.";
+}
+
+// --------------------------------------------------------------------------
+// Editing a sequence after it exists (docs/features/sequence-step-editing.md,
+// docs/features/sequence-append-steps.md)
+//
+// WHAT IS EDITABLE WHEN, because the two halves have different rules and the
+// UI has to say which it is doing:
+//
+//   CONTENT -- a step's brief, its `delay_days`, its follow-up settings, and
+//   the sequence's own name and booking link -- is editable at ANY status,
+//   a LIVE sequence included. An email body is rendered at SEND time, so an
+//   edit reaches every message that has not gone out yet and cannot change
+//   one already delivered.
+//
+//   SHAPE -- removing a step, or reordering them -- RENUMBERS the steps, and
+//   a message that is already queued was placed against a step NUMBER. So the
+//   server refuses both once the sequence has sent anything or has any queued
+//   message: 409 `sequence_shape_locked`, whose body also carries how many
+//   were `sent` and how many are `pending`. Adding a step is always at the
+//   END, so it renumbers nothing and is allowed at any status.
+//
+// A step's `channel`, `whatsapp_*` and `linkedin_action` are SHAPE too and are
+// deliberately absent from `StepPatch`: sending one after launch is 409
+// `sequence_already_launched`.
+// --------------------------------------------------------------------------
+
+/** The longest brief the server stores (`sequence_admin.STEP_BRIEF_MAX_CHARS`).
+ *  Every field that sends a brief caps itself here, so the person is stopped
+ *  while typing instead of meeting a 422 after pressing Save -- the same
+ *  reason the name field caps at 200 and the booking link at 500. One
+ *  constant: two copies of a number drift the moment the server's moves. */
+export const STEP_BRIEF_MAX_CHARS = 4000;
+
+/** The fields `PATCH /sequences/{id}/steps/{step_no}` accepts from this app.
+ *  Partial: send only what the person changed (the route reads
+ *  `model_dump(exclude_unset=True)`, so an omitted field is left alone --
+ *  M-75: a body built from the creation model reset fields nobody touched). */
+export interface StepPatch {
+  template?: string;
+  variant?: string;
+  delay_days?: number;
+  followup_enabled?: boolean;
+  followup_delay_hours?: number;
+}
+
+/** Change one step's content. Returns that step as the server now holds it;
+ *  callers show the echo rather than their own local state, so a value the
+ *  server clamped or normalised does not sit on screen looking saved. */
+export function updateStep(
+  sequenceId: string,
+  stepNo: number,
+  patch: StepPatch,
+): Promise<SequenceStepOut> {
+  return api(`/sequences/${sequenceId}/steps/${stepNo}`, { method: "PATCH", body: patch });
+}
+
+/** One new step for `appendSteps`. It has no `step_no`: a new step always goes
+ *  last, and the server numbers it. */
+export interface NewStepInput {
+  template: string;
+  delay_days: number;
+  variant?: string;
+  followup_enabled?: boolean;
+  followup_delay_hours?: number;
+}
+
+/** What `POST /sequences/{id}/steps` answers (sequence_admin.append_steps):
+ *  the numbers it gave the new steps, the new total, and what happened to the
+ *  enrolments -- a RUNNING one picks the new steps up, a COMPLETED one does
+ *  not and is never re-activated. */
+export interface AppendStepsResult {
+  sequence_id: string;
+  name: string;
+  status: string;
+  added_step_nos: number[];
+  step_count: number;
+  enrollments: {
+    continuing: number;
+    completed_not_resumed: number;
+    stopped: number;
+  };
+}
+
+/** Add steps to the END of a sequence. Append-only by design, at any status.
+ *  Refusals: 422 `sequence_step_cap_exceeded`, 402 plan limit, 409
+ *  `sequence_step_review_blocked` (the red-team review found something in the
+ *  new brief) and 409 `sequence_step_conflict` (another append won the race
+ *  for the step number -- reload and try again). */
+export function appendSteps(
+  sequenceId: string,
+  steps: NewStepInput[],
+): Promise<AppendStepsResult> {
+  return api(`/sequences/${sequenceId}/steps`, { method: "POST", body: { steps } });
+}
+
+/** What `DELETE /sequences/{id}/steps/{step_no}` answers. `renumbered` maps
+ *  each step's OLD number to its new one, so a caller holding step numbers
+ *  knows they moved. */
+export interface RemoveStepResult {
+  sequence_id: string;
+  name: string;
+  status: string;
+  removed_step_no: number;
+  step_count: number;
+  renumbered: Record<string, number>;
+  enrollments_updated: number;
+}
+
+/** Remove one step. SHAPE: refused with 409 `sequence_shape_locked` once the
+ *  sequence has sent or has a queued message. */
+export function removeStep(sequenceId: string, stepNo: number): Promise<RemoveStepResult> {
+  return api(`/sequences/${sequenceId}/steps/${stepNo}`, { method: "DELETE" });
+}
+
+/** What `POST /sequences/{id}/steps/reorder` answers. `mapping` is old step
+ *  number -> new step number. */
+export interface ReorderStepsResult {
+  sequence_id: string;
+  name: string;
+  status: string;
+  step_count: number;
+  mapping: Record<string, number>;
+  enrollments_updated: number;
+}
+
+/** Put the steps in a new order. `order` is the EXISTING step numbers in the
+ *  order they should end up in, and must name every step exactly once -- the
+ *  server answers 422 `sequence_step_order_invalid` otherwise. SHAPE: same
+ *  409 `sequence_shape_locked` as removing. */
+export function reorderSteps(
+  sequenceId: string,
+  order: number[],
+): Promise<ReorderStepsResult> {
+  return api(`/sequences/${sequenceId}/steps/reorder`, { method: "POST", body: { order } });
+}
+
+/** Change a sequence's own name and booking link; both are editable at any
+ *  status. `booking_url: null` clears it. Only the keys given are sent, for
+ *  the same reason `StepPatch` is partial. */
+export function updateSequenceDetails(
+  sequenceId: string,
+  details: { name?: string; booking_url?: string | null },
+): Promise<SequenceOut> {
+  return api(`/sequences/${sequenceId}`, { method: "PATCH", body: details });
+}
+
+/** Fallbacks for the refusals these five functions can meet, used ONLY when
+ *  the server sent no sentence of its own. `api()` flattens a structured
+ *  refusal (`detail.message` -> `ApiError.detail`, `detail.error` ->
+ *  `ApiError.code`), and the server's wording is better than ours: it names
+ *  how many messages were sent and pending for a locked shape, and what the
+ *  review found for a blocked brief. So the server's sentence wins and these
+ *  exist so a refusal is never shown as a bare status code.
+ *
+ *  Exported because a rule the CLIENT enforces must be stated on screen in
+ *  the same words the server would have used: `sequence_step_required` is
+ *  shown beside the Remove button of a sequence's last step, which the client
+ *  disables before any request, so the server can never send that sentence
+ *  itself. */
+export const SEQUENCE_EDIT_FALLBACK: Record<string, string> = {
+  sequence_shape_locked:
+    "Steps cannot be removed or reordered on this sequence: removing or moving a step "
+    + "renumbers them, and messages are already queued against the current numbers. "
+    + "Editing a step's words, its delay and its follow-up settings still works, and a "
+    + "new step can be added at the end.",
+  sequence_step_required: "A sequence must keep at least one step.",
+  sequence_step_order_invalid:
+    "That order does not name every step exactly once. Reload the sequence and try again.",
+  sequence_step_cap_exceeded: "This sequence already has as many steps as it may have.",
+  sequence_step_review_blocked:
+    "The review found something in the new step's brief, so it was not added.",
+  sequence_already_launched:
+    "That part of a step can only be changed before the sequence is launched.",
+  sequence_step_conflict:
+    "Someone else changed this sequence's steps at the same moment. Reload it and try again.",
+};
+
+/** The sentence to show for a failed sequence or step edit, in the person's
+ *  words: the server's own first, then the code's fallback, then a plain
+ *  line. Same shape as `deleteSequenceErrorMessage` above. */
+export function sequenceEditErrorMessage(error: unknown): string {
+  const err = error as { code?: string; detail?: string; message?: string } | null;
+  if (err?.detail) return err.detail;
+  if (err?.code && SEQUENCE_EDIT_FALLBACK[err.code]) return SEQUENCE_EDIT_FALLBACK[err.code];
+  if (err?.message) return err.message;
+  return "Could not save that change.";
+}
+
+/** True when a refusal is the SHAPE lock, so the caller can keep Remove and
+ *  Move visible-but-disabled with the server's own reason beside them rather
+ *  than hiding them (a hidden control reads as a missing feature --
+ *  GAP-UI-01, GAP-UI-03). */
+export function isShapeLocked(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === "sequence_shape_locked";
 }
