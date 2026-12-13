@@ -213,8 +213,15 @@ class TestThePrefixesAreRegistered:
     def test_the_send_path_clears_every_sender_deferral(self):
         from app.workers import outreach_tasks
 
+        # SENDER_AUTH_PREFIX joined this set on 2026-12-12 (GAP-DELIV-01): a
+        # message held because the mailbox's domain does not authorise the
+        # channel is a sender deferral like the other two, so the send path
+        # must clear its reason once it no longer applies. The requirement did
+        # not loosen -- the set gained a third member and the subset assertion
+        # below still proves every member is cleared.
         assert set(send_holds.SENDER_DEFERRAL_PREFIXES) == {
-            send_holds.NO_SENDER_PREFIX, send_holds.DAILY_CAP_PREFIX}
+            send_holds.NO_SENDER_PREFIX, send_holds.DAILY_CAP_PREFIX,
+            send_holds.SENDER_AUTH_PREFIX}
         assert set(send_holds.SENDER_DEFERRAL_PREFIXES) < set(outreach_tasks._SENDER_DEFERRALS)
         assert outreach_tasks._POOL_DEFERRED in outreach_tasks._SENDER_DEFERRALS
 
