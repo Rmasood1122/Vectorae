@@ -36,6 +36,46 @@ Each phase carries four parts:
 
 ---
 
+## Owner answers — 2026-12-13
+
+The owner answered a numbered list of 17 questions on 2026-12-13. His own typed words are recorded
+verbatim, in order, with what each changed and what it did not settle, in
+`docs/program/run-pipeline-v2/OWNER-ANSWERS.md` — that file is the record. The machine-readable
+half (which ambiguity the OWNER himself answered) is the `owner_answers` block of
+`docs/program/run-pipeline-v2/STEPS.yaml`, which `scripts/program/check_plan_adherence.py` reads so
+that an ambiguity the owner settled is told apart from one an agent answered for him.
+
+Nothing in this section is an interpretation of a phase: the verbatim lines above are unchanged and
+remain authoritative where this section and they disagree.
+
+| # | The owner's words, verbatim | Settles |
+|---|---|---|
+| 1 | `3x OF TARGETED leads for example user ask for 90,000 leads per month so Vectorae find 270,000` | `P3-A1` — 3x is SOURCED then filtered down to the target |
+| 2 | `on UI in Strategy tab it ask to provide Targeted leads per month and and ICP ceriteria` | `P3-A2` — the target is a per-month number entered on the Strategy tab, beside the ICP criteria. Bears on Phase 1 |
+| 3 | `per Strategy I have contacted to Microsoft company they allow me to send 10,000 mails per month` | `P12-A1` — 22,500 is per STRATEGY. Also states a new fact: his Microsoft agreement allows 10,000 mails per month |
+| 4 | `Both` | UNMAPPED — no question in this file is known to be the one he answered |
+| 5 | `two tailored mails` | `P2-A2` — two mails, each tailored, not one mail to two recipients |
+| 6 | `< 90 days is correct` | `P7-A1` — the freshness window is under 90 days |
+| 7 | `no it never hold send because this reason` | `P12-A3` — the unhealthy report reports only and never holds a send. Narrows `P12-A2`, which stays open |
+| 8 | `act and report also to Manager only if No Manager on Vectorae then report to Owner` | `P14-A3` and `P14-A4` — to the Manager, to the Owner only when there is no Manager, and the audit may act. Settles the no-Manager half of `P2-A1` |
+| 9 | `yes` | UNMAPPED |
+| 10 | `approve it if it is good` | Approves a REDUCED foundation phase: the run record and the evidence store only |
+| 11 | `I don't have a lawyer yet so we will not work on it yet` | Every legal-gated step stays blocked ON HIS DECISION, not on an absent lawyer |
+| 12 | `I have Render API on $7 and Render worker $7 already` | Hosting: api and worker are on Render Starter |
+| 13 | `i will merge every PR manualy` | The owner merges every PR himself |
+| 14 | `so Fix it` | UNMAPPED |
+| 15 | `it is already set to $150 and $110 of this month is already wasted` | The GitHub Actions budget is $150 a month with about $40 left this month |
+| 16 | `fix that` | UNMAPPED |
+| 17 | `yes` | UNMAPPED |
+
+**What the answers do NOT change.** Scope is still the owner's 14 phases (G4): the foundation phase
+he approved in answer 10 is still a phase he did not ask for, and the adherence checker still reports
+it as invented scope. Answer 11 does not unblock a legal item; it records who is holding it and why.
+Five answers — 4, 9, 14, 16 and 17 — are recorded and NOT acted on, because the question each
+answers is not known; guessing one into the plan would be exactly the drift this file exists to catch.
+
+---
+
 ## Phase 1 — Ask to select a strategy
 
 - **Phase ID:** `P1`

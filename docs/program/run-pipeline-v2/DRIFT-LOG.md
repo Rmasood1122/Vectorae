@@ -86,6 +86,40 @@ unchanged — blocked invented scope is still drift. Pinned by
 which fails on the tree before the fix (1 failed, 22 passed) and passes after (23 passed).
 
 
+
+## Re-run after the owner's answers, 2026-12-13
+
+`python3 scripts/program/check_plan_adherence.py` -> exit 1, **two findings, both the same
+invented phase**, split in two when P0 was reduced.
+
+| date | phase | class | owner's words | what the file says | found in | status |
+|---|---|---|---|---|---|---|
+| 2026-12-13 | `P0` | invented-scope | the owner asked for no such phase | `Foundation, reduced on the owner's approval of 2026-12-13: one run record, one evidence store`, status `not_started` | checker, STEPS.yaml | **open, and deliberately left open.** The owner answered "approve it if it is good", so 640 of the original ~1,490 lines were approved and the rest deferred. His approval does not retroactively make a 15th phase part of the 14 phases he asked for, so the finding must stay visible. |
+| 2026-12-13 | `P0b` | invented-scope | the owner asked for no such phase | `Deferred foundation: the orchestrator seam, the contingent erasure gate PR, and the enrichment-merge rule`, status `blocked` | checker, STEPS.yaml | open. The deferred half is still invented scope and is still reported as such, which is the point of splitting rather than deleting. |
+
+**Zero `silent-paraphrase` and zero `assumed-scope` findings.** The eight ambiguities the owner
+himself settled are recorded in a top-level `owner_answers` block carrying `answered_by: owner`,
+and the answer text was deliberately kept out of the phase bodies the checker scans, so no new
+marker could be read as an agent's assumption. His 17 answers are also in PLAN-OF-RECORD.md's
+PREAMBLE, after G4 and before `## Phase 1`, because the checker parses ambiguities per
+`## Phase N` block and a preamble section cannot be misread as a phase's answer.
+
+Verified independently rather than taken on report: 62 step ids identical to the previous
+commit, **zero non-status fields changed anywhere** (title, files, tests, rules, acceptance,
+acceptance_exit, estimate_lines, evidence, agent, completed all byte-identical), and `status`
+changed on exactly two steps, `P0.2` and `P0.3`. So every acceptance command A1 measured still
+stands as measured. All 14 `owner_requirement` fields re-compared byte-for-byte: 14 of 14.
+
+### What the answers did NOT do
+
+They unblocked **two** steps, not eleven. Before: 52 blocked, 10 not_started. After: 50 blocked,
+12 not_started. Five escalated ambiguities were deleted and one narrowed, which is real progress
+*inside* P2, P3, P7, P12 and P14 — but a step only unblocks when its phase's last blocker goes,
+and in no phase but P0 did it. Every other phase retains a blocker the answers do not touch:
+provider spend, R-C3 (a new paid dependency), R-L3 (LinkedIn), R-G1 (a sealed file), the owner's
+own decision to defer the legal items, or an ambiguity he did not answer.
+
+
 ## Resolved findings
 
 None yet.

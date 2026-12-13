@@ -12,39 +12,82 @@
 # plan, not evidence about the step.
 program: run-pipeline-v2
 updated: "2026-12-13"
+
+# The owner answered a numbered list on 2026-12-13. His words are recorded
+# VERBATIM in docs/program/run-pipeline-v2/OWNER-ANSWERS.md, which is the record;
+# this block exists so scripts/program/check_plan_adherence.py can tell an
+# ambiguity the OWNER answered from one an agent answered for him. Only an
+# ambiguity his words settle outright is listed here. An ambiguity his words
+# merely narrow stays in its phase's blocked_by, narrowed, and is NOT listed.
+owner_answers:
+  P2-A2:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "two tailored mails"
+    note: "Answer 5. Two mails, each tailored - one to the Owner, one to the Manager. Not one mail to two recipients."
+  P3-A1:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "3x OF TARGETED leads for example user ask for 90,000 leads per month so Vectorae find 270,000"
+    note: "Answer 1. Sourced-then-filtered: 3x of the TARGET is SOURCED, then filtered down. A 90,000/month target means sourcing 270,000/month."
+  P3-A2:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "on UI in Strategy tab it ask to provide Targeted leads per month and and ICP ceriteria"
+    note: "Answer 2. The target is a per-month number the owner enters on the Strategy tab, beside the ICP criteria - not a plan quota and not a module constant. NOT settled: which existing field holds it. strategies.monthly_lead_target already exists (migration 0127, app/services/lead_target.py, frontend/src/components/strategy/LeadTargetSettings.tsx) and strategies.icp_criteria_json already exists (migration 0128), so this may be a surfacing task rather than a new field."
+  P7-A1:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "< 90 days is correct"
+    note: "Answer 6. The freshness window is under 90 days. A pain signal older than 90 days is not fresh."
+  P12-A1:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "per Strategy I have contacted to Microsoft company they allow me to send 10,000 mails per month"
+    note: "Answer 3. 22,500 is PER STRATEGY. The same answer states a NEW FACT the owner has not reconciled: his Microsoft agreement allows 10,000 mails per month, while 22,500 a week is about 97,500 a month. Recorded as the OWNER-NUMBERS blocker on P3 and P12, not reconciled here."
+  P12-A3:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "no it never hold send because this reason"
+    note: "Answer 7. The unhealthy report does NOT hold the send; it reports only. No send-path gate is added by P12, so the R-L1 escalation is withdrawn. P12-A2 (target or dashboard label) is narrowed by this but not settled, and stays open."
+  P14-A3:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "act and report also to Manager only if No Manager on Vectorae then report to Owner"
+    note: "Answer 8. The daily audit reports to the Manager, and to the Owner only when no Manager exists on Vectorae. This also settles the no-Manager fallback half of P2-A1."
+  P14-A4:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "act and report also to Manager only if No Manager on Vectorae then report to Owner"
+    note: "Answer 8. The audit MAY ACT, not only report. What it may act ON is not stated and no step here assumes any power."
+
+# Facts the owner stated on 2026-12-13 that are not phase ambiguities. They bind
+# the programme and are recorded so no step plans against the opposite.
+owner_constraints:
+  merges:
+    statement: "i will merge every PR manualy"
+    effect: "Answer 13. The owner merges every PR himself (MERGE-B, R-S4 unchanged). No step's acceptance may assume an agent merges; checked across every acceptance field on 2026-12-13 and none did."
+  hosting:
+    statement: "I have Render API on $7 and Render worker $7 already"
+    effect: "Answer 12. Render api and worker are on the $7 Starter plan - the same 512 MiB limit as free (M-38), so this is paid headroom, not more memory."
+  ci_budget:
+    statement: "it is already set to $150 and $110 of this month is already wasted"
+    effect: "Answer 15. The GitHub Actions budget is $150 a month and about $40 remains this month. One push to a non-draft PR costs about 29 runner minutes and the merge runs both workflows again (M-51), so pushes are rationed: push when a change set is complete, never per commit. An exhausted budget stops CI for every PR (M-36)."
+  legal:
+    statement: "I don't have a lawyer yet so we will not work on it yet"
+    effect: "Answer 11. Every legal-gated step stays blocked on the OWNER'S OWN DECISION, not on an absent lawyer: P8.1, P8.2, P8.3 and P13.3 in this file. The postal-address (GAP-OPS-01, GAP-OPS-04) and standing-sequence lawful-basis items live in STATUS.md section 5, which this file does not own and which was not edited."
 phases:
   - id: P0
-    title: "Foundation: one orchestrator seam, one run record, one evidence store"
+    title: "Foundation, reduced on the owner's approval of 2026-12-13: one run record, one evidence store"
     owner_requirement: "i want this workflow Behind Every Run Pipeline Button"
-    restatement: "NOT AUTHORITATIVE, AND NOT THE OWNER'S PHASE. The owner's plan is 14 phases and this is not one of them (PLAN-OF-RECORD G4: any 15th phase is invented scope). It is the architect's proposal for the enabling work the other 14 need, offered because the quoted global constraint says every phase hangs off the existing Run Pipeline control. Whether to build it, and whether to build it first, is the owner's decision, not the architect's (R-C1). ARCHITECTURE.md section 3a states exactly what breaks if it is not built."
-    status: blocked
+    restatement: "NOT AUTHORITATIVE, AND NOT THE OWNER'S PHASE. The owner's plan is 14 phases and this is not one of them (PLAN-OF-RECORD G4: any 15th phase is invented scope). It is the architect's proposal for the enabling work the other 14 need, offered because the quoted global constraint says every phase hangs off the existing Run Pipeline control. Whether to build it, and whether to build it first, is the owner's decision, not the architect's (R-C1). ARCHITECTURE.md section 3a states exactly what breaks if it is not built. On 2026-12-13 the owner answered `approve it if it is good`, and a REDUCED P0 of two steps was approved on that answer: the run record (P0.2) and the evidence store (P0.3), about 640 estimated lines. Cut from it and deferred to P0b: the orchestrator seam (P0.1, 430 lines), the contingent erasure gate PR (P0.4) and the enrichment-merge rule (P0.5, 140 lines). The owner's approval does not make this a phase he asked for, so it is still invented scope under G4 and `scripts/program/check_plan_adherence.py` still reports it as such."
+    status: not_started
     legal_gate: false
-    blocked_by: ["OWNER-DECISION-P0: this phase is invented scope. It is approximately 1,490 estimated lines and two migrations (0133, 0134) that the owner did not ask for, scheduled ahead of work the owner did ask for. Nothing in it may start until the owner approves the phase itself"]
+    blocked_by: []
     steps:
-      - id: P0.1
-        title: "Extract the four existing run steps behind one PipelineStep contract and a declared registry, leaving pipeline_run.run as the orchestrator"
-        status: blocked
-        files:
-          - "app/services/pipeline_stages/__init__.py"
-          - "app/services/pipeline_stages/contract.py"
-          - "app/services/pipeline_stages/registry.py"
-          - "app/services/pipeline_run.py"
-          - "docs/features/run-pipeline-v2-orchestrator.md"
-        tests:
-          - "tests/test_pipeline_run_orchestrator.py::test_the_four_steps_are_registered_in_the_order_run_used_to_hard_code"
-          - "tests/test_pipeline_run_orchestrator.py::test_a_step_that_raises_is_named_and_the_later_steps_still_run"
-          - "tests/test_pipeline_run_orchestrator.py::test_a_compliance_error_is_never_swallowed"
-          - "tests/test_pipeline_run.py"
-        rules: ["R-C1", "R-C2", "R-C6", "R-C9", "R-L6"]
-        acceptance: "TWO commands. Baseline, must be green TODAY and stay green: `python3 -m pytest tests/test_pipeline_run.py -q`. Step criterion, red until this step writes the NEW file tests/test_pipeline_run_orchestrator.py: `test -f tests/test_pipeline_run_orchestrator.py && python3 -m pytest tests/test_pipeline_run.py tests/test_pipeline_run_orchestrator.py -q`. Every pre-existing assertion in tests/test_pipeline_run.py must be unchanged (git diff shows no modified assertion). The PR carries a 'Why one PR' paragraph (R-C2, over 400 lines)"
-        acceptance_exit: "baseline 0 (103 passed, measured); step criterion 1 via the test -f guard, because this step creates tests/test_pipeline_run_orchestrator.py. CORRECT RED STATE: the behaviour is absent. The guard is deliberate — bare pytest on a missing path exits 4, which is indistinguishable from a typo"
-        estimate_lines: 430
-        evidence: ""
-        agent: ""
-        completed: ""
       - id: P0.2
         title: "Add a pipeline_runs table so a run has an id that P2, P12 and P14 can reference"
-        status: blocked
+        status: not_started
         files:
           - "alembic/versions/0133_pipeline_run_record.py"
           - "app/db/models.py"
@@ -64,7 +107,7 @@ phases:
         completed: ""
       - id: P0.3
         title: "Add a lead_evidence table for dated, sourced per-lead evidence, with erasure wired in the same PR"
-        status: blocked
+        status: not_started
         files:
           - "alembic/versions/0134_lead_evidence.py"
           - "app/db/models.py"
@@ -81,6 +124,35 @@ phases:
         acceptance: "TWO commands. Baseline over the two SEALED erasure files, green today and must stay green UNCHANGED: `python3 -m pytest tests/test_account_erasure.py tests/test_lead_erasure_correspondence.py -q`. Step criterion, red until this step writes the NEW file tests/test_lead_evidence.py: `test -f tests/test_lead_evidence.py && python3 -m pytest tests/test_lead_evidence.py tests/test_account_erasure.py tests/test_lead_erasure_correspondence.py -q`. If either sealed file needs an edit this step stops and P0.4 is raised instead"
         acceptance_exit: "baseline 0 (24 passed, measured). Step criterion 1 via the test -f guard, because this step creates tests/test_lead_evidence.py. CORRECT RED STATE"
         estimate_lines: 360
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P0b
+    title: "Deferred foundation: the orchestrator seam, the contingent erasure gate PR, and the enrichment-merge rule"
+    owner_requirement: "i want this workflow Behind Every Run Pipeline Button"
+    restatement: "NOT AUTHORITATIVE, AND NOT THE OWNER'S PHASE. These are the P0 steps the owner did NOT approve on 2026-12-13: he approved a reduced P0 of the run record and the evidence store only. They are kept here, with their measured acceptance commands unchanged, so that nothing is lost and nothing is started. Like P0 this is invented scope under PLAN-OF-RECORD G4 and the adherence checker reports it as such."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["DEFERRED-NOT-YET-JUSTIFIED: cut from P0 when the owner approved a reduced P0 on 2026-12-13. The owner has approved the run record and the evidence store only; the scope here is not yet justified to him and nothing in it may start until he asks for it"]
+    steps:
+      - id: P0.1
+        title: "Extract the four existing run steps behind one PipelineStep contract and a declared registry, leaving pipeline_run.run as the orchestrator"
+        status: blocked
+        files:
+          - "app/services/pipeline_stages/__init__.py"
+          - "app/services/pipeline_stages/contract.py"
+          - "app/services/pipeline_stages/registry.py"
+          - "app/services/pipeline_run.py"
+          - "docs/features/run-pipeline-v2-orchestrator.md"
+        tests:
+          - "tests/test_pipeline_run_orchestrator.py::test_the_four_steps_are_registered_in_the_order_run_used_to_hard_code"
+          - "tests/test_pipeline_run_orchestrator.py::test_a_step_that_raises_is_named_and_the_later_steps_still_run"
+          - "tests/test_pipeline_run_orchestrator.py::test_a_compliance_error_is_never_swallowed"
+          - "tests/test_pipeline_run.py"
+        rules: ["R-C1", "R-C2", "R-C6", "R-C9", "R-L6"]
+        acceptance: "TWO commands. Baseline, must be green TODAY and stay green: `python3 -m pytest tests/test_pipeline_run.py -q`. Step criterion, red until this step writes the NEW file tests/test_pipeline_run_orchestrator.py: `test -f tests/test_pipeline_run_orchestrator.py && python3 -m pytest tests/test_pipeline_run.py tests/test_pipeline_run_orchestrator.py -q`. Every pre-existing assertion in tests/test_pipeline_run.py must be unchanged (git diff shows no modified assertion). The PR carries a 'Why one PR' paragraph (R-C2, over 400 lines)"
+        acceptance_exit: "baseline 0 (103 passed, measured); step criterion 1 via the test -f guard, because this step creates tests/test_pipeline_run_orchestrator.py. CORRECT RED STATE: the behaviour is absent. The guard is deliberate — bare pytest on a missing path exits 4, which is indistinguishable from a typo"
+        estimate_lines: 430
         evidence: ""
         agent: ""
         completed: ""
@@ -194,7 +266,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. After the run starts, Vectorae mails the owner and the Manager a full account of the run — what happened, when, who did what, what happens next, and the next steps for each recipient — and states that a weekly update for this run will follow. The reading of `ho do` is itself an open question (PLAN-OF-RECORD P2-A3) and is not settled here."
     status: blocked
     legal_gate: false
-    blocked_by: ["OWNER-DECISION-P0 (P0.2 supplies the run id this phase references)", "P2-A1 ESCALATE: whether `Manager` is the existing workspace role, a named human or a new concept with its own address book, and who receives the mail when no member holds the role", "P2-A2 ESCALATE: one mail to two recipients or two tailored mails — the owner asks for `next steps for Them`, and Phase 14 says `to Manager only`, which proves the two recipients are distinguished elsewhere", "P2-A3 ESCALATE: `ho do` reads as who does, who did, or how to do; the reading decides whether the mail needs a per-event actor", "P2-A4 ESCALATE: at kickoff `what happen` has barely happened, so whether this is one kickoff mail or a kickoff plus a completion mail is unanswered", "P2-A5 ESCALATE: `weekly Update for This Run` per run (ten runs, ten weekly mails) or one digest per strategy", "P2-A6 ESCALATE: whether these internal mails count against send caps, the daily send approval and the review queue", "a workspace has exactly one owner (app/db/models.py:3894) but any number of managers, so which manager(s) receive the mail is an owner decision"]
+    blocked_by: ["P0.2, the run record, which supplies the run id this phase references: approved by the owner on 2026-12-13 as part of the reduced P0 and not yet built. This is now a build dependency, not an owner decision", "P2-A1 ESCALATE, NARROWED 2026-12-13: whether `Manager` is the existing workspace role, a named human or a new concept with its own address book. The second half of this blocker — who receives the mail when no member holds the role — is ANSWERED by the owner's answer 8 (`report to Manager only if No Manager on Vectorae then report to Owner`) and is no longer open", "P2-A3 ESCALATE: `ho do` reads as who does, who did, or how to do; the reading decides whether the mail needs a per-event actor", "P2-A4 ESCALATE: at kickoff `what happen` has barely happened, so whether this is one kickoff mail or a kickoff plus a completion mail is unanswered", "P2-A5 ESCALATE: `weekly Update for This Run` per run (ten runs, ten weekly mails) or one digest per strategy", "P2-A6 ESCALATE: whether these internal mails count against send caps, the daily send approval and the review queue", "a workspace has exactly one owner (app/db/models.py:3894) but any number of managers, so which manager(s) receive the mail is an owner decision"]
     steps:
       - id: P2.1
         title: "Build the missing role-to-address resolution: owner and manager email addresses from a workspace, the shared prerequisite of P2, P12 and P14"
@@ -288,7 +360,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. Lead finding runs for three times the strategy's lead target. Whether the 3x is the number SOURCED (then filtered down by Phases 4 to 10) or the number that must still be DELIVERED after filtering is not stated by the owner and is not decided here."
     status: blocked
     legal_gate: false
-    blocked_by: ["ESCALATE: `3x leads of leads target` does not say whether 3x is sourced-then-filtered or delivered-after-filtering; the two differ by however much Phases 4 to 10 discard, which nothing has measured", "ESCALATE: which of the three disagreeing lead counts the 3x multiplies — paced per-run 50 (app/services/system_settings.py:608), the deployment ceiling 200 (app/config.py:109), or daily auto-discovery 500 (app/workers/lead_tasks.py:1528). Run Pipeline reads lead_target.per_run (app/services/pipeline_run.py:416)", "founder-spend: lead data is the largest cost line in every tier (GAP-PRICE-03) and the spend guard refuses the forecast before any batch exists"]
+    blocked_by: ["founder-spend: lead data is the largest cost line in every tier (GAP-PRICE-03) and the spend guard refuses the forecast before any batch exists", "OWNER-NUMBERS: the owner's Microsoft agreement allows 10,000 mails per month (his answer 3) while P12's rule is 22,500 per week = 97,500 per month, about 10x; and a 90,000/month lead target means sourcing 270,000/month (his answer 1), measured at roughly $2,500-$26,000/month in provider spend. Neither is resolved."]
     steps:
       - id: P3.1
         title: "Name the three disagreeing lead counts and put the owner's open question in front of them"
@@ -408,7 +480,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. For each lead, find a problem with its website and detect whether that problem is solved or still unsolved. What counts as a website problem is not stated by the owner. This is the owner's fifth phase and is kept separate from the sixth (P6) — an earlier draft of this file merged the two, which was drift."
     status: blocked
     legal_gate: false
-    blocked_by: ["OWNER-DECISION-P0 (P0.3 supplies the dated evidence store this phase writes to)", "ESCALATE: `website Problem` is not defined. No site, no mobile layout, no TLS, no schema, slow, stale copy and poor SEO are all candidates and they need different checks"]
+    blocked_by: ["P0.3, the dated evidence store this phase writes to: approved by the owner on 2026-12-13 as part of the reduced P0 and not yet built. This is now a build dependency, not an owner decision", "ESCALATE: `website Problem` is not defined. No site, no mobile layout, no TLS, no schema, slow, stale copy and poor SEO are all candidates and they need different checks"]
     steps:
       - id: P5.1
         title: "Define what counts as a website problem, deterministically, over what lead_website already stores"
@@ -542,7 +614,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. The pain found for a lead is checked for being current rather than historic, and the pipeline proceeds only with leads whose pain is unsolved and fresh. The owner offers `3 -5 years old and already fixed` as an EXAMPLE of the bad case, not as a threshold; an earlier draft of this file read it as the threshold, which would admit a two-year-old fixed pain. That reading is withdrawn and the question is in blocked_by."
     status: blocked
     legal_gate: false
-    blocked_by: ["OWNER-DECISION-P0 (P0.3 supplies the dated evidence store)", "P5.4 (nothing records that a detected problem was later fixed)", "ESCALATE: `3 -5 years old and already fixed` is an example of the bad case, not a stated cut-off. What age counts as stale, and whether 3 or 5 is the line, is unanswered — the populations differ", "ESCALATE: the owner's two conditions are not the same gate. `those who have Pain not solved yet and have fresh leads` admits only fresh-and-unsolved, which also rejects old-and-unsolved and fresh-but-fixed; the `3 -5 years old and already fixed` sentence rejects only the conjunction. Which is the rule is the owner's call", "ESCALATE: every freshness concept in the repo is explicitly a ranking input that NEVER BLOCKS A SEND (app/services/signal_radar.py:25 (NEVER BLOCKS A SEND)); making freshness a refusal reverses that convention", "ESCALATE: what happens to a lead whose pain age is UNKNOWN, which is most leads today (P7.2 measures it)"]
+    blocked_by: ["P0.3, the dated evidence store this phase writes to: approved by the owner on 2026-12-13 as part of the reduced P0 and not yet built. This is now a build dependency, not an owner decision", "P5.4 (nothing records that a detected problem was later fixed)", "ESCALATE: the owner's two conditions are not the same gate. `those who have Pain not solved yet and have fresh leads` admits only fresh-and-unsolved, which also rejects old-and-unsolved and fresh-but-fixed; the `3 -5 years old and already fixed` sentence rejects only the conjunction. Which is the rule is the owner's call", "ESCALATE: every freshness concept in the repo is explicitly a ranking input that NEVER BLOCKS A SEND (app/services/signal_radar.py:25 (NEVER BLOCKS A SEND)); making freshness a refusal reverses that convention", "ESCALATE: what happens to a lead whose pain age is UNKNOWN, which is most leads today (P7.2 measures it)"]
     steps:
       - id: P7.1
         title: "Add a freshness reader over lead_evidence that answers age and resolution, and nothing else"
@@ -609,7 +681,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. Leads enter a deep-enrichment stage in which an agent checks each lead's social media profiles and their activity, and everything gathered is stored with a backup. What `Backup` means is not stated."
     status: blocked
     legal_gate: true
-    blocked_by: ["R-L3: automated LinkedIn profile or activity reading is forbidden (M-7, M-42, GAP-LI-01 option a), enforced by the sealed tests/test_linkedin_guard.py", "R-C3: any other social provider is a new paid dependency needing founder approval", "legal: `stored with Backup` means a second copy of lead PII, which the sealed privacy policy and the sealed erasure tests do not cover", "ESCALATE: app/services/lead_website.py:258 states that collected social URLs are text only and nothing is ever requested; this phase asks to break that contract", "ESCALATE: `Backup` is undefined. Neon already backs the database up, so what the owner wants beyond that is unknown"]
+    blocked_by: ["R-L3: automated LinkedIn profile or activity reading is forbidden (M-7, M-42, GAP-LI-01 option a), enforced by the sealed tests/test_linkedin_guard.py", "R-C3: any other social provider is a new paid dependency needing founder approval", "OWNER-DECISION-LEGAL (2026-12-13): the owner answered `I don't have a lawyer yet so we will not work on it yet`. Every legal-gated step in this phase is held on HIS decision not to work on it, not on an absent lawyer's review. Here that is P8.1, P8.2 and P8.3: `stored with Backup` means a second copy of lead PII, which the sealed privacy policy and the sealed erasure tests do not cover", "ESCALATE: app/services/lead_website.py:258 states that collected social URLs are text only and nothing is ever requested; this phase asks to break that contract", "ESCALATE: `Backup` is undefined. Neon already backs the database up, so what the owner wants beyond that is unknown"]
     steps:
       - id: P8.1
         title: "Record what P8 may and may not read, and why, as a spec with no code"
@@ -844,7 +916,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. A strategy sending 22500 mails in a week is healthy; below that it is unhealthy, and a report goes to the owner and the Manager with an AI analysis of why, whether the effect is larger or smaller than it looks, whether it can recover, how to fix it for next week, and what fixing it costs. An earlier draft of this file dropped the clause `before sending mail` and wrote the threshold as `>=22,500`; both are corrected here, and `before sending mail` is escalated because it may mean the report HOLDS a send."
     status: blocked
     legal_gate: false
-    blocked_by: ["ESCALATE, and this is the one that changes the architecture: `before sending mail` may mean the report must be sent BEFORE any further mail goes out, which makes an unhealthy week a SEND HOLD rather than a notification. If so it is a new send gate and touches R-L1 and the sealed send-path tests; if it only means `before the next sending round`, it is a notification. The owner must say which", "ESCALATE: the owner wrote `22500 mails weekly is sending` for healthy and `less than 22500 a week` for unhealthy, which leaves exactly 22500 in both readings; the boundary needs stating", "ESCALATE: is 22500 per STRATEGY (the owner's words say `Strategy is healthy`) or per account? Per strategy multiplies the capacity problem by the number of strategies", "P2.1 (no code resolves a manager's email address) and P2.2 (which manager)", "founder-spend: `very Ultra Advanced AI` analysis per unhealthy week per strategy", "capacity: 22500 a week is 3214 a day against per-mailbox caps of 100 and a per-account first-touch ceiling of about 1440 a day; see ARCHITECTURE.md section 2. The bar may be unreachable on this deployment, which is a fact for the owner, not a reason to change the bar"]
+    blocked_by: ["ESCALATE: the owner wrote `22500 mails weekly is sending` for healthy and `less than 22500 a week` for unhealthy, which leaves exactly 22500 in both readings; the boundary needs stating", "P2.1 (no code resolves a manager's email address) and P2.2 (which manager)", "founder-spend: `very Ultra Advanced AI` analysis per unhealthy week per strategy", "capacity: 22500 a week is 3214 a day against per-mailbox caps of 100 and a per-account first-touch ceiling of about 1440 a day; see ARCHITECTURE.md section 2. The bar may be unreachable on this deployment, which is a fact for the owner, not a reason to change the bar", "OWNER-NUMBERS: the owner's Microsoft agreement allows 10,000 mails per month (his answer 3) while P12's rule is 22,500 per week = 97,500 per month, about 10x; and a 90,000/month lead target means sourcing 270,000/month (his answer 1), measured at roughly $2,500-$26,000/month in provider spend. Neither is resolved."]
     steps:
       - id: P12.1
         title: "Count sent mails per week per strategy deterministically, with the threshold as a setting"
@@ -938,7 +1010,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. Every mailbox folder — Inbox, Spam, Junk and Sent — is checked for mail related to the strategy, the details are extracted, a reply is drafted that reads as human-written, an AI scores it, and a passing reply is sent."
     status: blocked
     legal_gate: true
-    blocked_by: ["legal, ESCALATE: reading the Sent folder is excluded BY NAME with a stated reason (app/services/ms365_inbox.py:83 FOLDERS_NOT_READ) and widening what is downloaded touches the SEALED privacy policy, which an agent may not edit", "R-G1: auto-send needs reply_copilot_enabled, whose False default is pinned by the sealed tests/test_reply_copilot.py (M-81, GAP-OUT-04 half-open)", "ESCALATE: `if reply passed it send reply` does not say what score passes, nor whether a human ever sees it first; today a draft is queued for a person", "ESCALATE: `every Folder included` lists four — whether `included` means `including, among others` (so all folders) or exactly those four changes what is read"]
+    blocked_by: ["OWNER-DECISION-LEGAL (2026-12-13): the owner answered `I don't have a lawyer yet so we will not work on it yet`. Every legal-gated step in this phase is held on HIS decision not to work on it, not on an absent lawyer's review. Here that is P13.3: reading the Sent folder is excluded BY NAME with a stated reason (app/services/ms365_inbox.py:83 FOLDERS_NOT_READ) and widening what is downloaded touches the SEALED privacy policy, which an agent may not edit", "R-G1: auto-send needs reply_copilot_enabled, whose False default is pinned by the sealed tests/test_reply_copilot.py (M-81, GAP-OUT-04 half-open)", "ESCALATE: `if reply passed it send reply` does not say what score passes, nor whether a human ever sees it first; today a draft is queued for a person", "ESCALATE: `every Folder included` lists four — whether `included` means `including, among others` (so all folders) or exactly those four changes what is read"]
     steps:
       - id: P13.1
         title: "Read Spam on the Gmail path, which today queries the inbox only"
@@ -1044,7 +1116,7 @@ phases:
     restatement: "NOT AUTHORITATIVE. Every strategy is audited daily by at least seven agents, each checking everything in detail, producing one very detailed and easy-to-understand report sent to the Manager and to nobody else."
     status: blocked
     legal_gate: false
-    blocked_by: ["P2.1 (no code resolves a manager's email address) and P2.2 (which manager)", "founder-spend: seven detailed model audits a day per strategy exceeds max_ai_spend_usd_per_day on every tier the product sells (M-49), and the owner says `on every Strategy`, which multiplies it again", "ESCALATE: `to Manager only` contradicts P2 and P12, which go to owner AND Manager. A deployment with no workspace manager has no recipient at all", "ESCALATE: `minimum 7 Agents` — seven model agents, or seven audit subjects? No multi-agent runtime exists in app/; the seven files under .claude/agents/ are Claude Code roles for building this repository, not a runtime feature", "ESCALATE: `every single thing` is unbounded, so what each agent checks must be enumerated by someone"]
+    blocked_by: ["P2.1 (no code resolves a manager's email address) and P2.2 (which manager)", "founder-spend: seven detailed model audits a day per strategy exceeds max_ai_spend_usd_per_day on every tier the product sells (M-49), and the owner says `on every Strategy`, which multiplies it again", "ESCALATE: `minimum 7 Agents` — seven model agents, or seven audit subjects? No multi-agent runtime exists in app/; the seven files under .claude/agents/ are Claude Code roles for building this repository, not a runtime feature", "ESCALATE: `every single thing` is unbounded, so what each agent checks must be enumerated by someone"]
     steps:
       - id: P14.1
         title: "Define the seven subjects and the panel contract, with no collector written yet"
