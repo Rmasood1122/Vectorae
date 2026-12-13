@@ -108,7 +108,8 @@ def tool_call(*, scope: str = scopes.READ,
                     # miss the check the way whole modules went missing from
                     # the hand-written `all_write_tools` union (M-89).
                     if scope == scopes.WRITE:
-                        rbac.enforce(ctx.role, "POST", "/")
+                        rbac.enforce(ctx.role, "POST", "/sequences",
+                                    can_manage_sequences=ctx.can_manage_sequences)
                     owner = db.get(User, ctx.workspace.owner_user_id)
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")
