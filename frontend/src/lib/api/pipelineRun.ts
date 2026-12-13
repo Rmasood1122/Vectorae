@@ -369,6 +369,31 @@ export function overallMessage(
 // A run in progress, shared across the app
 // --------------------------------------------------------------------------
 
+/** Run the pipeline for the strategy a person CHOSE, and say what happened.
+ *
+ *  The one way a surface starts a run (run-pipeline-v2 P1.3; the owner's
+ *  words: "I want this workflow in every Run Pipeline Button: when I click
+ *  on Run Pipeline ask to select a strategy"). It takes the strategy object
+ *  the chooser handed back, not a bare id, so a caller cannot reach
+ *  `runPipeline` with an id it made up; a missing id is refused here, before
+ *  any request, because `/strategies//run-outbound` must never be posted.
+ *
+ *  ONE call, never retried. A refusal, a rate limit or a failure comes back
+ *  as a row (rowFromError), in the same words on every surface. */
+export async function runChosenStrategy(
+  strategy: PipelineRunStrategy,
+  opts?: { verifiedLeadsFirst?: boolean; source?: string },
+): Promise<PipelineRunRow> {
+  if (!strategy?.id) {
+    throw new Error("No strategy was chosen, so nothing was run.");
+  }
+  try {
+    return rowFromResult(strategy, await runPipeline(strategy.id, opts));
+  } catch (err) {
+    return rowFromError(strategy, err);
+  }
+}
+
 /** What the last Run Pipeline click did. Kept in the React Query cache, per
  *  workspace, rather than in component state: the panel links to the Needs
  *  approval tab and coming back must not throw the results away, and the

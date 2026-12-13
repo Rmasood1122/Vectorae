@@ -276,31 +276,7 @@ export async function clearLeadTarget(id: string): Promise<LeadTargetInfo> {
   });
 }
 
-/** Run the Pipeline: source new leads and dispatch due messages for one strategy.
- *  Requires ICP criteria to be set. */
-export async function runPipeline(
-  id: string,
-  options: { verified_leads_first?: boolean } = {},
-): Promise<{
-  ok: boolean;
-  strategy_id: string;
-  sourcing: string;
-  sourcing_message: string;
-  sourcing_reason?: string;
-  sourcing_batch_id?: string;
-  enrollment?: Record<string, unknown>;
-  enrollment_summary?: string;
-  advance_queued?: boolean;
-  messages_dispatched_now: number;
-  messages_dispatched_total: number;
-  error?: string;
-  errors?: Record<string, unknown>;
-  nothing_happened: boolean;
-  nothing_happened_reason?: string;
-  summary?: string;
-}> {
-  return api(`/strategies/${id}/run-outbound`, {
-    method: "POST",
-    body: options,
-  });
-}
+// Run Pipeline has ONE client: lib/api/pipelineRun.ts (`runPipeline`, reached
+// by surfaces through `runChosenStrategy`). The second copy that lived here
+// was removed in run-pipeline-v2 P1.3 so the "ask which strategy first" rule
+// has one place to hold (src/tests/pipelineRunStrategyChoice.test.tsx).

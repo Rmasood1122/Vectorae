@@ -9,7 +9,7 @@
  *    does not force-send: it runs the pipeline for the strategy and hands
  *    over the messages already due. The button says that, calls the same
  *    client the Pipeline page uses, and shows the server's own summary. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,6 +40,7 @@ function json(status: number, body: unknown) {
 }
 
 const STRATEGY = { id: "s1", product_name: "Acme HVAC", status: "verified", campaign_state: "active" };
+const OTHER = { id: "s2", product_name: "Bolt Electrical", status: "verified", campaign_state: "active" };
 const CHANNEL = { sent_total: 4, delivery_rate: 1, reply_rate: 0.25 };
 const OVERVIEW = {
   strategy_id: "s1", campaign_state: "active", campaign_pause_reason: null,
@@ -73,14 +74,21 @@ function stubApi(over: {
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const url = input.replace(/^https?:\/\/[^/]+/, "").replace(/^.*?(\/strategies)/, "$1");
     calls.push({ url, method: init?.method ?? "GET", body: init?.body as string | undefined });
-    if (url === "/strategies") return json(200, over.strategies ?? [STRATEGY]);
+    // The chooser asks with an explicit limit/offset (M-97); the page's own
+    // list does not. Both read the same rows.
+    if (url === "/strategies" || url.startsWith("/strategies?")) {
+      return json(200, over.strategies ?? [STRATEGY]);
+    }
     if (url === "/strategies/s1/campaign") return json(200, over.overview ?? OVERVIEW);
     if (url === "/strategies/s1/sequences") return json(200, [SEQUENCE]);
     if (url === "/strategies/s1/run-outbound/preview") {
       return json(200, over.preview ?? { strategy_id: "s1", verified_waiting: 0,
                                          standing_sequence: true });
     }
-    if (url === "/strategies/s1/run-outbound") {
+    if (/^\/strategies\/[^/]+\/run-outbound\/preview$/.test(url)) {
+      return json(200, { strategy_id: "s2", verified_waiting: 0, standing_sequence: true });
+    }
+    if (/^\/strategies\/[^/]+\/run-outbound$/.test(url)) {
       return json(over.run?.status ?? 202, over.run?.body ?? RUN_OK);
     }
     if (/\/campaign\/(pause|resume)$/.test(url)) return json(200, {});
@@ -98,6 +106,15 @@ function renderPage(query = "") {
 
 const posts = () => calls.filter((c) => c.method === "POST").map((c) => c.url);
 
+beforeAll(() => {
+  // jsdom does not implement the modal half of <dialog> (the chooser's).
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.removeAttribute("open");
+  };
+});
 beforeEach(() => { toast.mockClear(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -132,9 +149,18 @@ describe("Overview for the auto-selected strategy", () => {
 
 describe("the run button on the sequences tab", () => {
   const runButton = () => screen.findByRole("button", { name: /run pipeline now/i });
-  /** The button opens the "Run pipeline now" dialog; its Run makes the call. */
-  async function clickRun() {
+  /** CHANGED REQUIREMENT (run-pipeline-v2 P1.3, the owner's words: "I want
+   *  this workflow in every Run Pipeline Button: when I click on Run Pipeline
+   *  ask to select a strategy"). The button used to open the "Run pipeline
+   *  now" options dialog straight away; it now asks which strategy first,
+   *  with this card's own strategy marked, and the options dialog follows the
+   *  confirmation. Its Run still makes the one call. */
+  async function confirmStrategy(id = "s1") {
     await userEvent.click(await runButton());
+    await userEvent.click(await screen.findByTestId(`strategy-choose-${id}`));
+  }
+  async function clickRun(id = "s1") {
+    await confirmStrategy(id);
     await userEvent.click(await screen.findByRole("button", { name: "Run" }));
   }
 
@@ -174,19 +200,35 @@ describe("the run button on the sequences tab", () => {
   });
 
   it("a 409 is shown as a refusal with the server's sentence", async () => {
+    // CHANGED REQUIREMENT (P1.3, "every Run Pipeline Button ... ask to select
+    // a strategy"): this used to list the strategy as paused_manual and
+    // still POST. The chooser does not offer a strategy the server lists as
+    // unrunnable (next test), so a 409 is now what a list that was stale
+    // looks like: listed active, refused by the server. Every assertion on
+    // the refusal itself is kept; the plain hint needs the listed state and
+    // is asserted on the row builder in pipelineRunPanel.test.tsx.
     const detail = "campaign is paused — resume it before running the pipeline";
-    stubApi({
-      strategies: [{ ...STRATEGY, campaign_state: "paused_manual" }],
-      run: { status: 409, body: { detail } },
-    });
+    stubApi({ run: { status: 409, body: { detail } } });
     renderPage("tab=sequences");
     await clickRun();
 
     const result = within(await screen.findByTestId("campaign-run-result"));
     expect(result.getByText("Refused")).toBeInTheDocument();
     expect(result.getByText(detail)).toBeInTheDocument();
-    expect(result.getByTestId("pipeline-run-hint")).toHaveTextContent(/campaign is paused/i);
     expect(toast.mock.calls.at(-1)?.[1]).not.toBe("success");
+    expect(posts()).toEqual(["/strategies/s1/run-outbound"]);   // never retried
+  });
+
+  it("a strategy the server lists as paused cannot be confirmed, so nothing is posted",
+     async () => {
+    stubApi({ strategies: [{ ...STRATEGY, campaign_state: "paused_manual" }] });
+    renderPage("tab=sequences");
+    await userEvent.click(await runButton());
+
+    const own = await screen.findByTestId("strategy-option-s1");
+    expect(own).toHaveTextContent("paused_manual");
+    expect(screen.getByTestId("strategy-choose-s1")).toBeDisabled();
+    expect(posts()).toEqual([]);
   });
 
   it("a 429 says when to try again, as the Pipeline page does", async () => {
@@ -205,17 +247,44 @@ describe("the run button on the sequences tab", () => {
     renderPage("tab=sequences");
     await userEvent.click(await runButton());
 
+    // CHANGED REQUIREMENT (P1.3): the first dialog is now the strategy
+    // chooser, with this card's strategy marked as the preselected one.
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(await screen.findByTestId("strategy-option-s1"))
+      .toHaveAttribute("aria-current", "true");
     expect(posts()).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("strategy-option-s1")).toBeNull());
     expect(posts()).toEqual([]);
+
+    // Confirming the strategy still posts nothing: the options dialog is next.
+    await confirmStrategy();
+    expect(await screen.findByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(screen.queryByTestId("strategy-option-s1")).toBeNull();
+    expect(posts()).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("choosing another strategy in the chooser runs that one, exactly once", async () => {
+    stubApi({ strategies: [STRATEGY, OTHER],
+              run: { status: 202, body: { ...RUN_OK, strategy_id: "s2" } } });
+    renderPage("tab=sequences");
+    await clickRun("s2");
+
+    await waitFor(() => expect(posts()).toEqual(["/strategies/s2/run-outbound"]));
+    // Reported by name: it is not the strategy this tab is showing.
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(String(toast.mock.calls.at(-1)?.[0])).toContain("Bolt Electrical");
+    // And the s1 tab does not show s2's result as its own.
+    expect(screen.queryByTestId("campaign-run-result")).toBeNull();
   });
 
   it("shows the waiting verified leads and that the new search is skipped", async () => {
     stubApi({ preview: { strategy_id: "s1", verified_waiting: 7, standing_sequence: false } });
     renderPage("tab=sequences");
-    await userEvent.click(await runButton());
+    await confirmStrategy();
 
     expect(await screen.findByTestId("verified-waiting"))
       .toHaveTextContent("7 verified lead(s) ready to contact");
@@ -236,7 +305,7 @@ describe("the run button on the sequences tab", () => {
     const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/run-outbound"));
     expect(JSON.parse(post?.body ?? "{}")).toEqual({ verified_leads_first: true, source: "auto" });
 
-    await userEvent.click(await runButton());
+    await confirmStrategy();
     await userEvent.click(await screen.findByRole("checkbox", { name: "Verified leads first" }));
     await userEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(posts().length).toBe(2));

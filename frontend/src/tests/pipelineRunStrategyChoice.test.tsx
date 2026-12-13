@@ -15,6 +15,8 @@ import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import path from "node:path";
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => toast }));
@@ -145,5 +147,83 @@ describe("Run Pipeline asks which strategy", () => {
 
     expect(await screen.findByText(/no campaigns/i)).toBeInTheDocument();
     expect(runCalls).toEqual([]);
+  });
+});
+
+/** P1.3: "every Run Pipeline Button". A behaviour test per surface lives in
+ *  src/tests/runPipelineEverySurface.test.tsx and campaignsPage.test.tsx;
+ *  this is the structural half, so a surface added later cannot quietly post
+ *  on its own. Source is read as text: importing every page would run it. */
+describe("no surface can start a run without the chooser", () => {
+  const SRC = path.resolve(__dirname, "..");
+  const CLIENT = "lib/api/pipelineRun.ts";
+
+  function sources(dir: string, out: string[] = []): string[] {
+    for (const name of readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (statSync(full).isDirectory()) {
+        if (name !== "tests" && name !== "node_modules") sources(full, out);
+      } else if (/\.tsx?$/.test(name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+  /** Code only: a comment may name the route it is about. */
+  const code = (file: string) => readFileSync(file, "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const rel = (file: string) => path.relative(SRC, file).split(path.sep).join("/");
+  const files = sources(SRC);
+
+  it("test_every_caller_of_runPipeline_passes_an_explicit_id", () => {
+    // 1. One client builds the POST. A second copy (lib/api/strategies.ts
+    //    carried one) is a second place for the rule to be forgotten.
+    const builders = files.filter((f) => /run-outbound`/.test(code(f))).map(rel);
+    expect(builders).toEqual([CLIENT]);
+
+    // 2. Nothing outside that client calls runPipeline directly: a surface
+    //    goes through runChosenStrategy, which refuses a missing id.
+    const direct = files
+      .filter((f) => rel(f) !== CLIENT && /\brunPipeline\s*\(/.test(code(f)))
+      .map(rel);
+    expect(direct).toEqual([]);
+
+    // 3. Every surface that runs a strategy also asks which one, through the
+    //    one shared hook.
+    const runners = files
+      .filter((f) => rel(f) !== CLIENT && /\brunChosenStrategy\s*\(/.test(code(f)));
+    expect(runners.map(rel).sort()).toEqual([
+      "app/(app)/campaigns/page.tsx",
+      "app/(app)/pipeline/page.tsx",
+      "components/strategy/RunPipelineButton.tsx",
+    ]);
+    for (const f of runners) {
+      expect(code(f), rel(f)).toMatch(/\buseStrategyChoice\s*\(/);
+    }
+  });
+
+  it("every button labelled Run Pipeline sits in a file that asks first", () => {
+    const labelled = files.filter((f) =>
+      /["'`>]\s*Run [Pp]ipeline( now)?\s*["'`<]/.test(code(f))
+      && /<Button|<button/.test(code(f)));
+    expect(labelled.map(rel).sort()).toEqual([
+      "app/(app)/pipeline/page.tsx",
+      "components/campaigns/RunPipelineModal.tsx",
+      "components/campaigns/SequenceCard.tsx",
+      "components/strategy/OutreachPanel.tsx",
+      "components/strategy/RunPipelineButton.tsx",
+    ]);
+    // SequenceCard's button only calls the onRun its page hands it, and
+    // RunPipelineModal only opens after the chooser (both: campaigns page).
+    const viaCampaignsPage = new Set([
+      "components/campaigns/RunPipelineModal.tsx", "components/campaigns/SequenceCard.tsx",
+    ]);
+    for (const f of labelled) {
+      if (viaCampaignsPage.has(rel(f))) continue;
+      expect(code(f), rel(f)).toMatch(/\buseStrategyChoice\s*\(/);
+    }
+    expect(code(path.join(SRC, "app/(app)/campaigns/page.tsx")))
+      .toMatch(/\buseStrategyChoice\s*\(/);
   });
 });

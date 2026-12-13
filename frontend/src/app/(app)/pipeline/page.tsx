@@ -7,8 +7,7 @@ import { listAllLeadsForStrategy, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
 import { sessionEpoch } from "@/lib/api/client";
 import { type PipelineRunRow, type PipelineRunSnapshot, type PipelineRunStrategy,
-         overallMessage, pipelineRunKey,
-         rowFromError, rowFromResult, runPipeline } from "@/lib/api/pipelineRun";
+         overallMessage, pipelineRunKey, runChosenStrategy } from "@/lib/api/pipelineRun";
 import { useLeaveWarningWhileRunning, usePipelineRunSnapshot } from "@/lib/pipelineRunGuard";
 import { listStrategies } from "@/lib/api/strategies";
 import type { LeadOut, LeadStatus } from "@/lib/api/types";
@@ -21,7 +20,7 @@ import { useToast } from "@/components/ui/toast";
 import { ScoreBadge } from "@/components/leads/ScoreBadge";
 import { FptaBadges } from "@/components/leads/FptaBadges";
 import { FunnelView } from "@/components/pipeline/FunnelView";
-import { StrategyPicker } from "@/components/strategy/StrategyPicker";
+import { useStrategyChoice } from "@/components/strategy/useStrategyChoice";
 import { PipelineRunPanel } from "@/components/pipeline/PipelineRunPanel";
 import { stageHelp, stageLabel } from "@/lib/plainWords";
 import { cn } from "@/lib/utils";
@@ -237,14 +236,9 @@ function useRunPipeline() {
     setStarting(false);
 
     // ONE call, and NEVER a retry: the route allows 5 calls an hour per
-    // strategy and a call can start paid lead sourcing.
-    let row: PipelineRunRow;
-    try {
-      row = rowFromResult(strategy, await runPipeline(strategy.id));
-    } catch (err) {
-      // Shown as what it is (refused / rate limited / failed), never skipped.
-      row = rowFromError(strategy, err);
-    }
+    // strategy and a call can start paid lead sourcing. A refusal, a rate
+    // limit or a failure comes back as a row, shown as what it is.
+    const row: PipelineRunRow = await runChosenStrategy(strategy);
     if (sessionChanged()) {
       // Nothing of this run is shown to whoever is signed in next; the entry
       // is emptied so the run reads as over.
@@ -289,7 +283,10 @@ export default function PipelinePage() {
   const { run: runOneStrategy, running: pipelineRunning, snapshot: pipelineRun,
           dismiss: dismissPipelineRun } = useRunPipeline();
   // P1.1: the button asks first. It opens the chooser and runs nothing.
-  const [choosingStrategy, setChoosingStrategy] = useState(false);
+  // P1.3: through the hook every other Run Pipeline button uses.
+  const strategyChoice = useStrategyChoice({
+    onChosen: (strategy) => { void runOneStrategy(strategy); },
+  });
   // Starts as "board" so the server render and the first client render agree;
   // the remembered choice is applied right after mount.
   const [view, setView] = useState<PipelineView>("board");
@@ -346,7 +343,7 @@ export default function PipelinePage() {
           </div>
           <Button
             size="sm"
-            onClick={() => setChoosingStrategy(true)}
+            onClick={strategyChoice.ask}
             disabled={pipelineRunning}
             aria-busy={pipelineRunning}
           >
@@ -354,20 +351,7 @@ export default function PipelinePage() {
           </Button>
         </div>
       </div>
-      {/* Rendered only while open, like the lead drawer: a <dialog> left
-          mounted keeps its contents in the DOM after close. */}
-      {choosingStrategy && (
-        <StrategyPicker
-          open
-          onClose={() => setChoosingStrategy(false)}
-          onChoose={(strategy) => {
-            // Closed first: the run's own panel reports what happened, and
-            // the chooser must not sit over it.
-            setChoosingStrategy(false);
-            void runOneStrategy(strategy);
-          }}
-        />
-      )}
+      {strategyChoice.picker}
       {pipelineRun && (
         <PipelineRunPanel
           rows={pipelineRun.rows}
