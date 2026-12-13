@@ -292,3 +292,166 @@ def test_the_weekly_update_goes_to_every_manager_with_a_claim_each(world, mailbo
         "weekly:1:owner", f"weekly:1:manager:{world['manager'].id}",
         f"weekly:1:manager:{second.id}"}
     assert all(len(key) <= rn.CLAIM_KEY_MAX for _, key in claimed)
+
+
+# -- how long the updates go on (owner decision 2026-12-13) -------------------
+# "until strategy is stopped ended or deleted"
+
+
+def test_updates_continue_for_a_live_strategy(world):
+    strategy = world["strategy"]
+    assert wd.stop_reason(strategy) is None and wd.updates_continue(strategy) is True
+    assert wd.lifetime(world["db"], strategy) is None
+
+
+@pytest.mark.parametrize("state", ["paused_manual", "paused_bounce_rate"])
+def test_a_paused_campaign_is_not_a_stopped_one(world, state):
+    """A pause is resumable; `stopped` is the terminal state
+    campaign_control.stop writes."""
+    world["strategy"].campaign_state = state
+    assert wd.updates_continue(world["strategy"]) is True
+
+
+def test_the_stopped_state_is_the_one_campaign_control_writes(world):
+    from app.services import campaign_control
+
+    campaign_control.stop(world["db"], world["strategy"])
+    assert world["strategy"].campaign_state == wd.CAMPAIGN_STOPPED
+    assert wd.stop_reason(world["strategy"]) == wd.REASON_STOPPED
+    assert wd.updates_continue(world["strategy"]) is False
+
+
+def test_a_failed_strategy_has_ended(world):
+    world["strategy"].status = m.StrategyStatus.FAILED
+    assert wd.stop_reason(world["strategy"]) == wd.REASON_ENDED
+
+
+def test_a_strategy_whose_every_sequence_is_completed_has_ended(world):
+    db, strategy = world["db"], world["strategy"]
+    assert wd.stop_reason(strategy, sequences_all_completed=True) == wd.REASON_ENDED
+    assert wd.lifetime(db, strategy) is None                      # its sequence is ACTIVE
+    for sequence in db.query(m.Sequence).filter_by(strategy_id=strategy.id):
+        sequence.status = m.SequenceStatus.COMPLETED
+    db.commit()
+    assert wd.lifetime(db, strategy) == wd.REASON_ENDED
+
+
+def test_a_strategy_with_no_sequence_yet_has_not_ended(world):
+    db = world["db"]
+    fresh = _strategy(db, world["owner"], name="Synthetic fresh strategy")
+    db.commit()
+    assert wd.lifetime(db, fresh) is None
+
+
+def test_a_deleted_strategy_is_deleted_whatever_else_is_true(world):
+    assert wd.stop_reason(None) == wd.REASON_DELETED
+    assert wd.stop_reason(world["strategy"], exists=False) == wd.REASON_DELETED
+    world["strategy"].campaign_state = wd.CAMPAIGN_STOPPED
+    assert wd.stop_reason(world["strategy"], exists=False) == wd.REASON_DELETED
+
+
+def test_stop_reason_is_pure():
+    import inspect
+
+    source = inspect.getsource(wd.stop_reason)
+    for word in ("db.", "session", "select(", "execute", "logger"):
+        assert word not in source
+
+
+@pytest.mark.parametrize("how, reason", [
+    ("stop", "stopped"), ("fail", "ended"), ("complete", "ended"), ("delete", "deleted")])
+def test_no_update_is_sent_once_the_strategy_is_stopped_ended_or_deleted(
+        world, mailbox, how, reason):
+    db, strategy = world["db"], world["strategy"]
+    claims: list = []
+    if how == "stop":
+        strategy.campaign_state = "stopped"
+    elif how == "fail":
+        strategy.status = m.StrategyStatus.FAILED
+    elif how == "complete":
+        for sequence in db.query(m.Sequence).filter_by(strategy_id=strategy.id):
+            sequence.status = m.SequenceStatus.COMPLETED
+    else:
+        db.query(m.Message).delete()
+        db.query(m.Lead).filter_by(strategy_id=strategy.id).delete()
+        db.query(m.Sequence).filter_by(strategy_id=strategy.id).delete()
+        db.query(m.Strategy).filter_by(id=strategy.id).delete()
+    db.commit()
+    out = _send(world, STARTED + timedelta(days=8),
+                claim=lambda scope, key: claims.append(key) or True)
+    assert out["status"] == wd.ENDED and out["reason"] == reason
+    assert out["week"] is None and mailbox == [] and claims == []
+
+
+def test_a_strategy_object_of_none_is_ended_not_an_error(world, mailbox):
+    out = wd.send_weekly(world["db"], None, run_id=RUN_ID, started_at=STARTED,
+                         now=STARTED + timedelta(days=8), enabled=True)
+    assert out["status"] == wd.ENDED and out["reason"] == wd.REASON_DELETED and mailbox == []
+
+
+def test_updates_resume_only_because_the_strategy_is_live_again(world, mailbox):
+    """Nothing is remembered: the question is asked afresh each time."""
+    world["strategy"].status = m.StrategyStatus.FAILED
+    world["db"].commit()
+    assert _send(world, STARTED + timedelta(days=8))["status"] == wd.ENDED
+    world["strategy"].status = m.StrategyStatus.EXECUTING
+    world["db"].commit()
+    assert _send(world, STARTED + timedelta(days=8))["status"] == rn.SENT
+
+
+def test_ended_is_its_own_status(world):
+    assert wd.ENDED == "ended"
+    assert wd.ENDED not in (rn.OFF, wd.NOT_DUE, rn.SENT, rn.FAILED, rn.ALREADY_SENT,
+                            rn.PARTIAL, rn.NO_RECIPIENT)
+
+
+# -- one weekly mail per STRATEGY, not one per click --------------------------
+
+
+def test_two_runs_of_one_strategy_share_one_weekly_slot(world, mailbox):
+    """Two clicks on Run Pipeline are two run ids. Claimed per run they would
+    each send a weekly mail; claimed per strategy only the first does."""
+    claimed: set[tuple[str, str]] = set()
+
+    def claim(scope, key):
+        if (scope, key) in claimed:
+            return False
+        claimed.add((scope, key))
+        return True
+
+    scope = wd.strategy_claim_scope(world["strategy"])
+    assert scope == f"strategy:{world['strategy'].id}" and len(scope) <= 60
+    now = STARTED + timedelta(days=8)
+    first = _send(world, now, run_id="run-one", claim=claim, claim_scope=scope)
+    second = _send(world, now, run_id="run-two", claim=claim, claim_scope=scope)
+    assert first["status"] == rn.SENT and second["status"] == rn.ALREADY_SENT
+    assert len(mailbox) == 2, "owner and manager once, not once per click"
+    assert {s for s, _ in claimed} == {scope}
+
+
+def test_without_a_scope_the_claim_is_still_per_run(world, mailbox):
+    seen: list = []
+    _send(world, STARTED + timedelta(days=8), claim=lambda s, k: seen.append(s) or True)
+    assert set(seen) == {RUN_ID}
+
+
+def test_a_failed_send_releases_the_strategy_slot(world, monkeypatch, mailbox):
+    from app.services.email_sender import EmailSendError
+
+    released: list = []
+
+    def boom(**kw):
+        raise EmailSendError("smtp send failed: SMTPServerDisconnected")
+
+    monkeypatch.setattr(rn, "send_email", boom)
+    scope = wd.strategy_claim_scope(world["strategy"])
+    _send(world, STARTED + timedelta(days=8), claim=lambda s, k: True,
+          release=lambda s, k: released.append(s), claim_scope=scope)
+    assert released and set(released) == {scope}
+
+
+def test_the_mails_say_per_strategy_and_until_when(world, mailbox):
+    assert "this strategy" in tpl.WEEKLY_PROMISE
+    assert "stopped, ended or deleted" in tpl.WEEKLY_PROMISE
+    _send(world, STARTED + timedelta(days=8))
+    assert "until this strategy is stopped, ended or deleted" in mailbox[0]["text"]

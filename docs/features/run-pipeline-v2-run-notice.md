@@ -12,7 +12,7 @@ His answer 5: *"two tailored mails"*.
 
 ## The two kickoff mails
 
-`app/services/run_notice.py:204` (send_kickoff) mails the strategy's owner and
+`app/services/run_notice.py:210` (send_kickoff) mails the strategy's owner and
 **every** mailable manager of the owner's workspace, each their own mail. Who
 they are is decided by `app/services/run_recipients.py:83` (recipients_for)
 (`docs/features/run-pipeline-v2-run-recipients.md`).
@@ -33,7 +33,7 @@ Both mails have the same five sections, in the owner's order:
 | Your next steps | A list per reader, each a link to a page the web app has |
 
 They differ by reader in the greeting, the opening line, the subject and the
-next steps: `app/services/run_notice_template.py:51` (NEXT_STEPS).
+next steps: `app/services/run_notice_template.py:54` (NEXT_STEPS).
 
 **No manager.** The owner gets **one** mail that also carries the manager's
 next steps and says the workspace has no manager. The owner is told in the
@@ -41,7 +41,7 @@ manager's place, not mailed twice.
 
 ## What a mail may say (D1/D4)
 
-`app/services/run_notice_template.py:136` (happened_lines) writes a sentence
+`app/services/run_notice_template.py:139` (happened_lines) writes a sentence
 saying a step ran only when the result says it ran. A step that was off,
 refused or failed gets no such sentence, and a failed step is named as failed.
 With no result the mail says nothing else had finished. No model writes any of
@@ -52,9 +52,9 @@ it.
 No lead's name, company, address or phone, and no recipient's address. The
 result is never copied as text: statuses are compared with known values,
 numbers are coerced, and step names must match
-`app/services/run_notice_template.py:90` (_STEP_NAME). The product's name and a
+`app/services/run_notice_template.py:93` (_STEP_NAME). The product's name and a
 person's display name are flattened to one line by
-`app/services/run_notice_template.py:109` (clean) before they reach a subject,
+`app/services/run_notice_template.py:112` (clean) before they reach a subject,
 and escaped in the HTML part.
 
 ## Sending
@@ -89,21 +89,47 @@ sent and some failed); `managers` holds each manager's.
 
 ## The weekly update
 
-`app/services/run_notice_template.py:47` (WEEKLY_PROMISE) is the sentence both
-kickoff mails carry. `app/services/run_weekly_digest.py:172` (send_weekly) is
+`app/services/run_notice_template.py:49` (WEEKLY_PROMISE) is the sentence both
+kickoff mails carry. `app/services/run_weekly_digest.py:255` (send_weekly) is
 what keeps it, and a test fails if the sentence exists without the sender.
 
-- **When.** `app/services/run_weekly_digest.py:81` (week_due): week N ends
+- **Per strategy, not per click (owner decision, 2026-12-13).** There is one
+  weekly mail per **strategy**, however many times Run Pipeline was clicked
+  for it. The claim enforces that and the caller owns the claim, so the
+  caller must pass two things to `send_weekly`:
+  `claim_scope=strategy_claim_scope(strategy)`
+  (`app/services/run_weekly_digest.py:168` (strategy_claim_scope), the string
+  `strategy:<id>`, 45 characters) — `claim` and `release` are then called
+  with that scope in place of the run id, so every run of the strategy shares
+  one slot per week and recipient — and **one** `started_at` per strategy
+  (its first run's), or two runs would count different weeks. Without
+  `claim_scope` the claim stays per run and two clicks are two weekly mails.
+- **How long (owner decision, 2026-12-13): "until strategy is stopped ended
+  or deleted".** `app/services/run_weekly_digest.py:126` (stop_reason) is a
+  pure function of the strategy; `send_weekly` returns the status `ended`
+  with a `reason`, sends nothing and takes no claim, when the strategy is:
+
+  | `reason` | Read from |
+  |---|---|
+  | `deleted` | the strategy row is gone (or `None` was passed) |
+  | `stopped` | `campaign_state == "stopped"`, the terminal state `campaign_control.stop` writes |
+  | `ended` | `status` is `failed`, or the strategy has sequences and every one is `completed` |
+
+  A **pause** (`paused_manual`, `paused_bounce_rate`) is resumable and is not
+  a stop: updates continue through it. Nothing is remembered — the question
+  is asked at every call, so a strategy that becomes live again is reported
+  on again. Both kickoff mails and every update say so in words.
+- **When.** `app/services/run_weekly_digest.py:115` (week_due): week N ends
   N x 7 days after the run started. The latest finished week not yet sent is
   due, so a sweep that missed three weeks sends one update. No week ending
   after `ends_at` is due.
 - **Who.** The kickoff's readers — the owner and every manager — through the
   same `deliver`.
-- **What.** `app/services/run_weekly_digest.py:98` (counts_for): counts for
+- **What.** `app/services/run_weekly_digest.py:181` (counts_for): counts for
   one strategy, filtered by the strategy and by its owner in every query
   (R-C4). Two are for the week (leads added, messages sent); six are where
   things stand now. Counts passed in by the caller go through the same
-  whitelist, `app/services/run_weekly_digest.py:64` (COUNT_KEYS).
+  whitelist, `app/services/run_weekly_digest.py:98` (COUNT_KEYS).
 
 ## Logging (R-S1)
 
@@ -118,9 +144,14 @@ address, a name, a subject, a body or an exception's text. Asserted over
   durable `claim`.
 - **The figures are the strategy's, not one run's.** No row records which run
   added a lead, so the update says so in its own text.
-- **"Until it ends" is the caller's `ends_at`.** A run record finishes within
-  minutes of starting; if that is passed as `ends_at`, no weekly update is
-  ever due. Per run or per strategy is still the owner's question (P2-A5).
+- **`ends_at` is still honoured** when a caller passes one: no week ending
+  after it is due. With the lifetime rule above a caller has no need to.
+- **What "ended" means is this build's reading of the owner's word.** No
+  column says a strategy has ended. `failed` and "every sequence completed"
+  are the two states in which nothing further can happen; if he means
+  something else it is one function to change.
+- **Per strategy holds only if the integrator passes `claim_scope`** and a
+  durable `claim`. The mail still names the run id it was sent for.
 - **A manager added after the kickoff** gets the next weekly update and,
   if the kickoff is retried under the same `claim`, the kickoff too: their
   slot was never taken.
@@ -132,4 +163,4 @@ address, a name, a subject, a body or an exception's text. Asserted over
 ## Tests
 
 `python3 -m pytest tests/test_run_notice.py tests/test_run_weekly_digest.py -q`
-(19 and 13 tests).
+(24 and 34 tests).

@@ -121,7 +121,8 @@ def claim_key(kind: str, role: str, user_id: uuid.UUID | str) -> str:
 
 def deliver(db: Session, strategy: Strategy, *, kind: str, run_id: str,
             build: Callable[[str, User, bool], Mail],
-            claim: Claim | None = None, release: Release | None = None) -> dict:
+            claim: Claim | None = None, release: Release | None = None,
+            claim_scope: str | None = None) -> dict:
     """Resolve the readers -- the owner and every manager -- and send each
     their mail. Shared by the kickoff and the weekly update, so both go to
     the same people by construction.
@@ -129,12 +130,17 @@ def deliver(db: Session, strategy: Strategy, *, kind: str, run_id: str,
     `build(role, reader, covers_manager)` returns (subject, html, text).
     Never raises.
 
+    `claim` and `release` are called with `run_id` as their first argument,
+    or with `claim_scope` when one is given -- the weekly update passes a
+    strategy's scope so that two runs of one strategy share one slot.
+
     The report: `owner` is the owner's outcome; `managers` maps each
     manager's user id to theirs; `manager` sums them up (NO_MANAGER when
     there is none, PARTIAL when some were sent and some failed); `failed`
     names each ROLE with a failure once.
     """
     run_id, strategy_id = str(run_id), str(strategy.id)
+    slot = str(claim_scope) if claim_scope else run_id
     report: dict = {"status": FAILED, template.OWNER: None, template.MANAGER: None,
                     "managers": {}, "manager_fallback": None, "failed": []}
     try:
@@ -151,7 +157,7 @@ def deliver(db: Session, strategy: Strategy, *, kind: str, run_id: str,
     for role, reader in readers:
         outcome = _send_one(db, strategy, kind=kind, run_id=run_id, role=role, reader=reader,
                             covers_manager=people.manager_fallback, build=build,
-                            claim=claim, release=release)
+                            claim=claim, release=release, slot=slot)
         outcomes.append(outcome)
         if role == template.OWNER:
             report[role] = outcome
@@ -171,7 +177,7 @@ def deliver(db: Session, strategy: Strategy, *, kind: str, run_id: str,
 
 def _send_one(db: Session, strategy: Strategy, *, kind: str, run_id: str, role: str,
               reader: User, covers_manager: bool, build: Callable[[str, User, bool], Mail],
-              claim: Claim | None, release: Release | None) -> str:
+              claim: Claim | None, release: Release | None, slot: str) -> str:
     """One reader's mail: claim their slot, build, send. Returns their
     outcome; never raises. A failure releases only this reader's slot."""
     if not run_recipients.mailable(reader):
@@ -181,7 +187,7 @@ def _send_one(db: Session, strategy: Strategy, *, kind: str, run_id: str, role: 
     try:
         key = claim_key(kind, role, reader.id)
         if claim is not None:
-            if not claim(run_id, key):
+            if not claim(slot, key):
                 return ALREADY_SENT
             claimed = True
         subject, html, text = build(role, reader, covers_manager)
@@ -193,7 +199,7 @@ def _send_one(db: Session, strategy: Strategy, *, kind: str, run_id: str, role: 
                      error_type=type(exc).__name__)
         if claimed and release is not None:
             try:
-                release(run_id, key)
+                release(slot, key)
             except Exception as rexc:  # noqa: BLE001
                 logger.error("run_notice_release_failed", kind=kind, run_id=run_id,
                              role=role, user_id=str(reader.id),

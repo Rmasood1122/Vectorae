@@ -1,6 +1,7 @@
-"""The weekly update the kickoff mail promises for a run.
+"""The weekly update the kickoff mail promises for a strategy.
 
     week_due(started_at, now, last_week_sent=..., ends_at=...) -> week | None
+    stop_reason(strategy, ...) -> "deleted" | "stopped" | "ended" | None
     send_weekly(db, strategy, run_id=..., started_at=..., now=..., enabled=<flag>, ...)
 
 run_notice_template.WEEKLY_PROMISE tells both readers that a weekly update
@@ -15,6 +16,27 @@ weeks sends one update, not three. Nothing is due before the first full week,
 and no week that ends after `ends_at` is ever due. What `ends_at` is -- the
 run record's own finish, a campaign's end date, or nothing -- is the caller's
 to decide; it is not decided here.
+
+HOW LONG (owner decision 2026-12-13: "until strategy is stopped ended or
+deleted"). `stop_reason` reads the strategy's own fields and `send_weekly`
+answers `ended` -- sending nothing and claiming nothing -- when:
+    deleted   the strategy row is gone;
+    stopped   `campaign_state` is "stopped", the terminal state
+              campaign_control.stop writes. A PAUSE ("paused_manual",
+              "paused_bounce_rate") is resumable and is not a stop;
+    ended     `status` is FAILED (an unrecoverable strategy), or the strategy
+              has sequences and every one is COMPLETED (each reached its
+              campaign end date).
+The question is asked afresh at every call; nothing is remembered.
+
+PER STRATEGY, NOT PER CLICK. Two clicks on Run Pipeline are two runs of one
+strategy and must not become two weekly mails. The claim decides that, and
+the caller owns it, so the caller passes
+`claim_scope=strategy_claim_scope(strategy)`: `claim` / `release` are then
+called with that scope in place of the run id and every run of the strategy
+shares one slot per week and recipient. The caller also passes ONE
+`started_at` per strategy (its first run's), or two runs would count
+different weeks. Without `claim_scope` the claim stays per run.
 
 WHO. The same readers as the kickoff -- the owner and every manager --
 through the same code (run_notice.deliver), so they cannot drift apart.
@@ -47,18 +69,30 @@ from app.db.models import (
     MessageStatus,
     Product,
     Sequence,
+    SequenceStatus,
     Strategy,
+    StrategyStatus,
     User,
 )
 from app.services import run_notice
 from app.services import run_notice_template as template
 from app.services import run_recipients
 
-__all__ = ["WEEK", "NOT_DUE", "COUNT_KEYS", "week_due", "period", "counts_for", "render",
+__all__ = ["WEEK", "NOT_DUE", "ENDED", "REASON_DELETED", "REASON_STOPPED", "REASON_ENDED",
+           "CAMPAIGN_STOPPED", "COUNT_KEYS", "week_due", "period", "stop_reason",
+           "updates_continue", "lifetime", "strategy_claim_scope", "counts_for", "render",
            "send_weekly"]
 
 WEEK = timedelta(days=7)
 NOT_DUE = "not_due"
+#: The strategy is stopped, ended or deleted: no update is sent any more.
+ENDED = "ended"
+REASON_DELETED = "deleted"
+REASON_STOPPED = "stopped"
+REASON_ENDED = "ended"
+#: campaign_control.STOPPED, as a literal: that module imports the send
+#: engine and this one must not. A test keeps the two equal.
+CAMPAIGN_STOPPED = "stopped"
 
 #: key -> the line it prints. The order here is the order in the mail.
 COUNT_KEYS: dict[str, str] = {
@@ -87,6 +121,55 @@ def week_due(started_at: datetime, now: datetime, *, last_week_sent: int = 0,
         until = min(until, _aware(ends_at))
     finished = (until - start) // WEEK
     return int(finished) if finished >= 1 and finished > int(last_week_sent or 0) else None
+
+
+def stop_reason(strategy: Strategy | None, *, exists: bool = True,
+                sequences_all_completed: bool = False) -> str | None:
+    """Why weekly updates for this strategy are over, or None while they go
+    on. Pure: it reads the object and the two facts handed to it.
+
+    `exists` is whether the strategy row is still there; `strategy=None` is
+    deleted too. `sequences_all_completed` is whether the strategy has at
+    least one sequence and every one is COMPLETED. `lifetime` looks both up.
+    Deleted wins over stopped, and stopped over ended."""
+    if strategy is None or not exists:
+        return REASON_DELETED
+    if (strategy.campaign_state or "") == CAMPAIGN_STOPPED:
+        return REASON_STOPPED
+    if strategy.status == StrategyStatus.FAILED or sequences_all_completed:
+        return REASON_ENDED
+    return None
+
+
+def updates_continue(strategy: Strategy | None, *, exists: bool = True,
+                     sequences_all_completed: bool = False) -> bool:
+    """True while the weekly update should still be sent. See `stop_reason`."""
+    return stop_reason(strategy, exists=exists,
+                       sequences_all_completed=sequences_all_completed) is None
+
+
+def lifetime(db: Session, strategy: Strategy | None) -> str | None:
+    """`stop_reason` with its two facts read from the database: whether the
+    row still exists, and whether every one of its sequences is COMPLETED."""
+    if strategy is None:
+        return REASON_DELETED
+    exists = db.execute(
+        select(Strategy.id).where(Strategy.id == strategy.id)).scalar_one_or_none() is not None
+    if not exists:
+        return REASON_DELETED
+    total, completed = db.execute(
+        select(func.count(Sequence.id),
+               func.count(Sequence.id).filter(Sequence.status == SequenceStatus.COMPLETED))
+        .where(Sequence.strategy_id == strategy.id)).one()
+    return stop_reason(strategy, exists=True,
+                       sequences_all_completed=bool(total) and total == completed)
+
+
+def strategy_claim_scope(strategy: Strategy) -> str:
+    """What the caller passes as `claim_scope` so the weekly update is one
+    per STRATEGY: `strategy:<id>` (45 characters). Every run of the strategy
+    then claims the same slot for a given week and recipient."""
+    return f"strategy:{strategy.id}"
 
 
 def period(started_at: datetime, week: int) -> tuple[datetime, datetime]:
@@ -163,27 +246,42 @@ def render(role: str, *, run_id: str, strategy_name: str, week: int, since: date
                                     for k, label in COUNT_KEYS.items() if k not in _THIS_WEEK]),
             ("What happens next", ["These figures count this strategy as a whole, not "
                                    "only what one run added.",
-                                   "The next update follows in a week, for as long as "
-                                   "this run is being reported on."]),
+                                   "The next update follows in a week, until this "
+                                   "strategy is stopped, ended or deleted."]),
         ],
         steps=template.steps_for(role, covers_manager))
 
 
-def send_weekly(db: Session, strategy: Strategy, *, run_id, started_at: datetime,
+def send_weekly(db: Session, strategy: Strategy | None, *, run_id, started_at: datetime,
                 now: datetime, last_week_sent: int = 0, ends_at: datetime | None = None,
                 counts: dict | None = None, enabled: bool = False,
                 claim: run_notice.Claim | None = None,
-                release: run_notice.Release | None = None) -> dict:
-    """Send the week's update for this run if one is due. Never raises.
+                release: run_notice.Release | None = None,
+                claim_scope: str | None = None) -> dict:
+    """Send the week's update if one is due. Never raises.
 
     Returns run_notice.deliver's report plus `week`; `status` is
-    run_notice.OFF while `enabled` is False and NOT_DUE when no week is due.
+    run_notice.OFF while `enabled` is False, ENDED (with `reason`) once the
+    strategy is stopped, ended or deleted, and NOT_DUE when no week is due.
     `now` is required: the caller's one clock decides the week.
+
+    For one update per STRATEGY rather than one per run, pass
+    `claim_scope=strategy_claim_scope(strategy)` and the strategy's one
+    `started_at` (module docstring).
     """
     blank = {"week": None, template.OWNER: None, template.MANAGER: None,
              "managers": {}, "manager_fallback": None, "failed": []}
     if not enabled:
         return {"status": run_notice.OFF, **blank}
+    try:
+        reason = lifetime(db, strategy)
+    except Exception as exc:  # noqa: BLE001 -- a notice must never raise
+        run_notice.logger.error("run_weekly_lifetime_failed", run_id=str(run_id),
+                                error_type=type(exc).__name__)
+        return {"status": run_notice.FAILED, **blank}
+    if reason is not None:
+        run_notice.logger.info("run_weekly_ended", run_id=str(run_id), reason=reason)
+        return {"status": ENDED, "reason": reason, **blank}
     week = week_due(started_at, now, last_week_sent=last_week_sent, ends_at=ends_at)
     if week is None:
         return {"status": NOT_DUE, **blank}
@@ -199,6 +297,7 @@ def send_weekly(db: Session, strategy: Strategy, *, run_id, started_at: datetime
                       covers_manager=covers_manager)
 
     report = run_notice.deliver(db, strategy, kind=f"weekly:{week}", run_id=str(run_id),
-                                build=build, claim=claim, release=release)
+                                build=build, claim=claim, release=release,
+                                claim_scope=claim_scope)
     report["week"] = week
     return report

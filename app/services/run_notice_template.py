@@ -44,7 +44,10 @@ MANAGER = "manager"
 
 #: The promise. tests/test_run_weekly_digest.py fails if this sentence exists
 #: while app/services/run_weekly_digest.py cannot send one.
-WEEKLY_PROMISE = "Vectorae will send you a weekly update for this run."
+#: Owner decision 2026-12-13: the update is per STRATEGY and goes on "until
+#: strategy is stopped ended or deleted" (run_weekly_digest.stop_reason).
+WEEKLY_PROMISE = ("Vectorae will send you a weekly update for this strategy until it is "
+                  "stopped, ended or deleted.")
 
 #: (label, in-app path) per reader. Every path is a page the web app has
 #: (tests/test_run_notice.py checks each against frontend/src/app).
