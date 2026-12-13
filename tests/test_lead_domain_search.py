@@ -107,9 +107,11 @@ def on(monkeypatch):
 
 
 def _spell(company):
-    """The .com that spells a synthetic company's name, and its organisation."""
+    """The reserved `.example` name that spells a synthetic company's name (R-S5:
+    a `.com` built from a company name can be somebody's real domain), and its
+    organisation."""
     label = "".join(ch for ch in company.lower().replace(" llc", "") if ch.isalnum())
-    return f"{label}.com", company
+    return f"{label}.example", company
 
 
 # --------------------------------------------------------------------------
@@ -179,7 +181,7 @@ class TestTenantIsolation:
         _, _, other_batch, _ = other_tenant
         lookup = Lookup()
 
-        result = lds.run(db_session, other_batch, owner_id=mine,
+        result = lds.run(db_session, other_batch, after_id=None, owner_id=mine,
                          monthly_budget_usd="50.00", spent_this_month_usd="0",
                          price_per_lookup_usd="0.01", lookup=lookup)
 
@@ -329,34 +331,34 @@ class TestFreeCandidates:
 class TestSettle:
     def test_a_lead_that_has_a_domain_is_left_alone(self):
         lookup = Lookup()
-        got = lds.settle(_lead(enrichment_json={"company_domain": "coolair.com"}),
+        got = lds.settle(_lead(enrichment_json={"company_domain": "coolair.example"}),
                          lookup=lookup, may_look_up=True)
         assert got["outcome"] == lds.ALREADY_HAD
         assert lookup.calls == []
 
     def test_a_free_candidate_that_spells_the_name_is_found_without_a_lookup(self):
         lookup = Lookup()
-        got = lds.settle(_lead(email="office@coolair.com"), lookup=lookup, may_look_up=True)
+        got = lds.settle(_lead(email="office@coolair.example"), lookup=lookup, may_look_up=True)
         assert (got["outcome"], got["domain"], got["source"]) == (
-            lds.FOUND_FREE, "coolair.com", "email")
+            lds.FOUND_FREE, "coolair.example", "email")
         assert got["geography"] == {"basis": "lead", "country": "us"}
         assert lookup.calls == []
 
     def test_a_candidate_failing_names_match_is_rejected_with_that_rules_reason(self):
-        got = lds.settle(_lead(email="office@brightelectric.com"))
+        got = lds.settle(_lead(email="office@brightelectric.example"))
         assert (got["outcome"], got["reason"]) == (lds.REJECTED, "rejected")
         assert got["domain"] is None
-        assert got["free_rejected"] == [{"domain": "brightelectric.com", "source": "email",
+        assert got["free_rejected"] == [{"domain": "brightelectric.example", "source": "email",
                                          "reason": "rejected"}]
 
     def test_a_candidate_failing_geography_allows_is_rejected_with_that_rules_reason(self):
-        got = lds.settle(_lead(email="office@coolair.co.uk"))
+        got = lds.settle(_lead(email="office@coolair.example.co.uk"))
         assert (got["outcome"], got["reason"]) == (lds.REJECTED, "geography_mismatch")
         assert got["domain"] is None
 
     def test_the_strategys_countries_decide_for_an_unplaceable_lead(self):
         """M-57: the lead, then the strategy, then nothing -- and nothing allows."""
-        lead = _lead(email="office@coolair.co.uk", enrichment_json={"raw": {}})
+        lead = _lead(email="office@coolair.example.co.uk", enrichment_json={"raw": {}})
         refused = lds.settle(lead, allowed={"us"})
         allowed = lds.settle(lead, allowed=set())
         assert (refused["outcome"], refused["reason"]) == (lds.REJECTED, "geography_mismatch")
@@ -385,14 +387,14 @@ class TestSettle:
         assert lookup.calls == []
 
     def test_a_paid_answer_passes_the_same_rules(self):
-        good = Lookup({"Cool Air Services LLC": ("coolair.com", "Cool Air Inc.")})
-        wrong_name = Lookup({"Cool Air Services LLC": ("texasair.com", "Texas Air")})
-        wrong_place = Lookup({"Cool Air Services LLC": ("coolair.co.uk", "Cool Air")})
+        good = Lookup({"Cool Air Services LLC": ("coolair.example", "Cool Air Inc.")})
+        wrong_name = Lookup({"Cool Air Services LLC": ("texasair.example", "Texas Air")})
+        wrong_place = Lookup({"Cool Air Services LLC": ("coolair.example.co.uk", "Cool Air")})
         nothing = Lookup()
 
         found = lds.settle(_lead(), lookup=good, may_look_up=True)
         assert (found["outcome"], found["domain"], found["source"]) == (
-            lds.FOUND_PAID, "coolair.com", "paid")
+            lds.FOUND_PAID, "coolair.example", "paid")
         assert found["organization"] == "Cool Air Inc."
         assert isinstance(found["match"], DomainMatch)
         got = lds.settle(_lead(), lookup=wrong_name, may_look_up=True)
@@ -406,7 +408,7 @@ class TestSettle:
     def test_a_lookup_already_answered_is_not_paid_for_again(self):
         """GAP-LV-19: a lookup that found nothing was repeated, and paid for,
         on every retry."""
-        lookup = Lookup({"Cool Air Services LLC": ("coolair.com", "Cool Air")})
+        lookup = Lookup({"Cool Air Services LLC": ("coolair.example", "Cool Air")})
         lead = _lead(enrichment_json={"raw": {"state": "tx"},
                                       "domain_lookup": {"result": "not_found"}})
         got = lds.settle(lead, lookup=lookup, may_look_up=True)
@@ -444,7 +446,8 @@ class TestRun:
         owner = _owner(db_session, verified_strategy)
         lookup = Lookup()
         assert lds.enabled(db_session) is False
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="50",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="50",
                          spent_this_month_usd="0", price_per_lookup_usd="0.01",
                          lookup=lookup)
         assert result == {"skipped": "disabled"}
@@ -459,7 +462,7 @@ class TestRun:
         owner = _owner(db_session, verified_strategy)
         lookup = Lookup()
 
-        result = lds.run(db_session, batch, owner_id=owner, spent_this_month_usd="0",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner, spent_this_month_usd="0",
                          price_per_lookup_usd="0.01", lookup=lookup)
 
         assert lookup.calls == []
@@ -473,7 +476,8 @@ class TestRun:
         lookup = Lookup({lead.company: _spell(lead.company) for lead in leads})
 
         # Two cents left, one cent a lookup: exactly two calls, whatever is found.
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="50.00",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="50.00",
                          spent_this_month_usd="49.98", price_per_lookup_usd="0.01",
                          lookup=lookup)
 
@@ -491,7 +495,8 @@ class TestRun:
         owner = _owner(db_session, verified_strategy)
         lookup = Lookup()
 
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="0.03",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="0.03",
                          spent_this_month_usd="0", price_per_lookup_usd="0.01",
                          lookup=lookup)
 
@@ -507,7 +512,8 @@ class TestRun:
         owner = _owner(db_session, verified_strategy)
         lookup = Lookup()
 
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="50",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="50",
                          spent_this_month_usd="0", price_per_lookup_usd="0.01",
                          lookup=lookup)
 
@@ -519,7 +525,8 @@ class TestRun:
         batch, leads = _batch(db_session, verified_strategy, 3)
         leads[0].enrichment_json = {"company_domain": "northside.example.com"}
         db_session.commit()
-        result = lds.run(db_session, batch, owner_id=_owner(db_session, verified_strategy),
+        result = lds.run(db_session, batch, after_id=None,
+                         owner_id=_owner(db_session, verified_strategy),
                          spent_this_month_usd="0", price_per_lookup_usd="0.01")
         assert result["counts"][lds.ALREADY_HAD] == 1
         assert result["counts"][lds.NO_CANDIDATE] == 2
@@ -537,7 +544,8 @@ class TestRun:
             events.append(("lookup", company))
             return original(company)
 
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="50",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="50",
                          spent_this_month_usd="0", price_per_lookup_usd="0.01",
                          lookup=counted,
                          on_settled=lambda lead, outcome: events.append(
@@ -556,7 +564,8 @@ class TestRun:
         first = min(leads, key=lambda x: (x.created_at, x.id))
         lookup = Lookup(fail_on=first.company)
 
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="50",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="50",
                          spent_this_month_usd="0", price_per_lookup_usd="0.01",
                          lookup=lookup)
 
@@ -567,7 +576,8 @@ class TestRun:
     def test_the_chunk_bounds_one_run_and_says_what_it_left(
             self, db_session, verified_strategy, on):
         batch, _ = _batch(db_session, verified_strategy, 5)
-        result = lds.run(db_session, batch, owner_id=_owner(db_session, verified_strategy),
+        result = lds.run(db_session, batch, after_id=None,
+                         owner_id=_owner(db_session, verified_strategy),
                          spent_this_month_usd="0", price_per_lookup_usd="0.01", limit=2)
         assert len(result["leads"]) == 2
         assert result["more"] is True
@@ -577,10 +587,125 @@ class TestRun:
         batch, _ = _batch(db_session, verified_strategy, 2)
         lookup = Lookup()
         with pytest.raises(lds.BudgetRefused):
-            lds.run(db_session, batch, owner_id=_owner(db_session, verified_strategy),
+            lds.run(db_session, batch, after_id=None,
+                    owner_id=_owner(db_session, verified_strategy),
                     monthly_budget_usd="50.01", spent_this_month_usd="0",
                     price_per_lookup_usd="0.01", lookup=lookup)
         assert lookup.calls == []
+
+
+# --------------------------------------------------------------------------
+# 6b. Review fix 6: progress is the CALLER'S explicit cursor
+# --------------------------------------------------------------------------
+
+
+class TestCursor:
+    """`run` writes nothing, so before this fix two runs returned the same
+    oldest 100 leads for ever and lead 101 was never reached (M-92)."""
+
+    KW = dict(spent_this_month_usd="0", price_per_lookup_usd="0.01")
+
+    def test_a_run_without_a_stated_cursor_is_refused(self, db_session, verified_strategy, on):
+        batch, _ = _batch(db_session, verified_strategy, 2)
+        with pytest.raises(TypeError):
+            lds.run(db_session, batch, owner_id=_owner(db_session, verified_strategy),
+                    **self.KW)
+
+    def test_the_cursor_reaches_lead_101_and_every_lead_exactly_once(
+            self, db_session, verified_strategy, on):
+        batch, leads = _batch(db_session, verified_strategy, 205)
+        owner = _owner(db_session, verified_strategy)
+        assert lds.CHUNK == 100
+        seen: list = []
+        cursor, runs = None, 0
+        while True:
+            result = lds.run(db_session, batch, owner_id=owner, after_id=cursor, **self.KW)
+            runs += 1
+            page = [record["lead_id"] for record in result["leads"]]
+            assert page, "a run that reports more must hand some back"
+            seen.extend(page)
+            assert result["next_after_id"] == page[-1]
+            cursor = result["next_after_id"]
+            if not result["more"]:
+                break
+            assert runs < 10
+        assert runs == 3
+        assert len(seen) == 205 == len(set(seen))
+        assert set(seen) == {lead.id for lead in leads}
+        ordered = [lead.id for lead in sorted(leads, key=lambda x: (x.created_at, x.id))]
+        assert sorted(seen[100:], key=str) == sorted(ordered[100:], key=str)   # lead 101+
+        # Past the end: nothing, the cursor stays put, and it says so.
+        done = lds.run(db_session, batch, owner_id=owner, after_id=cursor, **self.KW)
+        assert (done["leads"], done["more"], done["next_after_id"]) == ([], False, cursor)
+
+    def test_the_paid_allowance_moves_on_with_the_cursor(self, db_session, verified_strategy,
+                                                        on):
+        """Each run pays for leads it has not looked at before, not the same
+        first few again."""
+        batch, _ = _batch(db_session, verified_strategy, 6)
+        owner = _owner(db_session, verified_strategy)
+        lookup = Lookup()
+        kw = dict(owner_id=owner, monthly_budget_usd="50", spent_this_month_usd="0",
+                  price_per_lookup_usd="0.01", lookup=lookup, limit=3)
+        first = lds.run(db_session, batch, after_id=None, **kw)
+        second = lds.run(db_session, batch, after_id=first["next_after_id"], **kw)
+        assert len(lookup.calls) == 6 == len(set(lookup.calls))
+        assert second["more"] is False
+
+    def test_a_cursor_that_is_not_a_lead_of_this_batch_is_refused(
+            self, db_session, verified_strategy, other_tenant, on):
+        import uuid
+
+        batch, _ = _batch(db_session, verified_strategy, 2)
+        owner = _owner(db_session, verified_strategy)
+        _, _, _, other_leads = other_tenant
+        for bad in (uuid.uuid4(), other_leads[0].id):           # unknown; another account's
+            with pytest.raises(lds.CursorNotFound):
+                lds.run(db_session, batch, owner_id=owner, after_id=bad, **self.KW)
+
+    def test_a_cursor_lead_that_was_since_dropped_or_given_a_domain_still_works(
+            self, db_session, verified_strategy, on):
+        batch, leads = _batch(db_session, verified_strategy, 4)
+        owner = _owner(db_session, verified_strategy)
+        first = lds.run(db_session, batch, owner_id=owner, after_id=None, limit=2, **self.KW)
+        cursor = first["next_after_id"]
+        ordered = sorted(leads, key=lambda x: (x.created_at, x.id))
+        ordered[1].status = LeadStatus.DROPPED
+        ordered[0].enrichment_json = {"company_domain": "northside.example.com"}
+        db_session.commit()
+        rest = lds.run(db_session, batch, owner_id=owner, after_id=cursor, **self.KW)
+        assert [r["lead_id"] for r in rest["leads"]] == [ordered[2].id, ordered[3].id]
+
+    def test_already_settled_ids_are_left_out(self, db_session, verified_strategy, on):
+        batch, leads = _batch(db_session, verified_strategy, 4)
+        owner = _owner(db_session, verified_strategy)
+        done = {leads[0].id, leads[2].id}
+        result = lds.run(db_session, batch, owner_id=owner, after_id=None,
+                         already_settled=done, **self.KW)
+        assert {r["lead_id"] for r in result["leads"]} == {leads[1].id, leads[3].id}
+        with pytest.raises(ValueError):
+            lds.run(db_session, batch, owner_id=owner, after_id=None,
+                    already_settled=set(range(lds.MAX_ALREADY_SETTLED + 1)), **self.KW)
+
+    def test_a_lead_carrying_an_answered_lookup_mark_is_not_returned_again(
+            self, db_session, verified_strategy, on):
+        """The mark `domain_lookup.resolve_domains` already writes is the one
+        durable record there is. "error" is not an answer and comes back."""
+        batch, leads = _batch(db_session, verified_strategy, 5)
+        owner = _owner(db_session, verified_strategy)
+        for lead, result in zip(leads, ("not_found", "rejected", "geography_mismatch",
+                                        "error", None)):
+            if result:
+                lead.enrichment_json = {"raw": {"state": "tx"},
+                                        "domain_lookup": {"result": result}}
+        db_session.commit()
+        ids = lds.batch_lead_ids_needing_domain(db_session, batch.id, owner_id=owner)
+        assert set(ids) == {leads[3].id, leads[4].id}
+        everything = lds.batch_lead_ids_needing_domain(db_session, batch.id, owner_id=owner,
+                                                       include_answered=True)
+        assert len(everything) == 5
+        result = lds.run(db_session, batch, owner_id=owner, after_id=None, **self.KW)
+        assert {r["lead_id"] for r in result["leads"]} == {leads[3].id, leads[4].id}
 
 
 # --------------------------------------------------------------------------
@@ -610,7 +735,8 @@ class TestNoWrites:
                 writes.append(statement.split()[0])
         lookup = Lookup({lead.company: _spell(lead.company) for lead in leads})
 
-        result = lds.run(db_session, batch, owner_id=owner, monthly_budget_usd="50",
+        result = lds.run(db_session, batch, after_id=None, owner_id=owner,
+                         monthly_budget_usd="50",
                          spent_this_month_usd="0", price_per_lookup_usd="0.01",
                          lookup=lookup)
 

@@ -33,6 +33,23 @@ never relax the gate; M-57: the lead, then the strategy, then nothing).
 WHAT THIS DOES NOT DO. It writes nothing: no lead, no batch, no ledger row.
 The caller persists each lead's outcome (see `run`'s `on_settled`). It calls
 no provider, fetches no URL, calls no model and sets no email.
+
+PROGRESS IS THE CALLER'S, AND EXPLICIT. Because nothing is written here, the
+batch query on its own would hand back the same oldest `CHUNK` leads on every
+call and lead 101 would never be reached (M-92). So `run` REQUIRES the caller
+to state where it is: `after_id` (None = from the start, said on purpose) and
+it returns `next_after_id` to pass to the next call. A lead that already
+carries an ANSWERED `enrichment_json["domain_lookup"]["result"]` mark -- the
+one durable record that exists, written by `domain_lookup.resolve_domains` --
+is not returned again.
+
+THE BUDGET IS NOT SAFE UNDER CONCURRENCY. `spent_this_month_usd` is a figure
+the caller read once. Two runs started at the same moment each read the same
+figure and can each spend the same remainder, so together they can pass the
+monthly budget and the $50 cap. Nothing in this module can prevent that: it
+has no ledger and takes no lock. Until a real one exists, run AT MOST ONE
+domain search at a time per deployment. See the spec, "The cap under
+concurrency", for what would make it safe.
 """
 
 from __future__ import annotations
@@ -41,7 +58,7 @@ import re
 from decimal import ROUND_UP, Decimal, InvalidOperation
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
@@ -65,6 +82,10 @@ DEFAULT_MONTHLY_BUDGET_USD = Decimal("0.00")
 #: One run settles at most this many leads (the find and verify stages'
 #: chunk idea: a whole batch in one pass cannot be resumed, M-92).
 CHUNK = 100
+#: `already_settled` is for a handful of ids the caller knows are done and the
+#: cursor has not passed. The cursor is the way through a batch; a set larger
+#: than this is refused rather than turned into an enormous NOT IN.
+MAX_ALREADY_SETTLED = 1000
 
 # Outcome codes. The first six are the contract; the last three say why a
 # paid lookup was NOT made, or failed, without borrowing another code's name.
@@ -117,6 +138,13 @@ class BudgetRefused(ValueError):
     """An amount that cannot be used: above the cap, negative, or unreadable."""
 
 
+class CursorNotFound(LookupError):
+    """`after_id` is not a lead of this batch that this owner holds (it never
+    was, or the lead was deleted). The run cannot know where it was; the
+    caller restarts on purpose with `after_id=None`. Another account's lead
+    id answers exactly like an id that exists nowhere (R-C4)."""
+
+
 # --------------------------------------------------------------------------
 # The flag
 # --------------------------------------------------------------------------
@@ -167,13 +195,59 @@ def _no_domain():
     return or_(domain.is_(None), domain == "")
 
 
+def _not_answered():
+    """No ANSWERED lookup mark on the row. A lead with no mark, and one whose
+    last lookup only failed ("error"), both pass."""
+    result = Lead.enrichment_json[("domain_lookup", "result")].as_string()
+    return or_(result.is_(None), result.notin_(sorted(_ANSWERED)))
+
+
+def _require_cursor(db: Session, batch_id, owner_id, after_id) -> None:
+    """Raise `CursorNotFound` unless `after_id` is a lead of this batch that
+    this owner holds. Found by batch AND owner, but NOT by status or domain:
+    the lead a run stopped at may since have been dropped or given a domain,
+    and it is still where the run was."""
+    found = db.execute(
+        select(Lead.id)
+        .join(Strategy, Strategy.id == Lead.strategy_id)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(Lead.id == after_id, Lead.batch_id == batch_id,
+               Product.user_id == owner_id)).first()
+    if found is None:
+        raise CursorNotFound("after_id is not a lead of this batch")
+
+
+def _after(after_id):
+    """Leads after the cursor lead in (created_at, id) order. The cursor's
+    `created_at` is compared INSIDE the database (a scalar subquery), never
+    read out and bound back: a timestamp that has been through Python does not
+    always compare equal to the stored one (SQLite stores a server-default
+    timestamp without the fraction a bound one carries)."""
+    at = select(Lead.created_at).where(Lead.id == after_id).scalar_subquery()
+    return or_(Lead.created_at > at, and_(Lead.created_at == at, Lead.id > after_id))
+
+
 def batch_lead_ids_needing_domain(db: Session, batch_id, *, owner_id,
-                                  limit: int = CHUNK) -> list:
-    """Up to `limit` leads of this batch with no domain, oldest first."""
-    rows = db.execute(
-        _owned(batch_id, owner_id).with_only_columns(Lead.id).where(_no_domain())
-        .order_by(Lead.created_at, Lead.id).limit(limit)
-    ).scalars().all()
+                                  limit: int = CHUNK, after_id=None,
+                                  exclude_ids=(), include_answered: bool = False) -> list:
+    """Up to `limit` leads of this batch with no domain, oldest first.
+
+    `after_id`: only leads AFTER that lead in the same (created_at, id) order
+    -- the cursor a previous call ended on. `exclude_ids`: ids left out.
+    A lead carrying an answered lookup mark (`_ANSWERED`) is left out unless
+    `include_answered` is True: it was asked and answered, and without this
+    the query returns it for ever. Raises `CursorNotFound` for a cursor that
+    is not this owner's lead in this batch."""
+    query = _owned(batch_id, owner_id).with_only_columns(Lead.id).where(_no_domain())
+    if not include_answered:
+        query = query.where(_not_answered())
+    if after_id is not None:
+        _require_cursor(db, batch_id, owner_id, after_id)
+        query = query.where(_after(after_id))
+    excluded = list(exclude_ids or ())
+    if excluded:
+        query = query.where(Lead.id.notin_(excluded))
+    rows = db.execute(query.order_by(Lead.created_at, Lead.id).limit(limit)).scalars().all()
     return list(rows)
 
 
@@ -412,12 +486,29 @@ def settle(lead: Lead, *, allowed: set[str] | None = None, lookup=None,
 # --------------------------------------------------------------------------
 
 
-def run(db: Session, batch: LeadBatch, *, owner_id,
+def run(db: Session, batch: LeadBatch, *, owner_id, after_id,
         monthly_budget_usd=DEFAULT_MONTHLY_BUDGET_USD, spent_this_month_usd=0,
         price_per_lookup_usd=0, lookup=None, limit: int = CHUNK,
-        on_settled=None) -> dict:
+        on_settled=None, already_settled=frozenset()) -> dict:
     """Settle up to `limit` domain-less leads of this batch, one completely
     before the next (M-92), and report. Writes nothing.
+
+    `after_id` is REQUIRED and has no default: None means "from the start of
+    the batch", and the caller has to say so. Any other value is the
+    `next_after_id` an earlier call returned; this call looks only at leads
+    after it. The result's `next_after_id` is the last lead this call looked
+    at (or `after_id` unchanged when it looked at none), and `more` says
+    whether leads remain beyond it. A caller that loops must pass the cursor
+    on -- calling again with the same `after_id` looks at the same leads
+    again, which is now a visible choice instead of a silent default.
+
+    `already_settled`: ids to leave out as well (at most
+    `MAX_ALREADY_SETTLED`), for leads the caller settled and the cursor has
+    not passed.
+
+    THE BUDGET: `spent_this_month_usd` is read once, by the caller. Two runs
+    at the same time can each spend the same remainder. Not safe under
+    concurrency; see the module docstring.
 
     `lookup` is invoked at most `plan(...)["lookups"]` times. A lookup that
     raises ends the paid lookups of THIS run (a paused provider is not asked
@@ -430,20 +521,26 @@ def run(db: Session, batch: LeadBatch, *, owner_id,
     """
     if not enabled(db):
         return {"skipped": "disabled"}
+    settled = set(already_settled or ())
+    if len(settled) > MAX_ALREADY_SETTLED:
+        raise ValueError(f"already_settled holds more than {MAX_ALREADY_SETTLED} ids: "
+                         "use the cursor (after_id) to move through a batch")
     budget = plan(db, batch, owner_id=owner_id, monthly_budget_usd=monthly_budget_usd,
                   spent_this_month_usd=spent_this_month_usd,
                   price_per_lookup_usd=price_per_lookup_usd)
     counts = {code: 0 for code in OUTCOMES}
     counts[ALREADY_HAD] = _count_with_domain(db, batch.id, owner_id=owner_id)
     lead_ids = batch_lead_ids_needing_domain(db, batch.id, owner_id=owner_id,
-                                             limit=limit + 1)
+                                             limit=limit + 1, after_id=after_id,
+                                             exclude_ids=settled)
     more = len(lead_ids) > limit
+    looked_at = lead_ids[:limit]
     allowed = domain_lookup._allowed_countries(db, batch) if lead_ids else set()
 
     paid = 0
     paused = False
     records: list[dict] = []
-    for lead_id in lead_ids[:limit]:
+    for lead_id in looked_at:
         lead = db.get(Lead, lead_id)
         if lead is None or lead.status is LeadStatus.DROPPED:
             continue
@@ -460,4 +557,4 @@ def run(db: Session, batch: LeadBatch, *, owner_id,
         if on_settled is not None:
             on_settled(lead, record)
     return {"plan": budget, "counts": counts, "paid_lookups": paid, "leads": records,
-            "more": more}
+            "more": more, "next_after_id": looked_at[-1] if looked_at else after_id}

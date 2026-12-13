@@ -66,7 +66,7 @@ most of the leads without a domain.
 | `free_candidates` | Domains the row already holds — no network, no cost |
 | `judge` | The **existing** acceptance rules, called in the existing order |
 | `settle` | One lead, completely |
-| `run` | Up to `CHUNK` (100) leads of one batch, with counts |
+| `run` | Up to `CHUNK` (100) leads of one batch **after the caller's cursor**, with counts and the next cursor |
 
 ### The budget
 
@@ -86,6 +86,67 @@ negative.
 * `spent_this_month_usd` is the caller's figure and must be **all lead-data
   spend** of the month, not only domain lookups: the owner's $50 is for lead
   data as a whole.
+
+### Progress is the caller's, and explicit
+
+`run` writes nothing, so it cannot remember where it stopped. The first build
+had no cursor: `batch_lead_ids_needing_domain` returned the oldest 100
+domain-less leads on every call, and a lead the lookup could not resolve
+still had no domain — so a batch of 140 never reached lead 101 and paid for
+the same failed lookups each time (M-92). Three things now stop that:
+
+1. **A cursor the caller must pass.** `run(..., after_id=...)` is a
+   **required** keyword with no default: `None` means "from the start", and
+   forgetting it is a `TypeError`, not a silent restart. The result carries
+   `next_after_id` — the last lead this call looked at — to hand to the next
+   call, and `more`. Order is `created_at`, then `id`. A cursor that is not a
+   lead of this batch (or is another account's) raises
+   `app/services/lead_domain_search.py` (CursorNotFound) rather than
+   restarting from the top.
+2. **`already_settled`**, an optional id set (at most `MAX_ALREADY_SETTLED`,
+   1,000) for leads the caller settled outside the cursor's order.
+3. **The existing mark.** A lead whose `enrichment_json["domain_lookup"]
+   ["result"]` already holds an answer is no longer selected, so once the
+   caller persists outcomes (see Wiring) a restarted run does not pay twice
+   even with a lost cursor. `include_answered=True` on the query restores the
+   old selection.
+
+**Signature change, the one break in this module:** a caller written against
+the first build, `run(db, batch, owner_id=...)`, now fails with a
+`TypeError` until it passes `after_id`. That is intended. The cursor reaching
+lead 101 and beyond is tested over 205 leads in three runs
+(`tests/test_lead_domain_search.py`, TestCursor).
+
+The cursor is the caller's to keep — for a Celery stage, the argument of the
+next `task.replace`. Nothing here stores it, because this change may not add
+a table or a column.
+
+### The cap under concurrency
+
+**The $50 cap is NOT safe under concurrency.** `allowance` is arithmetic over
+`spent_this_month_usd`, a figure the caller read once before the run. Two
+runs that start together — two batches, a retry beside the original, two
+accounts on one deployment — each read the same month-to-date figure and each
+spend the same remainder. With $10 left, both spend $10. The owner's
+"cannot spend 0.1 more than $50" holds **only while one run at a time
+exists for the whole deployment**, and nothing in this module enforces that.
+
+What would make it safe, none of it built here:
+
+* **A reservation ledger**: a row per planned lookup (or one counter row per
+  month) written and committed **before** the call, under a row lock or a
+  `UNIQUE` month key with an atomic `UPDATE ... SET spent = spent + price
+  WHERE spent + price <= cap`, so the database refuses the lookup that would
+  cross the cap. That needs a table, hence a migration.
+* **Or a single-run lock** for the month's lead-data spend:
+  `pg_try_advisory_xact_lock` held in a transaction that stays open on a
+  **separate connection** for the length of the run (M-99 — a session-level
+  lock is unsafe on the pooled endpoint production uses), with the spend
+  figure re-read inside it.
+
+Until one exists, a caller must run this stage serially (the worker runs at
+concurrency 1 today, which is configuration, not a guarantee) and must not
+describe the cap as hard.
 
 ### Free candidates
 
@@ -121,7 +182,7 @@ write it exactly as `resolve_domains` does.
 
 A consequence to know: a free candidate has **no organisation name** beside
 it, so `names_match` can accept it only when the domain's first label spells
-the business name (`coolair.com` for "Cool Air Services LLC"). A real
+the business name (`coolair.example` for "Cool Air Services LLC"). A real
 business on a domain that does not spell its name is rejected. That is the
 existing rule's cost — "a missed match costs one lead; a wrong match emails a
 stranger" — and it is not softened here.
@@ -200,6 +261,8 @@ decision, not something code can do.
   `previously_looked_up` stops a second payment; before the website stage, so
   a domain found here is opened in the same run. It must start through
   `_run_stage` (M-107) and hand over like the other stages.
+* **The cursor.** Pass `after_id=None` on the first run and the previous
+  result's `next_after_id` on each handover; stop when `more` is false.
 * **Persistence.** In `on_settled`, write `company_domain`,
   `domain_lookup` (`result`, `domain`, `organization`, `geography`) and the
   provenance row exactly as `resolve_domains` does, and commit per lead.
@@ -212,6 +275,13 @@ decision, not something code can do.
 
 ## Open, reported not fixed (R-C1)
 
+* **The monthly cap is not safe under concurrency** (see "The cap under
+  concurrency"); it needs a ledger or a lock, which needs a migration.
+* `count_needing_domain`, and so `plan`'s `needing` figure, still counts a
+  lead that already carries a lookup answer; the batch query does not select
+  it. The plan can therefore overstate, never understate, the work left.
+* The cursor compares `created_at` inside the database; PostgreSQL was not
+  run (the offline suite is SQLite).
 * Dropped `no_domain` leads are counted by no stage.
 * A dataset lead's website column is not carried onto the lead.
 * `domain_lookup._allowed_countries` and `business_dataset._domain` are
