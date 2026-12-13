@@ -171,6 +171,11 @@ DELETED: frozenset[str] = frozenset({
     # when account_export began exporting it.
     "custom_smtp_accounts",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
+    # Run Pipeline v2: the run records and the dated evidence recorded about
+    # each prospect (docs/features/run-pipeline-v2-orchestrator.md,
+    # docs/features/run-pipeline-v2-lead-evidence.md). Operational and
+    # personal; no legal retention asks for either.
+    "pipeline_runs", "lead_evidence",
     "linkedin_connection_matches", "linkedin_connections", "linkedin_imports",
     "linkedin_network_messages",
     # L0/L3 (0097): the user's task queue and consent rows go with the
@@ -706,6 +711,11 @@ LEAD_SCRUB: dict[str, dict | str] = {
     # suppression-list entry and the consent-ledger erasure event written by
     # the same request; a second copy of the number here adds no protection.
     "whatsapp_optins": {"phone": ERASED_TEXT, "evidence": None, "consent_text": None},
+    # Every observation recorded about the person, whatever it was and
+    # whoever said it (docs/features/run-pipeline-v2-lead-evidence.md). Not
+    # scrubbed column by column: the row IS the observation, and nothing
+    # counts them.
+    "lead_evidence": DELETE,
     "crm_notes": DELETE,                  # free text about the person; no counts read it
     "displacement_alerts": DELETE,        # a post excerpt and a drafted DM to the person
     "crm_custom_field_values": DELETE,    # values typed about the person
