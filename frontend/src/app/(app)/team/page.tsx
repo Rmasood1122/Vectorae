@@ -11,7 +11,7 @@ import { Copy, Trash2 } from "lucide-react";
 import {
   approveSequence, changeRole, getBranding, getCurrentWorkspace, invite, listApprovals,
   listInvitations, listMembers, rejectSequence, removeMember, revokeInvitation,
-  updateBranding, updateWorkspace, uploadLogo, verifyDomain,
+  setSequencePermission, updateBranding, updateWorkspace, uploadLogo, verifyDomain,
   type PrivateBranding,
 } from "@/lib/api/workspaces";
 import {
@@ -115,6 +115,14 @@ function MembersPanel({ role }: { role: Role }) {
   const [roleStepUp, setRoleStepUp] = useState<TwoStepCodeValue>({ method: "totp", code: "" });
   const [roleError, setRoleError] = useState<string | null>(null);
 
+  // sequence-permissions: grant/revoke an sdr/viewer's ability to handle
+  // sequences, independently of their role. Same 2-step step-up shape as a
+  // role change (changeRole and setSequencePermission share one PATCH route).
+  const [permChange, setPermChange] =
+    useState<{ id: string; email: string; canManage: boolean } | null>(null);
+  const [permStepUp, setPermStepUp] = useState<TwoStepCodeValue>({ method: "totp", code: "" });
+  const [permError, setPermError] = useState<string | null>(null);
+
   const setRole = useMutation({
     mutationFn: ({ id, r, code }: { id: string; email: string; r: Role; code?: TwoStepCodeValue }) =>
       changeRole(id, r, code && code.code.trim() ? code : undefined),
@@ -133,6 +141,29 @@ function MembersPanel({ role }: { role: Role }) {
       if (vars.code) {
         setRoleStepUp({ method: vars.code.method, code: "" });
         setRoleError((e as Error).message);
+      }
+      fail(e);
+    },
+  });
+  const setPerm = useMutation({
+    mutationFn: ({ id, canManage, code }:
+      { id: string; email: string; canManage: boolean; code?: TwoStepCodeValue }) =>
+      setSequencePermission(id, canManage, code && code.code.trim() ? code : undefined),
+    onSuccess: (rows) => {
+      qc.setQueryData(["members"], rows);
+      setPermChange(null);
+      setPermError(null);
+      setPermStepUp({ method: "totp", code: "" });
+    },
+    onError: (e, vars) => {
+      if (needsTwoStepCode(e) && !vars.code) {
+        setPermChange({ id: vars.id, email: vars.email, canManage: vars.canManage });
+        setPermError((e as Error).message);
+        return;
+      }
+      if (vars.code) {
+        setPermStepUp({ method: vars.code.method, code: "" });
+        setPermError((e as Error).message);
       }
       fail(e);
     },
@@ -192,6 +223,25 @@ function MembersPanel({ role }: { role: Role }) {
                     ) : (
                       <span className="text-xs text-muted-foreground">{ROLE_LABELS[m.role]}</span>
                     )}
+                    {m.role === "owner" || m.role === "manager" ? (
+                      <span className="text-xs text-muted-foreground"
+                            title="Owners and managers can always handle sequences">
+                        Handles sequences: always
+                      </span>
+                    ) : canManage(role, m.role) ? (
+                      <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <input type="checkbox" checked={m.can_manage_sequences}
+                               aria-label={`Let ${m.email} handle sequences`}
+                               disabled={setPerm.isPending}
+                               onChange={(e) => setPerm.mutate(
+                                 { id: m.user_id, email: m.email, canManage: e.target.checked })} />
+                        Handles sequences
+                      </label>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        {m.can_manage_sequences ? "Handles sequences" : "Cannot handle sequences"}
+                      </span>
+                    )}
                     {canManage(role, m.role) && (
                       <button type="button" aria-label={`Remove ${m.email}`}
                               className="rounded p-1 text-muted-foreground hover:text-[rgb(var(--destructive))]"
@@ -228,9 +278,37 @@ function MembersPanel({ role }: { role: Role }) {
               </div>
             </form>
           )}
+          {permChange && (
+            <form className="mt-3 space-y-2" aria-label="Confirm the sequence permission change"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setPerm.mutate({ ...permChange, code: permStepUp });
+                  }}>
+              <p className="text-sm">
+                {permChange.canManage ? "Let" : "Stop letting"} {permChange.email} handle sequences
+              </p>
+              {permError && <p role="alert" className="text-xs text-destructive">{permError}</p>}
+              <TwoStepStepUp value={permStepUp} onChange={setPermStepUp}
+                             disabled={setPerm.isPending} />
+              <div className="flex gap-2">
+                <Button type="submit" size="sm"
+                        disabled={setPerm.isPending || !permStepUp.code.trim()}>
+                  Confirm
+                </Button>
+                <Button type="button" size="sm" variant="outline"
+                        onClick={() => { setPermChange(null); setPermError(null); }}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
           <p className="mt-3 text-[11px] text-muted-foreground">
-            Managers approve SDR launches and manage SDRs and viewers. SDRs work leads and
-            campaigns but cannot change integrations, costs or delete anything. Viewers read only.
+            Owners and managers can always handle sequences (create, edit, launch, enroll and
+            delete). An SDR or viewer can too, once an owner or manager switches on
+            &quot;Handles sequences&quot; for them — otherwise an SDR&apos;s launch still waits for
+            a manager&apos;s approval below, and a viewer stays read-only. Managers approve SDR
+            launches and manage SDRs and viewers. SDRs work leads and campaigns but cannot change
+            integrations, costs or delete anything. Viewers read only.
           </p>
         </CardContent>
       </Card>

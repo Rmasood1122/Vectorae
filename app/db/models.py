@@ -4072,6 +4072,14 @@ class WorkspaceMember(Base):
     invited_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Migration 0132: lets an owner or manager hand an sdr or viewer member
+    # the ability to handle sequences (create/edit/launch/enroll/delete)
+    # without raising their whole role. Never consulted for owner/manager --
+    # their role alone already grants it (app/services/workspaces.py,
+    # Context.can_manage_sequences).
+    can_manage_sequences: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

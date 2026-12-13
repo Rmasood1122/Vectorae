@@ -305,3 +305,144 @@ def test_rbac_rules():
         with pytest.raises(Exception) as exc:
             rbac.enforce(role, method, path)
         assert exc.value.status_code == 403
+
+
+# --------------------------------------------------------------------------
+# sequence-permissions: owner/manager always handle sequences; an sdr/viewer
+# only once one of them grants it (docs/features/sequence-permissions.md).
+# --------------------------------------------------------------------------
+
+
+def _create_body():
+    return {"name": "Outreach", "steps": [{"step_no": 1, "template": "hi", "delay_days": 0}]}
+
+
+def test_members_always_report_owner_and_manager_as_able_to_handle_sequences(client, team):
+    ws, people = team
+    rows = {r["email"]: r for r in client.get("/workspaces/current/members").json()}
+    assert rows["manager@team.dev"]["can_manage_sequences"] is True
+    assert rows["sdr@team.dev"]["can_manage_sequences"] is False
+    assert rows["viewer@team.dev"]["can_manage_sequences"] is False
+
+
+def test_grant_and_revoke_sequence_permission(client, db_session, team):
+    ws, people = team
+    sdr_id, viewer_id, manager_id = people["sdr"].id, people["viewer"].id, people["manager"].id
+
+    # A manager may grant an sdr or a viewer.
+    manager = _as(people["manager"], ws)
+    granted = client.patch(f"/workspaces/current/members/{sdr_id}",
+                           json={"can_manage_sequences": True}, headers=manager)
+    assert granted.status_code == 200
+    rows = {r["user_id"]: r for r in granted.json()}
+    assert rows[str(sdr_id)]["can_manage_sequences"] is True
+    assert rows[str(sdr_id)]["role"] == "sdr"            # role untouched
+
+    # Revoking goes through the same route.
+    revoked = client.patch(f"/workspaces/current/members/{sdr_id}",
+                           json={"can_manage_sequences": False}, headers=manager)
+    rows = {r["user_id"]: r for r in revoked.json()}
+    assert rows[str(sdr_id)]["can_manage_sequences"] is False
+
+    # An sdr or viewer may not grant anyone -- not even themselves.
+    sdr = _as(people["sdr"], ws)
+    assert client.patch(f"/workspaces/current/members/{viewer_id}",
+                        json={"can_manage_sequences": True}, headers=sdr).status_code == 403
+
+    # Granting it to an owner or a manager is refused: there is nothing to
+    # grant, and the column is never consulted for them. A manager cannot
+    # manage another manager at all (403, by the same rule as a role
+    # change), so this needs the owner.
+    not_applicable = client.patch(f"/workspaces/current/members/{manager_id}",
+                                  json={"can_manage_sequences": True})
+    assert not_applicable.status_code == 409
+    assert not_applicable.json()["detail"]["error"] == "sequence_permission_not_applicable"
+
+    # Sending neither field is a 422.
+    assert client.patch(f"/workspaces/current/members/{sdr_id}", json={},
+                        headers=manager).status_code == 422
+
+    # The owner may grant too, and it reaches a viewer.
+    granted_viewer = client.patch(f"/workspaces/current/members/{viewer_id}",
+                                  json={"can_manage_sequences": True})
+    rows = {r["user_id"]: r for r in granted_viewer.json()}
+    assert rows[str(viewer_id)]["can_manage_sequences"] is True
+
+
+def test_ungranted_sdr_and_viewer_cannot_handle_sequences(client, db_session, team,
+                                                           verified_strategy):
+    ws, people = team
+    sdr, viewer = _as(people["sdr"], ws), _as(people["viewer"], ws)
+
+    created = client.post(f"/strategies/{verified_strategy.id}/sequences",
+                          json=_create_body(), headers=sdr)
+    assert created.status_code == 403
+    assert created.json()["detail"]["error"] == "sequence_permission_required"
+
+    # A viewer is already blocked by the coarse rbac gate before the route's
+    # own check ever runs -- still 403, for a different reason.
+    assert client.post(f"/strategies/{verified_strategy.id}/sequences",
+                       json=_create_body(), headers=viewer).status_code == 403
+
+    seq = _launchable(db_session, verified_strategy)
+    assert client.patch(f"/sequences/{seq.id}",
+                        json={"auto_enroll": False}, headers=sdr).status_code == 403
+    assert client.post(f"/sequences/{seq.id}/steps",
+                       json={"steps": [{"template": "more", "delay_days": 1}]},
+                       headers=sdr).status_code == 403
+    assert client.patch(f"/sequences/{seq.id}/steps/1",
+                        json={"template": "edited"}, headers=sdr).status_code == 403
+    assert client.post(f"/sequences/{seq.id}/steps/1/followup-settings",
+                       json={"enabled": True}, headers=sdr).status_code == 403
+    assert client.delete(f"/sequences/{seq.id}", headers=sdr).status_code == 403
+    # Nothing above actually changed the sequence.
+    db_session.refresh(seq)
+    assert seq.name == "Launch me"
+
+
+def test_granted_sdr_and_viewer_can_handle_sequences(client, db_session, team,
+                                                      verified_strategy):
+    ws, people = team
+    sdr_id, viewer_id = people["sdr"].id, people["viewer"].id
+    client.patch(f"/workspaces/current/members/{sdr_id}", json={"can_manage_sequences": True})
+    client.patch(f"/workspaces/current/members/{viewer_id}",
+                json={"can_manage_sequences": True})
+    sdr, viewer = _as(people["sdr"], ws), _as(people["viewer"], ws)
+
+    created = client.post(f"/strategies/{verified_strategy.id}/sequences",
+                          json=_create_body(), headers=sdr)
+    assert created.status_code == 201
+    seq_id = created.json()["id"]
+
+    # A granted viewer can too, despite being read-only everywhere else.
+    appended = client.post(f"/sequences/{seq_id}/steps",
+                           json={"steps": [{"template": "more", "delay_days": 1}]},
+                           headers=viewer)
+    assert appended.status_code == 201
+
+    # SequencePatch only has auto_enroll fields; {"auto_enroll": False} on a
+    # sequence with it already off is a no-op that still proves the
+    # permission check let the granted sdr through (403 would stop here).
+    patched = client.patch(f"/sequences/{seq_id}", json={"auto_enroll": False}, headers=sdr)
+    assert patched.status_code == 200
+
+    deleted = client.delete(f"/sequences/{seq_id}", headers=sdr)
+    assert deleted.status_code == 204
+
+
+def test_granted_sdr_launches_without_waiting_for_a_manager(client, db_session, team,
+                                                             verified_strategy, verified_leads,
+                                                             gmail_account, fake_claude,
+                                                             queued_jobs):
+    """An ungranted sdr's launch is held for approval (test_sdr_launch_waits_
+    for_a_manager above); the same launch from a GRANTED sdr goes straight
+    through, on the same footing as a manager."""
+    ws, people = team
+    client.patch(f"/workspaces/current/members/{people['sdr'].id}",
+                json={"can_manage_sequences": True})
+    seq = _launchable(db_session, verified_strategy)
+    launched = client.post(f"/sequences/{seq.id}/enroll", json={},
+                           headers=_as(people["sdr"], ws))
+    assert launched.status_code == 202 and launched.json() == {"enrolled": 3}
+    db_session.refresh(seq)
+    assert seq.status is m.SequenceStatus.ACTIVE

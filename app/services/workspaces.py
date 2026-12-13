@@ -38,6 +38,11 @@ class Context:
     workspace: Workspace
     role: str
     actor: User
+    # Owner/manager always; an sdr or viewer only with an explicit grant
+    # (WorkspaceMember.can_manage_sequences). Computed here so every caller
+    # -- rbac.enforce, the sequences routes, the MCP tools -- reads one
+    # already-combined answer instead of re-deriving it from role each time.
+    can_manage_sequences: bool = True
 
 
 def _now() -> datetime:
@@ -90,11 +95,15 @@ def role_in(db: Session, workspace_id, user_id) -> str | None:
     ).scalar_one_or_none()
 
 
+def _can_manage_sequences(role: str, member: WorkspaceMember | None) -> bool:
+    return role in ("owner", "manager") or bool(member and member.can_manage_sequences)
+
+
 def resolve(db: Session, actor: User, workspace_id: str | None) -> Context:
     """The workspace named by the X-Workspace-Id header (the actor's own
     when absent), or 404 -- a workspace you are not in does not exist."""
     if not workspace_id:
-        return Context(personal_workspace(db, actor), "owner", actor)
+        return Context(personal_workspace(db, actor), "owner", actor, True)
     try:
         wid = uuid.UUID(str(workspace_id))
     except ValueError as exc:
@@ -113,17 +122,19 @@ def resolve(db: Session, actor: User, workspace_id: str | None) -> Context:
         raise HTTPException(status_code=404, detail="workspace not found")
 
     try:
-        role = role_in(db, wid, actor.id)
+        member = db.execute(select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == wid, WorkspaceMember.user_id == actor.id)
+        ).scalar_one_or_none()
     except Exception as exc:
         logger.error("workspace_role_lookup_failed", workspace_id=str(wid),
                     actor_id=str(actor.id), error=str(exc), error_type=type(exc).__name__)
         raise HTTPException(status_code=500, detail="role lookup error") from exc
 
-    if role is None:
+    if member is None:
         logger.debug("workspace_member_not_found", workspace_id=str(wid), actor_id=str(actor.id))
         raise HTTPException(status_code=404, detail="workspace not found")
 
-    return Context(ws, role, actor)
+    return Context(ws, member.role, actor, _can_manage_sequences(member.role, member))
 
 
 def context_for_request(request: Request, db: Session, actor: User) -> Context:
@@ -152,7 +163,11 @@ def members(db: Session, ws: Workspace) -> list[dict]:
         .order_by(WorkspaceMember.created_at)
     ).all()
     return [{"user_id": str(m.user_id), "email": email, "role": m.role,
-             "joined_at": m.created_at.isoformat() if m.created_at else None}
+             "joined_at": m.created_at.isoformat() if m.created_at else None,
+             # True for owner/manager regardless of the stored column (their
+             # role alone already grants it); the column only matters, and is
+             # only editable, for an sdr or viewer (sequence-permissions).
+             "can_manage_sequences": _can_manage_sequences(m.role, m)}
             for m, email in rows]
 
 
@@ -187,6 +202,28 @@ def set_role(db: Session, ctx: Context, user_id, role: str) -> None:
     if not (_may_manage(ctx, member.role) and _may_manage(ctx, role)):
         raise HTTPException(status_code=403, detail="You cannot give or change that role.")
     member.role = role
+    db.commit()
+
+
+def set_sequence_permission(db: Session, ctx: Context, user_id, can_manage: bool) -> None:
+    """Grant or revoke one sdr/viewer member's ability to handle sequences
+    (sequence-permissions). Owner and manager always have it through their
+    role; the column is irrelevant for them, so changing it there is refused
+    rather than silently doing nothing."""
+    member = db.execute(select(WorkspaceMember).where(
+        WorkspaceMember.workspace_id == ctx.workspace.id,
+        WorkspaceMember.user_id == uuid.UUID(str(user_id)))).scalar_one_or_none()
+    if member is None:
+        raise HTTPException(status_code=404, detail="member not found")
+    if not _may_manage(ctx, member.role):
+        raise HTTPException(status_code=403,
+                            detail="You cannot change that member's permissions.")
+    if member.role in ("owner", "manager"):
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_permission_not_applicable",
+            "message": f"{member.role.capitalize()}s can already handle sequences; "
+                       "there is nothing to grant or revoke."})
+    member.can_manage_sequences = bool(can_manage)
     db.commit()
 
 

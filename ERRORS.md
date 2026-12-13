@@ -127,6 +127,8 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `onboarding_email_send_failed` | 502 | `detail={error,message}` | yes, by pressing again; the account is not marked sent | fixed sentence, no provider text | `admin.onboarding_email` | backend | `app/api/admin.py` (onboarding_email_send_failed) |
 | `verification_email_not_applicable` | 409 | `detail={error,reasons,message}` | no | `message` (`already_verified` or `no_password`) | none | backend | `app/api/admin.py` (verification_email_not_applicable) |
 | `verification_email_send_failed` | 502 | `detail={error,message}` | yes, by pressing again | fixed sentence, no provider text | `admin.verification_email` | backend | `app/api/admin.py` (verification_email_send_failed) |
+| `sequence_permission_required` | 403 | `detail={error,message}` | no, until an owner or manager grants `can_manage_sequences` | `message` (handling sequences needs the owner or a manager, or a granted permission) | none | backend | `app/api/sequences.py` (sequence_permission_required) |
+| `sequence_permission_not_applicable` | 409 | `detail={error,message}` | no | `message` (the target is already an owner or a manager; there is nothing to grant or revoke) | none | backend | `app/services/workspaces.py` (sequence_permission_not_applicable) |
 
 Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
 (`app/api/health.py:145`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
