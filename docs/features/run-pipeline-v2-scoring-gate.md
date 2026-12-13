@@ -88,7 +88,7 @@ dropped lead, and an industry known not to be the strategy's.
 `GateResult.to_json()` returns:
 
 ```
-{"version": 1, "lead_id": "...", "as_of": "<now, ISO>", "total": 78, "max_total": 100,
+{"version": 1, "lead_id": "...", "as_of": "<now, ISO>", "total": 73, "max_total": 95,
  "threshold": 50, "passed": true, "unknown_rules": ["..."],
  "rules": [{"rule_id": "...", "points": 25, "max_points": 25, "evidence": true,
             "reason": "...", "inputs": {...}}]}
