@@ -366,7 +366,8 @@ def register(server) -> None:
             description="Workspace id from list_workplaces")],
     ) -> dict[str, Any]:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
-        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id,
+                       sequence_tool=True) as call:
             try:
                 # tool_call() used to discard the caller's role, so any
                 # write-scoped token could enroll regardless (sequence-permissions).
@@ -418,7 +419,8 @@ def register(server) -> None:
             description="Workspace id from list_workplaces")],
     ) -> dict[str, Any]:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
-        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id,
+                       sequence_tool=True) as call:
             try:
                 from datetime import datetime, timezone  # noqa: PLC0415
 

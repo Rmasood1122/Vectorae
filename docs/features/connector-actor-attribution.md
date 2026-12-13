@@ -118,3 +118,40 @@ do not reconcile and are worth a look, being the same family of confusion.
 MEMORY.md is at its 150-line budget, so the durable facts above live here and
 in the register row until the `memory: prune` PR the file's own header asks for
 has run.
+
+## Reconciling with sequence-permissions (both merged 2026-12-13)
+
+This feature's coarse gate and the per-member sequence grant were built on
+branches cut before either had merged, so each was green alone and they
+contradicted each other once both were on `master`:
+
+* `rbac.enforce` exempts a member an owner or manager has GRANTED sequence
+  management, but only on a **sequence path**. This feature called it with
+  `"POST", "/"`, deliberately, as "a non-safe method on a path no SDR rule
+  blocks" -- and `is_sequence_path("/")` is False, so the grant could never
+  apply. A granted viewer or sdr was refused at this coarse gate, before the
+  finer `require_can_manage_sequences` ran, contradicting
+  `docs/features/sequence-permissions.md`'s own promise of "2xx once granted
+  (a granted **viewer** included)".
+* This file's tests asserted "anyone from sdr up may call them". The
+  sequence-permissions feature narrowed exactly that to owner/manager always,
+  sdr/viewer by grant.
+
+Resolution, with no gate weakened (R-G2):
+
+* `tool_call` takes `sequence_tool`, passed by the two tools that act on a
+  sequence, so the coarse gate is asked the same question the REST sequence
+  routes are asked and the grant reaches it. Forgetting the flag on a future
+  sequence tool REFUSES a granted member and never admits an ungranted one, so
+  the miss fails closed -- the opposite direction to the hand-written
+  `all_write_tools` union, where a miss admitted a read token (M-89).
+* The NARROWER rule is kept: an ungranted sdr is now refused just as an
+  ungranted viewer is, and this file's expectation was changed with the
+  changed requirement named (M-62), not the other way round.
+* An ungranted viewer is refused by the COARSE gate ("Viewers have read-only
+  access to this workspace."), which covers every workspace write tool rather
+  than only these two, so that is the refusal kept; the sequence-permissions
+  test that asserted the finer sentence now asserts this one. Both are
+  refusals and neither activates anything -- the change is wording, not
+  outcome.
+

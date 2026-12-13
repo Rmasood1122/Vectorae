@@ -261,7 +261,19 @@ class TestSequencePermissionsCrossWorkspace:
         result = call_tool(viewer, "activate_sequence_in_workspace",
                            {"sequence_id": str(world.mine.sequence.id),
                             "workspace_id": ws_id}, scope=WRITE)
-        assert "owner" in error_text_safe(result).lower(), result
+        # CHANGED REQUIREMENT, wording only -- the refusal itself is the point
+        # and is unchanged. This asserted the FINER gate's sentence ("needs the
+        # owner or a manager ... or a permission"), but connector-actor-
+        # attribution, merged the same morning, added a COARSE role gate in
+        # app/mcp/context.py that refuses a viewer's write before any
+        # sequence-specific check runs, with "Viewers have read-only access to
+        # this workspace." Two refusals, one outcome; the coarse one is the
+        # broader guarantee (it covers every workspace write tool, not only
+        # these two) so it is the one kept, and this expectation follows it.
+        # What must not change is that an UNGRANTED viewer is refused and the
+        # sequence is not activated -- both still asserted here.
+        assert result.is_error, result
+        assert "read-only" in error_text_safe(result).lower(), error_text_safe(result)
         db_session.refresh(world.mine.sequence)
         assert world.mine.sequence.status is not m.SequenceStatus.ACTIVE
 

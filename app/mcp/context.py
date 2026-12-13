@@ -66,7 +66,8 @@ def http_detail(exc: HTTPException) -> str:
 
 @contextmanager
 def tool_call(*, scope: str = scopes.READ,
-              workspace_id: str | None = None) -> Iterator[ToolCall]:
+              workspace_id: str | None = None,
+              sequence_tool: bool = False) -> Iterator[ToolCall]:
     token = get_access_token()
     if token is None:
         raise ToolError("Not signed in to Vectorae. Reconnect the Vectorae connector.")
@@ -107,8 +108,26 @@ def tool_call(*, scope: str = scopes.READ,
                     # passes through this one place: a tool added later cannot
                     # miss the check the way whole modules went missing from
                     # the hand-written `all_write_tools` union (M-89).
+                    # `sequence_tool` names the two tools that act on a
+                    # SEQUENCE, so the coarse gate is asked the same question
+                    # the REST sequence routes are asked. Without it the path
+                    # is "/", `is_sequence_path` is False, and the per-member
+                    # `can_manage_sequences` grant can never apply -- so a
+                    # viewer or sdr an owner had GRANTED sequence management
+                    # was still refused here, before the finer check below
+                    # ever ran, contradicting this repository's own
+                    # docs/features/sequence-permissions.md ("2xx once
+                    # granted, a granted viewer included"). Two features
+                    # merged the same morning, each green alone: the grant
+                    # (#440) and this coarse gate (#442).
+                    #
+                    # Forgetting the flag on a future sequence tool REFUSES a
+                    # granted member; it never admits an ungranted one, so the
+                    # miss fails closed (M-89's union fails the other way).
                     if scope == scopes.WRITE:
-                        rbac.enforce(ctx.role, "POST", "/")
+                        rbac.enforce(ctx.role, "POST",
+                                     "/sequences" if sequence_tool else "/",
+                                     ctx.can_manage_sequences)
                     owner = db.get(User, ctx.workspace.owner_user_id)
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")

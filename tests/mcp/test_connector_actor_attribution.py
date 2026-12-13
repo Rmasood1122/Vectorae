@@ -30,12 +30,22 @@ from tests.mcp.conftest import call_tool, data, error_text_safe
 WRITE = "leadpilot:read leadpilot:write"
 
 
-def _their_workspace(db, world, role: str) -> str:
-    """`me` joins the OTHER account's workspace with `role`."""
+def _their_workspace(db, world, role: str, *, can_manage: bool = False) -> str:
+    """`me` joins the OTHER account's workspace with `role`.
+
+    The strategy is marked VERIFIED because `sequence_launch.launch_checks`
+    refuses to enrol into a sequence whose strategy has not passed the ten
+    verification passes (CONN-SERVICES, added with sequence-permissions). That
+    gate is CORRECT and is not relaxed here: the precondition is supplied, as
+    the dataset title was rather than loosening the send gate (M-52). Without
+    it every test below stops at "strategy has not passed all 10 verification
+    passes" and never reaches the attribution it exists to assert."""
     from app.services import workspaces
 
     ws = workspaces.personal_workspace(db, world.other)
-    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=world.me.id, role=role))
+    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=world.me.id, role=role,
+                             can_manage_sequences=can_manage))
+    world.theirs.strategy.status = m.StrategyStatus.VERIFIED
     db.add(m.SequenceStep(sequence_id=world.theirs.sequence.id, step_no=1,
                           template="brief", delay_days=0))
     db.commit()
@@ -43,9 +53,12 @@ def _their_workspace(db, world, role: str) -> str:
 
 
 def _my_workspace(db, world) -> str:
+    """Same launch-gate precondition as `_their_workspace`, for the
+    single-account case."""
     from app.services import workspaces
 
     ws = workspaces.personal_workspace(db, world.me)
+    world.mine.strategy.status = m.StrategyStatus.VERIFIED
     db.add(m.SequenceStep(sequence_id=world.mine.sequence.id, step_no=1,
                           template="brief", delay_days=0))
     db.commit()
@@ -91,11 +104,37 @@ class TestRoleIsEnforced:
                               "workspace_id": ws}))
         assert out["total"] == 2, out
 
-    @pytest.mark.parametrize("role", ["sdr", "manager"])
-    def test_sdr_and_manager_may_write(self, world, db_session, role):
-        """Mirrors REST exactly: these tools are non-safe methods on a path no
-        SDR rule blocks, so anyone from sdr up may call them."""
+    def test_a_manager_may_write(self, world, db_session):
+        """An owner or a manager may always handle sequences."""
+        ws = _their_workspace(db_session, world, "manager")
+        result = _enrol(world, ws, world.theirs.sequence)
+        assert not result.is_error, error_text_safe(result)
+
+    @pytest.mark.parametrize("role", ["sdr", "viewer"])
+    def test_an_ungranted_member_is_refused(self, world, db_session, role):
+        """CHANGED REQUIREMENT. This file was written asserting that "anyone
+        from sdr up may call them", mirroring the coarse REST rule. The
+        sequence-permissions feature, merged the same morning from a branch cut
+        before this one, deliberately narrowed that: owner/manager always,
+        sdr/viewer ONLY with an explicit per-member grant
+        (docs/features/sequence-permissions.md, migration
+        0132_member_seq_permission). The two merged cleanly and contradicted
+        each other. The NARROWER rule is kept -- a grant is not weakened to
+        make a test green (R-G2) -- so an ungranted sdr is now refused exactly
+        as an ungranted viewer is."""
         ws = _their_workspace(db_session, world, role)
+        result = _enrol(world, ws, world.theirs.sequence)
+        assert result.is_error, f"an ungranted {role} must not handle sequences"
+        assert db_session.query(m.SequenceEnrollment).filter_by(
+            sequence_id=world.theirs.sequence.id).count() == 0
+
+    @pytest.mark.parametrize("role", ["sdr", "viewer"])
+    def test_a_granted_member_may_write(self, world, db_session, role):
+        """The other half of the same rule: once an owner or manager grants it,
+        a viewer included, the write goes through. Before the coarse gate was
+        told that these tools are sequence operations, the grant could never
+        apply and a granted member was refused here."""
+        ws = _their_workspace(db_session, world, role, can_manage=True)
         result = _enrol(world, ws, world.theirs.sequence)
         assert not result.is_error, error_text_safe(result)
 
@@ -108,7 +147,7 @@ class TestAuditNamesTheActor:
     def test_cross_workspace_write_records_the_member_not_the_owner(
             self, world, db_session):
         ws = _their_workspace(db_session, world, "manager")
-        assert not _enrol(world, ws, world.theirs.sequence).is_error
+        assert not _enrol(world, ws, world.theirs.sequence).is_error, "precondition"
 
         rows = [r for r in _mcp_rows(db_session)
                 if r.action == "mcp.enroll_leads_in_sequence_cross_workspace"]
