@@ -110,8 +110,17 @@ UNSUBSCRIBE_SOURCE = "reply"
 
 #: Why a `not_scored` verdict waits for a person. Fixed sentences of ours:
 #: never text from the mail, the draft or a model.
+HOLD_NOT_METERED = ("The draft was not scored: no account was named to count the "
+                    "scoring call against, so no model was asked.")
+HOLD_NO_SCORE = ("The draft was not scored: the scoring call failed, was refused by "
+                 "the account's daily limit, or returned no usable score.")
 HOLD_UNREADABLE = ("The reply could not be read with confidence: its own words could "
                    "not be told apart from the quoted thread, so a person must read it.")
+
+#: The scoring call is metered under Reply Copilot's EXISTING purpose, one of
+#: usage_meter.ACCOUNT_CAPPED_PURPOSES: the account's daily AI cap is enforced
+#: on it, and a refused call leaves the draft for a person.
+USAGE_PURPOSE = "reply_copilot"
 
 MAX_TOKENS = 300
 MAX_INBOUND_CHARS = 4000
@@ -633,22 +642,26 @@ THE DRAFTED ANSWER TO SCORE:
 Score the drafted answer now."""
 
 
-def _ask(prompt: str):
-    from app.services import anthropic_client  # noqa: PLC0415
+def _ask(prompt: str, session: Session, owner_user_id):
+    """The one model call, inside the owner's account-capped usage scope
+    (joins the caller's scope when one is already open)."""
+    from app.services import anthropic_client, usage_meter  # noqa: PLC0415
 
-    return anthropic_client.get_client().complete_json(
-        system=_SYSTEM, prompt=prompt, max_tokens=MAX_TOKENS, temperature=0,
-        schema=SCORE_SCHEMA)
+    with usage_meter.user_scope(session, owner_user_id, USAGE_PURPOSE):
+        return anthropic_client.get_client().complete_json(
+            system=_SYSTEM, prompt=prompt, max_tokens=MAX_TOKENS, temperature=0,
+            schema=SCORE_SCHEMA)
 
 
-def _naturalness(inbound_new_text: str, draft_body: str) -> tuple[int, tuple] | None:
+def _naturalness(inbound_new_text: str, draft_body: str, session: Session,
+                 owner_user_id) -> tuple[int, tuple] | None:
     """(score, reasons), or None when no usable score came back."""
     prompt = _PROMPT.format(
         notice=prompt_safety.NOTICE,
         inbound=prompt_safety.block(inbound_new_text[:MAX_INBOUND_CHARS]),
         draft=prompt_safety.block(draft_body[:MAX_DRAFT_CHARS]))
     try:
-        data = _ask(prompt)
+        data = _ask(prompt, session, owner_user_id)
     except Exception as exc:  # noqa: BLE001 -- any failure is "not scored"
         logger.warning("reply_draft_score_model_failed", error_type=type(exc).__name__)
         return None
@@ -683,7 +696,8 @@ def score(*, inbound_subject: str | None, inbound_body: str | None,
           draft_subject: str | None, draft_body: str | None,
           sender: SenderIdentity, offered_times: list[str] | None = None,
           classification: str | None = None, intent_label: str | None = None,
-          pass_score: int | None = None) -> Verdict:
+          pass_score: int | None = None, session: Session | None = None,
+          owner_user_id=None) -> Verdict:
     """The verdict for one draft answering one inbound mail.
 
     The caller SIGNS the draft first -- `with_signature(draft_body, sender)`
@@ -692,7 +706,18 @@ def score(*, inbound_subject: str | None, inbound_body: str | None,
     `reply_copilot.proposed_times(...)` returned for this draft;
     `classification` / `intent_label` are the stored reply's own columns.
     Makes at most one model call, and none unless the mail is answerable and
-    the draft is clean. Never raises for a model failure."""
+    the draft is clean. Never raises for a model failure.
+
+    METERED. `owner_user_id` is the account the scoring call is counted
+    against and `session` is where that is recorded; the call runs inside
+    `usage_meter.user_scope(session, owner_user_id, USAGE_PURPOSE)`. Without
+    BOTH there is nobody to meter against, so NO model is called: the opt-out
+    gate and the deterministic checks still decide, and a clean draft comes
+    back `not_scored` with `hold_reason` HOLD_NOT_METERED, for a person.
+
+    The scope writes: when a real call was recorded it adds `api_usage` rows
+    and COMMITS `session` on the way out -- whatever else the caller has
+    pending on that session is committed with them."""
     bar = _bar(pass_score)
     signal = is_opt_out(inbound_subject, inbound_body, classification=classification,
                         intent_label=intent_label)
@@ -716,10 +741,13 @@ def score(*, inbound_subject: str | None, inbound_body: str | None,
         return _done(Verdict(outcome=FAILED, next_step=step, problems=tuple(problems),
                              pass_score=bar))
 
-    scored = _naturalness(new_text, (draft_body or "").strip())
+    if session is None or owner_user_id is None:
+        return _done(Verdict(outcome=NOT_SCORED, next_step=NEXT_HOLD_FOR_PERSON,
+                             pass_score=bar, hold_reason=HOLD_NOT_METERED))
+    scored = _naturalness(new_text, (draft_body or "").strip(), session, owner_user_id)
     if scored is None:
         return _done(Verdict(outcome=NOT_SCORED, next_step=NEXT_HOLD_FOR_PERSON,
-                             pass_score=bar))
+                             pass_score=bar, hold_reason=HOLD_NO_SCORE))
     value, reasons = scored
     if value < bar:
         return _done(Verdict(outcome=FAILED, next_step=NEXT_REWRITE,

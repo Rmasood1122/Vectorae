@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 import structlog
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, select
 
 from app.db import models as m
 
@@ -402,6 +402,77 @@ def test_a_model_summary_built_only_from_the_facts_is_used(world, fake_claude):
     assert "Sent this week: 25" in report.text
 
 
+# --- the narrative call is metered -------------------------------------------
+
+def _scope_spy(fake_claude, *, note=False):
+    from app.services import usage_meter
+
+    seen: list = []
+
+    def complete_json(system, prompt, **kwargs):
+        active = usage_meter.active_scope()
+        seen.append(None if active is None else (active.user_id, active.purpose))
+        if note:
+            usage_meter.note("anthropic", "synthetic-model", 200, 80)
+        return _good_answer()
+
+    fake_claude.complete_json = complete_json
+    return seen
+
+
+def test_the_narrative_call_runs_inside_the_owners_account_capped_scope(world, fake_claude):
+    from app.services import send_health_rca, usage_meter
+
+    seen = _scope_spy(fake_claude)
+    _review_world(world)
+    report = _report(world, use_model=True)
+    assert report.narrative_source == "model"
+    assert seen == [(world["owner"].id, send_health_rca.USAGE_PURPOSE)]
+    assert send_health_rca.USAGE_PURPOSE in usage_meter.ACCOUNT_CAPPED_PURPOSES
+    assert usage_meter.active_scope() is None
+
+
+def test_narrative_spend_is_recorded_against_the_owner(world, fake_claude):
+    from app.services import send_health_rca
+
+    _scope_spy(fake_claude, note=True)
+    _review_world(world)
+    _report(world, use_model=True)
+    rows = world["db"].execute(select(m.ApiUsage)).scalars().all()
+    assert [(r.user_id, r.strategy_id, r.purpose, r.calls) for r in rows] == [
+        (world["owner"].id, world["strategy"].id, send_health_rca.USAGE_PURPOSE, 1)]
+
+
+@pytest.mark.parametrize("given", [{}, {"db": True}, {"owner_user_id": True}])
+def test_with_nobody_to_meter_against_the_model_is_not_asked(world, fake_claude, given):
+    from app.services import send_health_rca
+
+    seen = _scope_spy(fake_claude)
+    _review_world(world)
+    diagnosis = _report(world).diagnosis
+    kwargs = {}
+    if given.get("db"):
+        kwargs["db"] = world["db"]
+    if given.get("owner_user_id"):
+        kwargs["owner_user_id"] = world["owner"].id
+    answers, source, rejections = send_health_rca.narrate(diagnosis, **kwargs)
+    assert seen == [], "an unmetered model call"
+    assert source == "deterministic"
+    assert rejections == (send_health_rca.NOT_METERED,)
+    assert answers == send_health_rca.deterministic_summary(diagnosis)
+
+
+def test_narrate_given_both_asks_the_model(world, fake_claude):
+    from app.services import send_health_rca
+
+    seen = _scope_spy(fake_claude)
+    _review_world(world)
+    diagnosis = _report(world).diagnosis
+    _, source, rejections = send_health_rca.narrate(
+        diagnosis, db=world["db"], owner_user_id=world["owner"].id)
+    assert (source, rejections, len(seen)) == ("model", (), 1)
+
+
 @pytest.mark.parametrize("field,text", [
     ("impact", "The strategy is 76 sends short of the bar."),
     ("fix", "Approve the 7 held messages and add 3 mailboxes."),
@@ -500,8 +571,12 @@ def test_the_module_imports_nothing_from_the_dispatch_path():
     offenders = sorted(name for name in imported
                        if any(name == bad or name.startswith(bad + ".") for bad in DISPATCH_PATH))
     assert offenders == []
+    # REQUIREMENT CHANGED 2026-12-13 (M-62): the narrative call must count
+    # toward the account's daily AI cap, so the module now imports the usage
+    # meter. It is not on the dispatch path (asserted just above).
     allowed = ("app.config", "app.core.logging", "app.db.models",
-               "app.services.anthropic_client", "app.services.send_health")
+               "app.services.anthropic_client", "app.services.send_health",
+               "app.services.usage_meter")
     strays = sorted(n for n in imported if n.startswith("app.") and n != "app.services"
                     and not any(n == ok or n.startswith(ok + ".") for ok in allowed))
     assert strays == []

@@ -16,14 +16,14 @@ wrote it **fails** a rule.
 
 One module, `app/services/reply_draft_score.py`. It takes one inbound mail and
 one drafted answer and returns a verdict
-(`app/services/reply_draft_score.py:682` (score)). It sends nothing, queues
+(`app/services/reply_draft_score.py:695` (score)). It sends nothing, queues
 nothing, approves nothing. Nothing calls it yet (see "Wiring").
 
 ## "If reply passed it send reply" is built as: passed → a person's queue
 
 There is **no auto-send**. A passing verdict's next step is `review_queue`.
 `Verdict.auto_send` is a property that always returns `False` and has no
-setter (`app/services/reply_draft_score.py:124` (Verdict)). A test reads the
+setter (`app/services/reply_draft_score.py:133` (Verdict)). A test reads the
 module's source and fails if it gains a way to transmit.
 
 Reply Copilot's own switch, `reply_copilot_enabled`, still defaults to False
@@ -41,13 +41,13 @@ in any wording, the verdict is `refused_opt_out` and the next step is
 or threshold changes this.
 
 Three independent signals; any one is enough
-(`app/services/reply_draft_score.py:325` (is_opt_out)):
+(`app/services/reply_draft_score.py:334` (is_opt_out)):
 
 - the stored routing class is `unsubscribe_request` or `not_interested`;
 - the stored intent label is `unsubscribe`;
 - the wording — Reply Copilot's detector
   (`app/services/reply_copilot.py:271` (opt_out_language)) **plus** a wider
-  list here (`app/services/reply_draft_score.py:183` (_MORE_OPT_OUT)).
+  list here (`app/services/reply_draft_score.py:192` (_MORE_OPT_OUT)).
 
 The prospect's words are read wherever they stand. Above the quote: the
 quoted thread and our own footer ("Unsubscribe instantly…") are removed first
@@ -67,7 +67,7 @@ typed below the quote —
 
 — therefore read as empty: no opt-out signal, and the draft went on to be
 scored. `reply_copilot.py` was not to be edited, so the repair is here
-(`app/services/reply_draft_score.py:267` (read_inbound)). Everything from the
+(`app/services/reply_draft_score.py:276` (read_inbound)). Everything from the
 first quote header down is cut into parts at each further header:
 
 - header lines and `>` lines are nobody's new words;
@@ -83,7 +83,7 @@ first quote header down is cut into parts at each further header:
 
 A mail with no new text above the quote at all (empty, only a quote, or
 answered below it) is also held: what was asked is not established
-(`app/services/reply_draft_score.py:309` (cannot_be_read)). The verdict is
+(`app/services/reply_draft_score.py:318` (cannot_be_read)). The verdict is
 `not_scored`, next step `hold_for_person`, problem
 `inbound_could_not_be_read`, and `hold_reason` carries a fixed sentence saying
 the reply could not be read with confidence. No model is called.
@@ -105,7 +105,7 @@ that must stay answerable ("can you stop by Thursday", "a non-stop line",
 "we opted for the bigger unit", "it went to my spam folder", "I'll pass this
 along to Sara", "I was not interested last year, but things changed").
 
-`app/services/reply_draft_score.py:344` (hand_to_unsubscribe) hands a refused
+`app/services/reply_draft_score.py:353` (hand_to_unsubscribe) hands a refused
 verdict's lead to the existing path,
 `app/services/sequence_engine.py:775` (unsubscribe_lead): suppression on every
 channel, the consent ledger, every enrollment stopped. For any other verdict
@@ -115,7 +115,7 @@ it can only stop contact.
 ### 2. Deterministic checks on the draft
 
 All run; every failure is reported; a draft with any failure is **never
-scored** (`app/services/reply_draft_score.py:555` (draft_problems)).
+scored** (`app/services/reply_draft_score.py:564` (draft_problems)).
 
 | Code | Fails when |
 |---|---|
@@ -138,7 +138,7 @@ what those words are.
 
 Times read as times: "3pm", "2:30 PM", "14:30", "noon", and a bare hour after
 "at" in a sentence naming a day ("Thursday at 10"). "At 10 sites" is not a
-time (`app/services/reply_draft_score.py:447` (unoffered_times)). This is
+time (`app/services/reply_draft_score.py:456` (unoffered_times)). This is
 stricter than Reply Copilot's own check, which only looks when times were
 offered and only at am/pm forms.
 
@@ -146,12 +146,22 @@ offered and only at am/pm forms.
 
 One model call, only for an answerable mail and a clean draft. It returns an
 integer 0–100 and up to five short reasons
-(`app/services/reply_draft_score.py:644` (_naturalness)).
+(`app/services/reply_draft_score.py:656` (_naturalness)).
 
 - The score can only **lower** a clean draft to a fail. It cannot promote a
   draft a rule rejected — such a draft never reaches it.
 - A call that raises, or returns anything but an integer 0–100, leaves the
   draft `not_scored`: waiting for a person, not approved.
+- **The call is metered (fixed 2026-12-13).** It used to run outside any
+  usage scope, so the account's daily AI cap never counted it. `score` now
+  takes `session` and `owner_user_id` (both optional, keyword-only) and makes
+  the call inside `usage_meter.user_scope` under Reply Copilot's existing
+  purpose `reply_copilot`, which is in `app/services/usage_meter.py:69` (ACCOUNT_CAPPED_PURPOSES). A call the cap refuses leaves the draft
+  `not_scored`. Without **both** parameters no model is called: the opt-out
+  gate and the rules still decide, and a clean draft comes back `not_scored`
+  with a `hold_reason` saying nobody was named to count the call against.
+  The scope writes: a recorded call adds `api_usage` rows and **commits the
+  caller's session** on the way out.
 - The bar is 70 (`app/services/reply_draft_score.py:88` (PASS_SCORE)). A
   caller may raise it; nothing may set it below 60.
 
@@ -161,7 +171,7 @@ integer 0–100 and up to five short reasons
 The instruction scores writing quality only: answers what was asked, specific
 to this mail, plain words, no filler, no hype. It tells the model in so many
 words not to reward a draft for hiding or denying AI involvement
-(`app/services/reply_draft_score.py:594` (_SYSTEM)).
+(`app/services/reply_draft_score.py:603` (_SYSTEM)).
 
 ## Owner decisions (2026-12-13)
 
@@ -171,7 +181,7 @@ replace the two open questions this spec used to carry.
 1. **A "not interested" style reply is suppressed permanently.** A decline
    ("not interested", "no thanks", "not for us", "we'll pass") is treated as
    an opt-out: the verdict is `refused_opt_out` and
-   `app/services/reply_draft_score.py:344` (hand_to_unsubscribe) hands the
+   `app/services/reply_draft_score.py:353` (hand_to_unsubscribe) hands the
    lead to the existing unsubscribe path, which suppresses the address on
    every channel. Before this decision a decline stopped the sequence without
    suppressing. It takes effect when `hand_to_unsubscribe` is wired.
@@ -179,7 +189,7 @@ replace the two open questions this spec used to carry.
    Reply Copilot's prompt says "no signature"
    (`app/services/reply_copilot.py:587` (no signature)), so every one of its
    drafts failed `not_signed_by_the_sender_on_record`. The caller now passes
-   the draft through `app/services/reply_draft_score.py:528` (with_signature)
+   the draft through `app/services/reply_draft_score.py:537` (with_signature)
    first, scores the **signed** text, and stores that signed text as what a
    person reviews. `with_signature` is pure and idempotent, puts the name on
    a line of its own (above a `--` footer if there is one), and never invents
@@ -241,12 +251,14 @@ not wrapping the mail (1), and reading only the text above the quote (11).
 
 1. **Flag.** `reply_draft_scoring_enabled`, default **False**, to be added to
    `system_settings.DEFAULTS`. Until it exists
-   `app/services/reply_draft_score.py:157` (enabled) returns False.
+   `app/services/reply_draft_score.py:166` (enabled) returns False.
 2. **Call site.** After `reply_copilot.draft_for_reply` creates a draft
    (`app/workers/reply_tasks.py:89` (draft_for_reply)): sign it with
    `with_signature(draft_body, sender_identity.for_strategy(...))`, store the
    signed text as the draft, then call `score(...)` on it with the same
-   sender and the draft's stored proposed times.
+   sender, the draft's stored proposed times, the task's `session` and the
+   strategy owner's id as `owner_user_id` (without those two the draft is
+   never scored).
 3. **Passed** → the draft stays `pending` for a person. Nothing is approved.
 4. **Refused** → `hand_to_unsubscribe`, and discard the draft.
 5. **Gate PRs.** Auto-send (P13.6) needs `reply_copilot_enabled`, pinned by a

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import uuid
 
 import pytest
 import structlog
@@ -60,9 +61,25 @@ def model(fake_claude):
     return Model(fake_claude, {"score": 88, "reasons": ["answers the question directly"]})
 
 
+#: REQUIREMENT CHANGED 2026-12-13 (M-62): the scoring call is metered against
+#: an account's daily AI cap, so `score` is told whose account it is and is
+#: given a session; without them it does not call the model at all
+#: (TestTheScoringCallIsMetered). Every test below therefore names both.
+_METER: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _metered(db_session):
+    _METER.update(session=db_session, owner_user_id=uuid.uuid4())
+    yield
+    _METER.clear()
+
+
 def score(inbound=ASK, draft=GOOD, **kw):
     kw.setdefault("sender", SENDER)
     kw.setdefault("offered_times", OFFERED)
+    kw.setdefault("session", _METER["session"])
+    kw.setdefault("owner_user_id", _METER["owner_user_id"])
     return rds.score(inbound_subject=kw.pop("inbound_subject", "Re: A quick question"),
                      inbound_body=inbound, draft_subject="Re: A quick question",
                      draft_body=draft, **kw)
@@ -582,6 +599,79 @@ class TestTheScore:
         assert len(verdict.reasons) <= rds.MAX_REASONS
         assert all(isinstance(r, str) and len(r) <= rds.MAX_REASON_CHARS
                    for r in verdict.reasons)
+
+
+class TestTheScoringCallIsMetered:
+    """The scoring call used to run outside any usage scope, so the account's
+    daily AI cap never counted it."""
+
+    def _spy(self, fake_claude, note=False):
+        from app.services import usage_meter
+
+        seen: list = []
+
+        def complete_json(system, prompt, **kwargs):
+            active = usage_meter.active_scope()
+            seen.append(None if active is None else (active.user_id, active.purpose))
+            if note:
+                usage_meter.note("anthropic", "synthetic-model", 120, 30)
+            return {"score": 88, "reasons": []}
+
+        fake_claude.complete_json = complete_json
+        return seen
+
+    def test_the_call_runs_inside_the_owners_account_capped_scope(self, fake_claude):
+        from app.services import usage_meter
+
+        seen = self._spy(fake_claude)
+        assert score().outcome == rds.PASSED
+        assert seen == [(_METER["owner_user_id"], rds.USAGE_PURPOSE)]
+        assert usage_meter.active_scope() is None
+
+    def test_the_purpose_is_one_the_daily_cap_already_stops(self):
+        from app.services import usage_meter
+
+        assert rds.USAGE_PURPOSE in usage_meter.ACCOUNT_CAPPED_PURPOSES
+
+    def test_spend_is_recorded_against_the_owner(self, fake_claude, db_session):
+        self._spy(fake_claude, note=True)
+        score()
+        rows = db_session.execute(select(m.ApiUsage)).scalars().all()
+        assert [(r.user_id, r.purpose, r.calls) for r in rows] == [
+            (_METER["owner_user_id"], rds.USAGE_PURPOSE, 1)]
+
+    @pytest.mark.parametrize("missing", [
+        {"owner_user_id": None}, {"session": None},
+        {"owner_user_id": None, "session": None}])
+    def test_with_nobody_to_meter_against_the_model_is_not_called(
+            self, missing, fake_claude):
+        seen = self._spy(fake_claude)
+        verdict = score(**missing)
+        assert seen == [], "an unmetered model call"
+        assert verdict.outcome == rds.NOT_SCORED and verdict.passed is False
+        assert verdict.next_step == rds.NEXT_HOLD_FOR_PERSON
+        assert verdict.hold_reason == rds.HOLD_NOT_METERED
+
+    def test_the_rules_still_run_with_nobody_to_meter_against(self, fake_claude):
+        self._spy(fake_claude)
+        assert score(inbound="stop", owner_user_id=None).outcome == rds.REFUSED_OPT_OUT
+        failed = score(draft=GOOD + "\n[Your Name]", owner_user_id=None)
+        assert failed.outcome == rds.FAILED
+
+    def test_a_refusal_by_the_cap_leaves_the_draft_for_a_person(self, fake_claude):
+        from app.services import usage_meter
+
+        Model(fake_claude, usage_meter.AccountBudgetExceededError(
+            "daily limit", budget_micros=1, spent_micros=2))
+        verdict = score()
+        assert verdict.outcome == rds.NOT_SCORED
+        assert verdict.hold_reason == rds.HOLD_NO_SCORE
+
+    def test_both_are_optional_keyword_only(self):
+        params = inspect.signature(rds.score).parameters
+        for name in ("session", "owner_user_id"):
+            assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
+            assert params[name].default is None
 
 
 class TestThePrompt:

@@ -31,7 +31,7 @@ in each file hold that:
 | No send-path file mentions either module | `test_nothing_on_the_dispatch_path_reads_the_verdict` |
 
 So the hold and deferral prefixes the diagnosis reads are **literals**
-(`app/services/send_health_rca.py:66` (HOLD_PREFIXES), `:73`
+(`app/services/send_health_rca.py:68` (HOLD_PREFIXES), `:73`
 (DEFERRAL_PREFIXES)), and `test_the_hold_and_deferral_prefixes_match_the_send_paths_own`
 keeps them equal to `send_holds` and `outreach_tasks._POOL_DEFERRED`. A prefix
 changed on the send path without that test being run would make a count read 0.
@@ -46,8 +46,7 @@ strategy and one window.
   (`app/services/send_health.py:57` (LEFT_STATUSES)) — the last two were
   transmitted and refused afterwards.
 * **Scope** is `Sequence.strategy_id` (a `Message` has no strategy column,
-  M-88) and `Product.user_id` (`app/services/send_health.py:111`
-  (owned_strategy)). Another account's strategy raises the same
+  M-88) and `Product.user_id` (`app/services/send_health.py:111` (owned_strategy)). Another account's strategy raises the same
   `StrategyNotFound` as a missing one (R-C4).
 * **Window** is `[now - 7 days, now)`, half-open. `now` must carry a zone and
   is the caller's choice of week end; this module does not pick an account
@@ -70,7 +69,7 @@ unsubscribe events over sends and `complaint_source` reads
 
 ## The diagnosis — `send_health_rca`
 
-`app/services/send_health_rca.py:387` (diagnose) returns `None` for a healthy
+`app/services/send_health_rca.py:396` (diagnose) returns `None` for a healthy
 week. For an unhealthy one it computes facts from rows and derives causes; each
 cause carries the count it rests on, and `FACT_OF` names which fact that is.
 
@@ -92,7 +91,7 @@ No cause found is `insufficient_evidence` and the answer to "why" says so; the
 model is not called to invent one (`test_no_cause_means_no_model_story`).
 
 The owner's five questions map to five answers
-(`app/services/send_health_rca.py:412` (deterministic_summary)):
+(`app/services/send_health_rca.py:421` (deterministic_summary)):
 
 | His words | Key | From |
 |---|---|---|
@@ -111,13 +110,13 @@ a model answer containing a currency is discarded
 
 `build_report(..., use_model=True)` makes one call through
 `anthropic_client.get_client().complete_json`
-(`app/services/send_health_rca.py:494` (narrate)). The model receives
+(`app/services/send_health_rca.py:503` (narrate)). The model receives
 `model_facts`: numbers, booleans and cause codes. It receives no lead, no
 address, no product name, no strategy id and no text a user typed —
 `campaign_pause_reason` is deliberately left out (R-L5)
 (`test_the_model_is_handed_numbers_and_codes_and_nothing_about_a_person`).
 
-Its answer is used only if `app/services/send_health_rca.py:463` (violations)
+Its answer is used only if `app/services/send_health_rca.py:472` (violations)
 returns nothing:
 
 | Rejection | Meaning |
@@ -126,15 +125,27 @@ returns nothing:
 | `number_not_in_facts` | a digit sequence whose value is not a number in the facts, or a magnitude word (hundred, thousand, half, double …) |
 | `money_without_measured_input` | a currency symbol or word |
 | `cause_not_found` | a cause code, or a word naming a cause (`CAUSE_TERMS`), that the deterministic half did not find |
-| `model_error` | the call raised |
+| `model_error` | the call raised (a refusal by the account's daily AI cap included) |
+| `not_metered` | `narrate` was called without a session or without the owner's id, so no model was asked |
 
 Any rejection discards the whole answer and the deterministic summary is used.
 The rejected text is not logged or returned. The report body always prints the
 measured figures beside the answers and says which of the two wrote the wording.
 
+**The call is metered (fixed 2026-12-13).** It used to run outside any usage
+scope, so the account's daily AI cap never counted it. `narrate` now takes
+`db` and `owner_user_id` (both optional, keyword-only) and makes the call
+inside `usage_meter.scope` for that owner and strategy under the existing
+purpose `drafting`, which is in `app/services/usage_meter.py:69` (ACCOUNT_CAPPED_PURPOSES), so the cap is enforced on it. `build_report` passes
+its own. Called without both, `narrate` asks no model and returns the
+deterministic summary with the rejection `not_metered`. The scope writes: a
+recorded call adds `api_usage` rows and **commits the caller's session** on
+the way out. That is the usage meter's write, not this module's, and it is
+the only one a report can cause.
+
 ### The report
 
-`app/services/send_health_rca.py:555` (build_report) returns a `Report`
+`app/services/send_health_rca.py:585` (build_report) returns a `Report`
 (recipients, subject, text, answers, health, diagnosis) or `None` for a healthy
 week. It **builds**; it does not send. `recipients` is a parameter — the
 resolver is P2.1's `run_recipients`, which this module does not import — and is

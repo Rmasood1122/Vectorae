@@ -22,8 +22,10 @@ Two halves, in this order:
    (M-86); the check is what holds.
 
 The owner's answer P12-A3: "no it never hold send". This module writes no
-row, imports nothing from the dispatch path and is imported by none of it
-(tests/test_send_health_rca.py). The hold and deferral prefixes below are
+row of its own, imports nothing from the dispatch path and is imported by
+none of it (tests/test_send_health_rca.py). The one write it can cause is the
+usage meter's: the optional model call is counted against the owner's daily
+AI cap (`narrate`), and a recorded call adds `api_usage` rows. The hold and deferral prefixes below are
 therefore literals, kept equal to the send path's own by a test.
 
 Spec: docs/features/run-pipeline-v2-send-health.md.
@@ -58,7 +60,7 @@ from app.db.models import (
     Sequence,
     Strategy,
 )
-from app.services import anthropic_client, send_health
+from app.services import anthropic_client, send_health, usage_meter
 
 logger = get_logger("services.send_health_rca")
 
@@ -76,6 +78,13 @@ DEFERRAL_PREFIXES: dict[str, str] = {
     "daily_approval": DAILY_APPROVAL_PREFIX,
 }
 CAMPAIGN_ACTIVE = "active"
+
+#: The wording call is metered under an EXISTING account-capped purpose
+#: (usage_meter.ACCOUNT_CAPPED_PURPOSES), so the account's daily AI cap is
+#: enforced on it and not only counted.
+USAGE_PURPOSE = "drafting"
+#: `narrate` was not told whose account to meter against, so it asked no model.
+NOT_METERED = "not_metered"
 
 DIAGNOSED = "diagnosed"
 INSUFFICIENT_EVIDENCE = "insufficient_evidence"
@@ -491,16 +500,37 @@ def violations(answer: object, diagnosis: Diagnosis) -> tuple[str, ...]:
     return tuple(out)
 
 
-def narrate(diagnosis: Diagnosis) -> tuple[dict[str, str], str, tuple[str, ...]]:
+def narrate(diagnosis: Diagnosis, *, db: Session | None = None,
+            owner_user_id: uuid.UUID | None = None,
+            ) -> tuple[dict[str, str], str, tuple[str, ...]]:
     """(answers, source, rejections). One model call; any failure or any
-    violation returns the deterministic summary. Never raises."""
+    violation returns the deterministic summary. Never raises.
+
+    METERED. The call runs inside `usage_meter.scope` for `owner_user_id`
+    under `USAGE_PURPOSE`, so the account's daily AI cap counts it and can
+    refuse it (a refusal is a model error here: the deterministic summary).
+    Without BOTH `db` and `owner_user_id` there is nobody to meter against,
+    so NO model is called: the deterministic summary is returned with the
+    rejection `NOT_METERED`.
+
+    The scope writes: when a real call was recorded it adds `api_usage` rows
+    and COMMITS `db` on the way out -- whatever else the caller has pending
+    on that session is committed with them."""
     fallback = deterministic_summary(diagnosis)
     if not diagnosis.causes:
         return fallback, "deterministic", ()      # no evidence, so no story
+    if db is None or owner_user_id is None:
+        logger.info("send_health_narrative_not_metered",
+                    strategy_id=str(diagnosis.health.strategy_id))
+        return fallback, "deterministic", (NOT_METERED,)
     try:
-        answer = anthropic_client.get_client().complete_json(
-            system=SYSTEM, prompt="FACTS:\n" + json.dumps(model_facts(diagnosis), sort_keys=True),
-            max_tokens=900, temperature=anthropic_client.JUDGE_TEMPERATURE, schema=SCHEMA)
+        with usage_meter.scope(db, strategy_id=diagnosis.health.strategy_id,
+                               user_id=owner_user_id, purpose=USAGE_PURPOSE):
+            answer = anthropic_client.get_client().complete_json(
+                system=SYSTEM,
+                prompt="FACTS:\n" + json.dumps(model_facts(diagnosis), sort_keys=True),
+                max_tokens=900, temperature=anthropic_client.JUDGE_TEMPERATURE,
+                schema=SCHEMA)
     except Exception as exc:  # noqa: BLE001 - a report must not die with the model
         logger.warning("send_health_narrative_failed",
                        strategy_id=str(diagnosis.health.strategy_id),
@@ -560,6 +590,8 @@ def build_report(db: Session, *, strategy_id: uuid.UUID, owner_user_id: uuid.UUI
 
     Builds; does not send, store or schedule. `recipients` come from the
     caller (the P2.1 resolver) and are only carried through -- never logged.
+    With `use_model=True` the wording call is metered against `owner_user_id`
+    (see `narrate`): a recorded call adds `api_usage` rows and commits `db`.
     """
     if isinstance(recipients, (str, bytes)):
         raise TypeError("recipients must be a list of addresses, not one string")
@@ -570,7 +602,8 @@ def build_report(db: Session, *, strategy_id: uuid.UUID, owner_user_id: uuid.UUI
     if diagnosis is None:
         return None
     if use_model:
-        answers, source, rejections = narrate(diagnosis)
+        answers, source, rejections = narrate(diagnosis, db=db,
+                                              owner_user_id=owner_user_id)
     else:
         answers, source, rejections = deterministic_summary(diagnosis), "deterministic", ()
     product_name = db.execute(
