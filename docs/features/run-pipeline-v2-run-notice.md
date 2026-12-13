@@ -1,0 +1,118 @@
+# Run notice: the kickoff mails and the weekly update
+
+Phase P2 of `docs/program/run-pipeline-v2/STEPS.yaml`, steps **P2.3**, the
+send half of **P2.4**, and the compose-and-send half of **P2.5**. Nothing here
+is wired into a run, a task or a schedule, and everything is **off by
+default**: the owner said *"Build it But turn off in Production"*.
+
+The owner's words: *"it sends mails to owner and Manager with full Details what
+happen when happen ho do what will happen next what Manager or Owner do next
+steps for Them and Tell That Vectorae send them weekly Update for This Run"*.
+His answer 5: *"two tailored mails"*.
+
+## The two kickoff mails
+
+`app/services/run_notice.py:157` (send_kickoff) mails the strategy's owner and
+the manager of the owner's workspace, each their own mail. Who they are is
+decided by `app/services/run_recipients.py:82` (recipients_for)
+(`docs/features/run-pipeline-v2-run-recipients.md`).
+
+Both mails have the same five sections, in the owner's order:
+
+| Section | Source |
+|---|---|
+| What happened | The run's own result, through a whitelist |
+| When | `started_at`, in the reader's time zone, the zone always named |
+| Who started it | The starter's display name or their part in the workspace; never an address |
+| What happens next | Fixed, conditional sentences, ending with the weekly-update promise |
+| Your next steps | A list per reader, each a link to a page the web app has |
+
+They differ by reader in the greeting, the opening line, the subject and the
+next steps: `app/services/run_notice_template.py:51` (NEXT_STEPS).
+
+**No manager.** The owner gets **one** mail that also carries the manager's
+next steps and says the workspace has no manager. The owner is told in the
+manager's place, not mailed twice.
+
+## What a mail may say (D1/D4)
+
+`app/services/run_notice_template.py:136` (happened_lines) writes a sentence
+saying a step ran only when the result says it ran. A step that was off,
+refused or failed gets no such sentence, and a failed step is named as failed.
+With no result the mail says nothing else had finished. No model writes any of
+it.
+
+## What a mail never carries (R-S5)
+
+No lead's name, company, address or phone, and no recipient's address. The
+result is never copied as text: statuses are compared with known values,
+numbers are coerced, and step names must match
+`app/services/run_notice_template.py:90` (_STEP_NAME). The product's name and a
+person's display name are flattened to one line by
+`app/services/run_notice_template.py:109` (clean) before they reach a subject,
+and escaped in the HTML part.
+
+## Sending
+
+- **Transport.** The account-email gateway,
+  `app/services/email_sender.py:328` (send_email): the one that carries
+  verification and onboarding mail. These are service messages to the
+  account's own people. No lead is involved and no outreach channel is used.
+- **Off by default.** `enabled` defaults to `False`; while it is `False`
+  nothing is read and nothing is sent. The module reads no setting itself.
+- **Never stops a run.** `app/services/run_notice.py:99` (deliver) does not
+  raise. A failed lookup, render or send is an outcome in the returned dict,
+  named by reader (`failed: ["manager"]`).
+- **Once per run, recorded before the send (M-110).** The caller owns the run
+  record, so the caller passes `claim(run_id, key) -> bool` and
+  `release(run_id, key)`. `claim` runs before the mail is handed over; `False`
+  means `already_sent`. A failed send calls `release`. Keys are
+  `kickoff:owner`, `kickoff:manager`, `weekly:<week>:owner`,
+  `weekly:<week>:manager`. **With no `claim` there is no once-only guarantee.**
+
+Outcomes: `off`, `sent`, `already_sent`, `partial`, `failed`, `no_recipient`
+for the call; per reader also `not_eligible` and `no_manager`.
+
+## The weekly update
+
+`app/services/run_notice_template.py:47` (WEEKLY_PROMISE) is the sentence both
+kickoff mails carry. `app/services/run_weekly_digest.py:170` (send_weekly) is
+what keeps it, and a test fails if the sentence exists without the sender.
+
+- **When.** `app/services/run_weekly_digest.py:79` (week_due): week N ends
+  N x 7 days after the run started. The latest finished week not yet sent is
+  due, so a sweep that missed three weeks sends one update. No week ending
+  after `ends_at` is due.
+- **Who.** The kickoff's readers, through the same `deliver`.
+- **What.** `app/services/run_weekly_digest.py:96` (counts_for): counts for
+  one strategy, filtered by the strategy and by its owner in every query
+  (R-C4). Two are for the week (leads added, messages sent); six are where
+  things stand now. Counts passed in by the caller go through the same
+  whitelist, `app/services/run_weekly_digest.py:62` (COUNT_KEYS).
+
+## Logging (R-S1)
+
+Run id, strategy id, reader's role, outcome, and an exception's type. Never an
+address, a name, a subject, a body or an exception's text. Asserted over
+`caplog` and structlog's capture together (M-108).
+
+## Limitations and open decisions
+
+- **Not wired.** No flag, task, beat entry or call site exists yet.
+- **No stored claim.** Once-per-run holds only when the integrator supplies a
+  durable `claim`.
+- **The figures are the strategy's, not one run's.** No row records which run
+  added a lead, so the update says so in its own text.
+- **"Until it ends" is the caller's `ends_at`.** A run record finishes within
+  minutes of starting; if that is passed as `ends_at`, no weekly update is
+  ever due. Per run or per strategy is still the owner's question (P2-A5).
+- **One manager is mailed** when a workspace has several.
+- **Current-status counts move.** "Leads verified and waiting now" is a
+  reading at send time, not a total for the week.
+- **These mails pass no send cap, approval or review queue** (P2-A6 is open).
+- Not sent through any real provider (R-S6).
+
+## Tests
+
+`python3 -m pytest tests/test_run_notice.py tests/test_run_weekly_digest.py -q`
+(19 and 13 tests).
