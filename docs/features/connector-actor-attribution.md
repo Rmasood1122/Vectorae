@@ -118,3 +118,27 @@ do not reconcile and are worth a look, being the same family of confusion.
 MEMORY.md is at its 150-line budget, so the durable facts above live here and
 in the register row until the `memory: prune` PR the file's own header asks for
 has run.
+
+## Amended 2026-12-13: the gate reads the sequence grant
+
+Sequence permissions (`docs/features/sequence-permissions.md`, #440) merged to
+`master` while this change was on its branch, and the merge kept both halves
+without reconciling them: the gate above still called
+`rbac.enforce(ctx.role, "POST", "/")`, with no path and no grant, so a viewer
+an owner had granted `can_manage_sequences` was refused here before the tool's
+own `require_can_manage_sequences` could admit them. REST admits that person
+(`rbac.enforce(..., can_manage_sequences=True)` on a sequence path), so the
+connector and REST disagreed again.
+
+`tool_call` now takes `rbac_path` (default `"/"`) and passes the grant. The two
+sequence tools pass `"/sequences"`; `run_outbound_in_workspace` keeps `"/"`, so
+a granted viewer still cannot run a pipeline. A member refused at this gate on
+a sequence tool is told both things: the role's own refusal and the grant that
+would lift it.
+
+**Open:** `tests/mcp/test_connector_actor_attribution.py` was written before
+#440 and four of its tests still assume an ungranted sdr may enrol and that an
+enrolment succeeds on an unverified strategy. Both are now refused by design
+and pinned the other way in `tests/mcp/test_workspace_operations_tools.py`, so
+those four fail until the file's setup is brought in line; a refusal at this
+gate also writes no audit row.
