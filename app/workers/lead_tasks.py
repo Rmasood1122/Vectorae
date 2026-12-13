@@ -1247,6 +1247,47 @@ def _retries_exhausted(task) -> bool:
 #: stuck-lead-search.md derives the stalled window's headroom from it).
 STAGE_RETRY_COUNTDOWN_SECONDS = 30
 
+#: Extra seconds added to the provider's circuit-breaker cooldown before a
+#: stage that the breaker stopped is retried, so the retry lands after the
+#: breaker may close rather than inside the cooldown.
+BREAKER_RETRY_MARGIN_SECONDS = 30
+
+
+def _retry_countdown(exc: Exception) -> int:
+    """How long to wait before retrying a stage that raised `exc`.
+
+    A flat 30 s is right for a transient fault of our own, and WRONG for a
+    provider the circuit breaker has stopped: the breaker stays open for
+    `circuit_cooldown_seconds` (300), so three 30 s retries spend the whole
+    budget -- 90 s -- inside the cooldown, every attempt failing instantly
+    with the same error, and the batch is then marked FAILED. That is how one
+    Hunter 429 on 2026-11-23 left 424 leads stranded at `enriched` and their
+    batches dead (GAP-LV-18, M-90).
+
+    The verify and find stages learned to stop cleanly on an open breaker, but
+    `source`, `enrich`, `qualify` and `finalize` have no provider-error branch
+    at all, so for them the exception still reaches `_run_stage`. Deciding the
+    countdown HERE covers every stage, including a stage added later, rather
+    than asking each one to remember (M-89's lesson about hand-maintained
+    per-module lists).
+
+    `CircuitOpenError` is not an `ExternalAPIError` -- separate base classes in
+    `app/integrations/plumbing.py` -- so both are named. `RateLimitExceeded`
+    is the fault that OPENS the breaker, and retrying it sooner than the
+    cooldown is what trips it again.
+    """
+    if isinstance(exc, (CircuitOpenError, RateLimitExceeded)):
+        from app.config import settings  # noqa: PLC0415
+
+        # `CircuitOpenError` carries the breaker's OWN remaining cooldown, so
+        # a breaker half-way through it is not waited out twice. Nothing else
+        # does, hence the configured cooldown as the floor.
+        remaining = getattr(exc, "retry_in_seconds", None)
+        cooldown = (int(remaining) if isinstance(remaining, (int, float))
+                    else int(settings.circuit_cooldown_seconds))
+        return cooldown + BREAKER_RETRY_MARGIN_SECONDS
+    return STAGE_RETRY_COUNTDOWN_SECONDS
+
 #: What a stage task returns for a batch a person cleared (see _stage_may_run).
 SKIPPED_CLEARED = "cleared"
 
@@ -1338,7 +1379,7 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
         logger.exception("lead stage failed for batch %s — %s", batch_id,
                          "retries exhausted, batch FAILED" if exhausted
                          else "will retry/resume")
-        raise task.retry(exc=exc, countdown=STAGE_RETRY_COUNTDOWN_SECONDS)
+        raise task.retry(exc=exc, countdown=_retry_countdown(exc))
     finally:
         session.close()
 
