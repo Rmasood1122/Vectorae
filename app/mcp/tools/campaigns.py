@@ -21,13 +21,16 @@ gate, daily send approval included.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
 from pydantic import Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.rate_limiting import enforce_rate_limit
-from app.db.models import FlowType
+from app.db.models import FlowType, Workspace
 from app.mcp import scopes
 from app.mcp.context import ToolCall, http_detail, tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
@@ -93,6 +96,39 @@ def audit(call: ToolCall, tool: str, *, target_type: str, target_id, outcome: st
                           user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
                           target_type=target_type, target_id=target_id, details=details)
     call.db.commit()
+
+
+def resolve_same_workspace_permission(db: Session, call: ToolCall, *,
+                                      owner_user_id) -> ToolCall:
+    """Re-resolves `call.role`/`call.can_manage_sequences` for a tool that
+    takes no `workspace_id` (sequence_ops.py).
+
+    `tool_call()` gives such a tool no way to know which workspace the
+    target belongs to, so it assumes the caller acts on their own data and
+    defaults to owner/True (app/mcp/context.py). But a sequence's strategy
+    is reached through `crm_service.owned_strategy`/`_owned_sequence`,
+    which lets ANY workspace member through -- a tenant check (R-C4), not
+    an RBAC one -- so a team member acting on another user's sequence kept
+    that owner default unconditionally and `require_can_manage_sequences`
+    had nothing real to check (the connector half of GAP-OUT-16: "team
+    members act as the owner"). Skip the re-resolution only when the actor
+    truly is the resource's own owner; otherwise look up their real role in
+    that owner's workspace and fail closed (viewer/no grant) if no
+    workspace or membership is found.
+    """
+    if call.actor is None or call.actor.id == owner_user_id:
+        return call
+    from app.services import workspaces  # noqa: PLC0415
+
+    ws = db.execute(select(Workspace).where(
+        Workspace.owner_user_id == owner_user_id)).scalar_one_or_none()
+    if ws is None:
+        return dataclasses.replace(call, role="viewer", can_manage_sequences=False)
+    try:
+        ctx = workspaces.resolve(db, call.actor, str(ws.id))
+    except HTTPException:
+        return dataclasses.replace(call, role="viewer", can_manage_sequences=False)
+    return dataclasses.replace(call, role=ctx.role, can_manage_sequences=ctx.can_manage_sequences)
 
 
 def require_can_manage_sequences(call: ToolCall, tool: str, *, target_id) -> None:
