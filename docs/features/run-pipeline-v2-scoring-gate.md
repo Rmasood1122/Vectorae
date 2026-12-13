@@ -25,42 +25,67 @@ change, so `app/services/scoring_gate.py` (enabled) treats the unknown key as of
 | `title` | 15 | `Lead.title` | owner or chief 15, director 12, manager 8, any other title 5 |
 | `industry` | 15 | `Lead.ai_score_factors["industry_match"]` | industry match 15, company-words match 11, known mismatch 0 |
 | `fpta` | 25 | `Lead.fpta_fit`, `fpta_problem`, `fpta_timing`, `fpta_access` and each dimension's evidence flag in `Lead.fpta_reasons_json` | 25 x the weighted sum of measured dimensions / 100, rounded down |
-| `live_evidence` | 15 | un-fixed `lead_evidence` rows, newest `observed_at` per kind | problem fresh 10 or stale 3, plus timing signal fresh 5 or stale 1 |
+| `live_evidence` | 15 | unsolved `lead_evidence` rows: per kind, the last time it was seen unsolved | fresh problem 10, plus fresh timing signal 5; stale scores 0 |
 
 The maximum is 95 and the pass threshold is 50. The maximum is not 100 because a sixth rule
-worth 5 was removed (see "Owner decision" below) and the remaining weights were left as
-chosen rather than re-scaled. A problem is kind `pain` or `website_problem`; a timing signal is
-`hiring_signal`, `funding` or `news`; `tech_stack` earns nothing. Fresh means observed 180
-days before `now` or later.
+worth 5 was removed (see "The owner's decisions" below) and the remaining weights were left
+as chosen rather than re-scaled. A problem is kind `pain` or `website_problem`; a timing
+signal is `hiring_signal`, `funding` or `news`; `tech_stack` earns nothing. Fresh means seen
+unsolved strictly under 90 days before `now` -- the owner's window, read from
+`app/services/pain_freshness.py` (FRESH_WINDOW_DAYS), not a number kept here.
 
-**Every weight, the threshold and the 180 days are chosen, not measured.** No meeting has
-been booked through this system (GAP-PRICE-04), so there is no outcome to fit them to. They
-are named constants in `app/services/scoring_gate.py` (PASS_THRESHOLD).
+**Every weight and the threshold are chosen, not measured.** No meeting has been booked
+through this system (GAP-PRICE-04), so there is no outcome to fit them to. They are named
+constants in `app/services/scoring_gate.py` (PASS_THRESHOLD). The 90 days is the owner's.
 
-## Owner decision: the company's own site and scoring
+## The owner's decisions, 2026-12-13
 
-A standing decision is that the reader's stored record of a company's site feeds **no
-score and no prompt** (`docs/features/lead-website-reader.md`,
-`docs/features/run-pipeline-v2-website-stage.md`). It is pinned by
-`tests/test_lead_website.py::TestPromptContext::test_it_is_wired_into_no_prompt_and_no_score`,
-which fails when any module in `app/` other than the reader and its two workers names the
-reader. The first build of this gate had a `website` rule (5 points when the site had been
-read). It broke that decision and was removed; the gate now reads nothing from that record
-(`tests/test_scoring_gate.py`, test_the_stored_site_record_feeds_no_rule).
+Typed by the owner on 2026-12-13; neither is an agent's choice.
 
-Using the site's read status, or what the reader found, in a score is the owner's call:
+**1. Website findings count toward the score.** A problem found on a lead's site scores
+through the `live_evidence` rule: `website_problem` is one of the problem kinds, worth 10
+when fresh. It gets there **only** as a dated, sourced row in `lead_evidence`, written by
+`app/services/website_problems.py` (reconcile). The gate does **not** read the website
+reader's stored record (`enrichment_json["website"]`), and the reader's own guard test
+(`tests/test_lead_website.py`, test_it_is_wired_into_no_prompt_and_no_score) still fails if
+any scoring module names the reader; that test is unchanged. The first build of this gate
+had a sixth rule that read the record's status (5 points); it stays removed, which is why
+the maximum is 95. The path is pinned end to end by
+`tests/test_run_pipeline_v2_cross_module.py`
+(test_a_website_finding_counts_toward_the_score_through_its_evidence_row).
 
-1. **Keep the decision.** The gate stays at five rules and 95 points. Nothing to do.
-2. **Reverse it.** Restore a rule that reads the record and consciously change that guard
-   test in the same change, naming the requirement that changed (R-G2, M-62).
+**2. An asserted title "Owner" keeps full title points.** Open-data sources carry no job
+title, and `app/services/lead_source_catalog.py` (ASSUMED_OWNER_TITLE) writes "Owner" on a
+row that names a contact. The `title` rule scores it as it scores a sourced owner: 15. The
+gate cannot tell the two apart and, by this decision, is not asked to. Pinned by
+`tests/test_run_pipeline_v2_cross_module.py`
+(test_the_asserted_owner_title_keeps_full_title_points).
 
-**One path already reaches the gate, and the guard does not cover it.** The `live_evidence`
-rule reads un-fixed `lead_evidence` rows, and one of the kinds it scores as a problem is
-`website_problem` (up to 10 points when fresh). That is a dated, sourced observation in its
-own table, not the reader's record, so the guard test stays green. Nothing in `app/` writes
-a `website_problem` row today as far as this change checked, so the path is open and
-unused. If the owner's decision is meant to cover it too, remove `website_problem` from
-`app/services/scoring_gate.py` (PROBLEM_KINDS).
+## One freshness rule, shared with the freshness reader
+
+The gate has no window of its own. Whether an observation is fresh, stale or solved is
+decided by `app/services/pain_freshness.py` (classify), which the gate imports and calls
+twice: when it reads the rows (`app/services/scoring_gate.py` (inputs_from)) and when the
+rule runs on its recorded inputs (`app/services/scoring_gate.py` (rule_live_evidence)).
+
+| Question | Answer, for both modules |
+|---|---|
+| Fresh | seen unsolved **strictly under 90 days** before `now` (89 days fresh, 90 not) |
+| Aged from | the last time it was seen unsolved (`detail_json["last_seen_at"]` when usable), else `observed_at` |
+| Solved | `fixed_at` is set, **or** its source reports it closed (`detail_json["still_open"]` is false). Not live evidence; left out of `newest` and `live_count` |
+| Stale | scores **nothing** (it scored 3 and 1 before) |
+
+Before this the gate called 180 days fresh, scored a closed job post as a fresh timing
+signal and gave stale evidence points, so a lead the freshness reader held back could be
+scored as having a live problem. `VERSION` is 2 for this change.
+
+**The kinds are one list.** `app/services/pain_freshness.py` (PAIN_KINDS) says what a pain
+is; `app/services/scoring_gate.py` (PROBLEM_KINDS) is derived from it. One kind is
+deliberately **both**: `hiring_signal` is a pain for the freshness reader (a fresh, open
+vacancy moves a lead forward) and, for the gate's points, a timing signal worth 5 rather
+than a problem worth 10. That overlap is named, `app/services/scoring_gate.py`
+(PAIN_AND_TIMING_KINDS), and a test fails if either list changes without the other.
+`funding` and `news` are timing signals and not pains; `tech_stack` is neither.
 
 ## How an unknown is treated
 
@@ -125,6 +150,9 @@ rows from a caller that already holds them.
 - `industry_match` is 0.5 both when the lead has no industry and when the strategy
   declares none; the gate cannot tell the two apart.
 - An open-data lead's asserted title "Owner" earns the full 15 points like a sourced one.
+  That is the owner's decision of 2026-12-13 (above), not an oversight.
+- A stored breakdown with `version` 1 was made by the 180-day rule and does not pass
+  `recompute` under version 2. Nothing stores a breakdown yet.
 - At most the 200 newest live evidence rows are read
   (`app/services/lead_evidence.py` (live_for_lead)).
 - Tests are offline on SQLite (`tests/test_scoring_gate.py`); the file is not sealed

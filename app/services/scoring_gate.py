@@ -28,6 +28,14 @@ database, and both find the lead through `crm_service.owned_leads_select`
 exist. `inputs_from` and `evaluate` read nothing; they take a lead the caller
 already holds.
 
+ONE FRESHNESS RULE. Whether an observation is fresh, stale or solved is decided
+by `pain_freshness.classify` and nowhere else: this module imports it and
+calls it, both when it reads the rows (`inputs_from`) and when a rule runs on
+its recorded inputs (`rule_live_evidence`). It holds no window of its own, so
+the gate and the freshness reader cannot disagree about a lead. A row that
+reader calls `solved` -- seen fixed, or reported closed by its source -- is
+not live evidence here; a row it calls `stale` scores nothing.
+
 NOTHING PERSONAL IN A BREAKDOWN. The recorded inputs hold a status, a job
 title, scores, dates and counts -- never an address, a name, a phone number or
 an evidence row's text (R-S5).
@@ -38,16 +46,26 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from app.db.models import Lead, LeadEvidence, LeadStatus, User
-from app.services import crm_service, fpta_scoring, lead_evidence, lead_scoring, system_settings
+from app.services import (
+    crm_service,
+    fpta_scoring,
+    lead_evidence,
+    lead_scoring,
+    pain_freshness,
+    system_settings,
+)
 
 #: The breakdown's shape. Raise it when a rule, a weight or the threshold
 #: changes, so a stored breakdown says which gate produced it.
-VERSION = 1
+#: 2: the live-evidence rule takes its freshness from `pain_freshness.classify`
+#: (strictly under 90 days, aged from the last unsolved sighting, source-closed
+#: rows excluded) and stale evidence scores nothing. Was 180 days, 3 and 1.
+VERSION = 2
 
 #: The switch a future caller reads. Not registered in
 #: `system_settings.DEFAULTS` by this change, so `enabled` reads it
@@ -74,9 +92,12 @@ MAX_TITLE = 15
 MAX_INDUSTRY = 15
 MAX_FPTA = 25
 MAX_EVIDENCE = 15
-#: 95, not 100: a sixth rule worth 5 read the stored record of the company
-#: site and was removed, because a standing decision is that that record feeds
-#: no score (docs/features/run-pipeline-v2-scoring-gate.md, "Owner decision").
+#: 95, not 100: a sixth rule worth 5 read the website reader's stored record
+#: and was removed, because that RECORD feeds no score (the reader's own
+#: guard test pins it). The owner's decision of 2026-12-13 is that
+#: website FINDINGS do count -- as dated `website_problem` rows in
+#: `lead_evidence`, scored by the live-evidence rule, never read off the
+#: record (docs/features/run-pipeline-v2-scoring-gate.md).
 #: The other weights were left as chosen rather than re-scaled to hide the gap.
 MAX_TOTAL = MAX_EMAIL + MAX_TITLE + MAX_INDUSTRY + MAX_FPTA + MAX_EVIDENCE
 
@@ -87,15 +108,27 @@ EMAIL_FLAGGED_POINTS = 10          # a risky address: reachable, not safely
 
 INDUSTRY_COMPANY_POINTS = 11       # matched on the company's own words, not its industry
 
-#: A live observation this many days old or newer is fresh. Chosen, not
-#: measured; `lead_evidence` itself holds no freshness rule.
-EVIDENCE_FRESH_DAYS = 180
-PROBLEM_KINDS = (lead_evidence.PAIN, lead_evidence.WEBSITE_PROBLEM)
+#: NOT a second window: the owner's "< 90 days", read from the one module
+#: that owns it. Kept as a name so a reader of this file finds the number.
+EVIDENCE_FRESH_DAYS = pain_freshness.FRESH_WINDOW_DAYS
+
+# Which kinds earn which points. ONE list of what a pain is --
+# `pain_freshness.PAIN_KINDS` -- and this module derives from it.
+#
+# `hiring_signal` is DELIBERATELY BOTH: for `pain_freshness` it is a pain (a
+# fresh, open vacancy is a reason to move a lead forward), and for this gate's
+# POINTS it is a timing signal (5, beside funding and news) rather than a
+# problem (10), because a vacancy says "now" more than it says "broken".
+# `PAIN_AND_TIMING_KINDS` names that overlap so it is a stated fact and not a
+# drift; tests/test_run_pipeline_v2_cross_module.py pins all three tuples.
 TIMING_KINDS = (lead_evidence.HIRING_SIGNAL, lead_evidence.FUNDING, lead_evidence.NEWS)
+PROBLEM_KINDS = tuple(k for k in pain_freshness.PAIN_KINDS if k not in TIMING_KINDS)
+PAIN_AND_TIMING_KINDS = tuple(k for k in pain_freshness.PAIN_KINDS if k in TIMING_KINDS)
 PROBLEM_FRESH_POINTS = 10
-PROBLEM_STALE_POINTS = 3
 TIMING_FRESH_POINTS = 5
-TIMING_STALE_POINTS = 1
+#: What `pain_freshness` calls stale scores NOTHING: the owner's complaint is
+#: exactly a pain "3 -5 years old and already fixed" being counted.
+STALE_POINTS = 0
 
 #: `lead_scoring.industry_match` answers exactly this when it had nothing to
 #: compare (no industry on the lead, or none declared by the ICP).
@@ -232,37 +265,60 @@ def _moment(value) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _newest_age(newest: dict, kinds: tuple[str, ...], as_of: datetime) -> timedelta | None:
-    ages = []
+@dataclass(frozen=True)
+class _Sighting:
+    """The least `pain_freshness.classify` reads, rebuilt from ONE recorded
+    stamp so a rule can be run again on a stored breakdown. Never solved: a
+    solved row is left out when the inputs are read (`inputs_from`)."""
+    observed_at: datetime
+    fixed_at: None = None
+    detail_json: None = None
+
+
+def _freshest(newest: dict, kinds: tuple[str, ...],
+              as_of: datetime) -> tuple[bool, int] | None:
+    """(is it fresh, age in days) for the best-placed of `kinds`, or None when
+    none has a date the freshness rule can age. The verdict is
+    `pain_freshness.classify`'s, looked up on the module at call time."""
+    fresh: list[int] = []
+    stale: list[int] = []
     for kind in kinds:
         seen = _moment(newest.get(kind))
-        # Dated after the moment of scoring: not an observation of the past,
-        # so it is not counted either way.
-        if seen is not None and seen <= as_of:
-            ages.append(as_of - seen)
-    return min(ages) if ages else None
+        if seen is None:
+            continue
+        got = pain_freshness.classify(_Sighting(seen), now=as_of)
+        if got.verdict == pain_freshness.FRESH_UNSOLVED:
+            fresh.append(got.age_days or 0)
+        elif got.verdict == pain_freshness.STALE:
+            stale.append(got.age_days or 0)
+        # future-dated or undated: not an observation that can be aged.
+    if fresh:
+        return True, min(fresh)
+    if stale:
+        return False, min(stale)
+    return None
 
 
 def rule_live_evidence(inputs: dict) -> Outcome:
-    """Observations in `lead_evidence` not yet seen to be fixed: the newest
-    problem and the newest timing signal, by age at `as_of`."""
+    """Unsolved observations in `lead_evidence`: for the problem kinds and for
+    the timing kinds, the most recent sighting, judged fresh or stale by
+    `pain_freshness.classify` at `as_of`. Fresh scores; stale scores nothing
+    and says so."""
     as_of = _moment(inputs.get("as_of"))
     newest = inputs.get("newest")
     newest = newest if isinstance(newest, dict) else {}
     if as_of is None:
         return 0, False, "No scoring moment recorded: evidence cannot be aged"
-    fresh = timedelta(days=EVIDENCE_FRESH_DAYS)
     points, parts = 0, []
-    problem = _newest_age(newest, PROBLEM_KINDS, as_of)
-    if problem is not None:
-        is_fresh = problem <= fresh
-        points += PROBLEM_FRESH_POINTS if is_fresh else PROBLEM_STALE_POINTS
-        parts.append(f"live problem, {'fresh' if is_fresh else 'stale'} ({problem.days} days)")
-    timing = _newest_age(newest, TIMING_KINDS, as_of)
-    if timing is not None:
-        is_fresh = timing <= fresh
-        points += TIMING_FRESH_POINTS if is_fresh else TIMING_STALE_POINTS
-        parts.append(f"timing signal, {'fresh' if is_fresh else 'stale'} ({timing.days} days)")
+    for label, kinds, worth in (("live problem", PROBLEM_KINDS, PROBLEM_FRESH_POINTS),
+                                ("timing signal", TIMING_KINDS, TIMING_FRESH_POINTS)):
+        found = _freshest(newest, kinds, as_of)
+        if found is None:
+            continue
+        is_fresh, days = found
+        points += worth if is_fresh else STALE_POINTS
+        parts.append(f"{label}, fresh ({days} days)" if is_fresh
+                     else f"{label}, stale ({days} days, not counted)")
     if not parts:
         if newest:
             return 0, False, "Live evidence on file, none of a kind and date this rule scores"
@@ -280,7 +336,8 @@ RULES: tuple[Rule, ...] = (
          "Lead.fpta_fit/problem/timing/access and each dimension's evidence flag "
          "in Lead.fpta_reasons_json", rule_fpta),
     Rule(RULE_EVIDENCE, MAX_EVIDENCE,
-         "live lead_evidence rows: newest observed_at per kind", rule_live_evidence),
+         "unsolved lead_evidence rows: per kind, the most recent sighting of it "
+         "still unsolved (pain_freshness.classify)", rule_live_evidence),
 )
 _BY_ID = {rule.rule_id: rule for rule in RULES}
 
@@ -313,16 +370,34 @@ def inputs_from(lead: Lead, live_evidence: list[LeadEvidence], now: datetime) ->
     """What each rule reads, for a lead the caller already holds.
 
     `live_evidence` is `lead_evidence.live_for_lead`'s answer for this lead.
-    Reads no table and changes nothing."""
+    Reads no table and changes nothing.
+
+    Each row is put to `pain_freshness.classify`. One it calls `solved` (seen
+    fixed, or `still_open` False from its source) is NOT live: it is left out
+    of `newest` and of `live_count`. For the rest, the stamp recorded per kind
+    is the date that rule aged the row from -- the last time it was seen
+    unsolved, which for a re-sighted website problem is later than its
+    `observed_at`. A dated row is preferred to a future-dated one."""
     status = lead.status.value if isinstance(lead.status, LeadStatus) else lead.status
     factors = lead.ai_score_factors if isinstance(lead.ai_score_factors, dict) else {}
     reasons = lead.fpta_reasons_json if isinstance(lead.fpta_reasons_json, dict) else {}
 
-    newest: dict[str, str] = {}
+    dated: dict[str, datetime] = {}
+    undatable: dict[str, datetime] = {}
+    live_count = 0
     for row in live_evidence:
-        stamp = _stamp(row.observed_at)
-        if row.kind not in newest or stamp > newest[row.kind]:
-            newest[row.kind] = stamp
+        got = pain_freshness.classify(row, now=now)
+        if got.verdict == pain_freshness.SOLVED:
+            continue
+        live_count += 1
+        if got.seen_at is None:
+            continue                      # no date anybody stands behind
+        ages = got.verdict in (pain_freshness.FRESH_UNSOLVED, pain_freshness.STALE)
+        into = dated if ages else undatable
+        if row.kind not in into or got.seen_at > into[row.kind]:
+            into[row.kind] = got.seen_at
+    chosen = {**undatable, **dated}
+    newest = {kind: _stamp(chosen[kind]) for kind in sorted(chosen)}
 
     return {
         RULE_EMAIL: {"status": status, "has_email": bool((lead.email or "").strip())},
@@ -332,7 +407,7 @@ def inputs_from(lead: Lead, live_evidence: list[LeadEvidence], now: datetime) ->
             name: {"score": getattr(lead, f"fpta_{name}"),
                    "evidence": _dimension_evidence(name, reasons.get(name))}
             for name in fpta_scoring.DIMENSIONS}},
-        RULE_EVIDENCE: {"as_of": _stamp(now), "live_count": len(live_evidence),
+        RULE_EVIDENCE: {"as_of": _stamp(now), "live_count": live_count,
                         "newest": newest},
     }
 
