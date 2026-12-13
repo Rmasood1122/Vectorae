@@ -243,13 +243,29 @@ class TestCeilingsVersusPlans:
     def test_the_per_run_ceiling_is_the_size_the_worker_is_known_to_carry(self):
         assert ltm.PER_RUN_CEILING == lead_tasks.AUTO_DISCOVERY_LEADS_PER_RUN
 
-    def test_the_ceiling_can_carry_three_times_the_largest_storable_target(self):
-        finite = [p["max_leads_per_strategy"] for p in plans.PLANS.values()
-                  if p["max_leads_per_strategy"] != -1]
-        largest_target = max([*finite, lead_target.ABSOLUTE_MAX])
+    def test_the_ceiling_carries_three_times_the_owners_target(self):
+        """Requirement changed 2026-12-13 (owner decision, on master in
+        `app/core/plans.py`): Growth sells a 100,000 target and Scale 10,000,000.
+        This used to assert the worker could carry 3x the LARGEST storable
+        target; it cannot (336,000 a month), and raising PER_RUN_CEILING is a
+        worker-memory decision (M-38), not a test edit. What is pinned now: the
+        owner's stated 90,000 target fits at 3x, and the true capacity is a
+        number a reader can see."""
         shortest_month = 28
         capacity = ltm.PER_RUN_CEILING * ltm.RUNS_PER_DAY * shortest_month
-        assert capacity >= ltm.SOURCING_MULTIPLIER * largest_target
+        assert capacity == 336_000
+        assert capacity >= ltm.SOURCING_MULTIPLIER * 90_000
+
+    def test_a_plan_sells_more_than_the_worker_can_carry_and_it_is_said(
+            self, db_session):
+        """A Scale target above capacity / 3 is not refused and not hidden: the
+        plan names the throughput shortfall."""
+        limit = plans.get_plan(m.PlanTier.SCALE.value)["max_leads_per_strategy"]
+        capacity = ltm.PER_RUN_CEILING * ltm.RUNS_PER_DAY * 31
+        assert ltm.SOURCING_MULTIPLIER * limit > capacity
+        user = _owner(db_session, "scale-cap@leadpilot.dev", m.PlanTier.SCALE)
+        strategy = _strategy(db_session, user, limit)
+        assert ltm.SHORT_THROUGHPUT in _plan(db_session, strategy, user).shortfalls
 
     @pytest.mark.parametrize("tier", [t for t in m.PlanTier
                                       if plans.get_plan(t.value)["max_leads_per_strategy"] != -1])
