@@ -1,5 +1,7 @@
 """The strategy audit panel (run-pipeline-v2 P14): two auditor passes over one
-strategy's own rows, every three days, one plain report, nothing executed.
+strategy's own rows, every three days, one plain report. By default nothing
+is executed; with `actions_enabled=True` it may pause a campaign and nothing
+else (owner decision 2026-12-13).
 
 Offline and deterministic (R-G6): `now` is injected and every timestamp a
 count depends on is pinned on the row (M-69). Synthetic data only (R-S5).
@@ -539,15 +541,165 @@ def test_the_panel_proposes_and_changes_nothing(db_session, tenant):
     assert all(contract.ACTIONS[c] is a for c, a in zip(codes, result.proposed_actions))
 
 
-def test_actions_enabled_defaults_off_and_switching_it_on_is_refused(db_session, tenant):
+def test_actions_enabled_defaults_off_and_off_writes_nothing_at_all(db_session, tenant):
+    """REQUIREMENT CHANGED 2026-12-13 (M-62). This test used to assert that
+    `actions_enabled=True` raised ActionExecutionNotBuilt. The owner has since
+    decided the audit may act by itself ONLY to pause a campaign, so True is
+    now accepted (TestTheAuditMayPauseAndNothingElse). What is kept, and
+    tightened to every table: the default is False, and False writes nothing."""
     import inspect
 
     assert inspect.signature(audit_panel.run_panel).parameters["actions_enabled"].default \
         is False
-    before = _snapshot(db_session, tenant)
-    with pytest.raises(contract.ActionExecutionNotBuilt):
+    before = _every_row(db_session)
+    result = _run(db_session, tenant)
+    explicit = _run(db_session, tenant, actions_enabled=False)
+    assert _every_row(db_session) == before
+    assert result.executed_actions == explicit.executed_actions == []
+    assert result.failed_actions == []
+    assert "This audit changed nothing" in result.text
+
+
+def _every_row(db) -> dict:
+    """Every row of every table, as text. Nothing can be written unseen."""
+    from sqlalchemy import select
+
+    db.expire_all()
+    return {table.name: sorted(repr(tuple(row)) for row in db.execute(select(table)).all())
+            for table in m.Base.metadata.sorted_tables}
+
+
+class TestTheAuditMayPauseAndNothingElse:
+    """Owner decision 2026-12-13: the audit may act by itself only to PAUSE a
+    campaign (reversible, protective). The other four stay proposals."""
+
+    def test_exactly_one_campaign_state_change_and_nothing_else_is_written(
+            self, db_session, tenant, queued_jobs):
+        before = _every_row(db_session)
+        result = _run(db_session, tenant, actions_enabled=True)
+        after = _every_row(db_session)
+
+        changed = {name for name in before if before[name] != after[name]}
+        assert changed == {"strategies"}, changed
+        assert len(before["strategies"]) == len(after["strategies"]) == 1
+        strategy = db_session.get(m.Strategy, tenant["strategy"].id)
+        assert strategy.campaign_state == "paused_manual"
+        assert strategy.campaign_pause_reason == audit_panel.actions.PAUSE_REASON
+        assert result.executed_actions == ["pause_campaign"] and result.failed_actions == []
+        # the existing control's own outbound-webhook event, once, to the owner
+        assert [(user, event) for user, event, _ in queued_jobs["events"]] == [
+            (str(tenant["user"].id), "campaign_paused")]
+
+    def test_it_pauses_through_the_existing_control(self, db_session, tenant, monkeypatch):
+        from app.services import campaign_control
+
+        calls = []
+        real = campaign_control.pause
+
+        def spy(db, strategy, owner):
+            calls.append((strategy.id, owner.id, strategy.campaign_state))
+            return real(db, strategy, owner)
+
+        monkeypatch.setattr(campaign_control, "pause", spy)
         _run(db_session, tenant, actions_enabled=True)
-    assert _snapshot(db_session, tenant) == before
+        assert calls == [(tenant["strategy"].id, tenant["user"].id, "active")]
+
+    def test_the_other_four_stay_proposals(self, db_session, tenant):
+        result = _run(db_session, tenant, actions_enabled=True)
+        proposed = [a.code for a in result.proposed_actions]
+        assert "pause_campaign" in proposed, "what was done is still named"
+        assert {"clear_stalled_search", "review_held_messages"} <= set(proposed)
+        assert result.executed_actions == ["pause_campaign"]
+        # nothing they would have touched moved
+        assert db_session.get(m.LeadBatch, tenant["stalled"].id).stage \
+            == m.BatchStage.FINDING_EMAILS
+        assert db_session.query(m.Message).filter_by(
+            status=m.MessageStatus.AWAITING_REVIEW).count() == 2
+
+    @pytest.mark.parametrize("code", ["clear_stalled_search", "resume_lead_verification",
+                                      "review_held_messages", "set_monthly_spend_cap"])
+    def test_no_other_action_can_be_executed(self, db_session, tenant, code):
+        before = _every_row(db_session)
+        with pytest.raises(contract.ActionExecutionNotBuilt):
+            audit_panel.actions.execute(db_session, tenant["strategy"].id,
+                                        tenant["user"].id, code)
+        assert _every_row(db_session) == before
+        assert audit_panel.actions.EXECUTABLE == ("pause_campaign",)
+
+    def test_an_unknown_action_is_refused(self, db_session, tenant):
+        with pytest.raises(ValueError):
+            audit_panel.actions.execute(db_session, tenant["strategy"].id,
+                                        tenant["user"].id, "delete_everything")
+
+    def test_the_report_says_what_was_done(self, db_session, tenant):
+        text = _run(db_session, tenant, actions_enabled=True).text
+        assert "WHAT THE AUDIT DID" in text
+        assert "Paused this campaign" in text
+        assert "This audit changed nothing" not in text
+        assert "paused sending for this strategy and changed nothing else" in text
+        assert "the audit did none of them" not in text
+        off = _run(db_session, build_tenant(db_session, "c")).text
+        assert "WHAT THE AUDIT DID" in off and "the audit did none of them" in off
+
+    def test_nothing_to_pause_means_nothing_is_done(self, db_session, queued_jobs):
+        quiet = build_tenant(db_session, "q", sent_in_window=12, bounced=0)
+        before = _every_row(db_session)
+        result = _run(db_session, quiet, actions_enabled=True)
+        assert "pause_campaign" not in [a.code for a in result.proposed_actions]
+        assert result.executed_actions == [] and _every_row(db_session) == before
+        assert queued_jobs["events"] == []
+
+    @pytest.mark.parametrize("state", ["paused_manual", "paused_bounce_rate", "stopped"])
+    def test_a_campaign_that_is_not_active_is_never_touched(self, db_session, tenant, state):
+        """Pausing a `stopped` campaign would overwrite a terminal state with
+        a resumable one."""
+        tenant["strategy"].campaign_state = state
+        tenant["strategy"].campaign_pause_reason = "synthetic earlier reason"
+        db_session.commit()
+        before = _every_row(db_session)
+        result = _run(db_session, tenant, actions_enabled=True)
+        assert result.executed_actions == [] and _every_row(db_session) == before
+        assert audit_panel.actions.execute(db_session, tenant["strategy"].id,
+                                           tenant["user"].id, "pause_campaign") is False
+        assert _every_row(db_session) == before
+
+    def test_another_accounts_strategy_cannot_be_paused(self, db_session, two_tenants):
+        mine, theirs = two_tenants
+        before = _every_row(db_session)
+        with pytest.raises(contract.StrategyNotFound):
+            audit_panel.run_panel(db_session, theirs["strategy"].id, mine["user"].id,
+                                  now=NOW, recipient=None, actions_enabled=True)
+        with pytest.raises(contract.StrategyNotFound):
+            audit_panel.actions.execute(db_session, theirs["strategy"].id,
+                                        mine["user"].id, "pause_campaign")
+        assert _every_row(db_session) == before
+        _run(db_session, mine, actions_enabled=True)
+        assert db_session.get(m.Strategy, theirs["strategy"].id).campaign_state == "active"
+
+    def test_a_pause_that_fails_is_reported_and_the_report_still_comes(
+            self, db_session, tenant, monkeypatch, caplog):
+        from app.services import campaign_control
+
+        def boom(db, strategy, owner):
+            raise RuntimeError("zq1.a@example.com could not be paused")
+
+        monkeypatch.setattr(campaign_control, "pause", boom)
+        with caplog.at_level(logging.DEBUG), structlog.testing.capture_logs() as events:
+            result = _run(db_session, tenant, actions_enabled=True)
+        assert result.executed_actions == [] and result.failed_actions == ["pause_campaign"]
+        assert "could NOT pause" in result.text and "still sending" in result.text
+        assert db_session.get(m.Strategy, tenant["strategy"].id).campaign_state == "active"
+        assert "example.com" not in caplog.text + repr(events) + result.text
+
+    def test_the_pause_is_logged_by_id_and_code_only(self, db_session, tenant, caplog):
+        with caplog.at_level(logging.DEBUG), structlog.testing.capture_logs() as events:
+            _run(db_session, tenant, actions_enabled=True)
+        done = [e for e in events if e["event"] == "audit_panel_action_executed"]
+        assert len(done) == 1 and done[0]["action"] == "pause_campaign"
+        assert done[0]["strategy_id"] == str(tenant["strategy"].id)
+        haystack = caplog.text + repr(events)
+        for needle in ("@example.com", "Zephyrine", "Marblewick"):
+            assert needle not in haystack
 
 
 def test_no_proposable_action_deletes_sends_resumes_approves_or_touches_compliance():
@@ -574,6 +726,17 @@ def test_a_paused_campaign_is_not_told_to_pause_again(db_session, tenant):
 
 
 def test_the_package_imports_no_send_path_delete_or_mail_module():
+    """REQUIREMENT CHANGED 2026-12-13 (M-62). The package used to import no
+    `campaign_control` and to make no session write at all. The owner has
+    since decided the audit may PAUSE a campaign, so ONE file, `actions.py`,
+    may import `campaign_control`, may call nothing on it but `pause`, and may
+    commit or roll back the session for that. Every other file, and every
+    other banned module and write, is held exactly as before."""
+    acting = "actions.py"
+    for node in ast.walk(ast.parse((PACKAGE / acting).read_text(encoding="utf-8"))):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "campaign_control"):
+            assert node.attr == "pause", f"{acting}:{node.lineno} uses .{node.attr}"
     banned = ("email_sender", "outreach_tasks", "sequence_engine", "campaign_control",
               "account_erasure", "lead_search_recovery", "lead_batch_resume", "send_review",
               "smtp_channel", "integrations", "workers", "run_recipients", "notifications",
@@ -588,10 +751,13 @@ def test_the_package_imports_no_send_path_delete_or_mail_module():
             elif isinstance(node, ast.ImportFrom):
                 names = [f"{node.module}.{a.name}" for a in node.names]
             for name in names:
-                assert not any(part in banned for part in name.split(".")), (path.name, name)
+                parts = [p for p in name.split(".")
+                         if not (path.name == acting and p == "campaign_control")]
+                assert not any(part in banned for part in parts), (path.name, name)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                assert node.func.attr not in writes or not _is_session(node.func.value), (
-                    path.name, node.lineno)
+                allowed_here = ("commit",) if path.name == acting else ()
+                assert (node.func.attr not in writes or node.func.attr in allowed_here
+                        or not _is_session(node.func.value)), (path.name, node.lineno)
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") in (
                     "insert", "update", "delete"):
                 raise AssertionError(f"{path.name}:{node.lineno} builds a write statement")
@@ -614,4 +780,7 @@ def test_the_spec_names_every_action_the_panel_can_propose_and_no_other():
     named = set(re.findall(r"^\| `([a-z_]+)` \| `app\.services\.", text, flags=re.MULTILINE))
     assert named == set(contract.ACTIONS)
     assert "seven files under `.claude/agents/`" in text      # not a runtime feature
-    assert "executes nothing" in text
+    # REQUIREMENT CHANGED 2026-12-13 (M-62): it was "executes nothing". The
+    # spec must now say both halves: off by default, and pause only.
+    assert "executes nothing" in text and "`actions_enabled`" in text
+    assert "only to pause a campaign" in text

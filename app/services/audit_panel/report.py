@@ -6,8 +6,11 @@ with or without a model. A model may only REWORD a finding, from the numbers
 handed to it, and `wording_ok` checks in code that every number in its text is
 one of those numbers; anything else keeps the rule's own sentence.
 
-READ-ONLY: nothing here writes a row, sends, pauses or deletes. Actions are
-proposed by name (contract.ACTIONS) for a person to take.
+READ-ONLY BY DEFAULT: nothing here writes a row, sends, pauses or deletes.
+Actions are proposed by name (contract.ACTIONS) for a person to take. With
+`actions_enabled=True` -- and only then -- `run_panel` hands a proposed
+`pause_campaign` to actions.py, which pauses through the existing control.
+No other proposal is ever executed.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from app.core.logging import get_logger
 from app.services import anthropic_client, usage_meter
 from app.services.audit_panel import (
     _scope,
+    actions,
     collectors_compliance,
     collectors_leads,
     collectors_sending,
@@ -41,7 +45,6 @@ from app.services.audit_panel.contract import (
     SEVERITIES,
     WARNING,
     WORDING_MODEL,
-    ActionExecutionNotBuilt,
     AuditPass,
     Facts,
     Finding,
@@ -443,13 +446,56 @@ def render(result: PanelReport) -> str:
             lines.append(f"  {AREA_TITLES[area]}:")
             lines += [f"    {_label(k, w)}: {_num(v)}" for k, v in facts.numbers.items()]
             lines += [f"    {_label(k, w)}: {v}" for k, v in facts.labels.items()]
-    lines += ["", "SUGGESTED NEXT STEPS (a person decides; the audit did none of them)"]
-    if not result.proposed_actions:
+    done = [ACTIONS[code] for code in result.executed_actions]
+    failed = [ACTIONS[code] for code in result.failed_actions]
+    lines += ["", "WHAT THE AUDIT DID"]
+    if not done and not failed:
+        lines.append("  Nothing.")
+    lines += [f"  - {_DONE[a.code]} {a.note}" for a in done]
+    lines += [f"  - {_NOT_DONE[a.code]}" for a in failed]
+    left = [a for a in result.proposed_actions if a not in done]
+    lines += ["", ("SUGGESTED NEXT STEPS (a person decides; the audit did none of them)"
+                   if not done else
+                   "SUGGESTED NEXT STEPS (a person decides; the audit did not do these)")]
+    if not left:
         lines.append("  None.")
-    lines += [f"  - {a.label}. {a.note}" for a in result.proposed_actions]
-    lines += ["", ("This audit changed nothing. It read this strategy's own numbers and wrote "
-                   "this report. It sent no message, paused nothing and deleted nothing.")]
+    lines += [f"  - {a.label}. {a.note}" for a in left]
+    if done:
+        closing = ("This audit paused sending for this strategy and changed nothing else. A "
+                   "person can resume it. It read this strategy's own numbers and wrote this "
+                   "report. It sent no message and deleted nothing.")
+    else:
+        closing = ("This audit changed nothing. It read this strategy's own numbers and wrote "
+                   "this report. It sent no message, paused nothing and deleted nothing.")
+    lines += ["", closing]
     return "\n".join(lines)
+
+
+# One sentence per action the panel may execute (actions.EXECUTABLE).
+_DONE = {actions.PAUSE_CAMPAIGN: "Paused this campaign."}
+_NOT_DONE = {actions.PAUSE_CAMPAIGN: (
+    "The audit could NOT pause this campaign: the pause failed. It is still sending. "
+    "A person should pause it now.")}
+
+
+def _act(db: Session, strategy_id, owner_id, proposed: list) -> tuple[list[str], list[str]]:
+    """Carry out the proposals the panel may execute -- `pause_campaign` and
+    no other. Returns (executed, failed) codes. Never raises: a failed action
+    is reported, and the report is still written."""
+    executed: list[str] = []
+    failed: list[str] = []
+    for action in proposed:
+        if action.code not in actions.EXECUTABLE:
+            continue                                  # stays a proposal for a person
+        try:
+            if actions.execute(db, strategy_id, owner_id, action.code):
+                executed.append(action.code)
+        except Exception as exc:  # noqa: BLE001 - the report must still be written
+            db.rollback()
+            failed.append(action.code)
+            logger.error("audit_panel_action_failed", action=action.code,
+                         strategy_id=str(strategy_id), error_type=type(exc).__name__)
+    return executed, failed
 
 
 def run_panel(db: Session, strategy_id, owner_id, *, now: datetime,
@@ -459,14 +505,17 @@ def run_panel(db: Session, strategy_id, owner_id, *, now: datetime,
     """Audit one strategy owned by `owner_id` and return the report.
 
     `recipient` is resolved by the caller. `use_model=True` lets a model
-    reword findings (two calls, one per pass). `actions_enabled` exists so a
-    later build can execute proposals; passing True today is refused. Give
-    this its own session: a failed collector rolls the session back.
+    reword findings (two calls, one per pass). Give this its own session: a
+    failed collector rolls the session back.
+
+    `actions_enabled` (default False: nothing is written). With True the
+    panel may do ONE thing by itself: when its findings propose
+    `pause_campaign`, it pauses the campaign through the existing
+    `campaign_control.pause` (actions.py), which commits `db`, and names it
+    in `executed_actions` and the report text. No other proposal is ever
+    executed, and a pause that fails is in `failed_actions`.
 
     Raises StrategyNotFound for a strategy `owner_id` does not own."""
-    if actions_enabled:
-        raise ActionExecutionNotBuilt(
-            "the audit panel proposes actions and executes none in this build")
     if recipient is not None and recipient.role not in (ROLE_MANAGER, ROLE_OWNER):
         raise ValueError("an audit report goes to the Manager or the Owner only")
     strategy = _scope.owned_strategy(db, strategy_id, owner_id)
@@ -504,12 +553,18 @@ def run_panel(db: Session, strategy_id, owner_id, *, now: datetime,
     for f in findings:
         if f.suggested_action is not None and f.suggested_action not in proposed:
             proposed.append(f.suggested_action)
+    executed: list[str] = []
+    failed: list[str] = []
+    if actions_enabled:
+        executed, failed = _act(db, strategy.id, owner_id, proposed)
     result = PanelReport(
         strategy_id=strategy.id, generated_at=now, window_days=window_days, passes=PASSES,
         facts=facts, findings=findings, not_checked=not_checked, proposed_actions=proposed,
-        executed_actions=[], recipient=recipient, model_used=model_used)
+        executed_actions=executed, recipient=recipient, model_used=model_used,
+        failed_actions=failed)
     result.text = render(result)
     logger.info("audit_panel_run", strategy_id=str(strategy.id), status=result.status,
                 findings=len(findings), not_checked=len(not_checked),
-                proposed_actions=len(proposed), model_used=model_used)
+                proposed_actions=len(proposed), executed_actions=len(executed),
+                failed_actions=len(failed), model_used=model_used)
     return result

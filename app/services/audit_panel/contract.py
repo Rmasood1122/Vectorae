@@ -41,14 +41,17 @@ class StrategyNotFound(LookupError):
 
 
 class ActionExecutionNotBuilt(RuntimeError):
-    """`actions_enabled=True` was passed. This build proposes and never acts,
-    and says so instead of accepting the switch and doing nothing."""
+    """The panel was asked to EXECUTE an action other than `pause_campaign`.
+    Pausing a campaign is the only thing it may do by itself (owner decision
+    2026-12-13, app/services/audit_panel/actions.py); every other action is a
+    proposal for a person, and asking for it is refused, not ignored."""
 
 
 @dataclass(frozen=True)
 class ProposedAction:
     """One thing a PERSON could do next, naming the existing control that does
-    it. The panel never calls `control`."""
+    it. The panel never calls `control`, with one exception: with
+    `actions_enabled=True` it calls `pause_campaign`'s (actions.py)."""
     code: str
     label: str
     control: str            # the existing service function a person's click reaches
@@ -136,10 +139,14 @@ class PanelReport:
     findings: list[Finding]
     not_checked: list[str]              # areas whose collector failed
     proposed_actions: list[ProposedAction]
-    executed_actions: list[str]         # always empty in this build
+    #: Codes the panel carried out itself. Empty unless `actions_enabled`;
+    #: then at most ["pause_campaign"].
+    executed_actions: list[str]
     recipient: Recipient | None
     model_used: bool
     text: str = ""
+    #: Codes the panel tried to carry out and could not.
+    failed_actions: list[str] = field(default_factory=list)
 
     @property
     def status(self) -> str:

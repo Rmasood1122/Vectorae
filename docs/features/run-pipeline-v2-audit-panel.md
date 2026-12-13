@@ -19,10 +19,10 @@ His later decisions, verbatim, which this build follows where they differ:
 
 | Decision | In the code |
 |---|---|
-| Two auditors, not seven | `app/services/audit_panel/report.py:54` (PASSES): pass A reads leads and spend, pass B reads sending and compliance |
-| Every three days | `app/services/audit_panel/contract.py:16` (AUDIT_EVERY_DAYS) and `app/services/audit_panel/report.py:76` (due) |
-| To the Manager; the Owner when there is no Manager | `app/services/audit_panel/contract.py:114` (Recipient), taken as a parameter; the report states which, or states that there is no recipient |
-| "act" | proposals only, see "Act" below |
+| Two auditors, not seven | `app/services/audit_panel/report.py:57` (PASSES): pass A reads leads and spend, pass B reads sending and compliance |
+| Every three days | `app/services/audit_panel/contract.py:16` (AUDIT_EVERY_DAYS) and `app/services/audit_panel/report.py:79` (due) |
+| To the Manager; the Owner when there is no Manager | `app/services/audit_panel/contract.py:117` (Recipient), taken as a parameter; the report states which, or states that there is no recipient |
+| "act" | off by default; when switched on, only to pause a campaign. See "Act" below |
 
 An "auditor" here is a pass of this Python package.
 The seven files under `.claude/agents/` are Claude Code roles for building this
@@ -31,7 +31,7 @@ repository; they are not a runtime feature and nothing in `app/` runs them.
 ## What it reads
 
 Four collectors, each `collect(db, strategy_id, owner_id, *, now, window_days)`.
-They return **numbers only** (`app/services/audit_panel/contract.py:91` (Facts));
+They return **numbers only** (`app/services/audit_panel/contract.py:94` (Facts));
 no lead name, address, company or message text leaves a collector, so none can
 reach the report, a log line or a model prompt (R-S5, M-108).
 
@@ -47,13 +47,11 @@ Three things that are easy to get wrong and are pinned by a test:
 * A message is counted as sent by `sent_at`, never `created_at` (M-70): step-1
   rows are created at enrolment and sent later.
 * A message reaches its strategy through `Sequence`; `Message` has no
-  `strategy_id` (M-88). `app/services/audit_panel/collectors_sending.py:31`
-  (messages_of) is the one join.
+  `strategy_id` (M-88). `app/services/audit_panel/collectors_sending.py:31` (messages_of) is the one join.
 * The suppression list is deployment-wide and has no owner column, so it is
   never counted whole: only this strategy's leads that appear on it.
 
-The daily cap is read through `app/services/usage_meter.py:271`
-(account_daily_cap), the function enforcement uses, which reads
+The daily cap is read through `app/services/usage_meter.py:271` (account_daily_cap), the function enforcement uses, which reads
 `max_ai_spend_usd_per_day` from `app/core/plans.py`.
 
 ## Tenant isolation (R-C4)
@@ -69,7 +67,7 @@ filtered on the account id as well as the strategy id.
 ## Findings and wording
 
 Fixed rules turn the numbers into findings
-(`app/services/audit_panel/report.py:141` (_lead_findings) and the three beside
+(`app/services/audit_panel/report.py:144` (_lead_findings) and the three beside
 it). A finding is an area, a severity (`critical`, `warning`, `info`), one
 plain sentence, the evidence numbers the sentence rests on and, sometimes, a
 suggested action. The audit is complete without a model, and by default none
@@ -78,7 +76,7 @@ is called.
 With `use_model=True` a model may **reword** findings: one call per pass, two
 per run, through `app/services/anthropic_client.py` only. It is given the
 finding codes, severities, evidence numbers and the rule's own sentence, and
-nothing else. `app/services/audit_panel/report.py:113` (wording_ok) then checks
+nothing else. `app/services/audit_panel/report.py:116` (wording_ok) then checks
 its text in code: one line, at most 400 characters, no address or link, no
 spelled-out quantity, and **every number in it equal to one of that finding's
 evidence numbers**. A sentence that fails keeps the rule's wording. A model
@@ -97,22 +95,58 @@ in `report.py` chosen for this build and not measured against anything.
 
 ## The report
 
-One plain-text document (`app/services/audit_panel/report.py:408` (render)):
+One plain-text document (`app/services/audit_panel/report.py:411` (render)):
 who it is for, an overall line, then findings worst first under
 `NEEDS ACTION NOW`, `WORTH A LOOK` and `FOR INFORMATION`, each with its
-numbers; then every number each auditor read; then the suggested next steps;
-and a closing statement that the audit changed nothing. A check that failed to
+numbers; then every number each auditor read; then what the audit did itself
+(`Nothing.` unless it paused the campaign); then the suggested next steps; and
+a closing statement that the audit changed nothing — or, after a pause, that
+it paused sending and changed nothing else. A check that failed to
 run is reported as **not checked**, never as healthy, and the others still
 run. The failed check's exception text is neither logged nor printed.
 
-## Act: what the panel may propose
+## Act: what the panel may propose, and the one thing it may do
 
-The owner said the audit may act. What it may act **on** was not stated, so
-this build executes nothing: it proposes. `run_panel` takes
-`actions_enabled`, default `False`; passing `True` raises
-`ActionExecutionNotBuilt` rather than accepting a switch that does nothing.
+**Owner decision, 2026-12-13:** the audit may act by itself only to pause a
+campaign — reversible, and protective. The other four actions remain
+proposals for a person.
 
-The complete list (`app/services/audit_panel/contract.py:61` (ACTIONS)). Each
+`run_panel` takes `actions_enabled`, default `False`. With the default the
+panel executes nothing and writes nothing: a test snapshots every row of
+every table before and after.
+
+With `actions_enabled=True`, and only when the findings propose
+`pause_campaign`, the panel pauses the campaign
+(`app/services/audit_panel/actions.py:61` (execute)):
+
+- **Through the existing control.** It calls
+  `app.services.campaign_control.pause(db, strategy, owner)`, the function the
+  REST route and the connector call. The dispatcher and the send step then
+  skip the strategy exactly as they do for a person's pause. No send-path code
+  is added (R-L1); nothing here can send, resume, approve or delete.
+- **Owner-scoped.** The strategy is re-read through `owned_strategy`; another
+  account's strategy is `StrategyNotFound` (R-C4).
+- **Only an active campaign.** The control writes `paused_manual` over
+  whatever it finds, so a campaign already paused, paused for its bounce rate
+  or permanently `stopped` is left alone — pausing a stopped one would make a
+  terminal state resumable.
+- **What is written.** One row, the strategy's: `campaign_state` and
+  `campaign_pause_reason`. The control sets the reason to "paused by user";
+  the panel corrects it to "paused by the strategy audit", because no user did
+  it. A test asserts no other table changes. The control also queues its own
+  `campaign_paused` outbound-webhook event.
+- **What records it.** `campaign_control.pause` keeps no audit trail of its
+  own. This pause is recorded by the reason on the strategy row, the report's
+  `executed_actions` and its "WHAT THE AUDIT DID" section, and one log line
+  with ids and the action code.
+- **A pause that fails** is in `failed_actions`, the report says the campaign
+  is still sending and that a person should pause it, and the report is still
+  written.
+- **No other action is executed.** `execute` raises
+  `ActionExecutionNotBuilt` for the other four and `run_panel` never asks for
+  them (`app/services/audit_panel/actions.py:54` (EXECUTABLE)).
+
+The complete list (`app/services/audit_panel/contract.py:64` (ACTIONS)). Each
 names a control that already exists and that a person reaches today:
 
 | Action | Existing control | Proposed when |
@@ -127,7 +161,9 @@ The panel never deletes, never sends, never resumes sending, never approves a
 message, never changes a suppression, consent or other compliance setting and
 never reads another account. A test refuses an action whose control names one
 of those, and a second test parses the package and fails if it imports a
-send-path, erasure, mail or worker module or writes through the session.
+send-path, erasure, mail or worker module or writes through the session —
+with one named exception: `actions.py` may import `campaign_control`, may use
+nothing of it but `pause`, and may commit the session.
 
 ## Not wired
 
@@ -146,5 +182,11 @@ walks strategies and asks `due`, the recipient resolver
 * Bounces and replies are only as complete as inbound reading for the
   mailbox type (GAP-OUT-19, GAP-OUT-22).
 * Spend is model spend. Paid lead-data credits are not in this report.
-* Run it on its own session: a failed check rolls the session back.
+* Run it on its own session: a failed check rolls the session back, and a
+  pause commits it.
+* The `campaign_paused` webhook event for an audit's pause carries the
+  control's own payload: `trigger: manual` and the reason "paused by user".
+  `campaign_control.py` was not to be edited here.
+* The pause is decided from findings computed a moment earlier. The campaign's
+  state is re-read before acting; the numbers are not.
 * PostgreSQL behaviour is not exercised; the suite is SQLite (R-G6).
