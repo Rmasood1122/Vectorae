@@ -86,6 +86,52 @@ fails if either stops passing the actor.
 Own-workspace calls are unchanged: there `actor is user`, so both ids stay the
 owner's and the ordinary single-account case reads exactly as before.
 
+## Amended 2026-12-13: master landed a finer rule, so the blanket check came out
+
+While this branch was open, the **sequence-permissions** change merged to
+`master` and independently made the same actor-attribution fix — identically,
+in both copies of `audit()` — plus a **finer** authorization rule for the two
+sequence tools: `campaigns.require_can_manage_sequences`, owner/manager always,
+sdr/viewer on an explicit grant (`WorkspaceMember.can_manage_sequences`).
+
+That rule is better than the one here, and it changed the shape of this fix:
+
+| | Before | Now |
+|---|---|---|
+| Role check | blanket `rbac.enforce` in `tool_call` | per tool |
+| Viewer with a sequence grant | **refused** | allowed |
+| Actor in the audit row | this branch | master, identically |
+
+A blanket check at the `tool_call` chokepoint runs **first**, so it does not
+merely duplicate the grant rule — it **overrides** it, and forbids a granted
+viewer the grant model deliberately allows. Measured: with the blanket check
+in place, master's `test_granted_viewer_can_activate` and
+`test_ungranted_viewer_cannot_activate` both fail. So it was removed, and the
+sequence tools keep master's rule.
+
+**What is left that master does not cover.** `require_can_manage_sequences`
+guards `enroll_leads_in_sequence_cross_workspace` and
+`activate_sequence_in_workspace` — but **not `run_outbound_in_workspace`**,
+the third member of `WRITE_TOOLS` and the one that starts paid sourcing and a
+dispatch. Running the pipeline is not "managing sequences", so the grant is
+deliberately not consulted; the tool states its own rule,
+`rbac.enforce(call.role, "POST", "/")`, mirroring the REST route it wraps —
+viewer refused, sdr and above allowed (R-C1).
+
+`tests/mcp/test_connector_actor_attribution.py` is therefore **narrower** than
+it was. The tests that asserted viewer/sdr behaviour on the sequence tools,
+and the two that re-asserted the audit ids there, are **gone, not weakened**
+(R-G2): their requirement changed, and `test_workspace_operations_tools.py`
+asserts what replaced it, the audit ids included (M-62). What stays is the
+`run_outbound_in_workspace` gate, that reads are still ungated, and the
+structural check that **both** copies of `audit()` pass the actor — nothing
+else asserts that last one.
+
+One guard reads the **AST** rather than the file's text, because the reason
+the blanket check must not come back is written in a comment in
+`app/mcp/context.py` that names `rbac.enforce`, and a substring scan matches
+its own explanation (M-86's shape).
+
 ## Evidence
 
 `tests/mcp/test_connector_actor_attribution.py`, 8 tests. Both halves were

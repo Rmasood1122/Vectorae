@@ -20,6 +20,7 @@ from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call, ToolCall
 from app.mcp.tools import MAX_LIMIT, iso, parse_id, read_only
 from app.mcp.tools.campaigns import require_can_manage_sequences
+from app.services import rbac
 from app.services import (crm_service, strategy_read, sequence_engine, sequence_launch,
                           autopilot, security_audit)
 from mcp.server.mcpserver.exceptions import ToolError
@@ -93,6 +94,15 @@ def register(server) -> None:
         # scopes.WRITE: this starts paid sourcing, enrols and dispatches. It was
         # registered as a read tool while it raised for every caller.
         with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            # The only write tool in this module that `require_can_manage_sequences`
+            # does NOT cover, so it states its own rule or a VIEWER could start paid
+            # sourcing and a dispatch in someone else's workspace (GAP-OUT-25).
+            # ("POST", "/") mirrors the REST route this wraps -- a non-safe method on
+            # a path no SDR rule blocks -- so viewer is refused and sdr and above are
+            # allowed, rather than inventing a second policy (R-C1). Running the
+            # pipeline is not "managing sequences", so the sequence GRANT is
+            # deliberately not consulted here.
+            rbac.enforce(call.role, "POST", "/")
             result = run_pipeline_tool(call, "run_outbound_in_workspace", strategy_uuid, source)
         return {**result, "workspace_id": workspace_id}
 
@@ -339,12 +349,7 @@ def register(server) -> None:
         if detail:
             details["detail"] = detail[:300]
         security_audit.record(call.db, action="mcp." + tool,
- claude/dreamy-edison-80jijs
-                              user_id=(call.actor or call.user).id,
-                              owner_user_id=call.user.id,
-
                               user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
- master
                               target_type=target_type, target_id=target_id, details=details)
         call.db.commit()
 

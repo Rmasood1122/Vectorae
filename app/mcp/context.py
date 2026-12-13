@@ -84,31 +84,26 @@ def tool_call(*, scope: str = scopes.READ,
             acting_user = actor
             role, can_manage_sequences = "owner", True
             if workspace_id:
-                from app.services import rbac, workspaces  # noqa: PLC0415
+                from app.services import workspaces  # noqa: PLC0415
                 try:
                     ctx = workspaces.resolve(db, actor, workspace_id)
-                    # `resolve` proves MEMBERSHIP and returns the actor's ROLE.
-                    # The role used to be discarded here, so a VIEWER in
-                    # someone else's workspace could call a write tool and have
-                    # it carried out as the owner. The REST API gates the same
-                    # writes with rbac.enforce, and a rule enforced in the
-                    # route but not where the connector reaches it is enforced
-                    # for one caller only (M-93).
+                    # `resolve` proves MEMBERSHIP and returns the actor's ROLE
+                    # and sequence grant, both carried on ToolCall below. The
+                    # role used to be discarded here, so a VIEWER in someone
+                    # else's workspace could call a write tool and have it
+                    # carried out as the owner (GAP-OUT-25).
                     #
-                    # ("POST", "/") is what every workspace write tool is: a
-                    # non-safe method on a path no SDR rule blocks, so this
-                    # mirrors REST exactly -- viewer refused, sdr and above
-                    # allowed -- rather than inventing a second policy (R-C1).
-                    # A workspace tool that DELETES would need its own method
-                    # passed in; none exists today (docs/features/
-                    # connector-actor-attribution.md).
-                    #
-                    # Enforced HERE, not per tool, because every workspace tool
-                    # passes through this one place: a tool added later cannot
-                    # miss the check the way whole modules went missing from
-                    # the hand-written `all_write_tools` union (M-89).
-                    if scope == scopes.WRITE:
-                        rbac.enforce(ctx.role, "POST", "/")
+                    # NO BLANKET ROLE CHECK HERE, deliberately. An earlier fix
+                    # put `rbac.enforce(ctx.role, "POST", "/")` at this one
+                    # chokepoint, which refuses every viewer outright. The
+                    # sequence-permissions change then made the rule finer:
+                    # owner/manager always, sdr/viewer on an explicit GRANT
+                    # (`campaigns.require_can_manage_sequences`). A blanket
+                    # check here runs first and forbids a GRANTED viewer, so
+                    # it does not merely duplicate that rule -- it overrides
+                    # it, and `test_granted_viewer_can_activate` fails.
+                    # Each write tool therefore states its own rule, from
+                    # `call.role` / `call.can_manage_sequences`.
                     owner = db.get(User, ctx.workspace.owner_user_id)
                     if owner is None:
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")
