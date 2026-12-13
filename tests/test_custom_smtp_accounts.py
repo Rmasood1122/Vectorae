@@ -300,6 +300,49 @@ class TestSmtpChannelSend:
         assert result.permanent_failure is False
         assert result.raw == {"mailbox_unusable": True}
 
+    def test_health_check_failure_is_logged_at_warning_not_debug(self, db_session,
+                                                                  test_user, caplog):
+        # Production runs above debug level, so a debug-only log line about a
+        # health_check failure never reaches the log stream: every failure
+        # looked identical with nothing to tell a bad host/password from a
+        # blocked outbound port (health_check's own response is a fixed
+        # string by design). Raised to warning so the real cause is visible.
+        import logging
+        import smtplib
+
+        ch = self._channel(db_session, test_user)
+        with patch("smtplib.SMTP") as MockSMTP, \
+                caplog.at_level(logging.WARNING, logger="app.services.smtp_channel"):
+            MockSMTP.return_value.__enter__ = MagicMock(
+                side_effect=smtplib.SMTPAuthenticationError(535, b"auth failed")
+            )
+            MockSMTP.return_value.__exit__ = MagicMock(return_value=False)
+            assert ch.health_check() is False
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("health_check failed" in r.message for r in warnings)
+
+    def test_health_check_log_never_carries_the_exception_text(self, db_session,
+                                                                test_user, caplog):
+        # _log_reason (R-S5): a server's reply can name the mailbox or quote
+        # the message, so the log line must carry the exception's TYPE and
+        # SMTP code only, never its raw text.
+        import logging
+        import smtplib
+
+        ch = self._channel(db_session, test_user)
+        with patch("smtplib.SMTP") as MockSMTP, \
+                caplog.at_level(logging.WARNING, logger="app.services.smtp_channel"):
+            MockSMTP.return_value.__enter__ = MagicMock(
+                side_effect=smtplib.SMTPAuthenticationError(
+                    535, b"secret-server-reply-text")
+            )
+            MockSMTP.return_value.__exit__ = MagicMock(return_value=False)
+            assert ch.health_check() is False
+        logged = "\n".join(r.message for r in caplog.records)
+        assert "secret-server-reply-text" not in logged
+        assert "SMTPAuthenticationError" in logged
+        assert "535" in logged
+
 
 # ---------------------------------------------------------------------------
 # API endpoint tests
