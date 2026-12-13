@@ -1,4 +1,4 @@
-import type { PostalAddress } from "./postalAddress";
+import type { AddressDraft, PostalAddress } from "./postalAddress";
 /** Part 1 Feature 11 — per-client agency workspaces, shaped for the UI.
  *  Pure; tested in src/tests/clients.test.ts. */
 
@@ -25,6 +25,27 @@ export interface ClientWorkspace {
    *  for this client's campaigns; null means the agency's address is used. */
   postal_address?: PostalAddress | null;
   postal_line?: string | null;
+}
+
+/** True when the agency left every address field blank: the client is created
+ *  with no address of its own and keeps using the account's. */
+export function addressIsEmpty(draft: AddressDraft): boolean {
+  return !Object.values(draft).some((value) => value.trim());
+}
+
+/** Which postal address this client's emails will actually print.
+ *
+ *  CAN-SPAM requires the address of the business the email advertises, and the
+ *  footer resolves client -> agency account -> the address configured for this
+ *  deployment. A client with none of its own therefore mails under SOMEONE
+ *  ELSE'S address, which is the thing the screen has to say out loud rather
+ *  than leave to be discovered in a sent email. */
+export function clientFooterNotice(client: ClientWorkspace): string {
+  return client.postal_line
+    ? `Emails for this client print: ${client.postal_line}`
+    : "This client has no address of its own, so its emails print your account's "
+      + "address - or, if your account has none, the one set for this deployment. "
+      + "Set an address here so this client's mail carries its own.";
 }
 
 export interface ClientReport {
