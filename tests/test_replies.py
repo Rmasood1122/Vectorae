@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import select
 
 from app.db import models as m
@@ -143,3 +144,106 @@ class TestPolling:
                                             channel=fake_channel, now=NOW)
         assert handled == 1
         assert gmail_account.last_poll_at == NOW
+
+
+class TestPolicyBounceClassification:
+    """GAP-OUT-25: a delivery-status notice refused by Exchange/Microsoft for
+    OUR sender reputation or policy standing (RFC 3463 class X.7.y, e.g.
+    550 5.7.708) is NOT the recipient's fault, and must not be treated like
+    a hard bounce: the lead keeps sending, its enrollment is not stopped,
+    and the campaign's bounce rate never counts it. A genuine address-class
+    bounce (X.1.y and everything else) is unaffected -- see
+    TestClassificationRouting.test_bounce_reply_records_and_checks_rate for
+    the no-status-at-all case, which already proves the fallback path."""
+
+    def _ndr(self, lead, msg, *, status, recipient=None):
+        return InboundMessage(
+            provider_message_id="b1", thread_ref=msg.thread_ref,
+            from_address="mailer-daemon@googlemail.com", to_address=None,
+            subject="Delivery Status Notification",
+            body="delivery failed", received_at=NOW,
+            raw={"bounce": {"status": status,
+                            "recipient": recipient or lead.email}},
+        )
+
+    def test_reputation_bounce_spares_the_lead(self, db_session, enrolled,
+                                               verified_leads, fake_channel,
+                                               fake_claude, gmail_account):
+        lead = verified_leads[2]
+        msg = _sent_first_message(db_session, enrolled, lead, fake_channel)
+        fake_claude.reply_verdicts["delivery failed"] = "bounce"
+        strategy_state_before = enrolled.strategy.campaign_state
+
+        out = route_inbound_impl(db_session, self._ndr(lead, msg, status="5.7.708"),
+                                 gmail_account)
+
+        assert out == "policy_bounce"
+        assert lead.status is not m.LeadStatus.DROPPED, \
+            "the lead's own address was never at fault"
+        assert _enrollment(db_session, lead).status is m.EnrollmentStatus.ACTIVE
+        assert msg.status is m.MessageStatus.REJECTED_DOWNSTREAM, \
+            "not SENT (it was not delivered) and not BOUNCED (not the lead's fault)"
+        events = [o.event for o in db_session.execute(
+            select(m.Outcome).where(m.Outcome.lead_id == lead.id)).scalars()]
+        assert m.OutcomeEvent.DELIVERY_REJECTED in events
+        assert m.OutcomeEvent.BOUNCED not in events, \
+            "must never feed check_bounce_rate's numerator"
+        assert enrolled.strategy.campaign_state == strategy_state_before
+
+    def test_transient_policy_bounce_also_spares_the_lead(
+            self, db_session, enrolled, verified_leads, fake_channel,
+            fake_claude, gmail_account):
+        """Class 4 (persistent transient failure) with subject 7 is still a
+        policy/reputation code, not an address problem -- the SUBJECT digit
+        is what matters, not the class digit."""
+        lead = verified_leads[1]
+        msg = _sent_first_message(db_session, enrolled, lead, fake_channel)
+        fake_claude.reply_verdicts["delivery failed"] = "bounce"
+
+        out = route_inbound_impl(db_session, self._ndr(lead, msg, status="4.7.1"),
+                                 gmail_account)
+
+        assert out == "policy_bounce"
+        assert msg.status is m.MessageStatus.REJECTED_DOWNSTREAM
+
+    def test_address_bounce_with_a_status_code_is_unaffected(
+            self, db_session, enrolled, verified_leads, fake_channel,
+            fake_claude, gmail_account):
+        """Regression: a bounce whose DSN DOES carry a status, but one whose
+        subject digit names the recipient's ADDRESS (X.1.y), must still be
+        treated exactly as before this fix."""
+        lead = verified_leads[0]
+        msg = _sent_first_message(db_session, enrolled, lead, fake_channel)
+        fake_claude.reply_verdicts["delivery failed"] = "bounce"
+
+        out = route_inbound_impl(db_session, self._ndr(lead, msg, status="5.1.1"),
+                                 gmail_account)
+
+        assert out == "bounce"
+        assert lead.status is m.LeadStatus.DROPPED
+        assert _enrollment(db_session, lead).status is m.EnrollmentStatus.STOPPED
+        assert msg.status is m.MessageStatus.BOUNCED
+        events = [o.event for o in db_session.execute(
+            select(m.Outcome).where(m.Outcome.lead_id == lead.id)).scalars()]
+        assert m.OutcomeEvent.BOUNCED in events
+
+
+class TestIsPolicyClassBounce:
+    """Unit coverage for the RFC 3463 subject-digit check itself, isolated
+    from routing so the boundary cases are cheap to assert."""
+
+    @pytest.mark.parametrize("status", ["5.7.708", "4.7.1", "5.7.1", "2.7.0"])
+    def test_subject_seven_is_policy(self, status):
+        assert engine.is_policy_class_bounce(status) is True
+
+    @pytest.mark.parametrize("status", [
+        "5.1.1",   # bad address
+        "5.2.1",   # mailbox full/disabled
+        "5.0.0",   # unspecified
+        None,
+        "",
+        "not-a-code",
+        "5.7",     # missing the detail digit -- not a valid 3-part code
+    ])
+    def test_everything_else_is_not_policy(self, status):
+        assert engine.is_policy_class_bounce(status) is False

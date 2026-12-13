@@ -2296,6 +2296,18 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         return classification
 
     if classification == "bounce":
+        # GAP-OUT-25: a delivery-status notice's own enhanced status code
+        # (RFC 3463, e.g. Microsoft's 5.7.708 "poor sender reputation") can
+        # say the REFUSAL was ours, not the recipient's. Only that evidence
+        # -- never the absence of a status code -- is reason enough to spare
+        # the lead a drop and the campaign a bounce-rate hit it did not earn.
+        bounce_meta = ((inbound.raw or {}).get("bounce") or {}) \
+            if isinstance(getattr(inbound, "raw", None), dict) else {}
+        if engine.is_policy_class_bounce(bounce_meta.get("status")):
+            engine.record_policy_rejection(
+                session, lead, matched_message,
+                meta={"from": inbound.from_address, **bounce_meta})
+            return "policy_bounce"
         engine.record_bounce(session, lead, matched_message,
                              meta={"from": inbound.from_address})
         return classification
