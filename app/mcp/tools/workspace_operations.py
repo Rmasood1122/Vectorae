@@ -339,12 +339,8 @@ def register(server) -> None:
         if detail:
             details["detail"] = detail[:300]
         security_audit.record(call.db, action="mcp." + tool,
- claude/dreamy-edison-80jijs
                               user_id=(call.actor or call.user).id,
                               owner_user_id=call.user.id,
-
-                              user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
- master
                               target_type=target_type, target_id=target_id, details=details)
         call.db.commit()
 
