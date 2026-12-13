@@ -132,7 +132,9 @@ rows from a caller that already holds them.
 
 ## Wiring, not done here
 
-Register `scoring_gate_enabled` (default off) in the settings table, call `evaluate` for
+`scoring_gate_enabled` was registered on 2026-12-13 in
+`app/services/system_settings.py` (DEFAULTS), default False, pinned by
+`tests/test_run_pipeline_v2_flags.py`. Still to do when this was written: call `evaluate` for
 each surviving lead after the existing scorers have run in the lead batch's finalize
 stage, and add a JSON column for the breakdown through a new migration (R-C5). Whether a
 failing lead is held, dropped or only reported is a product decision not taken here.

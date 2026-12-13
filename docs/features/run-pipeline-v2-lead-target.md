@@ -199,9 +199,12 @@ for any strategy whose leads may be in the EU or UK.
 
 ## Wiring (not done)
 
-1. **Flag.** `lead_target_multiplier.ENABLED`. To make it operator-settable it
-   becomes a row in `app/services/system_settings.py` (P3.2), default off; 0
-   or off, never -1 (M-82).
+1. **Flag — done 2026-12-13, still off.** `lead_target_multiplier_enabled` is
+   in `app/services/system_settings.py` (DEFAULTS), default False, pinned by
+   `tests/test_run_pipeline_v2_flags.py`.
+   `app/services/lead_target_multiplier.py` (enabled) reads it defensively
+   when given a session (only a stored bool True is on, M-82); the module
+   constant `ENABLED` stays as a code-side switch and is still False.
 2. **The daily job and the hourly top-up** share one step,
    `app/workers/lead_tasks.py` (_discover_for). Where it reads
    `lead_target.paced_size`, it would instead call `plan_for_run` with the

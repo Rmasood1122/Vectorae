@@ -160,10 +160,9 @@ P5.2).
 
 ## Wiring (none of it done here)
 
-1. **Flag.** Add `"website_problems_enabled": (False, "...")` to
-   `system_settings.DEFAULTS`. Until then `website_problems.enabled()` answers
-   False for every deployment — `system_settings.get` raises `KeyError` for an
-   unknown key, which is caught.
+1. **Flag — done 2026-12-13, still off.** `website_problems_enabled` is in
+   `app/services/system_settings.py` (DEFAULTS) with a default of False,
+   pinned by `tests/test_run_pipeline_v2_flags.py`.
 2. **Call site.** In `app/workers/lead_tasks.py` (read_lead_websites_impl),
    inside the per-lead `try`, after the reader has settled the lead and before
    that lead's commit: when the flag is on, call `check_lead(session, lead,

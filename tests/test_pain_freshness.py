@@ -478,10 +478,19 @@ def test_the_send_path_does_not_mention_the_module():
     assert offenders == []
 
 
-def test_nothing_calls_it_yet():
-    offenders = [str(path.relative_to(ROOT)) for path in sorted((ROOT / "app").rglob("*.py"))
-                 if path != MODULE and "pain_freshness" in path.read_text(encoding="utf-8")]
-    assert offenders == []
+#: Every file under app/ that may mention the module, by name. CHANGED
+#: 2026-12-13 (M-62): this was `test_nothing_calls_it_yet`, asserting an empty
+#: list. The requirement that changed is the Run Pipeline v2 wiring: the flag
+#: is registered (default False) in the settings registry, whose key is this
+#: module's name. What the test protects is unchanged: a NEW mention -- a
+#: prompt, a route, a send-path file -- still turns it red.
+KNOWN_MENTIONS = ["app/services/system_settings.py"]
+
+
+def test_only_the_named_files_mention_it():
+    mentions = [str(path.relative_to(ROOT)) for path in sorted((ROOT / "app").rglob("*.py"))
+                if path != MODULE and "pain_freshness" in path.read_text(encoding="utf-8")]
+    assert mentions == KNOWN_MENTIONS
 
 
 # --------------------------------------------------------------------------

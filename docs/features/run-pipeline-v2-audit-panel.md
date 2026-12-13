@@ -132,10 +132,15 @@ send-path, erasure, mail or worker module or writes through the session.
 ## Not wired
 
 Nothing calls `run_panel` yet. Still to do, each in a file this change was
-told not to touch: a flag that defaults off, one beat entry, the task that
+told not to touch: one beat entry, the task that
 walks strategies and asks `due`, the recipient resolver
 (`app/services/run_recipients.py`) and the mail call. `due` needs a stored
 "last audited" time per strategy; no column holds one.
+
+The two flags exist since 2026-12-13 and are off: `audit_panel_enabled` and
+`audit_panel_model_enabled` (what a caller passes as `use_model=`), in
+`app/services/system_settings.py` (DEFAULTS), pinned by
+`tests/test_run_pipeline_v2_flags.py`. Nothing reads either yet.
 
 ## Limits
 

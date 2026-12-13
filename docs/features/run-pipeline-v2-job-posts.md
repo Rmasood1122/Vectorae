@@ -242,7 +242,7 @@ None of this is done here.
 
 | What | Where | Default |
 |---|---|---|
-| Stage flag `job_posts_enabled` | `app/services/system_settings.py` `DEFAULTS`, beside `website_reader_enabled` | **False** |
+| Stage flag `job_posts_enabled` — **registered 2026-12-13; no stage reads it yet** | `app/services/system_settings.py` (DEFAULTS); default pinned by `tests/test_run_pipeline_v2_flags.py` | **False** |
 | Paid flag `job_posts_predictleads_enabled` | `app/config.py`, `.env.example`, `render.yaml` (names only) | **False** |
 | Paid budget `job_posts_paid_monthly_budget_usd` | same three files | **0.0** |
 | `predictleads_api_key`, `predictleads_api_token` | same three files | empty |

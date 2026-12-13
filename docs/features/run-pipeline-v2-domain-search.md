@@ -190,10 +190,12 @@ decision, not something code can do.
 
 ## Wiring (not done here)
 
-* **Flag.** `domain_search_enabled` is **not** registered in
-  `system_settings.DEFAULTS` by this change, so `enabled` answers False. The
-  wiring change registers it with default `False`, plus a
-  `domain_search_monthly_budget_usd` setting (default 0).
+* **Flag — registered 2026-12-13, still off, and no stage reads it.**
+  `domain_search_enabled` is in `app/services/system_settings.py` (DEFAULTS)
+  with a default of False, pinned by `tests/test_run_pipeline_v2_flags.py`.
+  The `domain_search_monthly_budget_usd` setting was **not** added: a float
+  setting has no ceiling and no negative check in `system_settings._coerce`,
+  and nothing would read it until the stage below exists.
 * **Call site.** In `app/workers/lead_tasks.py`, a stage **after
   `verify_emails` and before `read_lead_websites`**: after find-emails, so
   the existing lookup has already answered for email-less dataset leads and

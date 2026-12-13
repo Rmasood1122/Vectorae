@@ -168,7 +168,7 @@ None of this is done here.
 
 | What | Where | Default |
 |---|---|---|
-| Flag `pain_freshness_enabled` | `app/services/system_settings.py` `DEFAULTS`, beside `website_reader_enabled` | **False** |
+| Flag `pain_freshness_enabled` — **registered 2026-12-13** | `app/services/system_settings.py` (DEFAULTS); default pinned by `tests/test_run_pipeline_v2_flags.py` | **False** |
 | The no-evidence policy, if the owner wants it switchable | same place, a string setting | the owner's answer |
 
 `app/services/pain_freshness.py` (enabled) already reads the flag defensively:

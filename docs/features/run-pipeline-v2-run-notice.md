@@ -98,7 +98,11 @@ address, a name, a subject, a body or an exception's text. Asserted over
 
 ## Limitations and open decisions
 
-- **Not wired.** No flag, task, beat entry or call site exists yet.
+- **Not wired.** No task, beat entry or call site exists yet. The two flags
+  exist since 2026-12-13 and are off: `run_notice_enabled` and
+  `run_weekly_digest_enabled` in `app/services/system_settings.py` (DEFAULTS),
+  pinned by `tests/test_run_pipeline_v2_flags.py`. A caller reads the flag and
+  passes it as `enabled=`; the modules still read no setting themselves.
 - **No stored claim.** Once-per-run holds only when the integrator supplies a
   durable `claim`.
 - **The figures are the strategy's, not one run's.** No row records which run

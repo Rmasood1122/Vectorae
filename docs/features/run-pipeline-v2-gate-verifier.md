@@ -108,8 +108,10 @@ our own words, or the model could not see the cause.
 
 ## The flag
 
-`gate_verifier_enabled`, off. It is not registered in the settings table by this change;
-`app/services/gate_verifier.py` (enabled) reads an unknown key as off.
+`gate_verifier_enabled`, off. Registered on 2026-12-13 in
+`app/services/system_settings.py` (DEFAULTS) with a default of False, pinned by
+`tests/test_run_pipeline_v2_flags.py`; `app/services/gate_verifier.py` (enabled) still
+reads an unknown key, an unreadable table and any value but the bool True as off.
 
 ## Limitations
 
