@@ -238,7 +238,10 @@ BOARD_LINKS = {
     "greenhouse": "https://boards.greenhouse.io/northwindexample/jobs/123",
     "lever": "https://jobs.lever.co/northwind-example/abc-def",
     "ashby": "https://jobs.ashbyhq.com/NorthwindExample",
-    "smartrecruiters": "https://careers.smartrecruiters.com/NorthwindExample1",
+    # REQUIREMENT CHANGED (M-62), review fix 5: this token was
+    # "NorthwindExample1". A discovered board must now be the lead's own, and a
+    # name with a digit added does not spell the company's name.
+    "smartrecruiters": "https://careers.smartrecruiters.com/NorthwindExample",
     "workable": "https://apply.workable.com/northwind-example/j/ABC123/",
     "recruitee": "https://northwindexample.recruitee.com/o/installer",
 }
@@ -248,20 +251,39 @@ def _links(*hrefs: str) -> str:
     return _page("".join(f'<a href="{h}">Apply</a>' for h in hrefs))
 
 
+#: REQUIREMENT CHANGED (M-62), review fix 5: `discover_boards` used to return
+#: ANY vendor-board link on the page. It now returns only a board shown to be
+#: the lead's own, so the discovery tests below hand in the lead's company
+#: name -- the synthetic company every BOARD_LINKS token spells. What each
+#: test asserts about PARSING a link is unchanged.
+LEAD = {"company_name": "Northwind Example"}
+
+
+@pytest.fixture()
+def any_owner(monkeypatch):
+    """For the tests that pin what is NOT a token at all: the ownership check
+    is switched to "yes", so a link that wrongly parsed would be RETURNED and
+    the test would fail -- it cannot pass merely because the board was judged
+    somebody else's."""
+    monkeypatch.setattr(jp, "is_leads_board", lambda ref, **kw: True)
+
+
 class TestDiscovery:
     @pytest.mark.parametrize("provider, href", sorted(BOARD_LINKS.items()))
     def test_each_board_is_found_from_a_link_on_the_page(self, provider, href):
-        refs = jp.discover_boards(_links("https://example.com/about", href))
+        refs = jp.discover_boards(_links("https://example.com/about", href), **LEAD)
         assert [(r.provider) for r in refs] == [provider]
         assert refs[0].token.lower().replace("-", "").startswith("northwind")
 
     def test_greenhouse_embeds_carry_the_token_in_the_query(self):
         html = _page('<script src="https://boards.greenhouse.io/embed/job_board/js'
                      '?for=northwindexample"></script>')
-        assert jp.discover_boards(html) == [jp.BoardRef("greenhouse", "northwindexample")]
+        assert jp.discover_boards(html, **LEAD) == [
+            jp.BoardRef("greenhouse", "northwindexample")]
 
     def test_the_page_url_itself_counts_as_a_link(self):
-        refs = jp.discover_boards("<html></html>", "https://jobs.lever.co/northwind-example")
+        refs = jp.discover_boards("<html></html>", "https://jobs.lever.co/northwind-example",
+                                  **LEAD)
         assert refs == [jp.BoardRef("lever", "northwind-example")]
 
     @pytest.mark.parametrize("href", [
@@ -277,18 +299,26 @@ class TestDiscovery:
         "http://jobs.lever.co/northwind-example",            # not https
         "javascript:alert(1)", "mailto:jobs@example.com", "", "#",
     ])
-    def test_nothing_else_yields_a_token(self, href):
+    def test_nothing_else_yields_a_token(self, href, any_owner):
         assert jp.discover_boards(_links(href)) == []
 
-    def test_a_company_name_alone_never_yields_a_token(self):
+    def test_a_company_name_alone_never_yields_a_token(self, any_owner):
         html = _page("<h1>Northwind Heating Example is hiring</h1><p>We use Greenhouse.</p>")
-        assert jp.discover_boards(html, "https://example.com/careers") == []
+        assert jp.discover_boards(html, "https://example.com/careers",
+                                  company_name="Northwind Heating Example",
+                                  company_domain="northwind-heating.example.com") == []
 
     def test_duplicates_collapse_and_the_number_of_boards_is_capped(self):
-        many = [f"https://jobs.lever.co/northwind-{i}" for i in range(10)]
-        refs = jp.discover_boards(_links(BOARD_LINKS["lever"], BOARD_LINKS["lever"], *many))
-        assert len(refs) == jp.MAX_BOARDS
-        assert refs[0] == jp.BoardRef("lever", "northwind-example")
+        # REQUIREMENT CHANGED (M-62), review fix 5: the ten extra links were
+        # ten OTHER tokens on one vendor; those are no longer the lead's
+        # boards. The cap is now exercised with the lead's own board on
+        # several vendors, which is the only way one lead has many.
+        own = [BOARD_LINKS[name] for name in ("lever", "lever", "greenhouse", "ashby",
+                                              "workable", "recruitee")]
+        refs = jp.discover_boards(_links(*own), **LEAD)
+        assert len(refs) == jp.MAX_BOARDS == 2
+        assert refs == [jp.BoardRef("lever", "northwind-example"),
+                        jp.BoardRef("greenhouse", "northwindexample")]
 
 
 GREENHOUSE = {"jobs": [{"title": "Service Technician", "first_published": "2026-11-01T09:00:00-05:00",
@@ -408,8 +438,10 @@ class TestLayers:
 
     def test_a_board_is_asked_only_when_the_page_itself_gave_no_date(self, fake_redis):
         wire = Wire({"https://api.lever.co/": LEVER})
+        # REQUIREMENT CHANGED (M-62), review fix 5: `company_name` is handed
+        # in because a board is asked only when it is the lead's own.
         result = jp.check(company_domain="example.com", careers_html=_links(BOARD_LINKS["lever"]),
-                          now=NOW, boards=_reader(fake_redis, wire))
+                          now=NOW, boards=_reader(fake_redis, wire), **LEAD)
         assert result.status == jp.STATUS_DATED
         assert result.layers == (jp.LAYER_CAREERS_PAGE, jp.LAYER_BOARDS)
         assert [p.source for p in result.posts] == ["lever"]
@@ -433,8 +465,9 @@ class TestLayers:
 
     def test_a_failing_board_is_a_note_and_the_lead_still_gets_an_answer(self, fake_redis):
         wire = Wire({"https://api.lever.co/": 429})
+        # `company_name`: see the note in the test above (review fix 5).
         result = jp.check(company_domain="example.com", careers_html=_links(BOARD_LINKS["lever"]),
-                          now=NOW, boards=_reader(fake_redis, wire))
+                          now=NOW, boards=_reader(fake_redis, wire), **LEAD)
         assert result.status == jp.STATUS_UNDATED
         assert "lever:rate_limited" in result.notes
 
@@ -592,11 +625,17 @@ class TestContract:
                                      page_url="https://example.com/careers")[0]
         fields = jp.evidence_fields(post)
         assert fields["kind"] == lead_evidence.HIRING_SIGNAL
-        assert fields["source"] == jp.SOURCE_CAREERS_PAGE
+        # REQUIREMENT CHANGED (M-62), review fix 4: `source` was the bare
+        # provider name, which made two postings from one source on one date
+        # ONE row. It now carries a per-posting key, and the bare name moved
+        # into the detail (TestOneRowPerPosting).
+        assert fields["source"] == jp.evidence_source(post)
+        assert jp.provider_of(fields["source"]) == jp.SOURCE_CAREERS_PAGE
         assert fields["observed_at"] == post.posted_at
         assert fields["summary"] == "HVAC Service Technician"
         assert fields["source_ref"] == "https://example.com/careers"
-        assert fields["detail"] == {"date_basis": "employer_posted", "still_open": True,
+        assert fields["detail"] == {"provider": jp.SOURCE_CAREERS_PAGE,
+                                    "date_basis": "employer_posted", "still_open": True,
                                     "valid_through": "2027-01-31T00:00:00+00:00"}
         json.dumps(fields["detail"])
 
@@ -611,9 +650,11 @@ class TestContract:
             assert hasattr(post, field)
         assert post.date_basis in jp.BASES == ("employer_posted", "vendor_first_seen", "none")
 
-    def test_excluded_sources_are_named_and_no_host_of_theirs_is_reachable(self):
+    def test_excluded_sources_are_named_and_no_host_of_theirs_is_reachable(self, monkeypatch):
         assert set(jp.EXCLUDED) == {"indeed", "upwork", "fiverr", "resellers"}
         for host in ("indeed.com", "upwork.com", "fiverr.com"):
+            # Ownership answered "yes": the link must fail to be a board at all.
+            monkeypatch.setattr(jp, "is_leads_board", lambda ref, **kw: True)
             assert jp.discover_boards(_links(f"https://www.{host}/cmp/northwind/jobs")) == []
             assert not any(host in pattern for pattern in jp.BOARD_HOSTS)
 
@@ -633,3 +674,193 @@ class TestContract:
         text = MODULE.read_text()
         for word in ("httpx", "requests", "urllib.request", "socket", "aiohttp"):
             assert word not in text, word
+
+
+# --------------------------------------------------------------------------
+# Review fix 4: one evidence row per POSTING
+# --------------------------------------------------------------------------
+
+COMPANY = "Northwind Example"
+
+
+class TestOneRowPerPosting:
+    def test_two_postings_from_one_source_on_one_day_do_not_share_a_row_identity(self):
+        """`lead_evidence`'s identity is (lead, kind, source, observed_at). Two
+        vacancies posted the same day on one board shared all four and the
+        second overwrote the first."""
+        day = NOW - timedelta(days=4)
+        one = _post(4, title="Installer", source="greenhouse", posted_at=day,
+                    url="https://boards.greenhouse.io/northwindexample/jobs/1")
+        two = _post(4, title="Dispatcher", source="greenhouse", posted_at=day,
+                    url="https://boards.greenhouse.io/northwindexample/jobs/2")
+        a, b = jp.evidence_fields(one), jp.evidence_fields(two)
+        assert a["observed_at"] == b["observed_at"] == day
+        assert a["source"] != b["source"]
+        # Same title, different posting: still two rows.
+        third = "https://boards.greenhouse.io/northwindexample/jobs/3"
+        twin = jp.evidence_fields(_post(4, title="Installer", source="greenhouse",
+                                        posted_at=day, url=third))
+        assert twin["source"] != a["source"]
+        # Two JSON-LD postings on ONE careers page share the page's URL.
+        page = "https://example.com/careers"
+        ld_a = jp.evidence_fields(_post(4, title="Installer", url=page))
+        ld_b = jp.evidence_fields(_post(4, title="Dispatcher", url=page))
+        assert ld_a["source"] != ld_b["source"]
+
+    def test_the_same_posting_read_again_keeps_its_identity(self):
+        post = _post(4, title="Installer", source="lever",
+                     url="https://jobs.lever.co/northwind-example/1")
+        again = _post(4, title="Installer", source="lever",
+                      url="https://jobs.lever.co/northwind-example/1", still_open=False)
+        assert jp.evidence_fields(post)["source"] == jp.evidence_fields(again)["source"]
+
+    def test_the_provider_is_still_readable_from_the_row(self):
+        """THE CONSEQUENCE for a consumer: `source` is no longer the bare
+        provider name. Filter with `provider_of(source)`, a `LIKE 'lever:%'`
+        prefix, or `detail["provider"]` -- never `source == "lever"`."""
+        for name in jp.SOURCES:
+            fields = jp.evidence_fields(_post(1, source=name, title="A", url=None))
+            assert fields["source"].startswith(name + jp.SOURCE_SEPARATOR)
+            assert fields["source"] != name
+            assert jp.provider_of(fields["source"]) == name
+            assert fields["detail"]["provider"] == name
+        assert jp.provider_of("lever") == "lever"            # a row written before the fix
+        assert jp.provider_of("company_website:no_https") == "company_website"
+
+    def test_every_per_posting_source_fits_the_column(self):
+        # M-100: SQLite does not enforce String(60); count the characters.
+        from app.db.models import LeadEvidence
+
+        width = LeadEvidence.source.type.length
+        assert width == 60
+        longest = max(jp.SOURCES, key=len)
+        assert len(longest) + len(jp.SOURCE_SEPARATOR) + jp.POSTING_KEY_CHARS <= width
+        for name in jp.SOURCES:
+            fields = jp.evidence_fields(_post(1, source=name, title="T" * 500,
+                                              url="https://example.com/" + "p" * 400))
+            assert len(fields["source"]) <= width
+
+    def test_the_posting_key_holds_no_words_of_the_posting(self):
+        fields = jp.evidence_fields(_post(1, title="Installer jane@example.com",
+                                          source="lever", url=None))
+        key = fields["source"].split(jp.SOURCE_SEPARATOR, 1)[1]
+        assert len(key) == jp.POSTING_KEY_CHARS and set(key) <= set("0123456789abcdef")
+
+
+# --------------------------------------------------------------------------
+# Review fix 5: a token is matched WHOLE, a bad URL is a note, and a board
+# must be the lead's own
+# --------------------------------------------------------------------------
+
+
+class TestTokenAndUrl:
+    @pytest.mark.parametrize("token", ["northwind\n", "northwind-example\n", "a\n",
+                                       "northwind\r\n", "\nnorthwind", "north\nwind"])
+    def test_a_token_with_a_line_break_is_refused_without_a_call(self, fake_redis, token):
+        """`$` matches before a trailing newline, so "northwind\\n" passed the
+        token check and the URL built from it raised inside the HTTP client --
+        an exception no caller of `read` was told to expect."""
+        wire = Wire({"https://api.lever.co/": LEVER})
+        with pytest.raises(jp.BoardUnavailable) as caught:
+            _reader(fake_redis, wire).read(jp.BoardRef("lever", token), now=NOW)
+        assert caught.value.reason == "not_discovered"
+        assert wire.seen == []
+
+    def test_a_url_the_client_refuses_to_build_is_a_noted_failure(self, fake_redis,
+                                                                  monkeypatch):
+        def boom(*a, **k):
+            raise httpx.InvalidURL("Invalid non-printable ASCII character in URL")
+
+        monkeypatch.setattr(jp._BoardHttp, "call", boom)
+        with pytest.raises(jp.BoardUnavailable) as caught:
+            _reader(fake_redis, Wire({})).read(jp.BoardRef("lever", "northwind-example"),
+                                               now=NOW)
+        assert caught.value.reason == "bad_url"
+        # ... and through `check` it is a note; the lead still gets an answer.
+        result = jp.check(company_domain="example.com", company_name=COMPANY,
+                          careers_html=_links(BOARD_LINKS["lever"]), now=NOW,
+                          boards=_reader(fake_redis, Wire({})))
+        assert result.status == jp.STATUS_UNDATED
+        assert "lever:bad_url" in result.notes
+
+    def test_any_other_failure_inside_a_board_read_is_a_note_too(self, fake_redis, monkeypatch):
+        def boom(*a, **k):
+            raise RuntimeError("synthetic text that must not be kept")
+
+        monkeypatch.setattr(jp._BoardHttp, "call", boom)
+        with pytest.raises(jp.BoardUnavailable) as caught:
+            _reader(fake_redis, Wire({})).read(jp.BoardRef("lever", "northwind-example"),
+                                               now=NOW)
+        assert caught.value.reason == "bad_answer"
+        assert "synthetic" not in str(caught.value)
+
+
+OTHER_BOARD = "https://jobs.lever.co/southfield-sample/abc"
+
+
+class TestTheBoardMustBeTheLeads:
+    def test_a_link_to_another_companys_board_is_skipped_with_a_note(self):
+        skipped: list[str] = []
+        refs = jp.discover_boards(_links(OTHER_BOARD, BOARD_LINKS["greenhouse"]),
+                                  company_name=COMPANY, company_domain="example.com",
+                                  skipped=skipped)
+        assert refs == [jp.BoardRef("greenhouse", "northwindexample")]
+        assert skipped == ["lever:not_the_leads_board"]
+        assert "southfield" not in "".join(skipped)        # no page text in a note
+
+    def test_another_companys_vacancies_never_become_this_leads_evidence(self, fake_redis):
+        """A supplier's, a parent's or a "we're also hiring at" link: before the
+        fix its postings came back as THIS lead's hiring signal."""
+        wire = Wire({"https://api.lever.co/": LEVER})
+        result = jp.check(company_domain="example.com", company_name=COMPANY,
+                          careers_html=_links(OTHER_BOARD), now=NOW,
+                          boards=_reader(fake_redis, wire))
+        assert wire.seen == []                              # the other board is not even asked
+        assert result.posts == ()
+        assert result.status == jp.STATUS_UNDATED
+        assert result.notes == ("lever:not_the_leads_board",)
+        assert jp.is_fresh(result, NOW) is False
+
+    @pytest.mark.parametrize(("name", "domain", "token", "own"), [
+        ("Northwind Example LLC", None, "northwind-example", True),     # the name, spelled out
+        ("Northwind Example", None, "NorthwindExample", True),
+        (None, "northwindexample.example", "northwindexample", True),   # the domain's label
+        (None, "www.northwind-example.example", "northwindexample", True),
+        ("Northwind Example", "example.com", "northwind", False),       # half a name is not it
+        ("Northwind Example", "example.com", "northwindexamplegroup", False),
+        ("Southfield Sample", "southfield.example", "northwind-example", False),
+        (None, None, "northwind-example", False),                       # nothing to go on
+        ("", "", "northwind-example", False),
+    ])
+    def test_own_means_the_token_spells_the_name_or_the_domain_label(self, name, domain,
+                                                                    token, own):
+        assert jp.is_leads_board(jp.BoardRef("lever", token), company_name=name,
+                                 company_domain=domain) is own
+
+    def test_the_name_rule_is_the_repos_own_not_a_new_matcher(self, monkeypatch):
+        from app.services import domain_lookup
+
+        seen = []
+
+        def spy(business, organization, domain):
+            seen.append((business, organization, domain))
+            return True
+
+        monkeypatch.setattr(domain_lookup, "names_match", spy)
+        assert jp.is_leads_board(jp.BoardRef("lever", "anything"), company_name="Some Name",
+                                 company_domain=None) is True
+        assert seen == [("Some Name", None, "anything")]
+
+    def test_with_no_identity_handed_in_no_board_is_trusted(self, fake_redis):
+        skipped: list[str] = []
+        assert jp.discover_boards(_links(BOARD_LINKS["lever"]), skipped=skipped) == []
+        assert skipped == ["lever:not_the_leads_board"]
+        wire = Wire({"https://api.lever.co/": LEVER})
+        result = jp.check(company_domain=None, careers_html=_links(BOARD_LINKS["lever"]),
+                          now=NOW, boards=_reader(fake_redis, wire))
+        assert wire.seen == [] and result.posts == ()
+
+    def test_a_skipped_link_does_not_use_up_the_board_cap(self):
+        others = [f"https://jobs.lever.co/southfield-{i}" for i in range(6)]
+        refs = jp.discover_boards(_links(*others, BOARD_LINKS["lever"]), company_name=COMPANY)
+        assert refs == [jp.BoardRef("lever", "northwind-example")]

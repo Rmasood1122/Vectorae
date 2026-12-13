@@ -16,6 +16,9 @@ So every row carries both, and both are `NOT NULL`:
 * `observed_at` — when the thing was observed to be **true**, which is not
   when we wrote it down (`recorded_at` is that).
 * `source` — who says so: a named provider, `company_website`, an operator.
+  Two writers carry a discriminator after a colon so that two observations
+  made on one date stay two rows: `company_website:<check>` and, for job
+  posts, `<provider>:<posting key>`. Filter on the prefix, not on equality.
   `source_ref` points at where in that source, when it can be pointed at.
 
 A row missing either is worse than no row, because it **reads** as evidence.
