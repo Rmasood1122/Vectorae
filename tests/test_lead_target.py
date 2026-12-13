@@ -52,6 +52,9 @@ def chains(monkeypatch) -> list[str]:
     monkeypatch.setattr(lead_tasks, "start_lead_chain", started.append)
     return started
 
+#: Scale's `max_leads_per_strategy` (app/core/plans.py; GAP-PRICE-07, founder's number).
+SCALE_LIMIT = 1_000_000
+
 
 def _owner(db, email: str, plan: m.PlanTier) -> m.User:
     user = m.User(email=email, email_verified=True, plan=plan)
@@ -369,17 +372,25 @@ class TestCeilings:
 
 
 class TestSettingATarget:
-    def test_90000_on_scale_is_refused_and_nothing_is_stored(self, db_session, strategy):
-        """Case 6, the explicit one. Scale allows 10,000 leads per strategy."""
+    def test_a_target_above_scales_limit_is_refused_and_nothing_is_stored(
+            self, db_session, strategy):
+        """Case 6. Requirement changed 2026-12-13 (GAP-PRICE-07, founder
+        decision): Scale allows 1,000,000 leads per strategy, was 10,000 --
+        so 90,000 is now ACCEPTED and the refusal is pinned one above the
+        new limit."""
         with pytest.raises(lead_target.TargetAbovePlan) as refused:
-            lead_target.set_target(db_session, strategy, 90_000)
-        assert refused.value.limit == 10_000
-        assert "10,000" in str(refused.value)
+            lead_target.set_target(db_session, strategy, SCALE_LIMIT + 1)
+        assert refused.value.limit == SCALE_LIMIT
+        assert "1,000,000" in str(refused.value)
         assert strategy.monthly_lead_target is None
 
+    def test_90000_on_scale_is_accepted(self, db_session, strategy):
+        lead_target.set_target(db_session, strategy, 90_000)
+        assert strategy.monthly_lead_target == 90_000
+
     def test_the_plan_limit_itself_is_accepted(self, db_session, strategy):
-        lead_target.set_target(db_session, strategy, 10_000)
-        assert strategy.monthly_lead_target == 10_000
+        lead_target.set_target(db_session, strategy, SCALE_LIMIT)
+        assert strategy.monthly_lead_target == SCALE_LIMIT
 
     def test_an_unlimited_plan_stops_at_the_absolute_maximum(self, db_session):
         owner = _owner(db_session, "ent@leadpilot.dev", m.PlanTier.ENTERPRISE)
@@ -412,8 +423,8 @@ class TestSettingATarget:
         assert described == {
             "monthly_lead_target": 3000, "enabled": True, "month": "2027-04",
             "sourced_this_month": 30, "sourced_today": 30, "remaining": 2970,
-            "days_left": 30, "daily_quota": 100, "per_run": 50, "plan_limit": 10_000,
-            "plan_room": 9970, "next_batch_size": 50, "reason": None,
+            "days_left": 30, "daily_quota": 100, "per_run": 50, "plan_limit": SCALE_LIMIT,
+            "plan_room": SCALE_LIMIT - 30, "next_batch_size": 50, "reason": None,
         }
 
     def test_describe_says_when_the_switch_is_off(self, db_session, strategy):
@@ -546,7 +557,7 @@ class TestRoutes:
         got = client.get(self._url(mine))
         assert got.status_code == 200
         assert got.json()["monthly_lead_target"] == 3000
-        assert got.json()["plan_limit"] == 10_000
+        assert got.json()["plan_limit"] == SCALE_LIMIT
 
     def test_delete_clears_it_and_is_idempotent(self, client, mine, db_session):
         client.put(self._url(mine), json={"monthly_lead_target": 3000})
@@ -558,13 +569,15 @@ class TestRoutes:
         assert mine.monthly_lead_target is None
         assert client.get(self._url(mine)).json()["monthly_lead_target"] is None
 
-    def test_90000_is_422_lead_target_above_plan_and_nothing_is_stored(
+    def test_above_the_plan_is_422_lead_target_above_plan_and_nothing_is_stored(
             self, client, mine, db_session):
-        r = client.put(self._url(mine), json={"monthly_lead_target": 90_000})
+        # Requirement changed 2026-12-13 (GAP-PRICE-07): Scale's limit is
+        # 1,000,000, so the refused value is one above it, not 90,000.
+        r = client.put(self._url(mine), json={"monthly_lead_target": SCALE_LIMIT + 1})
         assert r.status_code == 422, r.text
         detail = r.json()["detail"]
         assert detail["error"] == "lead_target_above_plan"
-        assert "10,000" in detail["message"]
+        assert "1,000,000" in detail["message"]
         db_session.refresh(mine)
         assert mine.monthly_lead_target is None
 
