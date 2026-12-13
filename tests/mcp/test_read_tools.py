@@ -63,6 +63,13 @@ WRITE_TOOLS = {
     "delete_sequence",
     # Lengthens a cadence that has sent; tests/mcp/test_append_sequence_steps.py.
     "append_sequence_steps",
+    # Sequence SHAPE editing (docs/features/sequence-step-shape-editing.md):
+    # both RENUMBER a sequence's steps, so both are refused once the sequence
+    # has sent anything or has a message still to go out -- the gate is the
+    # service's, which is why the tool and the REST route cannot drift (M-93).
+    # Listed here so the read-only assertions skip them; their behaviour is
+    # asserted in tests/mcp/test_sequence_shape_tools.py.
+    "remove_sequence_step", "reorder_sequence_steps",
     # GAP-LV-01 / GAP-LV-02: rescore_leads re-runs F-P-T-A, recover_leads
     # gives failure-dropped leads another pass instead of paying to source
     # them again. Listed here so the read-only assertions skip them; their

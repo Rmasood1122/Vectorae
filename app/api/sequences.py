@@ -244,9 +244,26 @@ class SequenceCreate(BaseModel):
 
 class SequencePatch(BaseModel):
     """A PARTIAL sequence update: every field optional, nothing defaulted
-    (the StepPatch rule -- a creation model here would be a PUT). Only
-    `auto_enroll` and its duration are changeable today; the two confirmation
-    fields are read when it is being switched ON or its end date changed."""
+    (the StepPatch rule -- a creation model here would be a PUT). `name` and
+    `booking_url` are editable at any status; `auto_enroll` and its duration
+    carry the standing-sequence rules, and the two confirmation fields are
+    read when it is being switched ON or its end date changed."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    # booking_url is editable AT ANY STATUS, like a step's brief: the renderer
+    # reads it at SEND time (message_personalization.strip_foreign_links keeps
+    # only links that match it), so a correction reaches every message not yet
+    # sent and nothing already delivered. Before this, a sequence created with
+    # a wrong link -- or none -- sent every email with no booking link and
+    # could not be corrected, nor deleted once it had sent (GAP-OUT-14).
+    # Sent explicitly as null it CLEARS the link; absent from the body it is
+    # left alone. model_dump(exclude_unset=True) is what tells the two apart.
+    booking_url: str | None = Field(default=None, max_length=500)
+
+    @field_validator("booking_url")
+    @classmethod
+    def _booking_url_is_a_web_address(cls, value: str | None) -> str | None:
+        return booking_url_or_none(value)
 
     auto_enroll: bool | None = None
     auto_enroll_days: int | None = Field(default=None, ge=1,
@@ -278,7 +295,15 @@ class StepPatch(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    # The cap is the APPEND path's own constant, not a second number: before
+    # this, `POST /sequences/{id}/steps` refused a brief past
+    # STEP_BRIEF_MAX_CHARS (GAP-OUT-10, after a 1,000,000-character one was
+    # accepted) while this route had no cap at all -- so the web editor's
+    # "edit brief" field took an unbounded brief into a LIVE sequence while
+    # the identical-looking "add step" field refused it. The two paths write
+    # the same column and must not disagree.
     template: str | None = Field(default=None, min_length=1,
+                                 max_length=sequence_admin.STEP_BRIEF_MAX_CHARS,
                                  description="Messaging brief Claude personalizes per lead")
     variant: str | None = Field(default=None, max_length=20)
     delay_days: int | None = Field(default=None, ge=0, le=60)
@@ -293,6 +318,31 @@ class StepPatch(BaseModel):
 
 class StepsAppend(BaseModel):
     steps: list[sequence_admin.NewStep] = Field(min_length=1, max_length=SEQUENCE_STEP_CAP)
+
+
+class StepsReorder(BaseModel):
+    """The sequence's EXISTING step numbers in their desired new order."""
+
+    # min_length is 1, NOT 2. At 2, `{"order": [1]}` answered FastAPI's raw
+    # `{"detail": [{"type": "too_short", ...}]}` envelope (M-21) instead of
+    # the `{"error", "message"}` one these codes are documented in, so a
+    # client reading `detail["error"]` raised TypeError on a list. The
+    # permutation check answers instead -- and for a ONE-STEP sequence
+    # `{"order": [1]}` is a valid permutation, so it is a 200 no-op, which is
+    # the honest answer: the caller asked for the numbering it already has.
+    # An EMPTY list is still refused here: it names no step at all, and the
+    # permutation message would read as if the sequence were empty.
+    order: list[int] = Field(min_length=1, max_length=SEQUENCE_STEP_CAP,
+                             description="Every current step_no, each exactly once, in "
+                                         "the order wanted: order[0] becomes step 1.")
+
+    @field_validator("order")
+    @classmethod
+    def _within_the_cap(cls, value: list[int]) -> list[int]:
+        for step_no in value:
+            if step_no < 1 or step_no > SEQUENCE_STEP_CAP:
+                raise ValueError(f"step numbers run from 1 to {SEQUENCE_STEP_CAP}")
+        return value
 
 
 #: API field name -> ORM attribute, where the two differ. The creation path
@@ -436,6 +486,14 @@ def _require_standing_actor(request: Request) -> None:
             or not rbac.at_least(_role(request), "manager")):
         raise HTTPException(status_code=403, detail={
             "error": "standing_enrollment_forbidden", "message": STANDING_FORBIDDEN})
+
+
+def _shape_locked_http_error(exc: sequence_admin.ShapeLocked) -> HTTPException:
+    """409 for a refused remove/reorder. `sent` and `pending` are returned so
+    the caller can say WHICH of the two blocked it without re-counting."""
+    return HTTPException(status_code=409, detail={
+        "error": "sequence_shape_locked", "message": str(exc),
+        "sent": exc.sent, "pending": exc.pending})
 
 
 def _standing_http_error(exc: standing_enrollment.StandingEnrollmentError) -> HTTPException:
@@ -906,6 +964,14 @@ def update_sequence(
 ) -> Sequence:
     """Partially update a sequence. Only the fields you send change.
 
+    `name` and `booking_url` are editable at ANY status, for the same reason a
+    step's brief is: the booking link is applied when the body is rendered at
+    SEND time, so a correction reaches every message not yet sent (GAP-OUT-14,
+    where a wrong link was permanent). Sending `booking_url: null` clears it;
+    leaving the field out of the body leaves it alone. The whole body is
+    applied or none of it is: a standing-enrolment refusal (422/403/409)
+    leaves `name` and `booking_url` exactly as they were.
+
     `auto_enroll: true` switches automatic enrolment ON for
     `auto_enroll_days` (default 30) and needs `auto_enroll_confirmed: true` +
     the current `auto_enroll_text_version` (422
@@ -920,6 +986,14 @@ def update_sequence(
     """
     sequence = _owned_sequence(db, sequence_id, current_user)
     provided = body.model_dump(exclude_unset=True)
+    # ONE REQUEST IS ALL-OR-NOTHING. The detail fields are only STAGED here;
+    # nothing is committed until every refusal this body can earn has been
+    # raised. The first version wrote and COMMITTED them before the standing
+    # branch ran, so `{"name": ..., "auto_enroll": true}` without the
+    # confirmation answered 422 with the rename already on disk -- the caller
+    # told the request failed and half of it applied.
+    details = {field: provided[field]
+               for field in ("name", "booking_url") if field in provided}
     wanted = provided.get("auto_enroll")
     days = provided.get("auto_enroll_days")
     if wanted is None and days is not None:
@@ -928,10 +1002,24 @@ def update_sequence(
                 "auto_enroll_days needs auto_enroll: true (automatic enrolment "
                 "is off for this sequence)"))
         wanted = True                       # a new end date is a new confirmation
-    if wanted is None or (wanted is False and not sequence.auto_enroll):
-        return sequence                     # nothing asked for, or already off
-    if wanted:
-        _require_standing_actor(request)
+    standing = not (wanted is None or (wanted is False and not sequence.auto_enroll))
+    if standing and wanted:
+        _require_standing_actor(request)    # 403 before anything is written
+    for field, value in details.items():
+        setattr(sequence, field, value)
+    if not standing:
+        # Nothing standing asked for, or already off: this route owns the
+        # single commit.
+        if details:
+            db.commit()
+            db.refresh(sequence)
+        return sequence
+    # `standing_enrollment.set_auto_enroll` validates first and commits once
+    # at the end (`app/services/standing_enrollment.py` (set_auto_enroll)), so
+    # the staged detail fields ride in THAT commit, and its refusal path --
+    # which raises before mutating anything -- is rolled back below together
+    # with them. That function is left untouched deliberately: it is the
+    # standing-enrolment audit writer and has other callers.
     try:
         return standing_enrollment.set_auto_enroll(
             db, sequence, enabled=wanted,
@@ -1041,6 +1129,98 @@ def sequence_completion_metrics(
 
     _owned_sequence(db, sequence_id, current_user)
     return sequence_completion.sequence_metrics(db, sequence_id)
+
+
+# ROUTE ORDER MATTERS (M-58): FastAPI matches in declaration order, so the
+# LITERAL path /sequences/{sequence_id}/steps/reorder must be declared BEFORE
+# the /steps/{step_no} routes below. Declared after them, "reorder" is parsed
+# as a step number and the call is refused with a 422 that reads like a
+# validation bug in this route.
+@router.post("/sequences/{sequence_id}/steps/reorder")
+def reorder_steps(
+    sequence_id: uuid.UUID,
+    body: StepsReorder,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Renumber a sequence's steps: `order[0]` becomes step 1, and so on.
+    `order` must name every current step exactly once (for a one-step
+    sequence `[1]` is therefore a 200 no-op).
+
+    The response's `delays` are the resulting per-step `delay_days`. They are
+    NOT rewritten by the reorder -- a delay travels with its step -- so a
+    reorder can leave a 0 on a step above 1, where it IS honoured
+    (docs/features/sequence-step-shape-editing.md, "A reorder's delays are
+    REPORTED, not rewritten"). Show them to the caller.
+
+    SHAPE, not content, so it is refused with 409 `sequence_shape_locked`
+    once the sequence has sent anything or has a message still to go out:
+    `Message.step_no` is a plain int and the body is rendered at SEND time
+    from whatever step holds that number, so renumbering under a queued
+    message changes what that prospect receives
+    (docs/features/sequence-step-shape-editing.md).
+    """
+    enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    try:
+        return sequence_admin.reorder_steps(db, sequence, body.order)
+    except sequence_admin.ShapeLocked as exc:
+        raise _shape_locked_http_error(exc) from None
+    except sequence_admin.StepOrderInvalid as exc:
+        raise HTTPException(status_code=422, detail={
+            "error": "sequence_step_order_invalid", "message": str(exc)}) from None
+    except sequence_admin.StepInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except sequence_admin.StepConflict as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_step_conflict", "message": str(exc)}) from None
+    except sequence_admin.StepReviewBlocked as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_step_review_blocked", "message": str(exc),
+            "findings": exc.findings}) from None
+
+
+@router.delete("/sequences/{sequence_id}/steps/{step_no}")
+def remove_step(
+    sequence_id: uuid.UUID,
+    step_no: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Remove one step and renumber the survivors to a contiguous 1..n. The
+    response's `delays` are the resulting per-step `delay_days`, unchanged by
+    the removal (see reorder_steps).
+
+    Same gate as reorder, and for the same reason: refused with 409
+    `sequence_shape_locked` once mail is at stake. A removed step would also
+    make the no-reply sweep fall back to a hard-coded 72 h with follow-up
+    re-enabled for any message still carrying that number, and
+    `send_followup_impl` would invent an auto-DM for a step that no longer
+    exists. 422 `sequence_step_required` for the last remaining step -- delete
+    the sequence instead.
+    """
+    enforce_rate_limit(str(current_user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    try:
+        return sequence_admin.remove_step(db, sequence, step_no)
+    except sequence_admin.ShapeLocked as exc:
+        raise _shape_locked_http_error(exc) from None
+    except sequence_admin.LastStep as exc:
+        raise HTTPException(status_code=422, detail={
+            "error": "sequence_step_required", "message": str(exc)}) from None
+    except sequence_admin.StepInvalid as exc:
+        # A step number that is not on this sequence answers exactly as
+        # update_step's own missing step does, rather than as a shape error.
+        if "not found" in str(exc):
+            raise HTTPException(status_code=404, detail="step not found") from None
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except sequence_admin.StepConflict as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_step_conflict", "message": str(exc)}) from None
+    except sequence_admin.StepReviewBlocked as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "sequence_step_review_blocked", "message": str(exc),
+            "findings": exc.findings}) from None
 
 
 @router.patch("/sequences/{sequence_id}/steps/{step_no}", response_model=StepOut)
