@@ -25,6 +25,7 @@ const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => toast }));
 
 import PipelinePage from "@/app/(app)/pipeline/page";
+import { PipelineRunOutcome, PipelineRunPanel } from "@/components/pipeline/PipelineRunPanel";
 import { WorkspaceSwitcher } from "@/components/shell/WorkspaceSwitcher";
 import { clearSession } from "@/lib/api/client";
 import {
@@ -308,9 +309,66 @@ describe("the 409 has a plain line above the server's sentence", () => {
     expect(r.getByText("Refused")).toBeInTheDocument();
     expect(r.getByText(paused)).toBeInTheDocument();
     expect(r.queryByTestId("pipeline-run-hint")).toBeNull();
-    // The sentence the old click produced is still asserted, as a unit, in
-    // "campaign paused: keyed on campaign_state" and the two cases after it.
-    expect(draft).toMatch(/requires a verified strategy/);
+    // The plain line itself is asserted on the row builder in "campaign
+    // paused: keyed on campaign_state" and the two cases after it, and as
+    // rendered text in "the plain line is rendered" below.
+    expect(r.getByTestId("pipeline-run-text")).toHaveTextContent(paused);
+  });
+
+  // RESTORED COVERAGE (R-G2). campaignsPage.test.tsx used to assert that the
+  // rendered `pipeline-run-hint` element said the campaign is paused; that
+  // went when the chooser stopped offering a paused strategy, and nothing
+  // then asserted the element renders any text at all -- the hint line could
+  // be deleted from PipelineRunPanel.tsx with the suite green. The click is
+  // unreachable, the row is not (the list can say paused while the chooser's
+  // copy is stale, and both pages render whatever rowFromError builds), so
+  // the real row goes through the real components here.
+  describe("the plain line is rendered", () => {
+    const listedPaused = { ...S1, campaign_state: "paused_manual" };
+
+    it("results panel (Pipeline page): the hint, then the server's sentence", () => {
+      const built = rowFromError(listedPaused, new ApiError(409, paused));
+      render(<PipelineRunPanel rows={[built]} total={1} running={false}
+                               onDismiss={() => undefined} />);
+
+      const r = within(screen.getByTestId("pipeline-run-row-s1"));
+      const hint = r.getByTestId("pipeline-run-hint");
+      expect(hint).toHaveTextContent(/campaign is paused/i);
+      expect(hint).toHaveTextContent(/resume it on the campaigns page/i);
+      expect(hint.textContent).toBe(built.hint);
+      expect(r.getByText("Refused")).toBeInTheDocument();
+      // Two lines, not one: the server's sentence is still shown, below ours.
+      const text = r.getByTestId("pipeline-run-text");
+      expect(text).toHaveTextContent(paused);
+      expect(hint.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("the outcome the Campaigns page shares: the same hint", () => {
+      render(<PipelineRunOutcome row={rowFromError(listedPaused, new ApiError(409, paused))} />);
+      expect(screen.getByTestId("pipeline-run-hint")).toHaveTextContent(/campaign is paused/i);
+    });
+
+    it("research not finished: that line, above the server's own sentence", () => {
+      const built = rowFromError({ ...S1, status: "researching" }, new ApiError(409, draft));
+      render(<PipelineRunOutcome row={built} />);
+      expect(screen.getByTestId("pipeline-run-hint"))
+        .toHaveTextContent(/research is not finished/i);
+      expect(screen.getByTestId("pipeline-run-text")).toHaveTextContent(draft);
+    });
+
+    it("a stopped campaign is said to be stopped, not paused", () => {
+      render(<PipelineRunOutcome
+        row={rowFromError({ ...S1, campaign_state: "stopped" }, new ApiError(409, paused))} />);
+      const hint = screen.getByTestId("pipeline-run-hint");
+      expect(hint).toHaveTextContent(/was stopped/i);
+      expect(hint).not.toHaveTextContent(/resume/i);
+    });
+
+    it("no hint on the row: no element at all", () => {
+      render(<PipelineRunOutcome row={rowFromError(S1, new ApiError(409, paused))} />);
+      expect(screen.queryByTestId("pipeline-run-hint")).toBeNull();
+      expect(screen.getByTestId("pipeline-run-text")).toHaveTextContent(paused);
+    });
   });
 
   it("campaign paused: keyed on campaign_state", () => {

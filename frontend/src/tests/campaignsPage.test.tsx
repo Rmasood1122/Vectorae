@@ -206,7 +206,9 @@ describe("the run button on the sequences tab", () => {
     // unrunnable (next test), so a 409 is now what a list that was stale
     // looks like: listed active, refused by the server. Every assertion on
     // the refusal itself is kept; the plain hint needs the listed state and
-    // is asserted on the row builder in pipelineRunPanel.test.tsx.
+    // is asserted in pipelineRunAttention.test.tsx: on the row builder
+    // ("campaign paused: keyed on campaign_state") and as the rendered
+    // `pipeline-run-hint` element ("the plain line is rendered").
     const detail = "campaign is paused — resume it before running the pipeline";
     stubApi({ run: { status: 409, body: { detail } } });
     renderPage("tab=sequences");
