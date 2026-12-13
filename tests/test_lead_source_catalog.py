@@ -9,6 +9,8 @@ of its own, `provenance` and `dedupe_key`.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.services import business_dataset as bd
@@ -240,3 +242,115 @@ class TestDedupeKey:
         name = "Texadia Home Technologies LLC"
         assert catalog.dedupe_key(name, "tx") == "texadiahometechnologies|tx"
         assert name == "Texadia Home Technologies LLC"
+
+
+class TestTheAssumedOwnerTitle:
+    """Founder decision 2026-12-12, on a decision card: "Treat the licence
+    holder as the owner."
+
+    Why it is needed at all: NONE of the 24 sources carries a job title --
+    checked against the live Socrata catalogue, where the six role-looking
+    columns turned out to be a personal phone, an owner's *name*, a legal
+    form, a childcare headcount and petroleum meter categories. Licence
+    registries record licensees, not job titles. And a lead with no title is
+    held at FLAGGED by `lead_status.gate_automatic_verification` while only
+    VERIFIED leads are ever enrolled, so without this every imported row is
+    unmailable (2.19M of them).
+
+    This is an ASSERTION, not something a registry states, so it is recorded
+    on the row as one.
+    """
+
+    def test_the_title_asserted_is_owner(self):
+        assert catalog.ASSUMED_OWNER_TITLE == "Owner"
+
+    def test_every_source_asserts_it(self):
+        """All 24 are licence or registration records, so the registrant is
+        the licence holder. A future source whose registrant is NOT the owner
+        sets `assumed_title=None` and is excluded by that."""
+        assert [s.key for s in catalog.SOURCES if s.assumed_title is None] == []
+
+    def test_the_mapping_sends_the_title_to_the_injected_column(self):
+        source = catalog.by_key("wa_lni_contractors")
+        mapping = catalog.import_mapping(source)
+        assert mapping["title"] == catalog.ASSUMED_TITLE_COLUMN
+        assert {k: v for k, v in mapping.items() if k != "title"} == dict(source.columns)
+
+    def test_a_source_that_asserts_nothing_maps_no_title(self):
+        source = replace(catalog.by_key("wa_lni_contractors"), assumed_title=None)
+        assert "title" not in catalog.import_mapping(source)
+        assert catalog.assumed_title_cell(source, {"ContractorName": "A", "OwnerName": "B"}) == {}
+
+    def test_the_cell_is_added_only_where_the_row_names_a_contact(self):
+        """A row with no person to address gets no title: it holds at FLAGGED
+        for someone to judge, which is the behaviour #282 asked for."""
+        source = catalog.by_key("wa_lni_contractors")
+        contact_column = source.columns["contact_name"]
+        named = {source.columns["business_name"]: "Lone Star Air", contact_column: "DOE, DEE"}
+        nameless = {source.columns["business_name"]: "Lone Star Air"}
+        assert catalog.assumed_title_cell(source, named) == \
+            {catalog.ASSUMED_TITLE_COLUMN: "Owner"}
+        assert catalog.assumed_title_cell(source, nameless) == {}
+        assert catalog.assumed_title_cell(source, {contact_column: "   "}) == {}
+
+    def test_a_named_row_normalises_with_the_title_and_a_nameless_one_without(self):
+        """End to end through the real `normalise`, the function the importer
+        actually uses -- not a re-implementation of it."""
+        source = catalog.by_key("wa_lni_contractors")
+        mapping = catalog.import_mapping(source)
+        row = {source.columns["business_name"]: "Lone Star Air",
+               source.columns["contact_name"]: "DOE, DEE"}
+        named = bd.normalise({**row, **catalog.assumed_title_cell(source, row)}, mapping)
+        assert named["title"] == "Owner"
+
+        bare = {source.columns["business_name"]: "Lone Star Air"}
+        nameless = bd.normalise({**bare, **catalog.assumed_title_cell(source, bare)}, mapping)
+        assert nameless["title"] is None
+
+    def test_the_row_records_that_the_title_was_asserted(self):
+        prov = catalog.provenance(catalog.by_key("wa_lni_contractors"))
+        assert prov[f"{catalog.PROVENANCE_PREFIX}_title_assumed"] == "Owner"
+
+    def test_a_source_that_asserts_nothing_records_nothing(self):
+        source = replace(catalog.by_key("wa_lni_contractors"), assumed_title=None)
+        assert f"{catalog.PROVENANCE_PREFIX}_title_assumed" not in catalog.provenance(source)
+
+    def test_the_asserted_title_is_what_makes_the_lead_enrollable(self):
+        """The whole point, asserted against the real gate: with the title the
+        lead stays VERIFIED, without it the gate holds it at FLAGGED and
+        nothing ever enrolls it."""
+        from app.db.models import Lead, LeadStatus
+        from app.services import lead_status
+
+        with_title = Lead(title=catalog.ASSUMED_OWNER_TITLE)
+        without = Lead(title=None)
+        assert lead_status.has_named_role(with_title) is True
+        assert lead_status.has_named_role(without) is False
+        assert lead_status.gate_automatic_verification(
+            LeadStatus.VERIFIED, with_title) is LeadStatus.VERIFIED
+        assert lead_status.gate_automatic_verification(
+            LeadStatus.VERIFIED, without) is LeadStatus.FLAGGED
+
+    def test_the_string_chosen_scores_as_senior_and_the_honest_sounding_ones_do_not(self):
+        """Measured, and the reason the string is "Owner" and not the more
+        literal "Licence holder": `lead_scoring.seniority` reads titles, and
+        the literal strings match NO pattern, so they score 0.3 -- the
+        known-junior value, BELOW a blank title's 0.4 (MEMORY.md M-53). The
+        honest-sounding string would have ranked every imported lead as
+        junior. If this title ever changes, this is the test that fails."""
+        from app.services.lead_scoring import seniority
+
+        assert seniority(catalog.ASSUMED_OWNER_TITLE) == 1.0
+        assert seniority(None) == 0.4
+        for literal in ("Licence holder", "License holder", "Licensee"):
+            assert seniority(literal) == 0.3
+
+    def test_the_backfill_still_only_reports_titles_a_source_really_gave(self):
+        """`business_dataset.title_from_raw` promises in its own docstring
+        that it never guesses a title. The injected column must not be
+        readable as one, or that promise breaks and a backfill would start
+        reporting asserted titles as source data."""
+        source = catalog.by_key("wa_lni_contractors")
+        raw = {catalog.ASSUMED_TITLE_COLUMN: "Owner",
+               source.columns["business_name"]: "Lone Star Air"}
+        assert bd.title_from_raw(raw) is None

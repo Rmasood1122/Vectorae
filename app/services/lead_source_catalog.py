@@ -58,6 +58,36 @@ __all__ = [
 #: keeps every non-empty source column, so these travel with the row.
 PROVENANCE_PREFIX = "vectorae_source"
 
+#: The title asserted for a licensed business's named contact, on the founder
+#: decision of 2026-12-12 ("treat the licence holder as the owner").
+#:
+#: It is needed because NONE of these sources carries a job title -- checked
+#: against the live Socrata catalogue, where every role-looking column turned
+#: out to be something else (a personal phone, an owner's *name*, a legal
+#: form, a childcare headcount, petroleum meter categories). Licence
+#: registries record licensees, not job titles. And `lead_status`'s
+#: `gate_automatic_verification` holds a title-less lead at FLAGGED while only
+#: VERIFIED leads are ever enrolled, so without a title every imported row is
+#: unmailable.
+#:
+#: Why this exact word, measured not chosen by ear: `lead_scoring.seniority`
+#: reads titles, and the more literal "Licence holder" / "Licensee" match no
+#: pattern in it, so they score 0.3 -- the KNOWN-JUNIOR value, below a blank
+#: title's 0.4 (MEMORY.md M-53). The honest-sounding string would have ranked
+#: every imported lead as junior. "Owner" scores 1.0.
+#:
+#: It is an assertion and never something a registry said, so
+#: `provenance` records it on every row and `scripts/tdlr_to_vectorae.py`
+#: already makes the same assertion for Texas.
+ASSUMED_OWNER_TITLE = "Owner"
+
+#: The pseudo-column the asserted title is carried in. Like the provenance
+#: keys it reaches `business_dataset.normalise` as if it were a source column,
+#: and the name says plainly that we put it there. It deliberately matches no
+#: alias in `COLUMN_ALIASES["title"]`, so `business_dataset.title_from_raw`
+#: cannot read it back as a title the source gave.
+ASSUMED_TITLE_COLUMN = "vectorae_assumed_title"
+
 
 class UnknownSource(KeyError):
     """No catalogue entry has that key."""
@@ -89,6 +119,12 @@ class OpenDataSource:
     attribution_link: str | None = None
     where: str | None = None
     share_alike: bool = False
+    #: The title to assert for this source's named contact, or None to assert
+    #: none. Every catalogued source is a licence or registration record, so
+    #: the registrant IS the licence holder; a future source whose registrant
+    #: is not the owner (a complaints or inspection file, say) sets None and
+    #: its rows then hold at FLAGGED for a person to judge.
+    assumed_title: str | None = ASSUMED_OWNER_TITLE
     notes: str = ""
     tags: tuple[str, ...] = field(default_factory=tuple)
 
@@ -664,7 +700,40 @@ def provenance(source: OpenDataSource) -> dict[str, str]:
         out[f"{PROVENANCE_PREFIX}_attribution"] = source.attribution
     if source.share_alike:
         out[f"{PROVENANCE_PREFIX}_share_alike"] = "yes"
+    if source.assumed_title:
+        # Recorded because the registry did not say it: a reader of one row
+        # can tell an asserted role from a stated one.
+        out[f"{PROVENANCE_PREFIX}_title_assumed"] = source.assumed_title
     return out
+
+
+def import_mapping(source: OpenDataSource) -> dict[str, str]:
+    """`source.columns` plus the title entry, as the importer passes it.
+
+    Separate from `columns`, which stays a record of the source's OWN columns:
+    nothing in the registry is called `vectorae_assumed_title`.
+    """
+    mapping = dict(source.columns)
+    if source.assumed_title:
+        mapping["title"] = ASSUMED_TITLE_COLUMN
+    return mapping
+
+
+def assumed_title_cell(source: OpenDataSource, row: Mapping[str, object]) -> dict[str, str]:
+    """The title cell to merge into `row`, or `{}`.
+
+    Only a row that NAMES A CONTACT gets one. A row with a business and no
+    person has nobody to address, and asserting a role for nobody would turn
+    the FLAGGED hold #282 asked for into a silent pass.
+    """
+    if not source.assumed_title:
+        return {}
+    column = source.columns.get("contact_name")
+    if not column:
+        return {}
+    if not str(row.get(column) or "").strip():
+        return {}
+    return {ASSUMED_TITLE_COLUMN: source.assumed_title}
 
 
 # --------------------------------------------------------------------------

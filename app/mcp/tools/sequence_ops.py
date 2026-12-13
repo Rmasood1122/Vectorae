@@ -40,7 +40,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from app.core.plans import PlanLimitExceeded
+from app.core.plans import SEQUENCE_STEP_CAP, PlanLimitExceeded
 from app.core.rate_limiting import enforce_rate_limit
 from app.db.models import ChannelType, LeadStatus, Sequence, SequenceEnrollment, SequenceStep, SequenceStatus
 from app.mcp import scopes, untrusted
@@ -52,7 +52,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 WRITE_TOOLS = frozenset({"create_sequence", "enroll_leads_in_sequence",
                           "unenroll_lead", "update_step_brief", "set_lead_status",
-                          "delete_sequence", "append_sequence_steps", "approve_sequence"})
+                          "delete_sequence", "append_sequence_steps", "approve_sequence",
+                          # SHAPE: both RENUMBER steps, so both are gated on the
+                          # sequence having no mail at stake. The gate is the
+                          # service's (M-93); tests/mcp/test_sequence_shape_tools.py.
+                          "remove_sequence_step", "reorder_sequence_steps"})
 
 
 class StepBrief(BaseModel):
@@ -446,6 +450,132 @@ def register(server) -> None:
                         f"{counts['continuing']} enrollment(s) in flight will receive "
                         f"them; {counts['completed_not_resumed']} completed and "
                         f"{counts['stopped']} stopped enrollment(s) will not."),
+            **summary,
+        }
+
+    @server.tool(
+        name="remove_sequence_step",
+        title="Remove sequence step",
+        description=(
+            "Deletes ONE step from a sequence and RENUMBERS the steps after it "
+            "so the cadence stays 1..n with no gaps -- removing step 2 of 4 "
+            "makes the old step 3 the new step 2. The result's `renumbered` map "
+            "gives every old number that moved and its new number; read it "
+            "before you refer to a step number again. REFUSED, changing nothing, "
+            "once mail is at stake: if the sequence has already sent anything, "
+            "or has any message still to go out, the refusal reports both counts "
+            "(a queued message records its step by number only, so renumbering "
+            "would change what a prospect receives). Also refused for the last "
+            "remaining step -- a sequence must keep one; delete the sequence "
+            "instead. To change what a step SAYS rather than remove it, use "
+            "update_step_brief, which is allowed at any status; to lengthen a "
+            "cadence that has sent, use append_sequence_steps. "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Remove sequence step", idempotent=False),
+    )
+    def remove_sequence_step(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+        step_no: Annotated[int, Field(ge=1, le=SEQUENCE_STEP_CAP,
+                                      description="The step number to delete, as it "
+                                                  "stands now")],
+    ) -> dict[str, Any]:
+        TOOL = "remove_sequence_step"
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                # The route's own hourly bucket, or the tool is a way round it.
+                enforce_rate_limit(str(call.user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                summary = sequence_admin.remove_step(call.db, sequence, step_no,
+                                                     commit=False)
+            except (ValueError, PlanLimitExceeded) as exc:
+                # The shape gate, the last-step rule, an unknown step number, a
+                # lost race or the pre-send review: the guard doing its job, so
+                # it is audited as a refusal, not a 500. The gate lives in the
+                # service (M-93), which is why the tool cannot drift from the
+                # REST route -- asserted in tests/mcp/test_sequence_shape_tools.py.
+                call.db.rollback()
+                reason = getattr(exc, "message", None) or str(exc)
+                audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                      outcome="refused", detail=reason)
+                raise ToolError(reason) from None
+            except HTTPException as exc:
+                raise refused(call, TOOL, exc, target_type="sequence",
+                              target_id=sequence_uuid) from None
+            audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                  outcome="removed", detail=(f"step={step_no} "
+                                             f"renumbered={summary['renumbered']} "
+                                             f"steps={summary['step_count']}"))
+        return {
+            "summary": (f"Removed step {step_no} from sequence {summary['name']}; "
+                        f"it now has {summary['step_count']} step(s). "
+                        f"Renumbered (old -> new): {summary['renumbered'] or 'nothing'}."),
+            **summary,
+        }
+
+    @server.tool(
+        name="reorder_sequence_steps",
+        title="Reorder sequence steps",
+        description=(
+            "RENUMBERS a sequence's steps into a new order. `order` is the "
+            "sequence's EXISTING step numbers in the order wanted and must name "
+            "every one of them exactly once -- `order[0]` becomes step 1, "
+            "`order[1]` step 2, and so on; a partial list is refused because it "
+            "would leave the numbering ambiguous. Nothing is added or deleted "
+            "and no brief is rewritten; only the numbers move, so the result's "
+            "`mapping` (old number -> new number) is what to read before "
+            "referring to a step again. REFUSED, changing nothing, once mail is "
+            "at stake: if the sequence has already sent anything, or has any "
+            "message still to go out, the refusal reports both counts (a queued "
+            "message records its step by number only, so renumbering would "
+            "change what a prospect receives). To change what a step SAYS "
+            "instead of where it sits, use update_step_brief, which is allowed "
+            "at any status; to lengthen a cadence that has sent, use "
+            "append_sequence_steps. Requires leadpilot:write scope."),
+        annotations=destructive("Reorder sequence steps", idempotent=False),
+    )
+    def reorder_sequence_steps(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+        # min_length is 1, NOT 2, to match `StepsReorder.order` on the REST
+        # route (`app/api/sequences.py`). At 2 a one-step sequence met a raw
+        # schema error here while the route answered 200 for the same body --
+        # `{"order": [1]}` IS a valid permutation of a one-step sequence, so
+        # the honest answer is the no-op the caller asked for. One input rule
+        # in two callers is the shape M-93 warns about. An EMPTY list is
+        # still refused: it names no step at all, and the service's
+        # permutation message would read as if the sequence were empty.
+        order: Annotated[list[int], Field(min_length=1,
+                                          max_length=SEQUENCE_STEP_CAP,
+                                          description="Every current step_no, each "
+                                                      "exactly once, in the order "
+                                                      "wanted: order[0] becomes step 1")],
+    ) -> dict[str, Any]:
+        TOOL = "reorder_sequence_steps"
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                # The route's own hourly bucket, or the tool is a way round it.
+                enforce_rate_limit(str(call.user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                summary = sequence_admin.reorder_steps(call.db, sequence, list(order),
+                                                       commit=False)
+            except (ValueError, PlanLimitExceeded) as exc:
+                # Same three branches as remove_sequence_step, same reason.
+                call.db.rollback()
+                reason = getattr(exc, "message", None) or str(exc)
+                audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                      outcome="refused", detail=reason)
+                raise ToolError(reason) from None
+            except HTTPException as exc:
+                raise refused(call, TOOL, exc, target_type="sequence",
+                              target_id=sequence_uuid) from None
+            audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                  outcome="reordered", detail=(f"mapping={summary['mapping']} "
+                                               f"steps={summary['step_count']}"))
+        return {
+            "summary": (f"Reordered the {summary['step_count']} step(s) of sequence "
+                        f"{summary['name']}. New numbering (old -> new): "
+                        f"{summary['mapping']}."),
             **summary,
         }
 
