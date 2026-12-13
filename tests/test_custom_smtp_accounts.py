@@ -343,6 +343,44 @@ class TestSmtpChannelSend:
         assert "SMTPAuthenticationError" in logged
         assert "535" in logged
 
+    def test_health_check_calls_starttls_with_context_as_a_keyword(self, db_session,
+                                                                    test_user):
+        # smtplib.SMTP.starttls's real signature is
+        # starttls(self, keyfile=None, certfile=None, context=None) -- context
+        # is its THIRD parameter, not its first. health_check() used to call
+        # conn.starttls(ctx) positionally, which silently bound ctx to
+        # keyfile instead of context and made every Test click fail with a
+        # ValueError from deep inside ssl._create_stdlib_context (see the
+        # premise test below), for every provider, every time, after the
+        # server had already agreed to STARTTLS. send() (above) already uses
+        # the keyword form and was never affected. Fixed call must name the
+        # keyword explicitly so this can never regress silently again.
+        ch = self._channel(db_session, test_user)
+        with patch("smtplib.SMTP") as MockSMTP:
+            conn = MagicMock()
+            MockSMTP.return_value.__enter__ = lambda s: conn
+            MockSMTP.return_value.__exit__ = MagicMock(return_value=False)
+            assert ch.health_check() is True
+        assert conn.starttls.call_args.args == (), (
+            "starttls() must not receive the ssl context positionally")
+        assert "context" in conn.starttls.call_args.kwargs, (
+            "starttls() must receive the ssl context as the context= keyword")
+
+    def test_premise_a_positional_starttls_context_raises_valueerror(self):
+        # Pins the exact stdlib mechanism the bug above went through, so a
+        # future stdlib change that makes this premise false is caught here
+        # rather than only as a mysterious live ValueError again. Calling
+        # smtplib.SMTP.starttls(ctx) positionally binds ctx to its `keyfile`
+        # parameter; starttls() then falls through to
+        # ssl._create_stdlib_context(certfile=None, keyfile=<the ctx>), whose
+        # own first check is `if keyfile and not certfile: raise ValueError(
+        # "certfile must be specified")` -- an SSLContext instance is truthy,
+        # so this always fires. No real connection is needed to show it.
+        import ssl
+        ctx = ssl.create_default_context()
+        with pytest.raises(ValueError, match="certfile must be specified"):
+            ssl._create_stdlib_context(certfile=None, keyfile=ctx)
+
 
 # ---------------------------------------------------------------------------
 # API endpoint tests
