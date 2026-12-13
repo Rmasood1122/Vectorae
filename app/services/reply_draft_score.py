@@ -525,6 +525,33 @@ def carries_sender(body: str, sender: SenderIdentity) -> bool:
     return False
 
 
+def with_signature(draft_body: str | None, sender: SenderIdentity) -> str:
+    """The draft, signed with the sender's name on record. Pure.
+
+    Owner decision 2026-12-13: a reply draft is signed BEFORE it is scored,
+    and the signed text is what a person reviews. Reply Copilot's drafts carry
+    no signature, so the caller passes each one through here first.
+
+    * Already signed (`carries_sender`): returned unchanged, so signing twice
+      changes nothing.
+    * No sender name on record: returned unchanged. A name is never invented;
+      `draft_problems` then reports `no_sender_on_record` as before.
+    * An empty draft: returned unchanged (as "" for None).
+
+    The name goes on a line of its own after the copy, above a "--" footer
+    line when there is one."""
+    body = draft_body or ""
+    name = " ".join((sender.name or "").split())
+    if not name or not body.strip() or carries_sender(body, sender):
+        return body
+    lines = body.replace("\r\n", "\n").split("\n")
+    footer_at = next((i for i, line in enumerate(lines) if line.strip() == "--"), None)
+    if footer_at is None:
+        return f"{body.rstrip()}\n\n{name}"
+    copy = "\n".join(lines[:footer_at]).rstrip()
+    return f"{copy}\n\n{name}\n\n" + "\n".join(lines[footer_at:])
+
+
 def draft_problems(*, inbound_new_text: str, draft_subject: str | None,
                    draft_body: str | None, sender: SenderIdentity,
                    offered_times: list[str] | None) -> list[str]:
@@ -659,6 +686,8 @@ def score(*, inbound_subject: str | None, inbound_body: str | None,
           pass_score: int | None = None) -> Verdict:
     """The verdict for one draft answering one inbound mail.
 
+    The caller SIGNS the draft first -- `with_signature(draft_body, sender)`
+    -- and passes, stores and shows a person that signed text.
     `sender` is `sender_identity.for_strategy(...)`; `offered_times` is what
     `reply_copilot.proposed_times(...)` returned for this draft;
     `classification` / `intent_label` are the stored reply's own columns.

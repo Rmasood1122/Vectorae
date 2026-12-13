@@ -16,7 +16,7 @@ wrote it **fails** a rule.
 
 One module, `app/services/reply_draft_score.py`. It takes one inbound mail and
 one drafted answer and returns a verdict
-(`app/services/reply_draft_score.py:655` (score)). It sends nothing, queues
+(`app/services/reply_draft_score.py:682` (score)). It sends nothing, queues
 nothing, approves nothing. Nothing calls it yet (see "Wiring").
 
 ## "If reply passed it send reply" is built as: passed → a person's queue
@@ -115,7 +115,7 @@ it can only stop contact.
 ### 2. Deterministic checks on the draft
 
 All run; every failure is reported; a draft with any failure is **never
-scored** (`app/services/reply_draft_score.py:528` (draft_problems)).
+scored** (`app/services/reply_draft_score.py:555` (draft_problems)).
 
 | Code | Fails when |
 |---|---|
@@ -146,7 +146,7 @@ offered and only at am/pm forms.
 
 One model call, only for an answerable mail and a clean draft. It returns an
 integer 0–100 and up to five short reasons
-(`app/services/reply_draft_score.py:617` (_naturalness)).
+(`app/services/reply_draft_score.py:644` (_naturalness)).
 
 - The score can only **lower** a clean draft to a fail. It cannot promote a
   draft a rule rejected — such a draft never reaches it.
@@ -161,7 +161,30 @@ integer 0–100 and up to five short reasons
 The instruction scores writing quality only: answers what was asked, specific
 to this mail, plain words, no filler, no hype. It tells the model in so many
 words not to reward a draft for hiding or denying AI involvement
-(`app/services/reply_draft_score.py:567` (_SYSTEM)).
+(`app/services/reply_draft_score.py:594` (_SYSTEM)).
+
+## Owner decisions (2026-12-13)
+
+Both were typed by the owner in the working session on 2026-12-13. They
+replace the two open questions this spec used to carry.
+
+1. **A "not interested" style reply is suppressed permanently.** A decline
+   ("not interested", "no thanks", "not for us", "we'll pass") is treated as
+   an opt-out: the verdict is `refused_opt_out` and
+   `app/services/reply_draft_score.py:344` (hand_to_unsubscribe) hands the
+   lead to the existing unsubscribe path, which suppresses the address on
+   every channel. Before this decision a decline stopped the sequence without
+   suppressing. It takes effect when `hand_to_unsubscribe` is wired.
+2. **A reply draft is signed with the sender on record before it is scored.**
+   Reply Copilot's prompt says "no signature"
+   (`app/services/reply_copilot.py:587` (no signature)), so every one of its
+   drafts failed `not_signed_by_the_sender_on_record`. The caller now passes
+   the draft through `app/services/reply_draft_score.py:528` (with_signature)
+   first, scores the **signed** text, and stores that signed text as what a
+   person reviews. `with_signature` is pure and idempotent, puts the name on
+   a line of its own (above a `--` footer if there is one), and never invents
+   a name: with no sender on record it returns the draft unchanged and the
+   existing `no_sender_on_record` failure stands (next step: a person).
 
 ## Untrusted text (R-L5)
 
@@ -178,11 +201,6 @@ or address (M-108; the test reads both `caplog` and structlog).
 
 ## Limits
 
-- **Every Reply Copilot draft fails the sender check today.** Its prompt says
-  "no signature" (`app/services/reply_copilot.py:587` (no signature)), and
-  this module requires the sender's name in the closing paragraph. Whoever
-  wires the two must decide: sign the draft before scoring, or drop this
-  check for unsigned drafts. `reply_copilot.py` was not to be touched here.
 - **"Answers what was asked" is a heuristic.** It catches a draft that
   ignores the question. It does not catch a wrong answer. Any honest "I'll
   find out and come back to you" passes it.
@@ -191,9 +209,8 @@ or address (M-108; the test reads both `caplog` and structlog).
   rule. "Not interested", "no thanks", "not for us" and "we'll pass" are. If
   the owner means that *no* objection of any kind is ever answered, that is
   one line to add to `OPT_OUT_ROUTING` and a decision for him.
-- **A decline is handed to the unsubscribe path**, which suppresses the
-  address. Today "not interested" stops the sequence without suppressing.
-  This is stricter and takes effect only if `hand_to_unsubscribe` is wired.
+- **A draft signed with a different name** is signed again with the name on
+  record, so it carries two names. A person sees it in the review queue.
 - **A reply answered only below the quote is held, not scored**, even when it
   is an ordinary question. A person reads it.
 - **A top-posted reply that ALSO writes between the quoted lines** is scored
@@ -226,9 +243,10 @@ not wrapping the mail (1), and reading only the text above the quote (11).
    `system_settings.DEFAULTS`. Until it exists
    `app/services/reply_draft_score.py:157` (enabled) returns False.
 2. **Call site.** After `reply_copilot.draft_for_reply` creates a draft
-   (`app/workers/reply_tasks.py:89` (draft_for_reply)), inside the
-   account-capped `reply_copilot` usage scope: call `score(...)` with
-   `sender_identity.for_strategy(...)` and the draft's stored proposed times.
+   (`app/workers/reply_tasks.py:89` (draft_for_reply)): sign it with
+   `with_signature(draft_body, sender_identity.for_strategy(...))`, store the
+   signed text as the draft, then call `score(...)` on it with the same
+   sender and the draft's stored proposed times.
 3. **Passed** → the draft stays `pending` for a person. Nothing is approved.
 4. **Refused** → `hand_to_unsubscribe`, and discard the draft.
 5. **Gate PRs.** Auto-send (P13.6) needs `reply_copilot_enabled`, pinned by a

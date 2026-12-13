@@ -466,6 +466,64 @@ GOOD_DRAFTS = [
 ]
 
 
+UNSIGNED = ("Hi Sam,\n\nGood question. Pricing depends on how many sites you inspect. "
+            "I'll find out and come back to you today.")
+
+
+class TestTheDraftIsSignedBeforeScoring:
+    """Owner decision 2026-12-13: a reply draft is SIGNED with the sender on
+    record before it is scored. Reply Copilot writes no signature, so every
+    one of its drafts failed the sender check."""
+
+    def test_an_unsigned_draft_fails_the_sender_check_and_a_signed_one_passes(self, model):
+        assert score(draft=UNSIGNED).problems == (rds.PROBLEM_SENDER_MISSING,)
+        signed = rds.with_signature(UNSIGNED, SENDER)
+        assert rds.carries_sender(signed, SENDER)
+        verdict = score(draft=signed)
+        assert verdict.problems == () and verdict.outcome == rds.PASSED
+
+    def test_the_name_on_record_is_what_is_appended_and_nothing_else(self):
+        signed = rds.with_signature(UNSIGNED, SENDER)
+        assert signed == UNSIGNED + "\n\nDana Whitfield"
+
+    def test_signing_twice_changes_nothing(self):
+        once = rds.with_signature(UNSIGNED, SENDER)
+        assert rds.with_signature(once, SENDER) == once
+        assert once.count("Dana Whitfield") == 1
+
+    @pytest.mark.parametrize("draft", [GOOD, UNSIGNED + "\n\nBest,\nDana",
+                                       UNSIGNED + "\n\nThanks,\ndana whitfield"])
+    def test_a_draft_already_signed_is_returned_as_it_is(self, draft):
+        assert rds.with_signature(draft, SENDER) == draft
+
+    @pytest.mark.parametrize("sender", [
+        SenderIdentity(), SenderIdentity(name=""), SenderIdentity(name="   "),
+        SenderIdentity(name=None, company="Whitfield Fire Compliance")])
+    def test_no_sender_on_record_invents_no_name(self, sender, model):
+        assert rds.with_signature(UNSIGNED, sender) == UNSIGNED
+        verdict = score(draft=rds.with_signature(UNSIGNED, sender), sender=sender)
+        assert verdict.problems == (rds.PROBLEM_SENDER_NOT_ON_RECORD,)
+        assert verdict.next_step == rds.NEXT_HOLD_FOR_PERSON and model.calls == []
+
+    @pytest.mark.parametrize("draft", ["", "   \n", None])
+    def test_an_empty_draft_is_not_given_a_signature(self, draft):
+        assert rds.with_signature(draft, SENDER) == (draft or "")
+
+    def test_the_signature_goes_above_a_footer(self):
+        signed = rds.with_signature(UNSIGNED + "\n\n--\nUnsubscribe: example.com/u", SENDER)
+        assert signed == UNSIGNED + "\n\nDana Whitfield\n\n--\nUnsubscribe: example.com/u"
+        assert rds.with_signature(signed, SENDER) == signed
+
+    def test_a_name_is_written_on_one_line(self):
+        signed = rds.with_signature(UNSIGNED, SenderIdentity(name="  Dana \n Whitfield "))
+        assert signed.endswith("\n\nDana Whitfield")
+
+    def test_it_is_pure(self):
+        source = inspect.getsource(rds.with_signature)
+        for word in ("session", "anthropic", "logger", "get_client"):
+            assert word not in source
+
+
 class TestTheScore:
     @pytest.mark.parametrize("draft", GOOD_DRAFTS)
     def test_a_clean_draft_is_scored_and_passes(self, draft, model):
