@@ -35,7 +35,7 @@ look; a pass can follow only from a correction in the list.
 THE CLOSED LIST OF CORRECTIONS (`CORRECTION_TYPES`). Each undoes a way the
 gate's exact comparisons misread a value; none adds a fact:
   * case_whitespace      -- a status that is a known value once trimmed and
-                            lower-cased (email status, website status);
+                            lower-cased (the email status);
   * boolean_as_text      -- the text "true"/"false" where the rule wants a
                             boolean (has_email, a dimension's evidence flag);
   * number_as_text       -- a plain decimal written as text where the rule
@@ -207,8 +207,6 @@ _HOW = {
         f"{sg.PROBLEM_STALE_POINTS}; the newest hiring_signal, funding or news gives "
         f"{sg.TIMING_FRESH_POINTS} or {sg.TIMING_STALE_POINTS} the same way. A date that "
         "is not a plain ISO timestamp is not counted."),
-    sg.RULE_WEBSITE: (
-        f"status exactly 'ok' gives {sg.MAX_WEBSITE}; anything else gives 0."),
 }
 
 _RULES = {rule.rule_id: rule for rule in sg.RULES}
@@ -220,7 +218,6 @@ _PHONE_LIKE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
 _REDACTED = "[removed]"
 
 _EMAIL_STATUSES = frozenset(status.value for status in LeadStatus)
-_WEBSITE_STATUSES = frozenset({sg.WEBSITE_OK})
 
 #: Abbreviations `lead_scoring.seniority` does not recognise as written, and
 #: what each stands for. Closed: adding one changes who can pass, so it is a
@@ -409,8 +406,6 @@ def correction_for(rule_id: str, path: tuple[str, ...], value):
     if rule_id == sg.RULE_EVIDENCE and (path == ("as_of",)
                                         or (len(path) == 2 and path[0] == "newest")):
         return _timestamp(value)
-    if rule_id == sg.RULE_WEBSITE and path == ("status",):
-        return _known_value(value, _WEBSITE_STATUSES)
     return None
 
 
@@ -500,7 +495,7 @@ def _ask(prompt: str) -> dict:
 # --------------------------------------------------------------------------
 
 def _items(answer) -> list[dict] | None:
-    """The answer's six entries in rule order, or None when it is not in the
+    """The answer's entries, one per rule in rule order, or None when it is not in the
     required shape (a rule missing, repeated or unknown; no verdict; no reason)."""
     rules = answer.get("rules") if isinstance(answer, dict) else None
     if not isinstance(rules, list):

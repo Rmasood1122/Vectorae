@@ -48,7 +48,7 @@ misreading it does not name cannot be corrected.
 
 | Type | What it undoes | Inputs it applies to |
 |---|---|---|
-| `case_whitespace` | a status that is a known value once trimmed and lower-cased | email `status`, website `status` |
+| `case_whitespace` | a status that is a known value once trimmed and lower-cased | email `status` |
 | `boolean_as_text` | the text `true` / `false` where the rule wants a boolean | `has_email`, `dimensions.<name>.evidence` |
 | `number_as_text` | a plain decimal stored as text | `industry_match`, `dimensions.<name>.score` |
 | `timestamp_whitespace` | an ISO timestamp with spaces around it | `as_of`, `newest.<kind>` |
