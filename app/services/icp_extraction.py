@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.db.models import PipelineKind, ResearchStep, Strategy
+from app.db.models import PipelineKind, ResearchStep, Strategy, StrategyStatus
 from app.services.anthropic_client import get_client
 
 logger = logging.getLogger(__name__)
@@ -109,16 +109,37 @@ CRITERIA_SCHEMA = {
 }
 
 
-def extract_icp_criteria(session: Session, strategy: Strategy) -> dict:
-    """Extract structured criteria from the strategy's phase 2 + 3 research."""
-    override = icp_override(strategy)
-    if override is not None:
-        # Used exactly as set. local_business.apply_to_criteria is NOT applied:
-        # it narrows to the service area, and narrowing a choice a person made
-        # by hand is how an override stops meaning what it says -- the defect
-        # this exists to fix. Documented in docs/features/icp-override.md.
-        logger.info("ICP override used for strategy %s: %s", strategy.id, override)
-        return override
+#: Where `extract_icp_criteria` read its text from, logged and returned so a
+#: run can be told apart afterwards.
+SOURCE_VERIFIED_DOCUMENT = "verified_strategy_document"
+SOURCE_RAW_RESEARCH = "raw_phase_2_3_research"
+
+
+def _research_text(session: Session, strategy: Strategy) -> tuple[str, str]:
+    """The text the ICP is extracted from, and which source it came from.
+
+    GAP-OUT-16's neighbourhood, measured 2026-12-13: verification rewrites
+    ONLY `strategy.strategy_document` (`app/verification/consensus.py`, the
+    `strategy.strategy_document = revised` line), and this extraction read the
+    raw `ResearchStep` rows instead -- the uncorrected text -- and ran BEFORE
+    the verification task was even enqueued (`app/workers/tasks.py`). So the
+    criteria that decide WHO GETS EMAILED were derived from research no
+    fact-check had touched.
+
+    A VERIFIED strategy therefore has its document preferred. That is a real
+    trade, written down because it is easy to lose: the document holds the
+    eight phase SYNTHESES (`engine._assemble`, `step_no % 9 == 0`), so it is
+    narrower than every phase 2/3 step -- fewer details, but the details it
+    keeps have been through the factual pass. A corrected conclusion beats an
+    uncorrected detail when the output is a list of people to mail.
+
+    Anything NOT verified -- still researching, needs human review, verified
+    with no document assembled -- falls back to the raw research exactly as
+    before, so nothing about an unverified strategy changes.
+    """
+    document = (strategy.strategy_document or "").strip()
+    if document and getattr(strategy, "status", None) is StrategyStatus.VERIFIED:
+        return document, SOURCE_VERIFIED_DOCUMENT
 
     rows = session.execute(
         select(ResearchStep)
@@ -130,9 +151,25 @@ def extract_icp_criteria(session: Session, strategy: Strategy) -> dict:
         .order_by(ResearchStep.step_no)
     ).scalars().all()
 
-    research = "\n\n".join(
+    text = "\n\n".join(
         f"[Phase {r.phase} / Step {r.step_no}: {r.name}]\n{r.output}" for r in rows
-    ) or "(no ICP research found — derive nothing, return empty lists)"
+    ) or "(no ICP research found \u2014 derive nothing, return empty lists)"
+    return text, SOURCE_RAW_RESEARCH
+
+
+def extract_icp_criteria(session: Session, strategy: Strategy) -> dict:
+    """Extract structured criteria from the strategy's phase 2 + 3 research."""
+    override = icp_override(strategy)
+    if override is not None:
+        # Used exactly as set. local_business.apply_to_criteria is NOT applied:
+        # it narrows to the service area, and narrowing a choice a person made
+        # by hand is how an override stops meaning what it says -- the defect
+        # this exists to fix. Documented in docs/features/icp-override.md.
+        logger.info("ICP override used for strategy %s: %s", strategy.id, override)
+        return override
+
+    research, source = _research_text(session, strategy)
+    logger.info("ICP criteria for strategy %s derived from %s", strategy.id, source)
     # Local business mode: the buyers are LOCAL businesses -- the extraction
     # sees the same context block the research did, and the result is then
     # narrowed to the service area (apply_to_criteria). No extra model call.

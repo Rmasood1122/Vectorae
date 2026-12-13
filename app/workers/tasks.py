@@ -129,45 +129,11 @@ def run_pipeline(self, strategy_id: str) -> str:
             engine.assemble_documents(session, strategy)
         logger.info("strategy %s: pipeline complete (%s steps this run)", strategy_id, executed)
 
-        # Bind the strategy to its playbook bucket now that Phase 2/3 research
-        # exists. Every learning-loop query filters on pattern_key and nothing
-        # used to write it, so playbook_scores stayed empty, auto-promotion
-        # never ran and the Phase 6/8 playbook injection was always the "no
-        # data yet" block -- see icp_extraction.ensure_pattern_key. Best
-        # effort: a failure here must never fail an otherwise-good pipeline.
-        try:
-            from app.services.icp_extraction import (
-                ensure_pattern_key,
-                extract_icp_criteria,
-            )
-
-            from app.services import usage_meter  # noqa: PLC0415
-
-            # P0-5b: two model calls after the pipeline scope closed -- metered
-            # to the owner (on its daily AI limit; a refusal only defers the
-            # bucket binding to lead sourcing, which retries it).
-            with usage_meter.owner_scope(session, strategy, "icp"):
-                ensure_pattern_key(session, strategy,
-                                   extract_icp_criteria(session, strategy))
-        except Exception:
-            logger.exception("strategy %s: pattern_key assignment failed", strategy_id)
-            session.rollback()
-
-        # Autopilot launch / best time to send: the send-time plan (per-channel
-        # windows in the prospect's local time) from the ICP the step above
-        # just bound -- a post-completion step, not a registry step, so the
-        # 72/144-step count is unchanged. Only when it will be used (best-time
-        # on AND Autopilot on or an active sequence: send_time.plan_wanted) --
-        # no model call otherwise. Metered `send_time`; never raises
-        # (priors on any failure) and is never re-bought on a resume.
-        try:
-            from app.services import send_time  # noqa: PLC0415
-
-            if send_time.plan_wanted(session, strategy):
-                send_time.ensure_plan(session, strategy)
-        except Exception:
-            logger.exception("strategy %s: send-time plan failed", strategy_id)
-            session.rollback()
+        # The ICP extraction and the send-time plan used to run HERE, before
+        # `run_verification` was even enqueued, so the criteria deciding who
+        # gets emailed were derived from research no fact-check had touched.
+        # They now run in `run_verification`, after the loop and before
+        # Autopilot is advanced (_bind_icp_and_send_time).
 
         strategy.status = StrategyStatus.VERIFYING
         session.commit()
@@ -212,6 +178,54 @@ def run_pipeline(self, strategy_id: str) -> str:
         session.close()
 
 
+def _bind_icp_and_send_time(session, strategy: Strategy, strategy_id: str) -> None:
+    """Derive the ICP, bind the playbook bucket and build the send-time plan.
+
+    Runs AFTER the verification loop, not before it. It used to be the tail of
+    `run_pipeline`, which enqueued `run_verification` only afterwards, so:
+
+    * `extract_icp_criteria` read research the factual pass had not seen (and
+      still reads the raw rows for anything unverified -- verification rewrites
+      only `strategy.strategy_document`), and
+    * a strategy that then FAILED verification had already paid for two model
+      calls and had a pattern key bound from text about to be rejected.
+
+    Moving it here fixes both: a strategy at NEEDS_HUMAN_REVIEW gets neither,
+    which is right, because `ENROLLABLE_STATUSES` and lead sourcing both
+    require VERIFIED, so nothing downstream can use what it would have bound.
+
+    Best effort, as before: a failure here must never fail an otherwise-good
+    verification. A refusal (the owner's daily AI limit) only defers the
+    bucket binding to lead sourcing, which retries it.
+    """
+    try:
+        from app.services import usage_meter  # noqa: PLC0415
+        from app.services.icp_extraction import (  # noqa: PLC0415
+            ensure_pattern_key,
+            extract_icp_criteria,
+        )
+
+        with usage_meter.owner_scope(session, strategy, "icp"):
+            ensure_pattern_key(session, strategy,
+                               extract_icp_criteria(session, strategy))
+    except Exception:
+        logger.exception("strategy %s: pattern_key assignment failed", strategy_id)
+        session.rollback()
+
+    # Best time to send: per-channel windows in the prospect's local time,
+    # from the ICP the step above just bound -- so it has to stay AFTER it.
+    # Only when it will be used (send_time.plan_wanted); no model call
+    # otherwise. Never raises (priors on any failure), never re-bought.
+    try:
+        from app.services import send_time  # noqa: PLC0415
+
+        if send_time.plan_wanted(session, strategy):
+            send_time.ensure_plan(session, strategy)
+    except Exception:
+        logger.exception("strategy %s: send-time plan failed", strategy_id)
+        session.rollback()
+
+
 @celery_app.task(name="leadpilot.run_verification", bind=True, max_retries=3,
                  soft_time_limit=settings.pipeline_task_timeout_seconds,
                  time_limit=settings.pipeline_task_timeout_seconds + 60)
@@ -235,6 +249,10 @@ def run_verification(self, strategy_id: str, max_attempts: int | None = None) ->
         # Autopilot launch: a strategy that opted in moves on now (verified:
         # find leads; needs review: wait and tell the owner). A no-op without
         # an enabled Autopilot row; never raises (the 15-minute sweep backs it).
+        # Before Autopilot is advanced: `advance` sources leads, and sourcing
+        # needs the ICP this binds.
+        _bind_icp_and_send_time(session, strategy, strategy_id)
+
         from app.workers import autopilot_tasks  # noqa: PLC0415
 
         autopilot_tasks.enqueue_advance(session, _pk(strategy_id))
