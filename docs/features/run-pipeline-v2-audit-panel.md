@@ -2,8 +2,8 @@
 
 Phase P14 of `docs/program/run-pipeline-v2/STEPS.yaml`. Package
 `app/services/audit_panel/`, tests `tests/test_audit_panel.py`. No migration,
-no route, no scheduled job and no setting ship with it: it is a library a
-later step calls (see "Not wired").
+no route. The package is a library; since 2026-12-13 one scheduled task calls
+it, behind a switch that is off (see "Wiring").
 
 ## What the owner asked for, and what was decided
 
@@ -165,18 +165,36 @@ send-path, erasure, mail or worker module or writes through the session —
 with one named exception: `actions.py` may import `campaign_control`, may use
 nothing of it but `pause`, and may commit the session.
 
-## Not wired
+## Wiring (done 2026-12-13, off by default)
 
-Nothing calls `run_panel` yet. Still to do, each in a file this change was
-told not to touch: one beat entry, the task that
-walks strategies and asks `due`, the recipient resolver
-(`app/services/run_recipients.py`) and the mail call. `due` needs a stored
-"last audited" time per strategy; no column holds one.
+One task, `app.workers.run_report_tasks.strategy_audit_panel`
+(`app/workers/run_report_tasks.py` (audit_panel_impl)), and one beat entry,
+`strategy-audit-panel`, daily at 12:32 UTC, queue `default`. Tests:
+`tests/test_run_pipeline_v2_reports.py`.
 
-The two flags exist since 2026-12-13 and are off: `audit_panel_enabled` and
-`audit_panel_model_enabled` (what a caller passes as `use_model=`), in
-`app/services/system_settings.py` (DEFAULTS), pinned by
-`tests/test_run_pipeline_v2_flags.py`. Nothing reads either yet.
+- **Switch.** `audit_panel_enabled`, default off. Off = the task returns
+  `{"status": "disabled"}` after one settings read: no strategy is read, no
+  claim taken, nobody mailed. `audit_panel_model_enabled` (default off) is
+  passed as `use_model=`.
+- **Which strategies.** Every strategy with at least one ACTIVE sequence whose
+  campaign is not `stopped`, of every account; each panel is handed that
+  strategy's own owner (R-C4).
+- **Every three days.** No column holds "last audited". The task takes a
+  `pipeline_claims` slot `audit:<UTC date>` under the strategy before the
+  panel runs; the newest such key is the last audit, and `due` is asked with
+  it. Two sweeps on one day cannot audit twice.
+- **Its own session.** Each panel runs on a session opened for it; the sweep's
+  session holds only its reads and claims.
+- **Who is mailed.** Every manager of the owner's workspace
+  (`app/services/run_recipients.py`); the owner when there is no manager and
+  the owner's address is verified; otherwise nobody, and a warning is logged.
+- **What it may do.** The task passes `actions_enabled=True`, so with the
+  switch on the audit may pause a campaign by itself and nothing else; the
+  report says so. Every other action stays a proposal.
+- **Failures.** A panel that raises gives its slot back, so the next daily
+  sweep tries again. A mail that fails KEEPS the slot: the panel already ran
+  and may have paused the campaign, so it is not run again to retry a mail,
+  and that report is not sent (the next audit is three days later).
 
 ## Limits
 

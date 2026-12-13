@@ -23,7 +23,7 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -530,6 +530,7 @@ def _schedule_step_message(
     time; the send task persists it before transmitting)."""
     when = next_window_slot(base_time + timedelta(days=step.delay_days if step.step_no > 1 else 0),
                             lead_timezone(lead))
+    earliest = when     # before any placement: the floor a model slot may not go under
     channel = step.effective_channel(sequence)
     # Autopilot launch / best time to send (docs/features/autopilot-launch.md):
     # with best_time_scheduling_enabled on (default), move the step to the best
@@ -568,7 +569,57 @@ def _schedule_step_message(
     )
     session.add(msg)
     session.commit()
+    _apply_model_slot(session, sequence, lead, msg, channel, earliest, base_time)
     return msg
+
+
+def _apply_model_slot(session: Session, sequence: Sequence, lead: Lead, msg: Message,
+                      channel, earliest: datetime, now: datetime) -> None:
+    """Run Pipeline v2 (docs/features/run-pipeline-v2-lead-send-slot.md): let
+    a model move the time a step was JUST queued for, inside the limits the
+    scheduler already has. Behind `lead_send_slot_model_enabled` (default
+    off): off = one settings read and the message is exactly as queued.
+
+    AFTER the message is committed, on purpose. The model call is metered and
+    the meter commits the session, so asked earlier it would commit the
+    caller's half-built work (an enrollment with no message). Asked here, a
+    crash or a failure at any point leaves the message at the scheduler's own
+    time, which is a valid one.
+
+    The model's time is USED only when lead_send_slot.propose accepted it
+    (`model_within_limits`): not before the step's earliest time, not past
+    the horizon, inside the permitted hours in the lead's zone, inside the
+    account's own window, and with mailbox room when it changes the day. Any
+    other answer keeps the scheduler's time -- not lead_send_slot's re-derived
+    baseline, the time already stored. Only `scheduled_at` of a message still
+    SCHEDULED is written. No send-time gate is added, removed or consulted
+    here (R-L1): every one still runs on the message when it is due.
+    Never raises."""
+    from app.services import lead_send_slot  # noqa: PLC0415
+
+    if not lead_send_slot.model_enabled(session):
+        return
+    try:
+        message_id = msg.id
+        slot = lead_send_slot.propose(session, sequence.strategy, lead, channel, earliest,
+                                      step_no=msg.step_no, now=now, use_model=True)
+        if slot.basis != lead_send_slot.BASIS_MODEL:
+            return
+        session.execute(
+            update(Message)
+            .where(Message.id == message_id, Message.status == MessageStatus.SCHEDULED,
+                   Message.sent_at.is_(None))
+            .values(scheduled_at=slot.when)
+            .execution_options(synchronize_session=False))
+        session.commit()
+        session.refresh(msg)
+    except Exception as exc:  # noqa: BLE001 -- the scheduler's time stands
+        logger.warning("lead send slot: kept the scheduler's time for message %s (%s)",
+                       getattr(msg, "id", None), type(exc).__name__)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def schedule_next_step(session: Session, message: Message, now: datetime,

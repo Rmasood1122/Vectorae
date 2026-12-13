@@ -20,6 +20,21 @@ reduced approval of 2026-12-13, so today the record is written by whoever runs
 the pipeline, not by a framework. `app/services/pipeline_stages/` therefore
 holds exactly one module.
 
+**Who writes it (wired 2026-12-13).** `app/services/pipeline_run.py` (run), the
+one service behind `POST /strategies/{id}/run-outbound`, both `run_outbound`
+connector tools and the daily auto-run. It calls `record.start()` before its
+first step and `record.finish()` at the end -- `completed`, or `failed` when a
+step failed or the run raised (the error stored is the exception's TYPE). The
+trigger is `manual`, `connector` or `schedule`
+(`pipeline_run.triggered_by`). The summary holds codes and counts only.
+
+There is no switch for the record alone. It is written only while
+`run_notice_enabled` or `run_weekly_digest_enabled` is on, because those are
+its only readers; with both off (the default) `run` writes no row and returns
+exactly what it returned before, with no `run_id`. A record that cannot be
+written is logged and never stops the run. Tests:
+`tests/test_run_pipeline_v2_run_record.py`.
+
 ## The order that matters
 
 `record.start()` writes the row and **commits it before the caller runs any

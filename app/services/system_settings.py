@@ -670,8 +670,11 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                                       "word the send-health report's summary "
                                       "(numbers are checked against the "
                                       "facts)."),
-    "audit_panel_enabled": (False, "Run Pipeline v2: run the audit panel for "
-                            "each strategy. It proposes and never acts."),
+    "audit_panel_enabled": (False, "Run Pipeline v2: audit each sending "
+                            "strategy every three days and email the report "
+                            "to its managers (the owner when there is none). "
+                            "It may PAUSE a campaign by itself; every other "
+                            "action is only proposed."),
     "audit_panel_model_enabled": (False, "Run Pipeline v2: let a model reword "
                                   "the audit panel's findings."),
 }

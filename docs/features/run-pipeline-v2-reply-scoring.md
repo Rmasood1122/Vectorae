@@ -17,7 +17,8 @@ wrote it **fails** a rule.
 One module, `app/services/reply_draft_score.py`. It takes one inbound mail and
 one drafted answer and returns a verdict
 (`app/services/reply_draft_score.py:695` (score)). It sends nothing, queues
-nothing, approves nothing. Nothing calls it yet (see "Wiring").
+nothing, approves nothing. Since 2026-12-13 the reply task calls it, behind a
+switch that is off (see "Wiring").
 
 ## "If reply passed it send reply" is built as: passed → a person's queue
 
@@ -247,21 +248,42 @@ Sabotages were each run and each turned tests red: removing the opt-out gate
 (146), ignoring rule failures (20), treating a model failure as a pass (13),
 not wrapping the mail (1), and reading only the text above the quote (11).
 
-## Wiring (not done here)
+## Wiring (done 2026-12-13, off by default)
 
-1. **Flag — registered 2026-12-13, still off.** `reply_draft_scoring_enabled`,
-   default **False**, is in `app/services/system_settings.py` (DEFAULTS); the
-   default is pinned by `tests/test_run_pipeline_v2_flags.py`. Nothing calls
-   `score` yet, so switching it on changes nothing until step 2 exists.
-2. **Call site.** After `reply_copilot.draft_for_reply` creates a draft
-   (`app/workers/reply_tasks.py:89` (draft_for_reply)): sign it with
-   `with_signature(draft_body, sender_identity.for_strategy(...))`, store the
-   signed text as the draft, then call `score(...)` on it with the same
-   sender, the draft's stored proposed times, the task's `session` and the
-   strategy owner's id as `owner_user_id` (without those two the draft is
-   never scored).
-3. **Passed** → the draft stays `pending` for a person. Nothing is approved.
-4. **Refused** → `hand_to_unsubscribe`, and discard the draft.
-5. **Gate PRs.** Auto-send (P13.6) needs `reply_copilot_enabled`, pinned by a
-   sealed test. Sealing `tests/test_reply_draft_score.py` as a legal guard
-   (R-G5) is also a gate PR.
+Call site: `app/workers/reply_tasks.py` (score_new_draft), called right after
+`reply_copilot.draft_for_reply`
+(`app/workers/reply_tasks.py:89` (draft_for_reply)). Tests:
+`tests/test_run_pipeline_v2_reply_scoring.py`.
+
+1. **Flag.** `reply_draft_scoring_enabled`, default **False**. It is read only
+   when Reply Copilot (`reply_copilot_enabled`, also off by default) has just
+   created a draft. Off = no scoring code runs, the draft is stored as Reply
+   Copilot wrote it and the task's result has no `copilot_score` key.
+2. **Sign, then score.** A draft still `pending` is signed with
+   `with_signature(draft_body, sender_identity.for_strategy(...))`, the signed
+   text is stored by a conditional update, and `score(...)` is called on it
+   with the same sender, the draft's stored proposed times, the task's
+   `session` and the draft's owning account as `owner_user_id`.
+3. **Passed, failed or not scored** → the draft stays `pending` in the Reply
+   Copilot queue for a person. Nothing is approved, queued or sent; the
+   function contains no call that could.
+4. **Refused (opt-out)** → `hand_to_unsubscribe` (the existing
+   `sequence_engine.unsubscribe_lead`), and the pending draft is discarded.
+5. **Never fails the reply task.** Any error is `{"status": "failed"}` in the
+   result and the reply is classified as before.
+
+Limits of the wiring:
+
+- **The verdict is not stored.** It is returned in the task's result and
+  logged as codes; a person looking at the queue does not see the score or
+  the problems. Storing it needs a column on `reply_drafts`.
+- **Reply Copilot's own auto-send runs first.** `draft_for_reply` decides
+  auto-send inside itself, before this step. A draft it already approved is
+  not signed and not put to the model; only the opt-out gate is applied to it,
+  which can stop contact but cannot recall a message already queued. Auto-send
+  needs its own switch and the account's opt-in, both off by default.
+- **A redelivered reply is not scored again** (Reply Copilot reports the draft
+  as existing), so a scoring call that failed is not retried.
+- **Gate PRs.** Auto-send (P13.6) needs `reply_copilot_enabled`, pinned by a
+  sealed test. Sealing `tests/test_reply_draft_score.py` as a legal guard
+  (R-G5) is also a gate PR.

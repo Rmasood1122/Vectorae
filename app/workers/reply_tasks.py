@@ -89,9 +89,19 @@ def process_inbound_reply_impl(session: Session, reply_id, force: bool = False) 
     copilot = (reply_copilot.draft_for_reply(session, reply)
                if reply_copilot.enabled(session) else None)
 
+    # Run Pipeline v2 (docs/features/run-pipeline-v2-reply-scoring.md): sign
+    # and score a draft that was JUST created, before a person sees it.
+    # Behind reply_draft_scoring_enabled (default off), and read only when
+    # Reply Copilot made a new draft -- so with either switch off nothing
+    # here is entered and the return value is what it was. It approves and
+    # sends nothing; an opt-out goes to the existing unsubscribe path.
+    scoring = score_new_draft(session, reply, copilot)
+
     def _out(result: dict) -> dict:
         if copilot is not None:
             result["copilot"] = copilot
+        if scoring is not None:
+            result["copilot_score"] = scoring
         return result
 
     if reply.classified_at is not None and not force:
@@ -108,6 +118,124 @@ def process_inbound_reply_impl(session: Session, reply_id, force: bool = False) 
     return _out({"status": "classified", "category": reply.reply_category,
                  "intent": intent["label"],
                  "reengagement_plan_id": str(plan.id) if plan else None})
+
+def score_new_draft(session: Session, reply, copilot: dict | None) -> dict | None:
+    """Sign and score the Reply Copilot draft this task just created.
+
+    RETURNS None when there is nothing to do -- Reply Copilot is off, made no
+    new draft, or `reply_draft_scoring_enabled` is off -- and otherwise a dict
+    of codes and numbers only: {"status": "scored"|"skipped"|"failed",
+    "outcome", "next_step", "problems", "naturalness", "signed",
+    "unsubscribed", "draft"}.
+
+    WHAT IT DOES, IN ORDER
+      1. Signs the draft with the sender's name on record
+         (reply_draft_score.with_signature) and stores the signed text, so
+         what is scored is what the person will review. Only a draft still
+         `pending`, by a conditional UPDATE: a draft someone already decided
+         is never rewritten.
+      2. Scores it (reply_draft_score.score), metered against the draft's
+         owning account.
+      3. `refused_opt_out` -> the EXISTING unsubscribe path
+         (reply_draft_score.hand_to_unsubscribe -> sequence_engine.
+         unsubscribe_lead) and the pending draft is discarded. Never a reply.
+      4. Anything else -> the draft stays `pending` in the Reply Copilot
+         queue, for a person. Passing approves nothing.
+
+    WHAT IT NEVER DOES. Approve, queue or send: there is no call here that
+    can (the verdict's `auto_send` is always False). A draft Reply Copilot's
+    own auto-send already approved is not rewritten and not put to the model;
+    only the opt-out gate is applied to it, which can only stop contact.
+
+    NEVER RAISES: a failure is {"status": "failed"} and the reply is stored,
+    routed and classified exactly as before."""
+    import uuid  # noqa: PLC0415
+
+    if not copilot or copilot.get("status") != "drafted" or not copilot.get("draft_id"):
+        return None
+    from app.services import reply_draft_score  # noqa: PLC0415
+
+    try:
+        if not reply_draft_score.enabled(session):
+            return None
+    except Exception:  # noqa: BLE001 -- an unreadable switch is off
+        return None
+    try:
+        from datetime import datetime, timezone  # noqa: PLC0415
+
+        from sqlalchemy import update  # noqa: PLC0415
+
+        from app.db.models import Lead, ReplyDraft, Strategy  # noqa: PLC0415
+        from app.services import reply_copilot, sender_identity  # noqa: PLC0415
+
+        draft = session.get(ReplyDraft, uuid.UUID(str(copilot["draft_id"])))
+        if draft is None or draft.reply_id != reply.id:
+            return {"status": "skipped", "reason": "draft_not_found"}
+        draft_id, owner_id = draft.id, draft.user_id
+        strategy = (session.get(Strategy, draft.strategy_id)
+                    if draft.strategy_id is not None else None)
+        sender = (sender_identity.for_strategy(session, strategy) if strategy is not None
+                  else sender_identity.SenderIdentity())
+        pending = draft.status == reply_copilot.PENDING
+        body = draft.draft_body
+        signed = False
+        if pending:
+            wanted = reply_draft_score.with_signature(body, sender)
+            if wanted != body:
+                changed = session.execute(
+                    update(ReplyDraft)
+                    .where(ReplyDraft.id == draft_id, ReplyDraft.user_id == owner_id,
+                           ReplyDraft.status == reply_copilot.PENDING)
+                    .values(draft_body=wanted)
+                    .execution_options(synchronize_session=False)).rowcount
+                session.commit()
+                session.refresh(draft)
+                if changed == 1:
+                    body, signed = wanted, True
+                pending = draft.status == reply_copilot.PENDING
+
+        verdict = reply_draft_score.score(
+            inbound_subject=reply.subject, inbound_body=reply.body,
+            draft_subject=draft.draft_subject, draft_body=body, sender=sender,
+            offered_times=list((draft.grounding_json or {}).get("proposed_times") or []),
+            classification=reply.classification, intent_label=reply.intent_label,
+            # Not pending = already decided: no model call is spent on it.
+            session=session if pending else None,
+            owner_user_id=owner_id if pending else None)
+        out = {"status": "scored", "outcome": verdict.outcome,
+               "next_step": verdict.next_step, "problems": list(verdict.problems),
+               "naturalness": verdict.naturalness, "signed": signed,
+               "unsubscribed": False, "draft": "pending" if pending else "decided"}
+
+        if verdict.outcome == reply_draft_score.REFUSED_OPT_OUT:
+            lead = session.get(Lead, draft.lead_id)
+            if lead is not None:
+                out["unsubscribed"] = reply_draft_score.hand_to_unsubscribe(
+                    session, lead, verdict, message_id=reply.message_id)
+            discarded = session.execute(
+                update(ReplyDraft)
+                .where(ReplyDraft.id == draft_id, ReplyDraft.user_id == owner_id,
+                       ReplyDraft.status == reply_copilot.PENDING)
+                .values(status=reply_copilot.DISCARDED,
+                        decided_at=datetime.now(timezone.utc))
+                .execution_options(synchronize_session=False)).rowcount
+            session.commit()
+            if discarded == 1:
+                out["draft"] = "discarded"
+        # Ids, codes and numbers only (M-108).
+        logger.info("reply draft scored: reply=%s draft=%s outcome=%s next_step=%s "
+                    "signed=%s draft_state=%s", reply.id, draft_id, verdict.outcome,
+                    verdict.next_step, signed, out["draft"])
+        return out
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        logger.warning("reply draft scoring failed for reply %s: %s",
+                       getattr(reply, "id", None), type(exc).__name__)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"status": "failed", "reason": type(exc).__name__}
+
 
 def _reply_owner(session: Session, reply):
     """The account a reply belongs to: its lead's owner, else the Gmail

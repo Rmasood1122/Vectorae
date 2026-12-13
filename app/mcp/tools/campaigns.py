@@ -134,7 +134,9 @@ def run_pipeline_tool(call: ToolCall, tool: str, strategy_uuid, source: str | No
     except HTTPException as exc:
         raise refused(call, tool, exc, target_type="strategy",
                       target_id=strategy_uuid) from None
-    result = pipeline_run.run(call.db, strategy, call.user, source_requested=source)
+    # Named for the run record (Run Pipeline v2); read only when one is written.
+    with pipeline_run.triggered_by("connector"):
+        result = pipeline_run.run(call.db, strategy, call.user, source_requested=source)
     outcome = ("failed" if not result["ok"] else
                "nothing_happened" if result["nothing_happened"] else result["sourcing"])
     audit(call, tool, target_type="strategy", target_id=strategy_uuid, outcome=outcome)
