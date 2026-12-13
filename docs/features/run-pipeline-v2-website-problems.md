@@ -94,6 +94,12 @@ So, honestly:
   when it was judged.
 * **found, already live** → the **same** row refreshed (`summary`,
   `detail_json.last_seen_at`); its first-sighting date does not move.
+  `last_seen_at` (`app/services/website_problems.py` (LAST_SEEN_KEY)) is the
+  date the freshness reader ages the problem from, so a problem seen again
+  today is a live pain however long ago it was first seen
+  (`docs/features/run-pipeline-v2-pain-freshness.md`, "Which date an age is
+  measured from"). Renaming the key breaks that silently; the cross-module
+  test `tests/test_run_pipeline_v2_cross_module.py` catches it.
 * **not_found, and a live row exists from an earlier reading** → `mark_fixed`
   at this reading's date. A later reading that still shows the fix does not
   move that date.

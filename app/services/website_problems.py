@@ -81,6 +81,11 @@ SOURCE_PREFIX = lead_evidence.SOURCE_WEBSITE + ":"
 KIND_MAX_CHARS = 40
 SOURCE_MAX_CHARS = 60
 
+#: Where a re-sighting is kept on the row. The freshness reader (P7) reads
+#: the same key under the same constant name; the cross-module test asserts
+#: the two are equal. A literal, so this module imports no reader of its rows.
+LAST_SEEN_KEY = "last_seen_at"
+
 STALE_COPYRIGHT_YEARS = 2     # a notice this many years behind `now` is stale
 NEARLY_EMPTY_CHARS = 200      # visible text shorter than this is "nearly empty"
 PLACEHOLDER_MAX_CHARS = 600   # soft placeholder wording counts only on a short page
@@ -420,7 +425,12 @@ def reconcile(db: Session, lead: Lead, findings: list[Finding], *, observed_at: 
 
     found       -> a new row dated `observed_at`, or, when the problem is
                    already live, that SAME row refreshed: its first-sighting
-                   date is kept.
+                   date is kept, and `detail["last_seen_at"]` becomes this
+                   reading's date. That key is what the freshness reader
+                   (P7) ages an unsolved problem from, so a problem seen again
+                   today is a live one however long ago it was first seen
+                   (`LAST_SEEN_KEY`; the two modules are tested together in
+                   tests/test_run_pipeline_v2_cross_module.py).
     not_found   -> every live row of that kind from an EARLIER reading is
                    marked fixed at `observed_at`.
     cannot_tell -> nothing. It never records and never fixes.
@@ -447,7 +457,7 @@ def reconcile(db: Session, lead: Lead, findings: list[Finding], *, observed_at: 
                 counts["stale_ignored"] += 1      # a reading older than the row
                 continue
             detail = {"problem": finding.kind, "reads": list(finding.reads),
-                      "last_seen_at": observed_at.isoformat()}
+                      LAST_SEEN_KEY: observed_at.isoformat()}
             row = lead_evidence.record(
                 db, lead, kind=lead_evidence.WEBSITE_PROBLEM,
                 source=source_for(finding.kind),
