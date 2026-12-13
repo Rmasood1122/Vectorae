@@ -136,9 +136,10 @@ a granted viewer still cannot run a pipeline. A member refused at this gate on
 a sequence tool is told both things: the role's own refusal and the grant that
 would lift it.
 
-**Open:** `tests/mcp/test_connector_actor_attribution.py` was written before
-#440 and four of its tests still assume an ungranted sdr may enrol and that an
-enrolment succeeds on an unverified strategy. Both are now refused by design
-and pinned the other way in `tests/mcp/test_workspace_operations_tools.py`, so
-those four fail until the file's setup is brought in line; a refusal at this
-gate also writes no audit row.
+`tests/mcp/test_connector_actor_attribution.py` was written before #440, so its
+setup was brought in line on the owner's approval (M-62): both workspace
+helpers supply a VERIFIED strategy, which the launch checks now require, and
+the sdr case holds the `can_manage_sequences` grant. No assertion changed; the
+ungranted refusal is pinned in `tests/mcp/test_workspace_operations_tools.py`.
+
+**Open:** a refusal at this gate writes no audit row.
