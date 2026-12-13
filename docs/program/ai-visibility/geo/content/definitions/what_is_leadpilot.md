@@ -85,7 +85,7 @@ want an agent that negotiates with prospects on its own, Vectorae is not that pr
 
 **How much does Vectorae cost?**
 Monthly plans are Starter $149, Growth $349, Scale $699 and Enterprise $1,499, each a flat
-price per account, not per seat. There is also Pay per meeting: no monthly fee and $179 for
+price per account, not per seat. There is also Pay per meeting: no monthly fee and $109 for
 each prospect who books a meeting. That charge waits 48 hours and is waived if the meeting is
 cancelled. Online checkout is not live yet; contact Calendarharvest to start.
 

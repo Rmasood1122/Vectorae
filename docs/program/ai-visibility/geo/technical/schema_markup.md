@@ -116,7 +116,7 @@ rating, which Vectorae can't have yet (rule 4), so the rich result won't show, a
     { "@type": "Question", "name": "Is Vectorae an AI SDR?",
       "acceptedAnswer": { "@type": "Answer", "text": "Partly. It does the research, list building and writing an SDR would do, but it doesn't reply to prospects. Replies are classified and routed to you, and it waits for your approval each day before sending." } },
     { "@type": "Question", "name": "How much does Vectorae cost?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Monthly plans are Starter $149, Growth $349, Scale $699 and Enterprise $1,499, each a flat price per account. Pay per meeting costs $0 a month and $179 for each prospect who books a meeting. Online checkout is not live yet; contact Calendarharvest to start." } },
+      "acceptedAnswer": { "@type": "Answer", "text": "Monthly plans are Starter $149, Growth $349, Scale $699 and Enterprise $1,499, each a flat price per account. Pay per meeting costs $0 a month and $109 for each prospect who books a meeting. Online checkout is not live yet; contact Calendarharvest to start." } },
     { "@type": "Question", "name": "Is Vectorae by Calendarharvest the same as LeadPilot AB?",
       "acceptedAnswer": { "@type": "Answer", "text": "No. Vectorae by Calendarharvest (calendarharvest.com) is not affiliated with LeadPilot AB (leadpilot.com), a Swedish company that also sells B2B prospecting software." } }
   ]
@@ -150,10 +150,10 @@ the shortened form). Extend `mainEntity` to all 10 when the page goes live.
     { "@type": "Offer", "name": "Enterprise (monthly)", "price": "1499.00", "priceCurrency": "USD",
       "availability": "https://schema.org/InStock", "url": "https://www.calendarharvest.com/pricing/",
       "priceSpecification": { "@type": "UnitPriceSpecification", "price": "1499.00", "priceCurrency": "USD", "unitText": "MONTH" } },
-    { "@type": "Offer", "name": "Pay per meeting", "price": "179.00", "priceCurrency": "USD",
-      "description": "No monthly fee. $179 per prospect who books a meeting; charged after 48 hours and waived if the meeting is cancelled.",
+    { "@type": "Offer", "name": "Pay per meeting", "price": "109.00", "priceCurrency": "USD",
+      "description": "No monthly fee. $109 per prospect who books a meeting; charged after 48 hours and waived if the meeting is cancelled.",
       "availability": "https://schema.org/InStock", "url": "https://www.calendarharvest.com/pricing/",
-      "priceSpecification": { "@type": "UnitPriceSpecification", "price": "179.00", "priceCurrency": "USD", "unitText": "booked meeting" } }
+      "priceSpecification": { "@type": "UnitPriceSpecification", "price": "109.00", "priceCurrency": "USD", "unitText": "booked meeting" } }
   ]
 }
 ```

@@ -37,19 +37,25 @@ def signed_post(client, payload: dict, key: str = SIGNING_KEY):
 
 def booking_payload(email: str, event: str = "invitee.created",
                     uri: str = "https://api.calendly.com/scheduled_events/EV1/invitees/INV1",
-                    tenant_id=None):
+                    tenant_id=None, scheduled_event: dict | None = None):
     """An invitee webhook.
 
     `tenant_id` goes into payload.tracking, which is where Calendly returns the
     UTM parameter the booking link carries. webhooks.py resolves the account
     from it and quarantines a booking that has none, so a test asserting a
     match has to supply it. Leave it None to exercise the quarantine path.
+
+    `scheduled_event`, when given, becomes payload.payload.event -- Calendly's
+    own nested scheduled-event object (start_time/end_time). webhooks.py reads
+    it into the BOOKED outcome's meta_json for GAP-PRICE-05.
     """
     from app.integrations.calendly import TENANT_TRACKING_PARAM
 
     payload = {"event": event, "payload": {"email": email, "uri": uri}}
     if tenant_id is not None:
         payload["payload"]["tracking"] = {TENANT_TRACKING_PARAM: str(tenant_id)}
+    if scheduled_event is not None:
+        payload["payload"]["event"] = scheduled_event
     return payload
 
 
@@ -95,6 +101,26 @@ class TestCalendlyWebhook:
         events = [o.event for o in db_session.execute(
             select(m.Outcome).where(m.Outcome.lead_id == lead.id)).scalars()]
         assert m.OutcomeEvent.BOOKED in events
+
+    def test_booked_outcome_carries_the_scheduled_meeting_time(
+        self, leads_client, db_session, enrolled, verified_leads, fake_channel,
+        monkeypatch, gmail_account,
+    ):
+        """GAP-PRICE-05: pay-per-meeting billing charges from when a meeting
+        is HELD, not when it was booked, which needs the meeting's own
+        scheduled end time captured off the Calendly payload."""
+        self._with_key(monkeypatch)
+        lead = verified_leads[0]
+        r = signed_post(leads_client, booking_payload(
+            lead.email, tenant_id=_owner_of(db_session, lead),
+            scheduled_event={"start_time": "2026-09-01T14:00:00.000000Z",
+                             "end_time": "2026-09-01T14:30:00.000000Z"}))
+        assert r.status_code == 200 and r.json()["action"] == "booked"
+        outcome = db_session.execute(select(m.Outcome).where(
+            m.Outcome.lead_id == lead.id, m.Outcome.event == m.OutcomeEvent.BOOKED)
+        ).scalar_one()
+        assert outcome.meta_json["start_at"] == "2026-09-01T14:00:00.000000Z"
+        assert outcome.meta_json["end_at"] == "2026-09-01T14:30:00.000000Z"
 
     def test_duplicate_delivery_processed_once(self, leads_client, db_session,
                                                enrolled, verified_leads, monkeypatch):

@@ -99,7 +99,7 @@ interested, unsubscribe request, out of office), so the owner only handles the c
 that matter. An unsubscribe request suppresses the person immediately.
 
 **Results.** What to measure: first meetings per month and cost per meeting against the
-monthly plan or the $179 pay-per-meeting price. `[FILL IN]`
+monthly plan or the $109 pay-per-meeting price. `[FILL IN]`
 
 **Comparison.** Unlike a lead-generation agency on a monthly retainer, Vectorae sends from
 the owner's own Gmail in their own name, and the owner approves every day's sending.

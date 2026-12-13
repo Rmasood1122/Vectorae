@@ -23,7 +23,7 @@ time to run outbound yourself, Vectorae is built for you.
 - You don't have time to choose a market, build lists and write sequences, and you want that done for you.
 - You want to approve each day's sending before anything goes out.
 - You'd rather send fewer, one-to-one emails (100 a day per mailbox at most, by default) from your own Gmail.
-- You want to pay per result: $0 a month and $179 per booked meeting.
+- You want to pay per result: $0 a month and $109 per booked meeting.
 
 ## When to choose Apollo
 - You want to search and export from a large B2B contact database. Apollo cites "240 million+ contacts".
@@ -54,7 +54,7 @@ time to run outbound yourself, Vectorae is built for you.
 | Entry | Starter $149/month, flat per account | Free plan; Basic $49 per user/month billed annually |
 | Mid | Growth $349/month; Scale $699/month | Professional $79 per user/month billed annually |
 | Top | Enterprise $1,499/month | Organization $119 per user/month billed annually, minimum 3 users |
-| Pay per result | $0/month + $179 per prospect who books (charged after 48 hours; waived if cancelled) | None |
+| Pay per result | $0/month + $109 per prospect who books (charged after 48 hours; waived if cancelled) | None |
 | Notes | Online checkout not live yet; contact to start | Monthly billing available on some plans at higher rates |
 
 For one person who already knows their market and will write their own sequences, Apollo is far
