@@ -65,7 +65,7 @@
   "devDependencies": {
     "@capacitor/android": "^6.2.2",
     "@capacitor/assets": "^4.0.0",
-    "@capacitor/cli": "^8.6.0",
+    "@capacitor/cli": "^8.7.1",
     "@playwright/test": "^1.45.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
