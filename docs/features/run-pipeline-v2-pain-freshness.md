@@ -4,7 +4,9 @@ P7 of `docs/program/run-pipeline-v2/STEPS.yaml`. Service
 `app/services/pain_freshness.py`, tests `tests/test_pain_freshness.py`. It
 reads the store built in P0.3 (`docs/features/run-pipeline-v2-lead-evidence.md`).
 
-**Nothing calls it.** No route, no task, no beat entry, no migration, no
+**One module calls it: the scoring gate**, which takes its freshness decision
+from `classify` so the two cannot disagree (`app/services/scoring_gate.py`
+(rule_live_evidence)). No route, no task, no beat entry, no migration, no
 setting registered. It makes no model call, opens no connection and **writes
 no row**. The flag is a constant, default **off**. See WIRING at the end.
 
@@ -36,7 +38,7 @@ morning may have been broken for five years.
 
 | The module CAN prove | How |
 |---|---|
-| "Seen unsolved within the last 90 days" | `observed_at` under 90 days before `now`, no `fixed_at`, source has not reported it closed |
+| "Seen unsolved within the last 90 days" | its **last unsolved sighting** is under 90 days before `now` (see "Which date an age is measured from"), no `fixed_at`, source has not reported it closed |
 | "We saw it fixed" | `fixed_at` is set (`app/services/lead_evidence.py` (mark_fixed)) |
 | "Its source says it is closed" | `detail_json["still_open"] is False` (a job post, `app/services/job_posts.py` (evidence_fields)) |
 
@@ -52,6 +54,41 @@ was recorded, or when the observation is itself 90 days old or more. A pain
 that is five years old, never fixed and re-observed last week is
 `fresh_unsolved`, and under his own sentence ("Pain not solved yet") that is a
 lead to move forward with.
+
+## Which date an age is measured from
+
+A problem we keep seeing has two dates. `observed_at` is the **first**
+sighting, and a re-sighting never moves it (`app/services/lead_evidence.py`
+(record)). `detail_json["last_seen_at"]` is the **newest** sighting of it
+still unsolved, which `app/services/website_problems.py` (reconcile) writes on
+every reading that finds the problem again.
+
+`classify` ages an unsolved item from the last time it was seen unsolved:
+`last_seen_at` when present and usable, else `observed_at`. So a website
+problem first seen 100 days ago and seen again this morning is
+`fresh_unsolved` — it is exactly "Pain not solved yet". Before this fix it
+was aged from `observed_at` alone, read `stale`, and the lead was held back.
+
+Every result says which date was used and keeps both:
+
+| Field | Meaning |
+|---|---|
+| `aged_from` | `last_seen_at`, `observed_at`, or `none` |
+| `first_seen_at` | the row's `observed_at`: the first sighting, never lost |
+| `seen_at` | the date the age was measured from |
+| `last_seen_ignored` | why a stored `last_seen_at` was **not** used, when one was there |
+
+A `last_seen_at` is ignored — and the row aged from `observed_at` — when it
+is not a timestamp (`unreadable`), is earlier than the first sighting
+(`before_first`), is after `now` beyond a day of zone skew (`in_the_future`),
+or sits on a row whose date is the **source's** (`source_dated`): seeing a
+200-day-old job post again today does not make it a new post, so an
+`employer_posted` or `vendor_first_seen` row is aged by that date only. A
+broken stamp can therefore never make an old pain fresh.
+
+The scoring gate uses this same function and no rule of its own
+(`docs/features/run-pipeline-v2-scoring-gate.md`, "One freshness rule").
+Tested with the real writer in `tests/test_run_pipeline_v2_cross_module.py`.
 
 ## One observation: `classify`
 
@@ -100,34 +137,57 @@ evidence about a company, not a problem it has.
 | `hold_back` | `all_solved` | every pain on record was seen fixed or closed |
 | `hold_back` | `all_stale` | setting the solved ones aside, a dated pain remains and none is fresh |
 | `hold_back` | `only_undated` | setting the solved ones aside, nothing left has a usable date (undated or future-dated) |
-| *policy* | `no_evidence` | no pain observation on record at all |
+| *policy* (default `advance`) | `no_evidence` | no pain observation on record at all |
+| `hold_back` | `evidence_truncated` | the read stopped at the row cap and no fresh pain is in the part read (see "A truncated read") |
 
 `select` returns the two lists in the order given, plus counts per decision
 and per reason. It is two queries for the whole batch.
+
+### A truncated read
+
+One call reads at most `MAX_ROWS` (20,000) pain rows, newest first. It asks
+for one row more than the cap, so "exactly the cap" and "more than the cap"
+are told apart. When there were more:
+
+* `Selection.truncated` is True, `truncated_reason` says so in words, and
+  `counts["truncated"]` is how many leads are undecided;
+* a lead with a fresh pain **in the part read** still advances — one is enough;
+* every other lead is `hold_back` / `evidence_truncated` with
+  `LeadVerdict.truncated` True. It is **never** `no_evidence`, `all_stale` or
+  `all_solved`: its unread rows may include a fresh one.
+
+Before this fix the cut was silent, and a lead whose rows fell beyond it read
+as `no_evidence` — which under the owner's policy would advance it. The
+caller settles the undecided leads by calling again with fewer of them; the
+cap is a parameter (`max_rows=`) so a test can reach it with three rows.
 
 **Tenancy (R-C4).** Both take `owner_user_id` and filter lead → strategy →
 product → user before any evidence is read. `lead_verdict` raises
 `LeadNotOwned` for another account's lead; `select` puts such a lead in
 neither list and counts it under `not_owned`.
 
-## OWNER DECISION — the lead with no evidence
+## The owner's decision, 2026-12-13 — the lead with no evidence
 
-This is the common case **today**: nothing writes `lead_evidence` yet, and job
-posts will be sparse for small contractors. It is a named constant and a
-parameter (`NO_EVIDENCE_POLICY`, `no_evidence_policy=`), not a silent choice.
+**A lead with no recorded pain moves forward.** Typed by the owner on 2026-12-13.
+`app/services/pain_freshness.py` (NO_EVIDENCE_POLICY) is `advance`.
 
-| Policy | Reading | Consequence |
-|---|---|---|
-| `hold_back` (**default**) | Literal: "move forward with those leads who have Pain not solved yet". No pain on record is not that | With today's evidence supply this holds back **nearly every lead**. It is GAP-LV-16's shape — a gate whose evidence the source cannot supply (M-52). Nothing would be sourced onward until P5/P4.4 write evidence |
-| `advance` | Hold back only what is **known** bad: solved, stale, undated | The pipeline keeps running; the stage removes leads with a known-dead pain. A lead nobody examined goes on, so "has a live pain" is not guaranteed for it |
+This is the common case: job posts are sparse for small contractors and most
+leads have nothing on record. The first build defaulted to `hold_back`, the
+literal reading of "move forward with those leads who have Pain not solved
+yet", which would have held back nearly every lead — GAP-LV-16's shape, a
+gate whose evidence the source cannot supply (M-52).
 
-Under `advance` the reason stays `no_evidence`, so it is never counted as a
+| Policy | What it does |
+|---|---|
+| `advance` (**default, the owner's decision**) | Holds back only what is **known** bad: solved, stale, undated. A lead nobody examined goes on, so "has a live pain" is not guaranteed for it |
+| `hold_back` | The literal reading, still available: `no_evidence_policy="hold_back"` |
+
+It stays a parameter of `lead_verdict` and `select`. Under either policy the
+reason is `no_evidence`, so an advance of this kind is never counted as a
 fresh pain, and the policy covers **only** the empty case: a lead whose only
-pain is solved or stale is held back under either policy.
+pain is solved or stale is held back under both.
 
-The default is the conservative reading because it is what his sentence says.
-**Do not switch the stage on with the default until the coverage figure
-(STEPS.yaml P7.2) is known.** That measurement is not made here.
+A read that was **cut short** is not the empty case; see "A truncated read".
 
 ## Not a send gate (R-L1)
 
@@ -148,15 +208,20 @@ a held-back lead today may have fresh evidence next run.
 
 ## Limitations
 
-* Nothing writes pain evidence and nothing detects a fix, so on production
-  data today every lead is `no_evidence`.
+* Until the stages that write evidence are switched on, every lead on
+  production data is `no_evidence`, and by the owner's decision advances.
 * A wrong date in the store is trusted. The module checks shape, not truth.
 * `fresh_unsolved` for a `hiring_signal` with `still_open: None` means nobody
   said it closed, not that it is open.
-* A repeated `observed_at` (same instant re-recorded) is one row by the
-  store's unique constraint, so a pain re-seen later needs a new observation
-  to stay fresh; whether writers will do that is theirs to decide.
-* One call reads at most `MAX_ROWS` evidence rows.
+* A pain re-seen later stays fresh only if its writer records the
+  re-sighting as `detail_json["last_seen_at"]`. `website_problems` does;
+  an operator-entered `pain` row and a job post do not, and age from their
+  own date.
+* `last_seen_at` is trusted as written, within the checks above. A writer
+  that stamps it without having re-observed the problem keeps a dead pain
+  fresh.
+* One call reads at most `MAX_ROWS` evidence rows; past that the result is
+  marked truncated and the affected leads are undecided, not guessed.
 * PostgreSQL was not run (offline suite is SQLite, R-G6); the queries are two
   plain `IN` selects.
 * The test file is not sealed. If the stage ever refuses a lead in a way the
@@ -169,7 +234,7 @@ None of this is done here.
 | What | Where | Default |
 |---|---|---|
 | Flag `pain_freshness_enabled` | `app/services/system_settings.py` `DEFAULTS`, beside `website_reader_enabled` | **False** |
-| The no-evidence policy, if the owner wants it switchable | same place, a string setting | the owner's answer |
+| The no-evidence policy, if the owner wants it switchable | same place, a string setting | `advance` (the owner's decision, 2026-12-13) |
 
 `app/services/pain_freshness.py` (enabled) already reads the flag defensively:
 an unregistered key, an unreadable table or any value that is not the bool

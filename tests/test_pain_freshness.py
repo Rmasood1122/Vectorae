@@ -251,26 +251,30 @@ def test_a_lead_with_a_fresh_unsolved_pain_moves_forward(world):
     assert len(got.items) == 2
 
 
-def test_a_lead_with_no_evidence_is_held_back_by_default(world):
-    """The conservative reading of the owner's sentence, and the DEFAULT:
-    no pain on record is not "Pain not solved yet"."""
+def test_a_lead_with_no_evidence_moves_forward_by_default(world):
+    """REQUIREMENT CHANGED (M-62): the owner decided on 2026-12-13 that a lead
+    with NO recorded pain moves forward. This test used to pin the opposite
+    default (`hold_back`, the literal reading of his first sentence), which
+    held back nearly every lead because most have nothing on record. The
+    reason still says `no_evidence`, so it is never read as a fresh pain."""
     lead = _lead(world.db, world.strategy)
-    assert pf.NO_EVIDENCE_POLICY == pf.POLICY_HOLD_BACK
+    assert pf.NO_EVIDENCE_POLICY == pf.POLICY_ADVANCE
     got = pf.lead_verdict(world.db, lead, now=NOW, owner_user_id=world.owner.id)
-    assert got.decision == pf.HOLD_BACK
+    assert got.decision == pf.ADVANCE
     assert got.reason == pf.REASON_NO_EVIDENCE
     assert got.items == ()
-    assert got.no_evidence_policy == pf.POLICY_HOLD_BACK
+    assert got.no_evidence_policy == pf.POLICY_ADVANCE
 
 
-def test_a_lead_with_no_evidence_moves_forward_under_the_other_policy(world):
+def test_a_lead_with_no_evidence_is_held_back_under_the_other_policy(world):
+    """The policy is still a parameter: the literal reading can be asked for."""
     lead = _lead(world.db, world.strategy)
     got = pf.lead_verdict(world.db, lead, now=NOW, owner_user_id=world.owner.id,
-                          no_evidence_policy=pf.POLICY_ADVANCE)
-    assert got.decision == pf.ADVANCE
-    # The reason still says WHY: nobody reading it mistakes it for a fresh pain.
+                          no_evidence_policy=pf.POLICY_HOLD_BACK)
+    assert got.decision == pf.HOLD_BACK
+    # The reason still says WHY: nobody reading it mistakes it for a stale pain.
     assert got.reason == pf.REASON_NO_EVIDENCE
-    assert got.no_evidence_policy == pf.POLICY_ADVANCE
+    assert got.no_evidence_policy == pf.POLICY_HOLD_BACK
     with pytest.raises(ValueError):
         pf.lead_verdict(world.db, lead, now=NOW, owner_user_id=world.owner.id,
                         no_evidence_policy="sometimes")
@@ -294,7 +298,11 @@ def test_evidence_that_is_not_a_pain_is_not_a_pain(world):
     lead = _lead(world.db, world.strategy)
     _evidence(world.db, lead, days=3, kind=le.FUNDING, source=le.SOURCE_NEWSAPI)
     got = pf.lead_verdict(world.db, lead, now=NOW, owner_user_id=world.owner.id)
-    assert (got.decision, got.reason) == (pf.HOLD_BACK, pf.REASON_NO_EVIDENCE)
+    # REQUIREMENT CHANGED (M-62): the decision was HOLD_BACK while "no pain on
+    # record" held a lead back; the owner's 2026-12-13 decision advances it.
+    # What this test is about is unchanged: funding is NOT counted as a pain,
+    # so the reason is `no_evidence` and no item is returned.
+    assert (got.decision, got.reason) == (pf.ADVANCE, pf.REASON_NO_EVIDENCE)
     assert got.items == ()
 
 
@@ -333,21 +341,27 @@ def test_a_mixed_batch_is_partitioned_with_counts(world):
     _evidence(db, vendor, days=30, kind=le.HIRING_SIGNAL, source="predictleads",
               detail={"date_basis": jp.BASIS_VENDOR})
 
+    # REQUIREMENT CHANGED (M-62): the owner's 2026-12-13 decision makes
+    # `advance` the default for a lead with no pain on record, so the literal
+    # reading this block pins is now asked for by name. Its expectations are
+    # the ones it always had; `truncated` is a new key (review fix 7).
     got = pf.select(db, [fresh, stale, solved, undated, bare, vendor], now=NOW,
-                    owner_user_id=world.owner.id)
+                    owner_user_id=world.owner.id, no_evidence_policy=pf.POLICY_HOLD_BACK)
     assert [v.lead_id for v in got.advance] == [fresh.id, vendor.id]
     assert [v.lead_id for v in got.hold_back] == [stale.id, solved.id, undated.id, bare.id]
     assert got.counts == {
-        "considered": 6, pf.ADVANCE: 2, pf.HOLD_BACK: 4, "not_owned": 0,
+        "considered": 6, pf.ADVANCE: 2, pf.HOLD_BACK: 4, "not_owned": 0, "truncated": 0,
         "reasons": {pf.REASON_FRESH: 2, pf.REASON_ALL_STALE: 1, pf.REASON_ALL_SOLVED: 1,
                     pf.REASON_ONLY_UNDATED: 1, pf.REASON_NO_EVIDENCE: 1},
     }
     assert got.no_evidence_policy == pf.POLICY_HOLD_BACK
 
-    relaxed = pf.select(db, [fresh, stale, bare], now=NOW, owner_user_id=world.owner.id,
-                        no_evidence_policy=pf.POLICY_ADVANCE)
+    # The default: the bare lead goes on, and ONLY the bare lead changes side.
+    relaxed = pf.select(db, [fresh, stale, solved, undated, bare], now=NOW,
+                        owner_user_id=world.owner.id)
+    assert relaxed.no_evidence_policy == pf.POLICY_ADVANCE
     assert [v.lead_id for v in relaxed.advance] == [fresh.id, bare.id]
-    assert [v.lead_id for v in relaxed.hold_back] == [stale.id]
+    assert [v.lead_id for v in relaxed.hold_back] == [stale.id, solved.id, undated.id]
 
     empty = pf.select(db, [], now=NOW, owner_user_id=world.owner.id)
     assert empty.advance == () and empty.hold_back == ()
@@ -478,10 +492,15 @@ def test_the_send_path_does_not_mention_the_module():
     assert offenders == []
 
 
-def test_nothing_calls_it_yet():
+def test_only_the_scoring_gate_calls_it():
+    """REQUIREMENT CHANGED (M-62), review fix 2: this was "nothing calls it
+    yet". The scoring gate now takes its freshness verdict from `classify`
+    here instead of keeping a second, different rule (180 days against the
+    owner's 90), so it is the one expected caller. Anything else naming this
+    module still fails this test and has to be added on purpose."""
     offenders = [str(path.relative_to(ROOT)) for path in sorted((ROOT / "app").rglob("*.py"))
                  if path != MODULE and "pain_freshness" in path.read_text(encoding="utf-8")]
-    assert offenders == []
+    assert offenders == ["app/services/scoring_gate.py"]
 
 
 # --------------------------------------------------------------------------
@@ -502,3 +521,112 @@ def test_the_flag_is_off_and_read_defensively(db_session):
     def broken(_db, _key):
         raise RuntimeError("settings table unreachable")
     assert pf.enabled(db_session, read=broken) is False
+
+
+# --------------------------------------------------------------------------
+# Review fix 1: an unsolved item is aged from the LAST time it was seen
+# unsolved, and the result says which date it used.
+# --------------------------------------------------------------------------
+
+def _seen(days: float) -> dict:
+    return {"last_seen_at": _ago(days).isoformat()}
+
+
+def test_a_problem_seen_again_today_is_fresh_and_keeps_its_first_sighting():
+    got = pf.classify(_row(days=100, kind="website_problem", detail=_seen(0)), now=NOW)
+    assert got.verdict == pf.FRESH_UNSOLVED
+    assert got.aged_from == pf.AGED_FROM_LAST_SEEN
+    assert got.age_days == 0
+    assert got.first_seen_at == _ago(100)       # the first sighting is not lost
+    assert got.seen_at == NOW
+    assert got.as_dict()["aged_from"] == "last_seen_at"
+    assert got.as_dict()["first_seen_at"] == _ago(100).isoformat()
+
+
+def test_a_problem_never_seen_again_is_aged_from_its_first_sighting():
+    got = pf.classify(_row(days=100, kind="website_problem"), now=NOW)
+    assert (got.verdict, got.aged_from, got.age_days) == (pf.STALE, pf.AGED_FROM_OBSERVED, 100)
+    assert got.seen_at == got.first_seen_at == _ago(100)
+    assert got.last_seen_ignored is None
+
+
+def test_the_last_sighting_obeys_the_same_strict_window():
+    assert pf.classify(_row(days=400, detail=_seen(89)), now=NOW).verdict == pf.FRESH_UNSOLVED
+    assert pf.classify(_row(days=400, detail=_seen(90)), now=NOW).verdict == pf.STALE
+
+
+@pytest.mark.parametrize(("stamp", "why"), [
+    ("yesterday-ish", "unreadable"),
+    (17, "unreadable"),
+    ((NOW - timedelta(days=300)).isoformat(), "before_first"),   # before the first sighting
+    ((NOW + timedelta(days=30)).isoformat(), "in_the_future"),
+])
+def test_a_last_sighting_that_is_not_usable_never_makes_an_old_pain_fresh(stamp, why):
+    got = pf.classify(_row(days=200, detail={"last_seen_at": stamp}), now=NOW)
+    assert got.verdict == pf.STALE
+    assert got.aged_from == pf.AGED_FROM_OBSERVED
+    assert got.last_seen_ignored == why
+
+
+def test_a_source_dated_row_is_not_re_aged_by_a_later_sighting():
+    """Seeing a 200-day-old job post again today does not make it a new post:
+    its date is the employer's, and `job_posts` calls that stale."""
+    detail = {"date_basis": pf.BASIS_EMPLOYER, "still_open": True, **_seen(0)}
+    got = pf.classify(_row(days=200, kind="hiring_signal", detail=detail), now=NOW)
+    assert (got.verdict, got.aged_from) == (pf.STALE, pf.AGED_FROM_OBSERVED)
+    assert got.last_seen_ignored == "source_dated"
+
+
+def test_seen_again_does_not_beat_solved():
+    got = pf.classify(_row(days=100, fixed_at=_ago(1), detail=_seen(0)), now=NOW)
+    assert got.verdict == pf.SOLVED
+
+
+# --------------------------------------------------------------------------
+# Review fix 7: a read that hits the row cap says so, and is never "no evidence"
+# --------------------------------------------------------------------------
+
+def test_a_truncated_read_is_reported_and_never_reads_as_no_evidence(world):
+    """Newest-first, cap 2: the two rows read are one lead's fresh ones, so the
+    other two leads' rows were NOT read. Before the fix they came back
+    `no_evidence`, which under the owner's policy would wave them through."""
+    fresh = _lead(world.db, world.strategy, "Fresh Prospect")
+    _evidence(world.db, fresh, days=1)
+    _evidence(world.db, fresh, days=2, kind=le.WEBSITE_PROBLEM)
+    older = _lead(world.db, world.strategy, "Older Prospect")
+    _evidence(world.db, older, days=40)                  # fresh, but beyond the cap
+    stale = _lead(world.db, world.strategy, "Stale Prospect")
+    _evidence(world.db, stale, days=500)
+    got = pf.select(world.db, [fresh, older, stale], now=NOW, owner_user_id=world.owner.id,
+                    max_rows=2)
+    assert got.truncated is True
+    assert got.truncated_reason
+    assert [v.lead_id for v in got.advance] == [fresh.id]      # a fresh pain WAS read
+    assert {v.lead_id: (v.reason, v.truncated) for v in got.hold_back} == {
+        older.id: (pf.REASON_TRUNCATED, True), stale.id: (pf.REASON_TRUNCATED, True)}
+    assert pf.REASON_NO_EVIDENCE not in got.counts["reasons"]
+    assert got.counts["truncated"] == 2
+
+    one = pf.lead_verdict(world.db, older, now=NOW, owner_user_id=world.owner.id, max_rows=1)
+    assert (one.decision, one.reason, one.truncated) == (pf.ADVANCE, pf.REASON_FRESH, False)
+
+
+def test_a_read_exactly_at_the_cap_is_not_truncated(world):
+    lead = _lead(world.db, world.strategy)
+    _evidence(world.db, lead, days=500)
+    _evidence(world.db, lead, days=600)
+    got = pf.select(world.db, [lead], now=NOW, owner_user_id=world.owner.id, max_rows=2)
+    assert got.truncated is False and got.truncated_reason is None
+    assert got.counts["truncated"] == 0
+    assert got.hold_back[0].reason == pf.REASON_ALL_STALE
+    with pytest.raises(ValueError):
+        pf.select(world.db, [lead], now=NOW, owner_user_id=world.owner.id, max_rows=0)
+
+
+def test_one_leads_own_truncated_read_is_undecided(world):
+    lead = _lead(world.db, world.strategy)
+    for days in (500, 600, 700):
+        _evidence(world.db, lead, days=days)
+    got = pf.lead_verdict(world.db, lead, now=NOW, owner_user_id=world.owner.id, max_rows=2)
+    assert (got.decision, got.reason, got.truncated) == (pf.HOLD_BACK, pf.REASON_TRUNCATED,
+                                                         True)
