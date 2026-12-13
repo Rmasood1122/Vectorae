@@ -11,8 +11,17 @@
  *  until dismissed; one call per strategy, never a retry.
  *
  *  fetch is stubbed (not `api`), so the real error normalisation is part of
- *  what is tested -- the 429 body has no `message`, only `retry_after`. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ *  what is tested -- the 429 body has no `message`, only `retry_after`.
+ *
+ *  CHANGED REQUIREMENT (run-pipeline-v2 P1.1, owner's words: "when I click on
+ *  Run Pipeline ask to select a strategy"). The button no longer runs the
+ *  whole workspace: it opens a chooser and runs the ONE strategy picked. So
+ *  `clickRun` now clicks the button AND picks, and the three assertions that
+ *  pinned the fan-out are inverted below, each marked INVERTED, never deleted
+ *  (M-62). Everything else this file pins -- one row per run with the
+ *  server's own words, the states, the toast, the panel outliving the toast,
+ *  no retry -- is unchanged and still asserted. */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -78,7 +87,11 @@ let runCalls: string[] = [];
 function stubApi(strategies: typeof STRATEGIES, replies: Record<string, Reply>) {
   runCalls = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/strategies")) return json(200, strategies);
+    // The chooser asks with an explicit page (M-97); the old page asked for
+    // the bare path. Both are this one list.
+    if (url.endsWith("/strategies") || url.includes("/strategies?")) {
+      return json(200, strategies);
+    }
     const run = url.match(/\/strategies\/([^/]+)\/run-outbound$/);
     if (run) {
       expect(init?.method).toBe("POST");
@@ -99,9 +112,12 @@ function renderPage() {
   render(<QueryClientProvider client={client}><PipelinePage /></QueryClientProvider>);
 }
 
-async function clickRun() {
+/** Click Run Pipeline and pick a strategy: P1.1 made the click itself ask.
+ *  Defaults to s1, the single strategy most of these cases stub. */
+async function clickRun(strategyId = "s1") {
   // Exact name: the panel's "Dismiss Run Pipeline results" is another button.
   await userEvent.click(screen.getByRole("button", { name: "Run Pipeline" }));
+  await userEvent.click(await screen.findByTestId(`strategy-choose-${strategyId}`));
 }
 
 async function row(id: string) {
@@ -113,6 +129,24 @@ function lastToast(): [string, string] {
   expect(call).toBeDefined();
   return call as [string, string];
 }
+
+const realShowModal = HTMLDialogElement.prototype.showModal;
+const realClose = HTMLDialogElement.prototype.close;
+
+beforeAll(() => {
+  // jsdom does not implement the modal half of <dialog>; the chooser is one.
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.removeAttribute("open");
+  };
+});
+
+afterAll(() => {
+  HTMLDialogElement.prototype.showModal = realShowModal;
+  HTMLDialogElement.prototype.close = realClose;
+});
 
 beforeEach(() => {
   toast.mockClear();
@@ -231,6 +265,9 @@ describe("Run Pipeline result panel", () => {
     expect(tone).toBe("error");
   });
 
+  // INVERTED (P1.1): one click used to run both strategies, so both rows
+  // appeared together. A click now runs the one picked, so the two cases are
+  // two runs. What each row must say is unchanged.
   it("a step that raised: failed when nothing else happened, partial when something did", async () => {
     stubApi(STRATEGIES.slice(0, 2), {
       s1: {
@@ -250,43 +287,55 @@ describe("Run Pipeline result panel", () => {
       },
     });
     renderPage();
-    await clickRun();
+    await clickRun("s1");
 
     const failed = await row("s1");
     expect(failed.getByText("Failed")).toBeInTheDocument();
     expect(failed.getByText("Failed: dispatch. Nothing happened: no reason")).toBeInTheDocument();
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(lastToast()[1]).not.toBe("success");
+
+    toast.mockClear();
+    await clickRun("s2");
     const partial = await row("s2");
     expect(partial.getByText("Done, with a failed step")).toBeInTheDocument();
-
     await waitFor(() => expect(toast).toHaveBeenCalled());
     const [message, tone] = lastToast();
-    expect(message).toMatch(/1 of 2 campaign/);
+    // One run, one campaign: it was "1 of 2" when a click ran both.
+    expect(message).toMatch(/1 of 1 campaign/);
     expect(tone).not.toBe("success");
+    expect(runCalls).toEqual(["s1", "s2"]);
   });
 
-  it("mixed: one row each, and the toast counts only the strategy that did something", async () => {
+  // INVERTED (P1.1). This case asserted the fan-out itself: one click gave
+  // three rows and `runCalls === ["s1", "s2", "s3"]`. The requirement that
+  // changed is the owner's "when I click on Run Pipeline ask to select a
+  // strategy" -- a click now runs exactly the one picked, so the assertion is
+  // turned round: the two NOT picked must not be called at all. The refusal
+  // wording it also pinned is kept, on the strategy that is picked.
+  it("only the chosen strategy is run, and its refusal is the server's own message", async () => {
     stubApi(STRATEGIES, {
       s1: { status: 202, body: result("s1") },
       s2: { status: 202, body: result("s2", NOTHING) },
       s3: { status: 409, body: { detail: "strategy status is 'researching' — run-outbound requires a verified strategy" } },
     });
     renderPage();
-    await clickRun();
+    await clickRun("s3");
 
-    expect((await row("s1")).getByText("Done")).toBeInTheDocument();
-    expect((await row("s2")).getByText("Nothing happened")).toBeInTheDocument();
     const refused = await row("s3");
     expect(refused.getByText("Refused")).toBeInTheDocument();
     expect(refused.getByText(/requires a verified strategy/)).toBeInTheDocument();
     expect(refused.getByText("Cedar Plumbing")).toBeInTheDocument();
+    // The two that were not chosen were not run, and have no row.
+    expect(screen.queryByTestId("pipeline-run-row-s1")).toBeNull();
+    expect(screen.queryByTestId("pipeline-run-row-s2")).toBeNull();
+    expect(runCalls).toEqual(["s3"]);
 
     await waitFor(() => expect(toast).toHaveBeenCalled());
     const [message] = lastToast();
-    expect(message).toMatch(/1 of 3 campaign/);
     // Not the old "Pipeline triggered for 3 campaign(s)", and not 3 of 3.
     expect(message).not.toMatch(/triggered/i);
-    expect(message).not.toMatch(/\b[23] of 3\b/);
-    expect(runCalls).toEqual(["s1", "s2", "s3"]);
+    expect(message).not.toMatch(/of 3 campaign/);
   });
 
   it("links to the Needs approval tab and stays until dismissed", async () => {
@@ -324,13 +373,16 @@ describe("Run Pipeline result panel", () => {
       expect(screen.getByRole("button", { name: "Run Pipeline" })).toBeEnabled());
   });
 
-  it("no strategies: says so and shows no result panel", async () => {
+  // INVERTED (P1.1): with no strategies the page used to list them itself and
+  // toast an error. The chooser now says it in place, which is where the
+  // person is looking, and still nothing is run.
+  it("no strategies: the chooser says so, and shows no result panel", async () => {
     stubApi([], {});
     renderPage();
-    await clickRun();
+    await userEvent.click(screen.getByRole("button", { name: "Run Pipeline" }));
 
-    await waitFor(() => expect(toast).toHaveBeenCalled());
-    expect(lastToast()[1]).toBe("error");
+    expect(await screen.findByText(/no campaigns/i)).toBeInTheDocument();
+    expect(runCalls).toEqual([]);
     expect(screen.queryByRole("region", { name: /run pipeline results/i })).toBeNull();
   });
 });

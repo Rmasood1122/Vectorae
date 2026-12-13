@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listAllLeadsForStrategy, updateLeadStatus, deleteLead, getOptin,
          ALLOWED_TRANSITIONS, canTransition } from "@/lib/api/leads";
 import { sessionEpoch } from "@/lib/api/client";
-import { type PipelineRunRow, type PipelineRunSnapshot, overallMessage, pipelineRunKey,
+import { type PipelineRunRow, type PipelineRunSnapshot, type PipelineRunStrategy,
+         overallMessage, pipelineRunKey,
          rowFromError, rowFromResult, runPipeline } from "@/lib/api/pipelineRun";
 import { useLeaveWarningWhileRunning, usePipelineRunSnapshot } from "@/lib/pipelineRunGuard";
 import { listStrategies } from "@/lib/api/strategies";
@@ -20,6 +21,7 @@ import { useToast } from "@/components/ui/toast";
 import { ScoreBadge } from "@/components/leads/ScoreBadge";
 import { FptaBadges } from "@/components/leads/FptaBadges";
 import { FunnelView } from "@/components/pipeline/FunnelView";
+import { StrategyPicker } from "@/components/strategy/StrategyPicker";
 import { PipelineRunPanel } from "@/components/pipeline/PipelineRunPanel";
 import { stageHelp, stageLabel } from "@/lib/plainWords";
 import { cn } from "@/lib/utils";
@@ -191,76 +193,65 @@ function LeadCard({
   );
 }
 
-/** Run Pipeline for every strategy of the workspace in use. What the click
- *  did is kept in the query cache (PipelineRunSnapshot, lib/api/pipelineRun):
- *  the panel links to the Needs approval tab, and coming back from it must
- *  not have thrown the results away (or re-enabled the button while a run is
- *  still going). The shell reads the same entry to lock the workspace
- *  switcher while it runs. A full page reload does clear it. */
+/** Run Pipeline for ONE chosen strategy (run-pipeline-v2 P1.1; the owner's
+ *  words: "when I click on Run Pipeline ask to select a strategy").
+ *
+ *  BEHAVIOUR CHANGE. This used to list the workspace's strategies itself and
+ *  call POST /strategies/{id}/run-outbound for every one of them, in turn, on
+ *  a single click — each of which can start a paid lead search. The click now
+ *  only opens the chooser (StrategyPicker); `run` is called with the strategy
+ *  the person picked, and nothing else is touched.
+ *
+ *  What the click did is kept in the query cache (PipelineRunSnapshot,
+ *  lib/api/pipelineRun): the panel links to the Needs approval tab, and
+ *  coming back from it must not have thrown the results away (or re-enabled
+ *  the button while a run is still going). The shell reads the same entry to
+ *  lock the workspace switcher while it runs. A full page reload clears it. */
 function useRunPipeline() {
   const toast = useToast();
   const qc = useQueryClient();
   const key = pipelineRunKey();
   const snapshot = usePipelineRunSnapshot();
-  // Until the snapshot exists (listing strategies), this keeps the button off.
   const [starting, setStarting] = useState(false);
   const running = starting || !!snapshot?.running;
   // Also set by the shell's workspace switcher; here too, because this page
   // can be rendered without it and the run must be protected either way.
   useLeaveWarningWhileRunning(running);
 
-  const run = async () => {
+  /** `strategy` is whatever the chooser handed back: never derived here, so
+   *  there is no path from a click to a run without an explicit id. */
+  const run = async (strategy: PipelineRunStrategy) => {
+    if (!strategy?.id) return;
     if (starting || snapshot?.running) return;
     // The account this run belongs to. If the session ends or is replaced
-    // before the loop finishes (sign-out, a refused refresh, another
-    // sign-in), the loop stops: the remaining strategies are another
-    // account's ids and the token would be another account's token.
+    // while the call is in flight (sign-out, a refused refresh, another
+    // sign-in), its result belongs to nobody who is signed in now.
     const session = sessionEpoch();
     const sessionChanged = () => sessionEpoch() !== session;
     setStarting(true);
-    let strats: Awaited<ReturnType<typeof listStrategies>>;
-    try {
-      // Same workspace as the run-outbound calls below (see useAllLeads).
-      strats = await listStrategies();
-    } catch {
-      setStarting(false);
-      if (!sessionChanged()) toast("Could not load your campaigns, so nothing was run.", "error");
-      return;
-    }
-    if (sessionChanged()) {
-      setStarting(false);
-      return;
-    }
-    if (!strats.length) {
-      toast("No strategies found — create a campaign first", "error");
-      setStarting(false);
-      return;
-    }
 
     const rows: PipelineRunRow[] = [];
-    const publish = (running: boolean) =>
-      qc.setQueryData<PipelineRunSnapshot>(key, { rows: [...rows], total: strats.length, running });
+    const publish = (isRunning: boolean) =>
+      qc.setQueryData<PipelineRunSnapshot>(key, { rows: [...rows], total: 1, running: isRunning });
     publish(true);
     setStarting(false);
-    // One call per strategy, in turn, and NEVER a retry: the route allows 5
-    // calls an hour per strategy and a call can start paid lead sourcing.
-    for (const s of strats) {
-      let row: PipelineRunRow;
-      try {
-        row = rowFromResult(s, await runPipeline(s.id));
-      } catch (err) {
-        // Shown as what it is (refused / rate limited / failed), never skipped.
-        row = rowFromError(s, err);
-      }
-      if (sessionChanged()) {
-        // Nothing of this run is shown to, or continued for, whoever is
-        // signed in next; the entry is emptied so the run reads as over.
-        qc.setQueryData<PipelineRunSnapshot | null>(key, null);
-        return;
-      }
-      rows.push(row);
-      publish(true);
+
+    // ONE call, and NEVER a retry: the route allows 5 calls an hour per
+    // strategy and a call can start paid lead sourcing.
+    let row: PipelineRunRow;
+    try {
+      row = rowFromResult(strategy, await runPipeline(strategy.id));
+    } catch (err) {
+      // Shown as what it is (refused / rate limited / failed), never skipped.
+      row = rowFromError(strategy, err);
     }
+    if (sessionChanged()) {
+      // Nothing of this run is shown to whoever is signed in next; the entry
+      // is emptied so the run reads as over.
+      qc.setQueryData<PipelineRunSnapshot | null>(key, null);
+      return;
+    }
+    rows.push(row);
     publish(false);
 
     const { message, tone } = overallMessage(rows);
@@ -295,8 +286,10 @@ export default function PipelinePage() {
   const dragRef = useRef<{ lead: LeadOut } | null>(null);
   const [draggingOver, setDraggingOver] = useState<LeadStatus | null>(null);
   const [selected, setSelected] = useState<LeadOut | null>(null);
-  const { run: startPipelineRun, running: pipelineRunning, snapshot: pipelineRun,
+  const { run: runOneStrategy, running: pipelineRunning, snapshot: pipelineRun,
           dismiss: dismissPipelineRun } = useRunPipeline();
+  // P1.1: the button asks first. It opens the chooser and runs nothing.
+  const [choosingStrategy, setChoosingStrategy] = useState(false);
   // Starts as "board" so the server render and the first client render agree;
   // the remembered choice is applied right after mount.
   const [view, setView] = useState<PipelineView>("board");
@@ -353,7 +346,7 @@ export default function PipelinePage() {
           </div>
           <Button
             size="sm"
-            onClick={startPipelineRun}
+            onClick={() => setChoosingStrategy(true)}
             disabled={pipelineRunning}
             aria-busy={pipelineRunning}
           >
@@ -361,6 +354,20 @@ export default function PipelinePage() {
           </Button>
         </div>
       </div>
+      {/* Rendered only while open, like the lead drawer: a <dialog> left
+          mounted keeps its contents in the DOM after close. */}
+      {choosingStrategy && (
+        <StrategyPicker
+          open
+          onClose={() => setChoosingStrategy(false)}
+          onChoose={(strategy) => {
+            // Closed first: the run's own panel reports what happened, and
+            // the chooser must not sit over it.
+            setChoosingStrategy(false);
+            void runOneStrategy(strategy);
+          }}
+        />
+      )}
       {pipelineRun && (
         <PipelineRunPanel
           rows={pipelineRun.rows}

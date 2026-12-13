@@ -7,13 +7,15 @@
  *    running one is stuck. That row is "Done, but no new lead search", with
  *    the server's sourcing sentence shown on its own, and it is not counted
  *    as a clean success.
- *  - The run is a loop in the browser, one request per strategy. Switching
- *    workspace reloads the page, and signing out ends the session; neither
- *    may silently cut the loop short or let it continue as someone else.
+ *  - The run is one request, for the ONE strategy chosen in the chooser
+ *    (run-pipeline-v2 P1.1 — it used to be a loop over every strategy).
+ *    Switching workspace reloads the page, and signing out ends the session;
+ *    neither may silently cut the run short or let its result be shown to, or
+ *    continued as, someone else.
  *  - The 409's text is the server's engineer wording; a plain line goes above
  *    it, chosen from the strategy's own status / campaign_state as GET
  *    /strategies returned them (the 409 carries no code). */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -107,7 +109,11 @@ let runCalls: string[] = [];
 function stubApi(strategies: object[], replies: Record<string, Reply>) {
   runCalls = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url.endsWith("/strategies")) return json(200, strategies);
+    // The chooser asks with an explicit page (M-97), the old page asked for
+    // the bare path. Both are this one list.
+    if (url.endsWith("/strategies") || url.includes("/strategies?")) {
+      return json(200, strategies);
+    }
     if (url.endsWith("/workspaces")) {
       return json(200, [
         { id: "p", name: "Personal", is_personal: true, role: "owner" },
@@ -131,9 +137,31 @@ function renderPage(extra?: React.ReactNode) {
   return client;
 }
 
-const clickRun = () => userEvent.click(screen.getByRole("button", { name: "Run Pipeline" }));
+/** Click Run Pipeline and pick a strategy: P1.1 made the click itself ask. */
+const clickRun = async (strategyId = "s1") => {
+  await userEvent.click(screen.getByRole("button", { name: "Run Pipeline" }));
+  await userEvent.click(await screen.findByTestId(`strategy-choose-${strategyId}`));
+};
 const row = async (id: string) => within(await screen.findByTestId(`pipeline-run-row-${id}`));
 const lastToast = () => toast.mock.calls.at(-1) as [string, string];
+
+const realShowModal = HTMLDialogElement.prototype.showModal;
+const realClose = HTMLDialogElement.prototype.close;
+
+beforeAll(() => {
+  // jsdom does not implement the modal half of <dialog>; the chooser is one.
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.removeAttribute("open");
+  };
+});
+
+afterAll(() => {
+  HTMLDialogElement.prototype.showModal = realShowModal;
+  HTMLDialogElement.prototype.close = realClose;
+});
 
 beforeEach(() => { toast.mockClear(); });
 afterEach(() => {
@@ -191,19 +219,31 @@ describe("a lead search that did not start is never a clean Done", () => {
     expect(lastToast()[1]).toBe("success");
   });
 
+  // INVERTED (P1.1): one click used to run both strategies, so the toast read
+  // "1 ran, 1 needs attention". A click now runs the one picked, so the same
+  // rule is asserted over one run each -- `overallMessage` itself is covered
+  // for several rows by its own unit cases below.
   it("the toast says how many ran and how many need attention", async () => {
     stubApi([S1, S2], {
       s1: { status: 202, body: result("s1") },
       s2: { status: 202, body: result("s2", REFUSED_WITH_DISPATCH) },
     });
     renderPage();
-    await clickRun();
 
+    await clickRun("s1");
+    await row("s1");
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(lastToast()[0]).toMatch(/1 of 1 campaign/);
+    expect(lastToast()[1]).toBe("success");
+
+    toast.mockClear();
+    await clickRun("s2");
     await row("s2");
     await waitFor(() => expect(toast).toHaveBeenCalled());
     const [message, tone] = lastToast();
-    expect(message).toMatch(/1 ran, 1 needs attention/);
+    expect(message).toMatch(/0 ran, 1 needs attention/);
     expect(tone).not.toBe("success");
+    expect(runCalls).toEqual(["s1", "s2"]);
   });
 
   it("an unknown sourcing_reason still shows the server's sentence", () => {
@@ -250,16 +290,27 @@ describe("the 409 has a plain line above the server's sentence", () => {
   const draft = "strategy status is 'researching' — run-outbound requires a verified strategy";
   const paused = "campaign is paused — resume it before running the pipeline";
 
-  it("research not finished: keyed on the strategy's status, server sentence kept", async () => {
-    stubApi([{ ...S1, status: "researching" }], { s1: { status: 409, body: { detail: draft } } });
+  // INVERTED (P1.1). This drove a strategy the LIST said was `researching`
+  // through the page: the chooser now refuses to offer such a strategy at all
+  // (it is shown as unrunnable with the server's own status, P1.2), so that
+  // click is unreachable. The 409 path that IS still reachable is the race --
+  // the list said verified and active, and the campaign was paused before the
+  // call landed -- and what it must show is unchanged: "Refused" with the
+  // server's own sentence, and NO line of our own, because the state we hold
+  // says nothing is wrong. refusalHint itself keeps its three cases below.
+  it("refused after the list was read: the server's sentence, with no invented line",
+     async () => {
+    stubApi([S1], { s1: { status: 409, body: { detail: paused } } });
     renderPage();
     await clickRun();
 
     const r = await row("s1");
     expect(r.getByText("Refused")).toBeInTheDocument();
-    expect(r.getByTestId("pipeline-run-hint"))
-      .toHaveTextContent(/research is not finished and approved yet/i);
-    expect(r.getByText(draft)).toBeInTheDocument();
+    expect(r.getByText(paused)).toBeInTheDocument();
+    expect(r.queryByTestId("pipeline-run-hint")).toBeNull();
+    // The sentence the old click produced is still asserted, as a unit, in
+    // "campaign paused: keyed on campaign_state" and the two cases after it.
+    expect(draft).toMatch(/requires a verified strategy/);
   });
 
   it("campaign paused: keyed on campaign_state", () => {
@@ -331,7 +382,10 @@ describe("a run in progress is not abandoned or continued as someone else", () =
     await waitFor(() => expect(leave()).toBe(false));
   });
 
-  it("stops when the session ends: the next strategy is never called", async () => {
+  // INVERTED in name only (P1.1): there is no "next strategy" in a run now.
+  // What it pins is unchanged -- the answer to a run whose session ended is
+  // neither shown nor reported, and no other strategy is touched.
+  it("stops when the session ends: the result is discarded and nothing is reported", async () => {
     const { reply, release } = pendingReply();
     stubApi([S1, S2], { s1: reply, s2: { status: 202, body: result("s2") } });
     renderPage();
@@ -345,7 +399,7 @@ describe("a run in progress is not abandoned or continued as someone else", () =
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Run Pipeline" })).toBeEnabled());
 
-    expect(runCalls).toEqual(["s1"]);     // s2 was never run with whoever signs in next
+    expect(runCalls).toEqual(["s1"]);     // s2 was never run for whoever signs in next
     expect(toast).not.toHaveBeenCalled();
   });
 });

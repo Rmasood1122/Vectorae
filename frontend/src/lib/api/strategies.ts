@@ -124,6 +124,74 @@ export function listStrategies(): Promise<StrategyOut[]> {
   return api("/strategies");
 }
 
+/** How many strategies one page of `listAllStrategies` asks for. Named, not
+ *  inlined, so a test can build "a full page" without guessing the number. */
+export const STRATEGY_PAGE_SIZE = 100;
+
+/** How many pages `listAllStrategies` will ever ask for. A server that
+ *  answers a full page for every offset (see below) is stopped by the
+ *  already-seen check after two; this is the backstop. */
+const STRATEGY_PAGE_LIMIT = 50;
+
+/** One page of GET /strategies, whatever shape the server answers in.
+ *  `total` is null when the server sent no total, which is what the route
+ *  does today: app/api/ui_support.py `list_strategies` returns only the
+ *  `items` of app/services/strategy_read.py `list_owned`, dropping its
+ *  `total`. */
+export interface StrategyPage {
+  items: StrategyOut[];
+  total: number | null;
+}
+
+export async function listStrategiesPage(
+  limit: number,
+  offset: number,
+): Promise<StrategyPage> {
+  const body = await api<StrategyOut[] | { items?: StrategyOut[]; total?: number }>(
+    `/strategies?limit=${limit}&offset=${offset}`,
+  );
+  if (Array.isArray(body)) return { items: body, total: null };
+  return {
+    items: Array.isArray(body?.items) ? body.items : [],
+    total: typeof body?.total === "number" ? body.total : null,
+  };
+}
+
+/** EVERY strategy of the account, following the pages to the end.
+ *
+ *  M-97: a list call with an unstated limit is not safe to count or to treat
+ *  as complete — the Pipeline page's own lead counts were wrong on three
+ *  screens for exactly that reason. So the limit is stated and the pages are
+ *  followed until the server runs out.
+ *
+ *  GET /strategies accepts no limit/offset today (measured: the route takes
+ *  no query parameters, so FastAPI ignores both and returns every row). That
+ *  server answers the same full page at every offset, so a naive loop would
+ *  never end: a page that carries no id we have not already seen stops the
+ *  loop, and every strategy is listed once. When the route does gain paging,
+ *  or answers an `{items, total}` envelope, the same loop reads it correctly.
+ */
+export async function listAllStrategies(
+  pageSize: number = STRATEGY_PAGE_SIZE,
+): Promise<StrategyOut[]> {
+  const byId = new Map<string, StrategyOut>();
+  for (let page = 0; page < STRATEGY_PAGE_LIMIT; page += 1) {
+    const { items, total } = await listStrategiesPage(pageSize, page * pageSize);
+    const before = byId.size;
+    for (const item of items) {
+      if (item && typeof item.id === "string") byId.set(item.id, item);
+    }
+    // Nothing new: either the end, or a server that ignored the offset and
+    // re-sent rows we hold. Either way there is nothing more to fetch.
+    if (byId.size === before) break;
+    // A short page is the last page.
+    if (items.length < pageSize) break;
+    // The server told us how many there are in total.
+    if (total !== null && byId.size >= total) break;
+  }
+  return [...byId.values()];
+}
+
 export function getStrategyDocument(
   id: string,
 ): Promise<{ strategy_document: string | null; gtm_document: string | null }> {
