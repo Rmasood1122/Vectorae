@@ -138,3 +138,35 @@ rows from a caller that already holds them.
 each surviving lead after the existing scorers have run in the lead batch's finalize
 stage, and add a JSON column for the breakdown through a new migration (R-C5). Whether a
 failing lead is held, dropped or only reported is a product decision not taken here.
+
+## Wired 2026-12-13: a failing lead is DROPPED (still off)
+
+`app/workers/lead_tasks.py` (apply_scoring_gate_impl) runs as an optional step
+of the finalize stage, after the existing lead scoring and before the
+`lead_sourced` webhook, only while `scoring_gate_enabled` is stored `true`.
+
+* Each lead of the batch that is not already dropped is scored with
+  `score_lead`; the breakdown is stored in `leads.scoring_gate_json`
+  (migration `0135_run_pipeline_v2_wiring`).
+* **Owner decision 2026-12-13: a lead that fails is dropped.** Status
+  `dropped`, `enrichment_json["dropped_reason"] = "failed_scoring_gate"`, the
+  status it held kept in `scoring_gate_dropped_from`, live enrolments stopped
+  by `sequence_engine.stop_for_status`. `lead_recovery` classifies the reason
+  as terminal: its recovery re-runs the email chain, which would pay the
+  verifier again and undo the gate without asking it. Nothing re-gates a lead.
+* **Dropped only from `verified` or `flagged`.** Three failing leads are
+  recorded and left (`failed_not_dropped`): one whose email is not settled
+  (`email_found`), a call-only lead, an imported customer.
+* `summary_json["scoring_gate"]`: `evaluated`, `passed`, `failed`, `dropped`,
+  `failed_not_dropped`, `threshold`, `verifier`. The owner's target is stated
+  in leads PASSING the gate, so `passed` per batch is the number to add up.
+  The threshold is the module's and was not changed.
+* A gate that raises drops nobody and the batch stays finalized.
+
+**Open, and it decides what ON does:** F-P-T-A is scored at ENROLMENT
+(`sequence_engine`), which is after finalize, so at this point the gate's
+F-P-T-A rule (25 of 95 points) has nothing to read for a freshly sourced lead.
+A verified owner with an industry match still passes; a flagged lead cannot.
+Either the gate moves to enrolment or F-P-T-A is scored earlier -- an owner
+decision, not taken here (M-52's shape: the evidence the gate asks for is
+produced one step later).

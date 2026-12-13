@@ -39,6 +39,7 @@ Leads found by step 1 are not ready when the request returns. The chain runs on 
 | `in_flight` | `batch_in_flight` | A batch of this strategy is still running. `sourcing_batch_id` is that batch. Nothing is started: a second batch pays the providers twice (M-46). When that batch stopped, `sourcing_stalled_since` and `sourcing_action: "clear_stalled"` are set (see "A batch that stopped"). |
 | `refused` | `autopilot_sources` | Autopilot is enabled for the strategy. Autopilot sources its own batch, so the button does not. |
 | `refused` | `plan_lead_room` | `lead_tasks.strategy_lead_room` is 0: the plan's `max_leads_per_strategy` is reached. |
+| `refused` | `lead_target_met` | Only while `lead_target_multiplier_enabled` is on (default off): this month's lead target is already sourced (`pipeline_run._multiplied_request`). |
 | `refused` | `no_icp` | No lead-search criteria are on record for the strategy. |
 | `refused` | `monthly_spend_cap_reached` | The F07 forecast for the batch does not fit the account's monthly cap (`spend_guard_api.guard_enrichment_run`, the check the Find-leads button and Autopilot use). The refused forecast is stored, as it is for them. |
 | `refused` | `owner_not_found` | The strategy's product has no owner row. |

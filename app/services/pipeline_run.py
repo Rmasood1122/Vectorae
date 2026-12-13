@@ -89,6 +89,9 @@ SPEND_REFUSED = "spend_guard_refused"
 AUTOPILOT_SOURCES = "autopilot_sources"
 PUBLISH_FAILED = "publish_failed"
 FORECAST_NOT_LINKED = "forecast_not_linked"
+#: Run Pipeline v2, only while `lead_target_multiplier_enabled` is on: this
+#: month's lead target (times its multiplier) is already sourced.
+LEAD_TARGET_MET = "lead_target_met"
 
 #: Verified leads first, and some are waiting: no search, on purpose.
 VERIFIED_WAITING = "verified_leads_waiting"
@@ -109,6 +112,8 @@ _SOURCING_TEXT = {
     NO_ICP: ("This strategy has no lead-search criteria on record yet, so no search was "
              "started. Use Find leads once; Run Pipeline reuses those criteria."),
     OWNER_NOT_FOUND: "The account that owns this strategy was not found.",
+    LEAD_TARGET_MET: ("This month's lead target for this strategy is already sourced, so "
+                      "no new lead search was started."),
     VERIFIED_WAITING: ("Verified leads in this strategy have not been contacted yet, so no "
                        "new lead search was started (verified leads first)."),
 }
@@ -414,6 +419,16 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
     if owner is None:
         return _sourcing(REFUSED, OWNER_NOT_FOUND)
     requested = lead_target.per_run(db)
+    # Run Pipeline v2, "find 3x the lead target": while
+    # lead_target_multiplier_enabled is OFF (the default) this is one flag
+    # read and `requested` is untouched. On, for a strategy with a monthly
+    # target, the run asks for the plan's `this_run`, so the forecast below
+    # sees the real size; a plan that asks for nothing is refused here.
+    multiplied = _multiplied_request(db, strategy, owner, criteria, now)
+    if multiplied is not None:
+        if multiplied <= 0:
+            return _sourcing(REFUSED, LEAD_TARGET_MET)
+        requested = multiplied
     try:
         # F07, as the Find-leads button and Autopilot: refused before a batch exists.
         forecast = spend_guard_api.guard_enrichment_run(db, owner, strategy, requested)
@@ -464,6 +479,41 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
         return _sourcing(STARTED, FORECAST_NOT_LINKED, batch_id=batch_id,
                          requested=requested)
     return _sourcing(STARTED, batch_id=batch_id, requested=requested)
+
+
+def _multiplied_request(db: Session, strategy: Strategy, owner: User, criteria,
+                        now: datetime) -> int | None:
+    """What `lead_target_multiplier.plan_for_run` asks for this click, or None
+    to keep the number the click uses today.
+
+    None whenever the 3x layer has nothing to say: its flag is off, monthly
+    targets are off (the top-up is gated on that switch, so the two must
+    agree), the strategy has no target, or the criteria name no source. A
+    number -- 0 included -- only for a strategy with a target. Reads only and
+    never raises: any failure keeps today's number."""
+    from app.services import business_dataset, lead_target_multiplier  # noqa: PLC0415
+
+    try:
+        if not lead_target_multiplier.enabled(db) or not lead_target.enabled(db):
+            return None
+        try:
+            source = business_dataset.choose_source(db, criteria)
+        except ValueError:
+            return None         # refused as NO_ICP a few lines below
+        plan = lead_target_multiplier.plan_for_run(
+            db, strategy, now=now, owner_user_id=owner.id, source=source,
+            criteria=criteria)
+        if plan.reason in (lead_target_multiplier.FLAG_OFF, lead_target_multiplier.NO_TARGET,
+                           lead_target_multiplier.NOT_OWNER):
+            return None
+        logger.info("pipeline_run lead_target_multiplier strategy=%s this_run=%s "
+                    "limited_by=%s reason=%s", strategy.id, plan.this_run,
+                    plan.limited_by, plan.reason)
+        return int(plan.this_run)
+    except Exception as exc:  # noqa: BLE001 -- the multiplier never stops a click
+        logger.error("pipeline_run lead_target_multiplier_failed strategy=%s error_type=%s",
+                     strategy.id, type(exc).__name__)
+        return None
 
 
 def verified_waiting(db: Session, strategy: Strategy) -> int:

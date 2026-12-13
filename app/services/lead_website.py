@@ -687,6 +687,19 @@ def settle(db: Session, lead: Lead, *, now: datetime, refresh_days: int) -> str:
     return read(db, lead, now=now)["status"]
 
 
+def mark_unreadable(lead: Lead, *, now: datetime) -> dict:
+    """Store an `error` / `unexpected` record on a lead whose `settle` raised.
+
+    For the stage of the lead run only: a lead that leaves NO record is
+    selected again by `batch_due_lead_ids` on every handover, so a lead that
+    fails every time would be re-read for ever. With this mark it waits for
+    the ordinary refresh, as a site that answered an error does. Fixed codes
+    only, never the exception's text. Does not commit."""
+    record = _record(now, "error", "unexpected")
+    _store(lead, record)
+    return record
+
+
 # --------------------------------------------------------------------------
 # For a later caller. Wired into NO prompt and NO score this round.
 # --------------------------------------------------------------------------

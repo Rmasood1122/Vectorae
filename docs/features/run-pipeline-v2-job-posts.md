@@ -268,3 +268,19 @@ Before the paid layer may ever be passed in: a month-to-date ledger for it,
 `"predictleads"` added to `spend_guard.PRICE_SETTINGS`, the vendor added to
 the subprocessor list in the privacy policy (sealed; founder and lawyer,
 GAP-LI-04), and one real answer checked against the parser.
+
+## Not wired on 2026-12-13, and exactly what is missing
+
+The lead-chain wiring of 2026-12-13 registered `job_posts_enabled` (default
+False) and wired nothing, because two inputs `check` needs do not exist:
+
+1. **The careers page.** `check` takes `careers_html`. The website reader
+   follows an about/contact link only and stores an excerpt, never markup, so
+   no stage holds a careers page. Getting one is a change to
+   `app/services/lead_website.py` (a third kind of link to follow, inside its
+   page cap and robots rules), which that wiring was told not to make.
+2. **A spend ledger for the paid layer.** `fits_budget` needs month-to-date
+   spend in dollars for the account. Nothing records one; the paid layer stays
+   disabled and refusing.
+
+The free layers (1 and 2) could be wired once (1) exists.

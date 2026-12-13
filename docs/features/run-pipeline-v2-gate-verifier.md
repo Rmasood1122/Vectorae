@@ -143,3 +143,14 @@ breakdown, call `verify_many(db, breakdowns, user_id=<owner>)` once per batch. S
 migration (R-C5), and the counts on the batch summary. Note that the usage meter commits
 the session when it records a real call. What a failing lead then does (held, dropped,
 reported) is the same open product decision as the gate's.
+
+## Wired 2026-12-13 (still off)
+
+`app/workers/lead_tasks.py` (apply_scoring_gate_impl) calls `verify_many` ONCE
+per batch, only while BOTH `scoring_gate_enabled` and `gate_verifier_enabled`
+are stored `true`; the verifier's flag alone does nothing. Every breakdown is
+committed before the call (the usage meter commits the session). The failing
+breakdowns are handed over first, so the per-run cap on model calls is spent
+on the leads about to be dropped. Each `Verification.to_json()` is stored in
+`leads.gate_verification_json`, and its `passed` is the final answer the drop
+follows. The batch's `verifier_counts` are in `summary_json["scoring_gate"]`.

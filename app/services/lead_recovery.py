@@ -62,6 +62,12 @@ TERMINAL: dict[str, str] = {
     "opted_out_at_data_provider": "the person objected at the provider (HTTP 451)",
     "duplicate_email": "another lead in this strategy already holds the address",
     "below_qualification_score": "the ICP score refused it; re-score instead",
+    # Run Pipeline v2 (app/workers/lead_tasks.py GATE_DROP_REASON), written
+    # only while `scoring_gate_enabled` is on. A decision, not a provider
+    # failure: re-running the email chain would pay the verifier again and
+    # undo the gate's answer without asking it. The status the lead held is
+    # kept beside the reason (`scoring_gate_dropped_from`) for a re-gate.
+    "failed_scoring_gate": "the scoring gate refused it; nothing re-gates a lead yet",
 }
 
 #: A GDPR-erased lead is a TOMBSTONE, not a drop with a reason: the erasure

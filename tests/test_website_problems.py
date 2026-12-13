@@ -493,12 +493,22 @@ def test_the_flag_is_off_and_read_defensively(db_session):
     assert wp.enabled(db_session) is False
 
 
-def test_nothing_calls_it_yet():
-    """Built and switched off: no worker, route or prompt reads these findings
-    this round (M-86 -- copy may not assert them as researched fact)."""
+def test_only_the_website_stage_calls_it():
+    """Switched off, and read by ONE worker: no route, connector tool or
+    prompt reads these findings (M-86 -- copy may not assert them as
+    researched fact).
+
+    CHANGED 2026-12-13 (M-62): this was `test_nothing_calls_it_yet`, with no
+    exception. The requirement that changed is the Run Pipeline v2 wiring: the
+    website stage in `app/workers/lead_tasks.py` now calls `check_lead` behind
+    `website_problems_enabled` (default False). Every other worker, and every
+    file under api/ and mcp/, is still refused."""
+    mentions = []
     for folder in ("workers", "api", "mcp"):
         for base, _dirs, files in os.walk(os.path.join(ROOT, "app", folder)):
             for name in files:
                 if name.endswith(".py"):
                     with open(os.path.join(base, name), encoding="utf-8") as handle:
-                        assert "website_problems" not in handle.read(), name
+                        if "website_problems" in handle.read():
+                            mentions.append(f"{folder}/{name}")
+    assert mentions == ["workers/lead_tasks.py"]

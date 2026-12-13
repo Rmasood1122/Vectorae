@@ -475,7 +475,12 @@ def test_the_send_path_does_not_mention_the_module():
     assert len(files) > 20
     offenders = [str(path.relative_to(ROOT)) for path in files
                  if "pain_freshness" in path.read_text(encoding="utf-8")]
-    assert offenders == []
+    # CHANGED 2026-12-13 (M-62): was `== []`. The requirement that changed is
+    # the one this docstring names: the stage is now wired into
+    # `app/workers/lead_tasks.py` (behind `pain_freshness_enabled`, default
+    # False, record-only), so that ONE file is the exception. Any other
+    # send-path file mentioning the module still turns this red.
+    assert offenders == ["app/workers/lead_tasks.py"]
 
 
 #: Every file under app/ that may mention the module, by name. CHANGED
@@ -484,7 +489,13 @@ def test_the_send_path_does_not_mention_the_module():
 #: is registered (default False) in the settings registry, whose key is this
 #: module's name. What the test protects is unchanged: a NEW mention -- a
 #: prompt, a route, a send-path file -- still turns it red.
-KNOWN_MENTIONS = ["app/services/system_settings.py"]
+#: 2026-12-13, second change, same requirement: the lead chain records the
+#: verdict (`app/workers/lead_tasks.py` (record_pain_freshness_impl)).
+#: `app/db/models.py` and `app/services/account_erasure.py` name only the
+#: column `leads.pain_freshness_json` (migration 0135): where the verdict is
+#: stored, and where an erased lead's copy is nulled.
+KNOWN_MENTIONS = ["app/db/models.py", "app/services/account_erasure.py",
+                  "app/services/system_settings.py", "app/workers/lead_tasks.py"]
 
 
 def test_only_the_named_files_mention_it():
