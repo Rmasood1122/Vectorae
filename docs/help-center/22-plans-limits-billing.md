@@ -50,7 +50,7 @@ These are the limits the product checks today:
 | free | 3 | 100 | 5 | gmail | 8.3 |
 | starter | 10 | 500 | 10 | gmail, whatsapp | 9.0 |
 | growth | 25 | 100000 | 15 | gmail, whatsapp, linkedin | 18.0 |
-| scale | Unlimited | 10000 | 20 | gmail, whatsapp, linkedin, phone | 53.0 |
+| scale | Unlimited | 1000000 | 20 | gmail, whatsapp, linkedin, phone | 53.0 |
 | leads_only | 10 | 1000 | 0 | none | 8.3 |
 | pay_per_meeting | 10 | 1000 | 10 | gmail, whatsapp, linkedin | 12.0 |
 | pro | Unlimited | Unlimited | 20 | gmail, whatsapp, linkedin, phone | 150.0 |
