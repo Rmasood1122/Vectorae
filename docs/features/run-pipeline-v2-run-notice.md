@@ -139,13 +139,31 @@ address, a name, a subject, a body or an exception's text. Asserted over
 
 ## Limitations and open decisions
 
-- **Not wired.** No task, beat entry or call site exists yet. The two flags
-  exist since 2026-12-13 and are off: `run_notice_enabled` and
-  `run_weekly_digest_enabled` in `app/services/system_settings.py` (DEFAULTS),
-  pinned by `tests/test_run_pipeline_v2_flags.py`. A caller reads the flag and
-  passes it as `enabled=`; the modules still read no setting themselves.
-- **No stored claim.** Once-per-run holds only when the integrator supplies a
-  durable `claim`.
+- **Wired 2026-12-13, both switches off.** `run_notice_enabled` and
+  `run_weekly_digest_enabled` (`app/services/system_settings.py` (DEFAULTS)).
+  The modules still read no setting themselves; their callers do.
+  - *Kickoff.* `app/services/pipeline_run.py` (run) -- the one service behind
+    the route, both connector tools and the daily auto-run -- sends it after
+    the run's steps, when `run_notice_enabled` is on. Claims are
+    `pipeline_claims` rows under the run (`kickoff:owner`,
+    `kickoff:manager:<user id>`), so a retry mails nobody twice. A notice that
+    fails is logged and never fails the run. A run that RAISES sends no
+    kickoff. The mails are sent inside the request or task that ran the
+    pipeline. Tests: `tests/test_run_pipeline_v2_run_record.py`.
+  - *Weekly update.* Task `app.workers.run_report_tasks.weekly_run_digest`,
+    beat entry `run-weekly-digest`, daily at 12:02 UTC
+    (`app/workers/run_report_tasks.py` (weekly_digest_impl)). It walks
+    strategies that have a recorded run; the strategy's clock is its FIRST
+    recorded run and claims are under the strategy, so there is one update a
+    week per reader however often Run Pipeline was pressed. Off = the task
+    returns `{"status": "disabled"}`. Tests:
+    `tests/test_run_pipeline_v2_reports.py`.
+  - *The promise needs both switches.* The kickoff mail promises a weekly
+    update; with `run_notice_enabled` on and `run_weekly_digest_enabled` off
+    that promise is not kept. Switch them on together.
+- **No stored "last week sent".** The task does not pass `last_week_sent`; the
+  per-week claim is what stops a second send. A week whose every mail failed
+  is tried again on the next daily sweep, until a later week is due.
 - **The figures are the strategy's, not one run's.** No row records which run
   added a lead, so the update says so in its own text.
 - **`ends_at` is still honoured** when a caller passes one: no week ending

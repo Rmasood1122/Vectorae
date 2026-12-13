@@ -4,8 +4,8 @@ P12 of `docs/program/run-pipeline-v2/STEPS.yaml`. Modules
 `app/services/send_health.py` and `app/services/send_health_rca.py`, tests
 `tests/test_send_health.py` and `tests/test_send_health_rca.py`.
 
-**Built, not wired.** Nothing calls either module: there is no setting, no beat
-entry, no task and no mail. See "Not built" for what switching it on takes.
+**Wired 2026-12-13 behind `send_health_enabled`, which is off.** One daily task
+measures the last finished week and mails the diagnosis. See "Wiring".
 
 ## The rule, in the owner's words
 
@@ -185,13 +185,32 @@ and `structlog.testing.capture_logs()`.
   `STEPS.yaml`). `capacity_below_threshold` is how the report says the bar
   cannot be reached with the mailboxes connected; it does not change the bar.
 
+## Wiring (done 2026-12-13, off by default)
+
+Task `app.workers.run_report_tasks.send_health_report`
+(`app/workers/run_report_tasks.py` (send_health_impl)), beat entry
+`send-health-report`, daily at 12:03 UTC, queue `default`. Tests:
+`tests/test_run_pipeline_v2_reports.py`.
+
+- **Switches.** `send_health_enabled` (default off): off = the task returns
+  `{"status": "disabled"}` after one settings read. `send_health_rca_model_enabled`
+  (default off) is passed as `use_model=`.
+- **Which week.** The last finished ISO week, ending Monday 00:00 **UTC** --
+  not the account's zone. Whichever day the sweep runs it measures the same
+  seven days.
+- **Once a week.** A `pipeline_claims` slot `health:<year>W<week>` under the
+  strategy is taken before the report is built. A healthy week keeps the slot
+  and mails nobody. A week with nobody to mail, or whose every mail failed,
+  gives the slot back so the next daily sweep tries again.
+- **Who is mailed.** The owner and every manager whose address is verified
+  (`app/services/run_recipients.py`).
+- **Which strategies.** Those with at least one ACTIVE sequence whose campaign
+  is not `stopped`. A paused campaign is reported: the pause is a cause.
+- **Still a report, never a gate.** The task writes nothing but its claim
+  (asserted over every table), and nothing on the dispatch path names the
+  module (`tests/test_send_health_rca.py`).
+
 ## Not built
 
-The weekly beat entry, the task, the mail
-call, once-a-week de-duplication, the account-zone week boundary, and any
-screen. P12.3 in `STEPS.yaml` owns them.
-
-The two flags exist since 2026-12-13 and are off: `send_health_enabled` and
-`send_health_rca_model_enabled` (what a caller passes as `use_model=`), in
-`app/services/system_settings.py` (DEFAULTS), pinned by
-`tests/test_run_pipeline_v2_flags.py`. Nothing reads either yet.
+A screen, and a week boundary in the account's own zone. The bar is the
+module default (22,500 a week) for every strategy; no setting changes it.

@@ -6,8 +6,8 @@ The owner's words: *"then a AI set a scheduled time for every lead then every
 lead sent on that time"*.
 
 This change builds **one module that proposes** — `app/services/lead_send_slot.py`.
-Nothing calls it. It is **off in production** because it is not wired in, and
-its model half has a second switch that reads False. See "Wiring" below.
+Since 2026-12-13 the scheduler calls it, behind `lead_send_slot_model_enabled`,
+which is **off**: with it off no slot code runs. See "Wiring" below.
 
 ## What was already true
 
@@ -116,26 +116,36 @@ and this change touches none of them (R-L1):
 Making "sent on that time" literally true would mean weakening these. That is
 a compliance decision for the owner, not something this module does.
 
-## Wiring (not done here)
+## Wiring (done 2026-12-13, off by default)
 
-- **Flag — registered 2026-12-13, still off.** `lead_send_slot_model_enabled`,
-  default **False**, is named in `app/services/lead_send_slot.py` (FLAG) and
-  registered in `app/services/system_settings.py` (DEFAULTS); the default is
-  pinned by `tests/test_run_pipeline_v2_flags.py`. Nothing calls `propose`
-  yet, so switching it on changes nothing until the call site below exists.
-- **Call site.** One: `app/services/sequence_engine.py:521 (_schedule_step_message)`,
-  after its `send_windows.next_smart_slot` line and before `Message(...)` is
-  built — `when = lead_send_slot.propose(session, sequence.strategy, lead,
-  channel, <the pre-placement when>, step_no=step.step_no, now=base_time).when`.
-  The two reslot paths in `send_time.reslot` would undo a model slot unless
-  they consult it as well.
-- **Storage.** The basis and reason are returned, not stored. Keeping them
-  needs a column on `messages` (one nullable JSON column holding
-  `Slot.to_json()` is enough) and a migration.
+- **Flag.** `lead_send_slot_model_enabled`, default **False**
+  (`app/services/lead_send_slot.py` (FLAG), `app/services/system_settings.py`
+  (DEFAULTS)). Off = one settings read per scheduled step and the stored row
+  is the scheduler's own, column for column
+  (`tests/test_run_pipeline_v2_send_slot.py`).
+- **Call site.** One: `app/services/sequence_engine.py` (_apply_model_slot),
+  called by `_schedule_step_message` AFTER the message row is committed. It
+  calls `propose(..., use_model=True)` with the step's pre-placement time as
+  the floor, and writes `scheduled_at` only when the answer came back
+  `"model_within_limits"` and the message is still SCHEDULED. Any other basis,
+  or any failure, leaves the time the scheduler stored. It is after the commit
+  because the model call is metered and the meter commits the session: asked
+  earlier it would commit an enrollment with no message.
+- **Best-time scheduling must be on** (`best_time_scheduling_enabled`, the
+  production default) or `propose` returns the baseline without a model call.
+- **No gate changed (R-L1).** Only when a message is due moves; every
+  send-time check listed above still runs on it.
+- **Not done.** `send_time.reslot` does not consult the slot, so a reslot can
+  replace a model's time with the scheduler's. The basis and reason are still
+  not stored (that needs a column on `messages` and a migration).
 
 ## Limits of this change
 
-- Not wired, so no message's time changes.
+- Wired behind a switch that is off, so no message's time changes today.
+- With the switch on, enrolling N leads makes N model calls in sequence inside
+  the enrolling request or task, and each later step makes one inside the
+  send task that schedules it. `propose_many`'s cap of 50 is not used by the
+  scheduler.
 - One model call per lead per step. `propose_many` caps a run at 50; the
   account's daily spend cap is the other bound.
 - A move to another day is refused whenever capacity cannot be shown — always,

@@ -119,7 +119,10 @@ def pipeline_schedule_run_due(db, pipeline_schedule, now=None) -> dict:
             # must never pay a provider for new leads while leads it already
             # has sit uncontacted. A person pressing the button can see the
             # banner and decide; nobody is watching this one.
-            pipeline_run.run(db, strategy, owner, now=now, verified_leads_first=True)
+            # "schedule" names this run on its record (Run Pipeline v2); it is
+            # read only when a record is written.
+            with pipeline_run.triggered_by("schedule"):
+                pipeline_run.run(db, strategy, owner, now=now, verified_leads_first=True)
             counts[pipeline_schedule.FIRED] += 1
             logger.info("scheduled_pipeline_ran", strategy_id=str(strategy_id),
                         local_date=local.date().isoformat())
