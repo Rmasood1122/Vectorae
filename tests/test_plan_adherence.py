@@ -166,6 +166,36 @@ class TestInventedScope:
         assert "[invented-scope] P99" in result.stdout
         assert "the owner asked for no such phase" in result.stdout
 
+    def test_a_blocked_invented_phase_is_still_drift_and_is_reported_as_blocked(
+        self, tmp_path: Path
+    ) -> None:
+        """A1 held its invented P0 at `blocked` pending the owner's approval.
+
+        That must not clear the finding - invented scope sitting in the plan is
+        drift until the owner approves the phase itself, and a status field an
+        agent sets cannot un-flag the agent's own invention. But the finding has
+        to describe the phase truthfully: before this, every invented phase was
+        reported as "phase is being built", so a reader checking that one claim
+        against a phase plainly marked `blocked` would have found the checker
+        wrong about the only fact they verified, and dismissed a true finding.
+        """
+        steps = CLEAN_STEPS + """  - id: P99
+    title: "A refactor nobody asked for"
+    owner_requirement: "none"
+    status: blocked
+    legal_gate: false
+    blocked_by: ["OWNER-DECISION: invented scope, nothing may start"]
+    steps:
+      - id: P99.1
+        title: "Rewrite everything"
+        status: blocked
+"""
+        result = run(*write(tmp_path, steps=steps))
+        assert result.returncode == EXIT_DRIFT
+        assert "[invented-scope] P99" in result.stdout
+        assert "'blocked'" in result.stdout
+        assert "being built" not in result.stdout
+
 
 class TestSilentParaphrase:
     def test_a_reworded_owner_requirement_is_caught(self, tmp_path: Path) -> None:

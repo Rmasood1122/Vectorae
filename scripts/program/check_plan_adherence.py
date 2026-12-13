@@ -320,7 +320,12 @@ def find_drift(phases: list[Phase], data: dict) -> list[Drift]:
                     INVENTED,
                     f"{pid} ({entry.get('title', 'untitled')})",
                     "the owner asked for no such phase",
-                    "phase is being built",
+                    # The phase's own status, not a guess at it. A phase held at
+                    # `blocked` pending the owner's approval is STILL drift - the
+                    # finding stands either way - but reporting "being built" for a
+                    # blocked phase misstates the one fact the owner would check,
+                    # and a finding that misdescribes its subject gets dismissed.
+                    f"in STEPS.yaml with status {entry.get('status', 'unset')!r}",
                 )
             )
     return drifts

@@ -56,6 +56,36 @@ answering them, which is the behaviour this check exists to encourage.
 | 2026-12-13 | `P13` | silent-paraphrase | `Vectorae check every Folder included Inbox Spam Junk and Sent folder and detect every mail related to that Strategy Get Details Then Draft reply looks Human written with no AI an AI check that score if reply passed it send reply` | `sweep Inbox, Spam, Junk and Sent for every mail related to the strategy, extract details, draft a human-sounding reply, have an AI score it, send if it passes` | agent A1, STEPS.yaml | open — "human-sounding" softens the owner's "looks Human written with no AI", which is the clause `P13-A3` (is any AI disclosure owed?) turns on. |
 | 2026-12-13 | `P14` | silent-paraphrase | `a Very Strict Daily audit must run on every Strategy by minimum 7 Agents every Agent check every single thing in very detail and make very detailed easy to understand report and send to Manager only` | `a strict daily audit by at least 7 agents, each checking everything in detail, producing one detailed plain-language report to the Manager only` | agent A1, STEPS.yaml | open — drops the owner's "Very Strict" and "on every Strategy"; "producing one" pre-answers whether the seven agents produce one report or seven (`P14-A1`). |
 
+
+## Re-run after A1's rework, 2026-12-13
+
+`python3 scripts/program/check_plan_adherence.py` -> exit 1, **one finding**, down from 15.
+
+| date | phase | class | owner's words | what the file says | found in | status |
+|---|---|---|---|---|---|---|
+| 2026-12-13 | `P0` | invented-scope | the owner asked for no such phase | `Foundation: one orchestrator seam, one run record, one evidence store`, status `blocked` | checker, STEPS.yaml | open — awaiting the owner's decision. ~1,490 estimated lines and two migrations (0133, 0134) the owner did not ask for. A1 kept the phase, set it and all five of its steps to `blocked`, gated it on `OWNER-DECISION-P0`, and placed it at item **0** rather than item 1 of the order of work. The finding stands regardless: a status an agent sets cannot clear the agent's own invented scope. |
+
+The 14 `silent-paraphrase` findings above are **resolved**: a script compared the 14
+`**Verbatim owner requirement:**` lines in PLAN-OF-RECORD.md byte-for-byte against
+`owner_requirement` in STEPS.yaml -> 14 of 14 exact, 0 mismatches. Each reading now sits in a
+separate `restatement` field opening "NOT AUTHORITATIVE". The owner's spelling and spacing are
+preserved untouched (`ho do`, `3 -5 years`, `which is right? AI or Gate`, `these loads`, `22500`).
+
+The `assumed-scope` findings are resolved by withdrawal, not by answer: P7's `3 -5 years` is
+restored as the owner's EXAMPLE rather than a threshold, P12's `before sending mail` is restored
+verbatim and re-escalated as possibly a send HOLD, P10's three readings of `an AI Agent Fix those`
+are enumerated rather than one picked, and P5/P6 are restored as the owner's two separate phases.
+
+### Checker defect found and fixed in the same pass
+
+Every `invented-scope` finding read `STEPS.yaml : phase is being built`, a hard-coded string. P0
+is `blocked`, so the checker was wrong about the one fact a reader would verify, and a finding that
+misdescribes its subject gets dismissed. It now prints the phase's own status. The finding itself is
+unchanged — blocked invented scope is still drift. Pinned by
+`tests/test_plan_adherence.py::TestInventedScope::test_a_blocked_invented_phase_is_still_drift_and_is_reported_as_blocked`,
+which fails on the tree before the fix (1 failed, 22 passed) and passes after (23 passed).
+
+
 ## Resolved findings
 
 None yet.
