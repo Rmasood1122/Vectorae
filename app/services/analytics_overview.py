@@ -105,6 +105,9 @@ _STATUS_LABELS = {
     MessageStatus.FAILED: "Failed",
     MessageStatus.CANCELLED: "Cancelled",
     MessageStatus.BOUNCED: "Bounced",
+    # GAP-OUT-25: sent, refused downstream for OUR reputation/policy standing
+    # -- distinct from Bounced, which means the recipient's address was bad.
+    MessageStatus.REJECTED_DOWNSTREAM: "Rejected (sender reputation)",
     MessageStatus.SKIPPED: "Skipped",
     MessageStatus.NEEDS_TEMPLATE: "Needs template",
     MessageStatus.AWAITING_REVIEW: "Awaiting review",

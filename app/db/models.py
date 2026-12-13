@@ -171,6 +171,13 @@ class MessageStatus(str, enum.Enum):
     # no column. A message in this state is queued, never lost: approving it
     # returns it to SCHEDULED and the next dispatch tick sends it.
     AWAITING_REVIEW = "awaiting_review"
+    # GAP-OUT-25: Graph/SMTP accepted the send (202 / no error), but a later
+    # delivery-status notice says the RECEIVING side refused it for a reason
+    # that is OUR sender reputation or policy standing (RFC 3463 class
+    # X.7.y), not the recipient's address. Distinct from BOUNCED on purpose:
+    # a bounce means the lead's own mailbox is bad; this means ours is.
+    # VARCHAR-backed, data-free addition like every value above it.
+    REJECTED_DOWNSTREAM = "rejected_downstream"
 
 
 class EnrollmentStatus(str, enum.Enum):
@@ -197,6 +204,11 @@ class OutcomeEvent(str, enum.Enum):
     # Feature A2: a tracked link in an outreach email was followed (first click
     # per message+URL). VARCHAR-backed, so a data-free addition.
     CLICKED = "clicked"
+    # GAP-OUT-25: a delivery-status notice refused the send for OUR sender
+    # reputation or policy standing (RFC 3463 class X.7.y), not a bad
+    # recipient address. Recorded for visibility only -- unlike BOUNCED it
+    # never feeds check_bounce_rate. VARCHAR-backed, data-free addition.
+    DELIVERY_REJECTED = "delivery_rejected"
 
 
 class WhatsAppTemplateStatus(str, enum.Enum):

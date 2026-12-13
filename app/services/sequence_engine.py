@@ -804,6 +804,31 @@ def unsubscribe_lead(session: Session, lead: Lead, source: str,
     email_network.purge_address(session, lead.email)
 
 
+def is_policy_class_bounce(status: str | None) -> bool:
+    """True for an RFC 3463 enhanced mail-system status code whose SUBJECT
+    digit (the second number of class.subject.detail) is 7 -- Security or
+    Policy Status, e.g. Microsoft's `5.7.708` "poor sender reputation".
+
+    That digit is OUR standing with the receiving server, not the recipient:
+    a bad address is class X.1.y (Addressing Status), a full or disabled
+    mailbox is X.2.y. Only a code this function returns True for may be
+    routed to `record_policy_rejection` instead of `record_bounce` --
+    GAP-OUT-25: Exchange can accept a send (202) and refuse it downstream
+    for this reason, and the recipient did nothing to deserve being dropped
+    or counted toward the campaign's bounce rate for it.
+
+    No status at all (a bounce with no parseable DSN, or a channel that
+    never carries one) returns False: treating an UNKNOWN code as
+    reputation-safe would be a guess, not evidence, so it falls back to the
+    existing hard-bounce handling unchanged."""
+    if not status:
+        return False
+    parts = status.strip().split(".")
+    if len(parts) != 3:
+        return False
+    return parts[1].strip() == "7"
+
+
 def record_bounce(session: Session, lead: Lead, message: Message | None = None,
                   meta: dict | None = None, channel: str = "email") -> None:
     """Bounce: outcome + stop + drop lead + campaign bounce-rate check."""
@@ -818,6 +843,25 @@ def record_bounce(session: Session, lead: Lead, message: Message | None = None,
             stop_enrollment(session, enrollment, reason="bounced")
     strategy = session.get(Strategy, lead.strategy_id)
     check_bounce_rate(session, strategy)
+
+
+def record_policy_rejection(session: Session, lead: Lead,
+                            message: Message | None = None,
+                            meta: dict | None = None, channel: str = "email") -> None:
+    """GAP-OUT-25: a delivery-status notice refused the send for OUR sender
+    reputation or policy standing (`is_policy_class_bounce`), not a bad
+    recipient address. Unlike `record_bounce`: the lead is NOT dropped, its
+    enrollments are NOT stopped, and the campaign's bounce rate does not
+    count it -- the lead did nothing to warrant any of that. The message is
+    still marked honestly as not delivered (REJECTED_DOWNSTREAM, never
+    SENT), and a DELIVERY_REJECTED outcome records the failure for
+    visibility. Not auto-retried: the send already left the building and a
+    resend would face the same reputation problem."""
+    if message is not None:
+        message.status = MessageStatus.REJECTED_DOWNSTREAM
+    _outcome(session, lead, OutcomeEvent.DELIVERY_REJECTED,
+             message.id if message else None, meta, channel=channel)
+    session.commit()
 
 
 def check_bounce_rate(session: Session, strategy: Strategy) -> bool:
