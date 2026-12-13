@@ -81,15 +81,35 @@ def destructive(title: str, *, idempotent: bool) -> ToolAnnotations:
 
 def audit(call: ToolCall, tool: str, *, target_type: str, target_id, outcome: str,
           detail: str | None = None) -> None:
+    """One security_audit_events row per call (CONN-AUDIT). `user_id` is the
+    real signed-in person (`call.actor`), not the workspace owner
+    `call.user`, or a cross-workspace write is logged as the owner's own act
+    (sequence-permissions)."""
     details = {"actor_channel": "mcp", "oauth_client_id": call.token.client_id,
                "outcome": outcome}
     if detail:
         details["detail"] = detail[:300]
     security_audit.record(call.db, action=security_audit.MCP_TOOL_PREFIX + tool,
+ claude/dreamy-edison-80jijs
                           user_id=(call.actor or call.user).id,
                           owner_user_id=call.user.id,
+
+                          user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
+ master
                           target_type=target_type, target_id=target_id, details=details)
     call.db.commit()
+
+
+def require_can_manage_sequences(call: ToolCall, tool: str, *, target_id) -> None:
+    """sequence-permissions: owner/manager always; sdr/viewer only with an
+    explicit grant. Audits the refusal itself too (CONN-AUDIT: every call,
+    done or refused, writes one row)."""
+    if not call.can_manage_sequences:
+        message = ("Handling sequences needs the owner or a manager of this "
+                   "workspace, or a permission one of them has granted you.")
+        audit(call, tool, target_type="sequence", target_id=target_id,
+              outcome="refused_403", detail=message)
+        raise ToolError(message)
 
 
 def refused(call: ToolCall, tool: str, exc: HTTPException, *, target_type: str,

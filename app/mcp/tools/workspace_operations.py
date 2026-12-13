@@ -19,7 +19,9 @@ from app.db.models import (Lead, LeadStatus, Message, MessageStatus, Product,
 from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call, ToolCall
 from app.mcp.tools import MAX_LIMIT, iso, parse_id, read_only
-from app.services import crm_service, strategy_read, sequence_engine, autopilot, security_audit
+from app.mcp.tools.campaigns import require_can_manage_sequences
+from app.services import (crm_service, strategy_read, sequence_engine, sequence_launch,
+                          autopilot, security_audit)
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
@@ -327,13 +329,22 @@ def register(server) -> None:
 
     def audit(call: ToolCall, tool: str, *, target_type: str, target_id, outcome: str,
               detail: str | None = None) -> None:
+        """One security_audit_events row per call (CONN-AUDIT). `user_id` is
+        the real signed-in person (`call.actor`), not the workspace owner
+        `call.user` -- otherwise a cross-workspace write is logged as the
+        owner's own act (sequence-permissions). Matches campaigns.audit();
+        kept as its own copy rather than imported, to avoid a bigger merge."""
         details = {"actor_channel": "mcp", "oauth_client_id": call.token.client_id,
                    "outcome": outcome}
         if detail:
             details["detail"] = detail[:300]
         security_audit.record(call.db, action="mcp." + tool,
+ claude/dreamy-edison-80jijs
                               user_id=(call.actor or call.user).id,
                               owner_user_id=call.user.id,
+
+                              user_id=(call.actor or call.user).id, owner_user_id=call.user.id,
+ master
                               target_type=target_type, target_id=target_id, details=details)
         call.db.commit()
 
@@ -361,6 +372,11 @@ def register(server) -> None:
         sequence_uuid = parse_id(sequence_id, "sequence_id")
         with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
             try:
+                # tool_call() used to discard the caller's role, so any
+                # write-scoped token could enroll regardless (sequence-permissions).
+                require_can_manage_sequences(call, "enroll_leads_in_sequence_cross_workspace",
+                                             target_id=sequence_uuid)
+
                 # Get sequence and verify ownership in this workspace
                 seq = call.db.get(Sequence, sequence_uuid)
                 if seq is None:
@@ -368,6 +384,9 @@ def register(server) -> None:
 
                 # Verify the sequence's strategy is owned by the user
                 crm_service.owned_strategy(call.db, seq.strategy_id, call.user)
+
+                # Same launch gate the REST route applies (sequence-permissions).
+                sequence_launch.launch_checks(call.db, seq)
 
                 # Enroll verified leads
                 enrolled = sequence_engine.enroll_leads(call.db, seq)
@@ -407,6 +426,9 @@ def register(server) -> None:
             try:
                 from datetime import datetime, timezone  # noqa: PLC0415
 
+                require_can_manage_sequences(call, "activate_sequence_in_workspace",
+                                             target_id=sequence_uuid)
+
                 # Get sequence and verify ownership
                 sequence = call.db.get(Sequence, sequence_uuid)
                 if sequence is None:
@@ -431,6 +453,9 @@ def register(server) -> None:
                         status_code=409,
                         detail={"error": "cannot_activate",
                                "message": f"Status is {sequence.status.value}"})
+
+                # Same launch gate the REST route applies (sequence-permissions).
+                sequence_launch.launch_checks(call.db, sequence)
 
                 # Activate
                 sequence.status = SequenceStatus.ACTIVE

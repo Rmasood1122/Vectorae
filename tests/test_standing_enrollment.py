@@ -1590,14 +1590,15 @@ class TestRoutes:
         # The PERSON who confirmed is the manager, in the owner's account.
         assert email_sequence.auto_enroll_confirmed_by_user_id == manager.id
 
-    def _member(self, db, owner, role):
+    def _member(self, db, owner, role, can_manage_sequences=False):
         from app.services import workspaces
 
         ws = workspaces.personal_workspace(db, owner)
         member = m.User(email=f"{role}-create@leadpilot.dev", email_verified=True)
         db.add(member)
         db.flush()
-        db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=member.id, role=role))
+        db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=member.id, role=role,
+                                  can_manage_sequences=can_manage_sequences))
         db.commit()
         return member, {**auth_headers(member), "X-Workspace-Id": str(ws.id)}
 
@@ -1608,14 +1609,21 @@ class TestRoutes:
 
     def test_an_sdr_cannot_create_one_switched_on(
             self, client, db_session, test_user, verified_strategy):
-        _sdr, headers = self._member(db_session, test_user, "sdr")
+        # REQUIREMENT CHANGED (sequence-permissions): an sdr with no
+        # can_manage_sequences grant is now refused ANY sequence creation by
+        # _require_sequence_permission (403 sequence_permission_required,
+        # tests/test_workspaces.py) before this route ever reaches the
+        # standing-enrollment check. Granting it here isolates the gate this
+        # test is actually about: _require_standing_actor needs manager or
+        # above, which a can_manage_sequences grant does not confer.
+        _sdr, headers = self._member(db_session, test_user, "sdr", can_manage_sequences=True)
 
         r = self._create_as(client, verified_strategy, headers, **_confirm_body())
 
         assert r.status_code == 403, r.text
         assert r.json()["detail"]["error"] == "standing_enrollment_forbidden"
         assert db_session.execute(select(m.Sequence)).scalars().all() == []
-        # The same SDR may create the sequence WITHOUT the switch.
+        # The same granted SDR may create the sequence WITHOUT the switch.
         plain = self._create_as(client, verified_strategy, headers)
         assert plain.status_code == 201, plain.text
         assert plain.json()["auto_enroll"] is False

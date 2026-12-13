@@ -325,6 +325,14 @@ def test_update_step_brief_too_short(world, sequence_with_step):
 
 
 def test_enroll_leads_in_sequence_enrolls_verified_leads(world, sequence_with_step, db_session):
+    # REQUIREMENT CHANGED (sequence-permissions): enroll_leads_in_sequence now
+    # runs the same launch gate as the REST route (strategy VERIFIED, campaign
+    # active) -- the `world` fixture's strategy starts PENDING, which used to
+    # enroll anyway with no check at all.
+    from app.db import models as m
+
+    world.mine.strategy.status = m.StrategyStatus.VERIFIED
+    db_session.commit()
     out = data(call_tool(world.me, "enroll_leads_in_sequence",
                          {"sequence_id": str(world.mine.sequence.id)},
                          scope=WRITE))

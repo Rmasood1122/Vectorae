@@ -28,6 +28,10 @@ export interface Member {
   email: string;
   role: Role;
   joined_at: string | null;
+  /** Owner/manager: always true (their role already grants it). SDR/viewer:
+   *  true only once an owner or manager has explicitly granted it
+   *  (sequence-permissions). */
+  can_manage_sequences: boolean;
 }
 
 export interface Invitation {
@@ -95,6 +99,15 @@ const withStepUp = (twoStep?: StepUpCode) =>
 export const changeRole = (userId: string, role: Role, twoStep?: StepUpCode): Promise<Member[]> =>
   api(`/workspaces/current/members/${userId}`, {
     method: "PATCH", body: { role, ...withStepUp(twoStep) },
+  });
+/** Grant or revoke one sdr/viewer member's ability to handle sequences
+ *  (create/edit/launch/enroll/delete), without changing their role
+ *  (sequence-permissions). Owner/manager already have it; the backend
+ *  refuses (409) if you try to set it for one of them. */
+export const setSequencePermission = (userId: string, canManage: boolean, twoStep?: StepUpCode):
+  Promise<Member[]> =>
+  api(`/workspaces/current/members/${userId}`, {
+    method: "PATCH", body: { can_manage_sequences: canManage, ...withStepUp(twoStep) },
   });
 export const removeMember = (userId: string): Promise<void> =>
   api(`/workspaces/current/members/${userId}`, { method: "DELETE" });
