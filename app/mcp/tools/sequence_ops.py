@@ -46,7 +46,13 @@ from app.db.models import ChannelType, LeadStatus, Sequence, SequenceEnrollment,
 from app.mcp import scopes, untrusted
 from app.mcp.context import tool_call
 from app.mcp.tools import MAX_LIMIT, parse_id, read_only
-from app.mcp.tools.campaigns import audit, destructive, refused
+from app.mcp.tools.campaigns import (
+    audit,
+    destructive,
+    refused,
+    require_can_manage_sequences,
+    resolve_same_workspace_permission,
+)
 from app.services import crm_service, lead_status, sequence_admin, sequence_engine, sequence_launch
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -74,6 +80,30 @@ def _owned_sequence(db, sequence_id, user) -> Sequence:
     except HTTPException:
         pass
     raise HTTPException(status_code=404, detail="sequence not found")
+
+
+def _strategy_owner_id(db, strategy_id):
+    """The account that owns this strategy's product -- not necessarily the
+    caller, who may only be a workspace member (crm_service.owned_strategy
+    lets any member through; sequence-permissions needs the real owner to
+    re-resolve the caller's role in that owner's workspace)."""
+    from app.db.models import Product, Strategy  # noqa: PLC0415
+
+    strategy = db.get(Strategy, strategy_id)
+    product = db.get(Product, strategy.product_id) if strategy is not None else None
+    return product.user_id if product is not None else None
+
+
+def _require_can_manage_sequences(call, tool, *, strategy_id, target_id) -> None:
+    """Connector half of GAP-OUT-16 (sequence-permissions): these tools
+    take no `workspace_id`, so tool_call() defaults call.role/
+    can_manage_sequences to owner/True, trusting the caller acts on their
+    own data -- but _owned_sequence lets any workspace member through, so a
+    team member acting on another user's sequence kept that owner default
+    unconditionally. Re-resolve against the strategy's real owner first."""
+    owner_id = _strategy_owner_id(call.db, strategy_id)
+    resolved = resolve_same_workspace_permission(call.db, call, owner_user_id=owner_id)
+    require_can_manage_sequences(resolved, tool, target_id=target_id)
 
 
 class SequenceStepCreate(BaseModel):
@@ -125,6 +155,9 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+                _require_can_manage_sequences(call, "create_sequence",
+                                              strategy_id=strategy_uuid,
+                                              target_id=strategy_uuid)
                 # Verify step_nos are 1..n with no gaps
                 step_nos = [s.step_no for s in steps]
                 if sorted(step_nos) != list(range(1, len(step_nos) + 1)):
@@ -249,6 +282,9 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 seq = _owned_sequence(call.db, sequence_uuid, call.user)
+                _require_can_manage_sequences(call, "update_step_brief",
+                                              strategy_id=seq.strategy_id,
+                                              target_id=sequence_uuid)
                 step = call.db.execute(
                     select(SequenceStep)
                     .where(SequenceStep.sequence_id == sequence_uuid,
@@ -291,6 +327,9 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 seq = _owned_sequence(call.db, sequence_uuid, call.user)
+                _require_can_manage_sequences(call, "enroll_leads_in_sequence",
+                                              strategy_id=seq.strategy_id,
+                                              target_id=sequence_uuid)
                 # Same launch gate the REST route applies (sequence-permissions).
                 sequence_launch.launch_checks(call.db, seq)
                 enrolled = sequence_engine.enroll_leads(call.db, seq)
@@ -367,6 +406,9 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                _require_can_manage_sequences(call, "delete_sequence",
+                                              strategy_id=sequence.strategy_id,
+                                              target_id=sequence_uuid)
                 summary = sequence_admin.delete_sequence(call.db, sequence,
                                                          commit=False)
                 call.db.flush()
@@ -422,6 +464,9 @@ def register(server) -> None:
                 # The route's own hourly bucket, or the tool is a way round it.
                 enforce_rate_limit(str(call.user.id), "crm_write", "RATE_LIMIT_CRM_WRITE")
                 sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                _require_can_manage_sequences(call, TOOL,
+                                              strategy_id=sequence.strategy_id,
+                                              target_id=sequence_uuid)
                 summary = sequence_admin.append_steps(
                     call.db, sequence,
                     [sequence_admin.NewStep(template=s.brief, delay_days=s.delay_days)
@@ -542,7 +587,14 @@ def register(server) -> None:
         with tool_call(scope=scopes.WRITE) as call:
             try:
                 from datetime import datetime, timezone  # noqa: PLC0415
-                sequence = crm_service.owned_sequence(call.db, sequence_uuid, call.user)
+                # crm_service has no owned_sequence; this crashed on every
+                # call (AttributeError) before the actor's role could ever
+                # be checked (the M-91 shape: a write tool with no success-
+                # path test hid three defects behind one crash).
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                _require_can_manage_sequences(call, "approve_sequence",
+                                              strategy_id=sequence.strategy_id,
+                                              target_id=sequence_uuid)
                 old_status = sequence.status
 
                 if sequence.status == SequenceStatus.ACTIVE:
