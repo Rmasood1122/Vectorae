@@ -137,8 +137,10 @@ PLANS: dict[str, dict[str, Any]] = {
         # Growth's 100,000, inverting the ladder on the plan's own most-cited
         # limit (the cheaper tier allowed 10x more leads than the pricier
         # one). Scale is the top sold tier, so it must allow more than every
-        # tier under it, Growth included.
-        "max_leads_per_strategy": 10_000_000,
+        # tier under it, Growth included. Set to 1,000,000 on the founder's
+        # own word 2026-12-13 ("1,000,000 is correct"); the 10,000,000 first
+        # written here was not the number the founder gave.
+        "max_leads_per_strategy": 1_000_000,
         "max_sequence_steps": SEQUENCE_STEP_CAP,
         "channels": ["gmail", "whatsapp", "linkedin", "phone"],
         "ab_testing": True,

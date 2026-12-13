@@ -1,5 +1,5 @@
 {
-  "source_url": "GET /billing/catalog (app/core/billing_catalog.py catalog(annual_enabled=False), which reads app/core/plans.py). Regenerated 2026-12-10 for the Growth max_leads_per_strategy change 2500 -> 100000; hand-corrected 2026-12-13 (GAP-PRICE-07) for Scale's max_leads_per_strategy 10000 -> 10000000 (it was below Growth's, inverting the ladder). Served from the app at this commit, not from production: the live API is frozen on 1e34aa29 because the last two deploys failed. Re-verify after deploy: cd frontend && node scripts/seo/snapshot_plans.mjs",
+  "source_url": "GET /billing/catalog (app/core/billing_catalog.py catalog(annual_enabled=False), which reads app/core/plans.py). Regenerated 2026-12-10 for the Growth max_leads_per_strategy change 2500 -> 100000; hand-corrected 2026-12-13 (GAP-PRICE-07) for Scale's max_leads_per_strategy 10000 -> 1000000 (it was below Growth's, inverting the ladder). Served from the app at this commit, not from production: the live API is frozen on 1e34aa29 because the last two deploys failed. Re-verify after deploy: cd frontend && node scripts/seo/snapshot_plans.mjs",
   "fetched_at": "2026-12-10T09:57:30.999Z",
   "catalog": {
     "currency": "usd",
@@ -68,7 +68,7 @@
           "trial_days": 0,
           "limits": {
             "max_strategies": -1,
-            "max_leads_per_strategy": 10000000,
+            "max_leads_per_strategy": 1000000,
             "max_sequence_steps": 20,
             "channels": [
               "gmail",

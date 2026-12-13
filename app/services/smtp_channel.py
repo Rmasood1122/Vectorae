@@ -185,7 +185,7 @@ class SmtpChannel(OutreachChannel):
                 ctx = ssl.create_default_context()
                 with smtplib.SMTP(self._account.smtp_host, self._account.smtp_port,
                                   timeout=10) as conn:
-                    conn.starttls(ctx)
+                    conn.starttls(context=ctx)
                     conn.login(self._account.smtp_username, password)
             else:
                 with smtplib.SMTP_SSL(self._account.smtp_host, self._account.smtp_port,
@@ -193,5 +193,11 @@ class SmtpChannel(OutreachChannel):
                     conn.login(self._account.smtp_username, password)
             return True
         except Exception as exc:
-            logger.debug("smtp health_check failed: %s", exc)
+            # WARNING, not debug: production runs above debug level, so the
+            # real cause (the thing health_check's fixed-text response hides
+            # from the caller, by design) was never reaching the log stream
+            # either -- every failure looked identical with no way to tell a
+            # genuine bad host/password from, say, a blocked outbound port.
+            # _log_reason never includes the exception's own text (R-S5).
+            logger.warning("smtp health_check failed: %s", _log_reason(exc))
             return False
