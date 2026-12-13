@@ -480,6 +480,24 @@ def warn_if_unscoped(provider: str) -> None:
                        "counted toward any account's daily AI limit", provider)
 
 
+def _meeting_held_at(outcome):
+    """The meeting's own scheduled end time (else start time), parsed from
+    Outcome.meta_json, when the BOOKED writer recorded one. None when it
+    didn't (GAP-PRICE-05): record_meeting_usage then falls back to booking
+    time, same as before this existed."""
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    meta = outcome.meta_json or {}
+    raw = meta.get("end_at") or meta.get("start_at")
+    if not raw:
+        return None
+    try:
+        held_at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return held_at if held_at.tzinfo else held_at.replace(tzinfo=timezone.utc)
+
+
 def record_meeting_usage(session: Session, outcome, *, now=None):
     """Meter one booked meeting for a pay-per-meeting account (Section E).
 
@@ -495,6 +513,13 @@ def record_meeting_usage(session: Session, outcome, *, now=None):
     Model spend above is metered in micro-dollars against a scope; a meeting is
     metered in whole cents against the ACCOUNT, because it is what the customer
     is invoiced for rather than what the platform spent.
+
+    GAP-PRICE-05: `charge_after` used to be `now` (booking time) + the grace
+    period, so a meeting booked for two weeks out was charged 48h after it was
+    BOOKED -- days before it was ever HELD, and a cancellation on the day
+    arrived too late to waive it. It is now the meeting's own scheduled end
+    time (from the BOOKED outcome's meta_json, when the writer recorded one)
+    plus the same grace period, never earlier than booking time itself.
     """
     from datetime import datetime, timedelta, timezone  # noqa: PLC0415
 
@@ -536,13 +561,15 @@ def record_meeting_usage(session: Session, outcome, *, now=None):
         outcome.id = uuid.uuid4()  # the column default only fires at INSERT
     now = now or datetime.now(timezone.utc)
     plan = billing_catalog.PAY_PER_MEETING_PLAN
+    held_at = _meeting_held_at(outcome)
+    charge_base = max(held_at, now) if held_at is not None else now
     meeting = BillableMeeting(
         user_id=owner_id, lead_id=outcome.lead_id, strategy_id=strategy_id,
         outcome_id=outcome.id, dedupe_key=key,
         source=str(outcome.channel or "booking")[:20],
         amount_cents=billing_catalog.meeting_price_cents(),
         currency=billing_catalog.CURRENCY, status="pending", occurred_at=now,
-        charge_after=now + timedelta(hours=int(plan["grace_hours"])),
+        charge_after=charge_base + timedelta(hours=int(plan["grace_hours"])),
         is_stub=bool(sub.is_stub),
     )
     session.add(meeting)

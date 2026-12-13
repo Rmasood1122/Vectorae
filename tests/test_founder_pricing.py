@@ -64,14 +64,18 @@ class TestPrices:
         # been red on master since; the founder confirmed 100000 as the Growth
         # limit on 2026-12-10 and the help-center copy and pricing snapshot were
         # corrected to match. This is therefore a requirement change, not a
-        # loosened assertion (R-G2, M-62) -- but note it breaks the invariant the
-        # rest of this comment asserts: growth now carries TEN TIMES scale's
-        # 10000, while costing less, and 100000 x 25 strategies is far above what
-        # docs/features/cost-based-pricing.md prices the tier for (GAP-PRICE-03).
+        # loosened assertion (R-G2, M-62).
+        #
+        # 2026-12-13 (GAP-PRICE-07, founder decision): that PR broke the plan
+        # ladder on its own most-cited limit -- Scale, the TOP sold tier, was
+        # left at 10000 leads/strategy while Growth, the tier below it, sat at
+        # 100000. A cheaper plan outselling the one above it on its headline
+        # number is the "inverted ladder" the 2026-12-13 audit named (item 23).
+        # Scale is now 10,000,000, restoring Scale >= Growth.
         expected = {
             "starter": (10, 500, 10, ["gmail", "whatsapp"], True, True, False, 90, 9.0),
             "growth": (25, 100000, 15, ["gmail", "whatsapp", "linkedin"], True, True, True, 365, 18.0),
-            "scale": (-1, 10000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
+            "scale": (-1, 10_000_000, 20, ["gmail", "whatsapp", "linkedin", "phone"],
                       True, True, True, -1, 53.0),
             "leads_only": (10, 1000, 0, [], False, False, False, 90, 8.3),
         }

@@ -35,7 +35,15 @@ def _their_workspace(db, world, role: str) -> str:
     from app.services import workspaces
 
     ws = workspaces.personal_workspace(db, world.other)
-    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=world.me.id, role=role))
+    # Requirement changed (M-62; docs/features/sequence-permissions.md, #440):
+    # the enrol tool now runs sequence_launch.launch_checks, which refuse an
+    # unverified strategy, so the setup supplies a VERIFIED one.
+    world.theirs.strategy.status = m.StrategyStatus.VERIFIED
+    # Same requirement: handling sequences is owner/manager, or a grant from
+    # one of them. An sdr therefore needs can_manage_sequences to enrol; the
+    # ungranted refusal is pinned in test_workspace_operations_tools.py.
+    db.add(m.WorkspaceMember(workspace_id=ws.id, user_id=world.me.id, role=role,
+                             can_manage_sequences=(role == "sdr")))
     db.add(m.SequenceStep(sequence_id=world.theirs.sequence.id, step_no=1,
                           template="brief", delay_days=0))
     db.commit()
@@ -46,6 +54,9 @@ def _my_workspace(db, world) -> str:
     from app.services import workspaces
 
     ws = workspaces.personal_workspace(db, world.me)
+    # Requirement changed (M-62; docs/features/sequence-permissions.md, #440):
+    # launch checks refuse an unverified strategy.
+    world.mine.strategy.status = m.StrategyStatus.VERIFIED
     db.add(m.SequenceStep(sequence_id=world.mine.sequence.id, step_no=1,
                           template="brief", delay_days=0))
     db.commit()

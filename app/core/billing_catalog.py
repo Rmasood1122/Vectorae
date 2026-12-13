@@ -178,9 +178,13 @@ PAY_PER_MEETING_PLAN: dict[str, Any] = {
     # Re-check the FX assumption before changing it: the target is in PKR and
     # Stripe charges in USD, so a stronger rupee erodes the margin.
     "price_per_meeting_cents": 10_900,
-    # A booking cancelled inside this window is never charged. 48h covers the
-    # common "booked, then cancelled the next morning" case without holding
-    # revenue for long.
+    # A meeting cancelled inside this window is never charged. Measured from
+    # the meeting's own scheduled end time, not from when it was booked
+    # (GAP-PRICE-05) -- so a meeting booked two weeks out is charged 48h
+    # after it would have been HELD, covering the common "held, then marked
+    # a no-show or cancelled the next morning" case without holding revenue
+    # for long. When no scheduled time is on record, it falls back to 48h
+    # after the booking itself.
     "grace_hours": 48,
     "tagline": "Pay only when a prospect books a meeting through Vectorae.",
     "plan": PAY_PER_MEETING,

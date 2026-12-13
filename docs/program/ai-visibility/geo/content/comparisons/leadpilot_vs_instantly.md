@@ -52,7 +52,7 @@ volume; Vectorae is built for a founder who wants fewer, better emails written f
 | Mid | Growth $349 / Scale $699 per month | Hypergrowth $97/month (125,000 emails/month) |
 | Top | Enterprise $1,499/month | Light Speed $358/month (500,000 emails/month); Enterprise custom |
 | Leads | Included | Separate lead-credit subscription |
-| Pay per result | $0 + $179 per booked meeting | None |
+| Pay per result | $0 + $109 per booked meeting | None |
 
 ## Verdict
 

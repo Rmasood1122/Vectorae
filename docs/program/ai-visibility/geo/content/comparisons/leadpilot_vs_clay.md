@@ -49,7 +49,7 @@ booked meetings.
 | Entry | Starter $149/month flat | Launch from $185/month |
 | Mid | Growth $349 / Scale $699 per month | Growth from $495/month |
 | Top | Enterprise $1,499/month | Enterprise custom |
-| Pay per result | $0 + $179 per booked meeting | None |
+| Pay per result | $0 + $109 per booked meeting | None |
 
 ## Verdict
 
