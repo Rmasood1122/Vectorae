@@ -185,7 +185,7 @@ class SmtpChannel(OutreachChannel):
                 ctx = ssl.create_default_context()
                 with smtplib.SMTP(self._account.smtp_host, self._account.smtp_port,
                                   timeout=10) as conn:
-                    conn.starttls(ctx)
+                    conn.starttls(context=ctx)
                     conn.login(self._account.smtp_username, password)
             else:
                 with smtplib.SMTP_SSL(self._account.smtp_host, self._account.smtp_port,
