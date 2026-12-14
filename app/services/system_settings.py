@@ -129,6 +129,29 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # counts one owner's calls), not a deployment total, and it is a ceiling:
     # nothing here makes an account place that many calls.
     "phone_daily_call_limit": (273, "AI calls per account per day."),
+    # Automatic dialler (docs/features/auto-dialler.md). OFF by default. It
+    # dials only while phone_calling_enabled is on too, only accounts whose
+    # plan carries the phone channel, only leads phone_calls.consent_ok
+    # passes, and only inside the monthly budget below.
+    "auto_dialler_enabled": (False, "Let Vectorae dial leads by itself, each "
+                             "sweep, for accounts allowed calling. Needs "
+                             "phone_calling_enabled and a monthly budget "
+                             "(auto_dialler_monthly_budget_usd). Calls cost "
+                             "real money per minute; AI-voice calls are "
+                             "regulated (US TCPA) and Vectorae does NOT "
+                             "check Do-Not-Call registries."),
+    # FAILS CLOSED: 0 (or less) means no budget was set and nothing is
+    # dialled. Per ACCOUNT per calendar month (UTC). Every AI call of the
+    # account counts against it -- "Call now" and sequence calls too -- at
+    # stored duration x voice_cost_per_minute. It is an ESTIMATE held on our
+    # side, not a cap at the voice provider.
+    "auto_dialler_monthly_budget_usd": (0.0, "USD an account's AI calls may "
+                                        "cost in a calendar month (UTC) "
+                                        "before the automatic dialler stops "
+                                        "for that month. 0 = no budget set: "
+                                        "the dialler dials nothing. An "
+                                        "estimate from call durations, not a "
+                                        "limit at the voice provider."),
     # Voice twin (docs/features/voice-twin.md). OFF by default, and it needs
     # phone_calling_enabled too: an account owner may clone their OWN voice
     # (written consent first) for AI calls, and turn on AI answering of

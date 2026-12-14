@@ -614,6 +614,18 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.sequence_tasks.standing_enrollment_sweep",
         "schedule": _hourly(),
     },
+    # Automatic dialler (docs/features/auto-dialler.md): every burst, three
+    # minutes in -- after the reply poll (a "stop" is on record first) and
+    # before the dispatch. The entry always exists; the task returns
+    # `{"skipped": "disabled"}` after one settings read while
+    # auto_dialler_enabled is off (the default). Routed to `outreach` with the
+    # other call tasks (app.workers.call_tasks.*). Beat runs in exactly one
+    # container (M-37); the claim row keeps a deploy-time overlap of two
+    # beats from dialling one lead twice.
+    "auto-dialler-sweep": {
+        "task": "app.workers.call_tasks.auto_dialler_sweep",
+        "schedule": _sweep(3),
+    },
     # Daily call sheet (docs/features/daily-call-sheet.md): started every
     # hour, in the burst. Beat runs on UTC and cannot follow daylight saving,
     # so the TASK decides: it sends only in the hour that is

@@ -1971,52 +1971,20 @@ def _prepare_phone(session: Session, strategy: Strategy, lead: Lead, message: Me
 
 def _render_phone_outbound(session: Session, strategy: Strategy, lead: Lead,
                            message: Message) -> OutboundMessage:
-    from app.services import notifications, phone_calls  # noqa: PLC0415
+    from app.services import notifications, phone_calls  # noqa: PLC0415  (phone_calls: prepare_call)
 
     owner = notifications.owner_of_strategy(session, strategy)
     call, meta = phone_calls.prepare_call(session, strategy, lead,
                                           _step_of(session, message).template,
                                           owner_id=owner, message=message)
     # Feature A1: the call script is spoken verbatim, so its claims are checked
-    # like an email's. Talking points with an unsupported claim are dropped; the
-    # system prompt is rebuilt from the checked script.
-    from app.services import claim_verification  # noqa: PLC0415
+    # like an email's (talking points with an unsupported claim are dropped,
+    # the system prompt rebuilt, the disclosure re-forced). One function, in
+    # app/services/call_gate.py, shared with the automatic dialler so both
+    # speak a script checked the same way.
+    from app.services import call_gate  # noqa: PLC0415
 
-    script = dict(call.script_json or {})
-    points = [p for p in (script.get("talking_points") or []) if isinstance(p, str)]
-    fields = {"first_message": script.get("first_message"), "voicemail": script.get("voicemail"),
-              "close": script.get("close")}
-    fields.update({f"item:talking_point:{i}": p for i, p in enumerate(points)})
-    checked = claim_verification.enforce(session, strategy=strategy, lead=lead, message=message,
-                                         channel="phone", fields=fields)
-    # Voice twin guard 1: whatever the claim check changed, the disclosure and
-    # the recording notice still open the call (and the voicemail).
-    from app.services import voice_twin  # noqa: PLC0415
-
-    opening = meta.get("disclosure")
-    if not voice_twin.valid_opening(opening):
-        opening = voice_twin.GENERIC_OPENING
-    vm_opening = meta.get("voicemail_disclosure")
-    if not voice_twin.valid_voicemail_opening(vm_opening):
-        vm_opening = voice_twin.GENERIC_VOICEMAIL_OPENING
-    names = tuple(meta.get("owner_names") or ()) + (str(meta.get("owner_name") or ""),)
-    script["first_message"] = voice_twin.enforce_opening(
-        checked["first_message"] or script.get("first_message"), opening, names)
-    if checked["voicemail"]:
-        checked["voicemail"] = voice_twin.enforce_opening(checked["voicemail"], vm_opening,
-                                                          names)
-    script["close"] = checked["close"]
-    script["talking_points"] = [checked[f"item:talking_point:{i}"] for i in range(len(points))
-                                if checked[f"item:talking_point:{i}"]]
-    if checked["voicemail"] != script.get("voicemail"):
-        script["voicemail"] = checked["voicemail"]
-        call.voicemail_text = checked["voicemail"] or None
-        # The pre-rendered audio says the unchecked text; never play it.
-        call.voicemail_audio_url = None
-    call.script_json = script
-    meta = {**meta, "first_message": script["first_message"],
-            "voicemail_text": call.voicemail_text,
-            "system_prompt": phone_calls.system_prompt(script, lead, meta.get("identity"))}
+    meta = call_gate.verify_script(session, strategy, lead, call, meta, message)
     message.body = call.script_json["first_message"]
     message.subject = None
     return OutboundMessage(message_id=str(message.id), lead_id=str(lead.id),

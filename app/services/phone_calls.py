@@ -563,3 +563,10 @@ def mark_send_failed(session: Session, call: Call | None, error: str, owner_id,
 def call_for_message(session: Session, message: Message) -> Call | None:
     return session.execute(select(Call).where(Call.message_id == message.id)
                            .order_by(Call.created_at.desc())).scalars().first()
+
+
+def calls_used_today(user_id, now: datetime | None = None) -> int:
+    """How many of today's call slots (UTC day) this account has taken: the
+    counter `reserve_call_slot` keeps. Read only."""
+    day = (now or _now()).astimezone(timezone.utc).strftime("%Y-%m-%d")
+    return max(0, int(_redis().get(f"calls:usage:{user_id}:{day}") or 0))

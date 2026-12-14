@@ -213,6 +213,8 @@ ACTION_LABELS: dict[str, str] = {
     "admin.call_sheet_previewed": ("An administrator read a preview of the account's "
                                    "call sheet"),
     "admin.cold_calling_allowed": "An administrator allowed calling for this account",
+    # Written by scripts/system_setting.py (an operator in the server shell).
+    "admin.system_setting_changed": "An operator changed a system setting from the server shell",
     "admin.cold_calling_revoked": ("An administrator withdrew this account's permission "
                                    "to use calling"),
     "lead_search.stalled_cleared": "A lead search that had stopped was cleared",
