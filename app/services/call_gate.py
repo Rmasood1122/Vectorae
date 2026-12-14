@@ -66,22 +66,40 @@ class CallRefused(Exception):
         self.detail = detail
 
 
+#: What happened to a call that was not placed (`CallNotPlaced.outcome`).
+#: Only NOTHING_SENT says nobody can have been rung AND nobody was asked.
+NOTHING_SENT, REFUSED, UNKNOWN = "nothing_sent", "refused", "unknown"
+
+
 class CallNotPlaced(Exception):
     """Every gate passed and the call still was not placed.
 
-    `outcome_unknown` is True when the request reached the provider and no
-    answer came back, so a call MAY be ringing: a caller that must not ring a
-    person twice does not retry. False = a definite failure, nobody was rung.
+    `outcome` (set for an automatic call; "Call now" does not use it):
+      NOTHING_SENT  it failed before any request left this process: the
+                    script could not be written or was refused, the spend cap
+                    stopped the model call, the provider could not be reached
+                    at all. Nobody was rung.
+      REFUSED       the request left and the provider answered no (HTTP 4xx).
+                    Nobody was rung; asking again would get the same answer.
+      UNKNOWN       the request left and nobody can say: a call MAY be
+                    ringing. A caller that must not ring a person twice never
+                    retries (`outcome_unknown` is True).
+    `lead_fault` marks a NOTHING_SENT refusal that is about THIS lead's call
+    (a forbidden phrase in its script, a suppression found at the last
+    moment) as opposed to an outage on our side or the provider's.
     """
 
     def __init__(self, code: str, detail: str, *, outcome_unknown: bool = False,
-                 call_id: uuid.UUID | None = None):
+                 call_id: uuid.UUID | None = None, outcome: str | None = None,
+                 lead_fault: bool = False):
         super().__init__(code)
         self.code = code
         self.status_code = 502
         self.detail = detail
         self.outcome_unknown = outcome_unknown
         self.call_id = call_id
+        self.outcome = outcome or (UNKNOWN if outcome_unknown else NOTHING_SENT)
+        self.lead_fault = lead_fault
 
 
 @dataclass(frozen=True)
@@ -305,8 +323,9 @@ def place(db: Session, owner: User, lead: Lead, brief: str, *,
     (the dialler), which adds what a sequence phone step gets and the button
     does not: the script is claim-checked (`verify_script`) and checked for
     the account's forbidden phrases before the dial; the call row is dated
-    `now`; and after an UNKNOWN outcome the daily slot is kept and the call
-    row is left as it is, because the call may have been placed.
+    `now`; a failure is classified (`CallNotPlaced.outcome`) and logged by
+    its TYPE only; and after an UNKNOWN outcome the daily slot is kept and
+    the call row is left as it is, because the call may have been placed.
     """
     from app.core.errors import public_detail  # noqa: PLC0415
     from app.integrations import voice_providers  # noqa: PLC0415
@@ -345,25 +364,17 @@ def place(db: Session, owner: User, lead: Lead, brief: str, *,
             body=call.script_json["first_message"], metadata=meta))
     except Exception as exc:  # noqa: BLE001
         db.rollback()
-        # Raised while the provider was being asked, and not by our own guard
-        # (the adapter's suppression check raises ComplianceError BEFORE it
-        # asks): nobody can say whether a call was placed.
-        unknown = automatic and dialling and not isinstance(exc, ComplianceError)
-        if unknown:
-            _mark_unknown(db, call_id, type(exc).__name__)
-        elif automatic and call_id is not None:
-            phone_calls.mark_send_failed(db, db.get(Call, call_id),
-                                         f"not placed: {type(exc).__name__}", owner_id, now)
-        else:
-            phone_calls.release_call_slot(owner_id, now)
+        if automatic:
+            raise _automatic_failure(db, exc, dialling, call_id, owner_id, lead_id, now) from exc
+        phone_calls.release_call_slot(owner_id, now)
         why = public_detail(exc, "the voice provider returned an error",
                             event="api.call_now_failed", lead_id=str(lead_id))
-        raise CallNotPlaced("outcome_unknown" if unknown else "not_placed",
-                            f"the call could not be placed: {why}",
-                            outcome_unknown=unknown, call_id=call_id) from exc
+        raise CallNotPlaced("not_placed", f"the call could not be placed: {why}",
+                            call_id=call_id) from exc
     if not result.ok:
-        unknown = automatic and bool((result.raw or {}).get("outcome_unknown"))
-        if unknown:
+        # No classification on the result is read as the worst case.
+        outcome = (result.raw or {}).get("outcome") or UNKNOWN if automatic else REFUSED
+        if outcome == UNKNOWN:
             _mark_unknown(db, call_id, "provider did not answer")
         else:
             phone_calls.mark_send_failed(db, call, result.error or "call failed", owner_id, now)
@@ -371,11 +382,14 @@ def place(db: Session, owner: User, lead: Lead, brief: str, *,
         # line carries ids only, and the caller says what happened, not the
         # provider's body.
         logger.warning("call_not_placed_provider_refused", call_id=str(call_id),
-                       outcome_unknown=unknown)
-        raise CallNotPlaced("outcome_unknown" if unknown else "provider_refused",
+                       outcome_unknown=outcome == UNKNOWN,
+                       **({"outcome": outcome} if automatic else {}))
+        raise CallNotPlaced({UNKNOWN: "outcome_unknown", NOTHING_SENT: "not_placed"}.get(
+                                outcome, "provider_refused"),
                             "the call could not be placed: the voice provider refused it "
                             "(see the call record)",
-                            outcome_unknown=unknown, call_id=call_id)
+                            outcome_unknown=outcome == UNKNOWN, call_id=call_id,
+                            outcome=outcome)
     call.provider_call_id = result.provider_message_id
     call.provider = (result.raw or {}).get("provider") or call.provider
     call.status = "ringing"
@@ -392,3 +406,46 @@ def _mark_unknown(db: Session, call_id: uuid.UUID | None, why: str) -> None:
     if call is not None:
         call.error = f"outcome unknown: {why}"[:2000]
         db.commit()
+
+
+def _automatic_failure(db: Session, exc: BaseException, dialling: bool,
+                       call_id: uuid.UUID | None, owner_id: uuid.UUID, lead_id: uuid.UUID,
+                       now: datetime | None) -> CallNotPlaced:
+    """Settle an automatic call that raised, and say what it was.
+
+    Before the provider was asked (`dialling` False), or stopped by our own
+    guard, or a connection that never opened: NOTHING_SENT -- the call row is
+    marked failed and the daily slot comes back. Anything else raised while
+    the provider was being asked: UNKNOWN -- the row and the slot are kept.
+
+    Logs the exception's TYPE and ids only. Its text is never logged or
+    returned: a database error quotes the row, which holds the number and the
+    script (`public_detail` logs the text, so it is not used here).
+    """
+    from app.integrations import phone_channel  # noqa: PLC0415
+    from app.services import guardrails, phone_calls  # noqa: PLC0415
+
+    import httpx  # noqa: PLC0415
+
+    ours = isinstance(exc, (ComplianceError, guardrails.ForbiddenPhraseBlocked))
+    if not dialling or ours:
+        outcome = NOTHING_SENT
+    elif isinstance(exc, (httpx.HTTPError, httpx.InvalidURL)):
+        outcome = phone_channel.transport_outcome(exc)
+    else:
+        outcome = UNKNOWN
+    error_type = type(exc).__name__
+    if outcome == UNKNOWN:
+        _mark_unknown(db, call_id, error_type)
+    elif call_id is not None:
+        phone_calls.mark_send_failed(db, db.get(Call, call_id), f"not placed: {error_type}",
+                                     owner_id, now)
+    else:
+        phone_calls.release_call_slot(owner_id, now)
+    logger.warning("call_gate_automatic_call_not_placed", error_type=error_type,
+                   outcome=outcome, lead_id=str(lead_id),
+                   call_id=str(call_id) if call_id else None)
+    code = "outcome_unknown" if outcome == UNKNOWN else ("lead_refused" if ours else "not_placed")
+    return CallNotPlaced(code, "the call could not be placed", outcome=outcome,
+                         outcome_unknown=outcome == UNKNOWN, call_id=call_id, lead_fault=ours)
+

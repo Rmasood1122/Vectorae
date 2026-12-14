@@ -95,41 +95,72 @@ product bounds what calls cost. `auto_dialler_monthly_budget_usd` does, per
   inbound voice-twin call and the dialler all draw on the same money.
 - **What a call costs:** stored `duration_seconds` / 60 x
   `voice_cost_per_minute` (default $0.15), and never less than
-  `ASSUMED_CALL_MINUTES` (**1.0 minute**). A call with no duration yet (still
-  ringing, in progress, or its webhook never came) counts at that assumed
-  minute. A call that was never placed (`status = failed`) costs nothing.
-- **Fails closed:** a budget of 0 or less is "no budget set" (`no_budget`),
-  and a `voice_cost_per_minute` of 0 is refused too (`no_call_rate`): free
-  calls would make any budget endless.
-- **Cannot overshoot by a call:** the dialler stops for the rest of the
-  month when spend + the assumed cost of the next call would pass the budget
-  (`budget_spent`).
+  `ASSUMED_CALL_MINUTES` (**1.0 minute**). A call that was never placed
+  (`status = failed`) costs nothing.
+- **A call with no stored duration is held at the provider's limit**:
+  `MAX_CALL_MINUTES`, 15 minutes (`voice_providers.MAX_CALL_SECONDS`), $2.25
+  at the default rate. That is every call still ringing or in progress, and
+  every call whose webhook never stored a duration, whatever its status and
+  however old. The real cost replaces the $2.25 when the duration arrives.
+  Up to `UNSETTLED_AFTER` (30 minutes) such a call is reported as "in
+  flight"; after that as "never reported a duration". The money is the same.
+- **Fails closed:** a budget of 0 or less, or one that is not a finite
+  number (`inf`, `nan`), is "no budget set" (`no_budget`); a
+  `voice_cost_per_minute` of 0 is refused too (`no_call_rate`): free calls
+  would make any budget endless.
+- **The month cannot be overshot by calls in flight:** the next call is
+  dialled only when spend so far, plus calls in flight at $2.25 each, plus
+  **one more call at $2.25**, fits the budget (`budget_spent`). So however
+  long the calls in flight turn out to be, the month's estimate stays inside
+  the budget.
 - **Spread over the month:** what was left when today began is divided by
-  the days left in the month, today included. That is today's share; when it
-  is used the dialler stops for the day (`budget_share_spent`) and tomorrow
-  gets its own. Money a quiet day did not use rolls forward.
+  the days left in the month, today included. That is today's share
+  (`budget_share_spent` when it is used; tomorrow gets its own, and money a
+  quiet day did not use rolls forward). The share is counted in calls at the
+  limit, with one exception: while it has room for a one-minute call, **one**
+  call may be placed. Without the exception a share smaller than $2.25 could
+  never dial at all.
 
 **The arithmetic, stated plainly.** At $0.15 a minute, $50 buys about **333
 call-minutes a month**. Spread over a 30-day month that is $1.67 a day, about
 **11 one-minute calls a day**. The founder's target is 273 dials a day:
 273 one-minute calls cost $40.95 **a day**, about $1,230 a month, and at two
 minutes a call twice that. **On a $50 monthly budget 273 dials a day is not
-reachable; about 11 a day is.** The daily limit of 273 stays the ceiling it
-was; the budget is the binding limit.
+reachable; about 11 a day is the most, and in practice fewer:**
 
-**It is an estimate, not a cap at the provider.** A call already in progress
-can run longer than the assumed minute, up to the provider-side limit of 15
-minutes (`voice_providers.MAX_CALL_SECONDS`, $2.25 at the default rate), and
-the rate itself is a setting somebody typed. The dialler stops dialling when
-its estimate reaches the budget; it cannot hang up a call or refuse a
-provider invoice. A hard ceiling has to be set at the voice provider too.
+- $1.67 a day is less than one call held at the limit ($2.25), so the
+  dialler places **one call at a time** and waits for that call's real
+  duration before the next. With sweeps 30 minutes apart, that is at most
+  one call a sweep.
+- A one-minute call costs $0.15, so the day's share then allows the next;
+  the day ends after about 11 such calls, or sooner if calls run long.
+- A call whose duration never arrives stays at $2.25, which is more than a
+  day's share: nothing more is dialled that day, and the following days'
+  shares are smaller.
+- Measured the other way: the month's $50 holds at most **22** calls at the
+  limit.
+
+The daily limit of 273 stays the ceiling it was; the budget is the binding
+limit.
+
+**The budget is per account, not per deployment.** Every entitled account
+may spend up to the one amount in the setting, so the deployment's exposure
+is **the number of entitled accounts x the budget**. Sign-up is open by
+default (MEMORY M-1); entitlement needs Scale, or Growth with an
+administrator's grant.
+
+**It is an estimate, not a cap at the provider.** The rate is a setting
+somebody typed, a call whose row was never written is not counted, and the
+dialler cannot hang up a call or refuse a provider invoice. A hard ceiling
+has to be set at the voice provider too.
 
 ## 5. Every gate, where it is enforced, and its test
 
 `place` = `call_gate.place`, the function "Call now" also uses. "Dialler" =
 `app/services/auto_dialler.py`. Tests are in `tests/test_auto_dialler.py`
-unless a file is named. Each test names the refusal it expects, and each gate
-was removed in turn to see its test fail (section 10).
+unless a file is named ("outcomes file" =
+`tests/test_auto_dialler_outcomes.py`). Each test names the refusal it
+expects, and each gate was removed in turn to see its test fail (section 10).
 
 ### Account gates (`ACCOUNT_GATES`; the sweep reads no lead when one refuses)
 
@@ -146,7 +177,8 @@ was removed in turn to see its test fail (section 10).
 | Month's budget | `budget_spent` | dialler | `test_it_cannot_overshoot_by_a_call`, `test_a_budget_that_buys_n_calls_dials_at_most_n` |
 | Today's share of the budget | `budget_share_spent` | dialler | `test_todays_share_spent_stops_the_day_not_the_month` |
 | Daily call limit (273), shared counter | `daily_limit_reached` | dialler + `place` (`reserve_call_slot`) | `test_daily_limit_reached`, `test_the_273_is_shared_with_call_now_and_sequence_calls` |
-| Daily send approval, phone channel | `awaiting_send_approval`, `send_approval_declined`, `channel_not_approved`; a lookup error is `send_approval_unavailable` | dialler (`daily_send_approval.channel_hold`) | `test_daily_send_approval_holds_the_phone_channel`, `test_an_approval_lookup_error_fails_closed` |
+| Daily send approval, phone channel | `awaiting_send_approval`, `send_approval_declined`, `channel_not_approved`; a lookup error is `send_approval_unavailable` | dialler (`daily_send_approval.channel_hold`) | `test_daily_send_approval_holds_the_phone_channel`, `test_an_approval_lookup_error_fails_closed`, `test_send_approval_declined` (outcomes file) |
+| The provider is failing (section 7) | `circuit_open` | dialler (`_gate_circuit`, and inside the sweep) | `test_an_outage_stops_the_account_and_burns_no_lead`, `test_another_accounts_outage_does_not_open_this_circuit` (outcomes file) |
 
 ### Lead gates (`LEAD_GATES`, in this order; a check that cannot be read is `gate_error`)
 
@@ -161,7 +193,7 @@ was removed in turn to see its test fail (section 10).
 | Already taken by the dialler | `already_claimed` | dialler + the unique `lead_id` | `test_a_worker_killed_mid_dial_does_not_redial`, `test_the_database_refuses_a_second_claim_on_one_lead` |
 | "Do not call me" | `do_not_call` | dialler | `test_do_not_call` |
 | Stopped or paused enrollment; paused or completed sequence | `enrollment_stopped`, `enrollment_paused`, `sequence_stopped` | dialler | `test_a_stopped_enrollment`, `test_a_paused_enrollment`, `test_a_stopped_sequence` |
-| Role data too old (Champion Tracker, when on) | `stale_role` | dialler | none of its own (flag off by default; see section 9) |
+| Role data too old (Champion Tracker, when on) | `stale_role` | dialler | `test_a_role_that_may_be_stale_is_not_called` (outcomes file) |
 | Imported customer | `customer_no_calls` | `call_gate.CHECKS` (dialler + `place`) | `test_an_imported_customer_is_never_called` |
 | No dialable number | `no_number` | `call_gate.CHECKS` | `test_no_dialable_number` |
 | Suppression list | `suppressed` | `call_gate.CHECKS`, and again in `PhoneChannel._guard` | `test_suppressed`, `test_the_suppression_check_at_the_adapter_still_runs` |
@@ -170,7 +202,8 @@ was removed in turn to see its test fail (section 10).
 | Opt-out on an earlier record | `opted_out_earlier` | `call_gate.CHECKS` | `test_an_opt_out_on_an_earlier_record` |
 | **Consent** (`phone_calls.consent_ok`) | `no_consent` | `call_gate.CHECKS` | `test_no_consent`, `test_consent_is_asked_of_phone_calls_consent_ok` |
 | Lead's local send window (compliance rules for the phone channel; weekdays 9-17 by default) | `outside_window`, `no_send_window` | dialler | `test_outside_the_leads_send_window`, `test_no_permitted_window_under_the_compliance_rules` |
-| The account's own sending window, when set | `outside_owner_window` | dialler | none of its own (see section 9) |
+| **The lead's own time zone is known** (on its record, or from its own location) | `timezone_unknown` | dialler (`_window`) | `test_a_lead_with_no_zone_of_its_own_is_refused`, `test_a_zone_borrowed_from_the_strategy_or_the_account_is_refused`, `test_a_zone_from_the_leads_own_location_is_used`, `test_the_dry_run_counts_it` (outcomes file) |
+| The account's own sending window, when set | `outside_owner_window` | dialler | `test_outside_the_accounts_own_sending_window` (outcomes file) |
 
 ### At the dial (`place(automatic=True)`)
 
@@ -180,13 +213,24 @@ was removed in turn to see its test fail (section 10).
 | Brief asks the AI to hide it is an AI | `ai_concealment` (the dialler's brief is a fixed sentence) | `tests/test_voice_twin_guards.py` (route) |
 | AI disclosure opens the call | forced by `prepare_call`, `verify_script` and `PhoneChannel` | `test_all_three_on_with_a_budget_dials` |
 | Claim check of the script | unsupported talking points dropped before the dial | `test_the_script_is_claim_verified_before_the_dial` |
-| Forbidden phrases | not dialled; claim released | `test_a_forbidden_phrase_is_never_spoken` |
+| Forbidden phrases | not dialled; claim released, counted against the lead | `test_a_forbidden_phrase_is_never_spoken`, `test_a_script_refused_for_this_lead_counts_against_the_lead` |
 | Suppression at the adapter | `ComplianceError`, not dialled | `test_the_suppression_check_at_the_adapter_still_runs` |
 
 One list, two callers: `test_call_now_has_no_gate_list_of_its_own`,
 `test_the_dialler_dials_only_through_the_shared_function`,
 `test_the_sequence_path_and_the_dialler_share_the_script_check`,
-`test_the_shared_gate_keeps_call_nows_answers`.
+`test_the_shared_gate_keeps_call_nows_answers`, `test_call_now_keeps_its_answer`.
+
+**Calling hours and the time zone.** The email path resolves a lead's zone
+as: its own record, its own location, the strategy's region, the account's
+zone, then the deployment default (`settings.send_window_timezone`, UTC).
+For a call the last three are refused: a lead with a +1 512 number and no
+state on file would otherwise be rung at 09:30 UTC, 03:30 in Texas. The
+dialler dials only when `lead_timezone.resolve` answers `lead_recorded` or
+`lead_location`; anything else is `timezone_unknown` and the lead waits
+until its record carries a state, a country or a zone. The number's area
+code is **not** read as a location (a mobile number moves with its owner).
+The email path and its sealed send-window tests are unchanged.
 
 ## 6. One lead, one dial
 
@@ -200,18 +244,32 @@ lead, `lead_id` unique. No phone, name or address.
   `already_claimed`.
 - Two sweeps at once (two beats overlap during a deploy, MEMORY M-37) cannot
   both take one lead: the second insert is refused by the unique constraint.
-- **Definite failure** (the script could not be written, a forbidden phrase,
-  the provider answered with an error, the connection never opened): the
-  claim is `released`, the day's call slot is given back, and the lead may be
-  dialled once more. `MAX_ATTEMPTS` is 2 dials in all.
-- **Unknown outcome** (the request went out and no answer came back: a read
-  timeout, a dropped connection): the claim becomes `unknown` and is **never**
-  retried, and the call slot is **kept**, because the call may be ringing
-  (MEMORY M-71's rule). `PhoneChannel.send` now reports this as
-  `raw["outcome_unknown"]`.
 - A lead with any call row that was or may have been placed is refused
   whoever placed it. A row marked `failed` was never placed and does not
   count.
+
+**What a dial that was not placed does** (`auto_dialler._settle_not_placed`,
+`call_gate._automatic_failure`). The rule: **only a failure from before any
+request left this process may release a claim.**
+
+| What happened | Examples | Claim | Lead | Daily slot, call row |
+|---|---|---|---|---|
+| **Unknown**: a request left and nobody can say whether a call was placed | read or write time-out, dropped connection, protocol error; **HTTP 5xx** (a gateway can time out after the provider queued the call); ElevenLabs answering 200 with a Twilio `callSid` and no conversation; any other exception while the provider was being asked | `unknown` | **never dialled again** | slot **kept**; row kept, so the budget holds it at $2.25 |
+| **Refused**: the request left and the provider answered no | HTTP 4xx (invalid number, rejected key, rate limit) | `refused` | **never dialled again** | slot given back; row `failed`, costs nothing |
+| **Nothing sent, about this lead's call** | a forbidden phrase in its script; a suppression found by the adapter at the last moment | `released` | attempt **counted**; `MAX_ATTEMPTS` (2) in all | slot given back; row `failed` |
+| **Nothing sent, an outage** | the script could not be written, the model spend cap, a database error before the dial; connection refused, DNS failure, connect or pool time-out; provider not configured or an ElevenLabs override not allowed | `released` | attempt **given back**: costs the lead nothing | slot given back; row `failed` |
+
+Classification follows the exceptions the clients really raise: both
+`create_call` methods POST outside `voice_providers._transport()`, so a
+time-out or refused connection reaches `call_gate.place` as a raw `httpx`
+exception (`phone_channel.transport_outcome`); an HTTP status or the
+provider's own refusal arrives as a `VoiceProviderError`
+(`phone_channel.outcome_of`, reported as `raw["outcome"]`).
+`VoiceProviderError.maybe_placed` is new and marks the callSid case.
+
+A 5xx therefore costs the lead for good, although the provider may have
+placed nothing. That is the price of never ringing a person twice; the
+circuit in section 7 bounds how many leads an outage can cost.
 
 ## 7. Pacing
 
@@ -220,13 +278,35 @@ Per account, per sweep:
 1. **Today's allowance** = the smaller of the daily call limit's remaining
    room (`phone_daily_call_limit`, 273; the one counter
    `phone_calls.reserve_call_slot` keeps, shared with "Call now" and sequence
-   calls) and the calls today's share of the budget still buys.
+   calls) and the calls today's share of the budget allows (section 4).
 2. **This sweep's share** = that allowance divided by the sweeps left in the
    UTC day, rounded up, never above `MAX_DIALS_PER_SWEEP` (**15**).
+   **Every attempt counts toward it, placed or not**, so a failing provider
+   is asked no more often than a working one.
 3. Leads are ranked by `call_sheet.score_of` (the call score, best first);
    ties go to the older lead. At most `SCAN_CAP` (2,000) leads are read per
-   account, oldest first.
-4. No new dial starts after `SWEEP_SECONDS` (150) of a sweep.
+   account, oldest first, **after** the permanent exclusions: the query
+   leaves out a lead with no phone, a status the dialler does not call, a
+   paused campaign, a final claim, an earlier call, a phone step of a
+   sequence and, while `phone_require_consent` is on, no recorded consent.
+   So an old lead that can never be dialled does not hide a newer one.
+   Refusals that can lift (the window, a missing time zone, a paused
+   enrollment, an exclusion list) are not filtered and still use the scan.
+4. **The circuit.** `BREAKER_FAILURES` (**3**) not-placed dials in a row
+   stop the account (`circuit_open`), in the sweep and across sweeps (the
+   run is read from the account's last claims). For `BREAKER_COOLDOWN`
+   (**2 hours**) nothing is asked; then **one** probe is dialled, and a
+   probe that fails re-opens it. A dial that connects closes it. Counted:
+   unknown outcomes, provider refusals and outages. Not counted: a refusal
+   about one lead's script. An outage therefore costs at most 3 dial
+   attempts, 3 scripts and 3 voicemail renders, then one of each per two
+   hours; the leads it touched are given back unless a request had left
+   (section 6).
+5. **Time is shared out.** A sweep has `SWEEP_SECONDS` (150). Each account
+   may start dials until its share is used, the time left divided by the
+   accounts left, and the starting account moves on by one each sweep
+   (deterministic from the sweep's time), so one busy account cannot leave
+   the others undialled.
 
 The day is UTC because the call counter is. A sweep outside every lead's
 window dials nobody and its share rolls into the sweeps that follow.
@@ -284,8 +364,16 @@ It prints ids and counts only: no name, address or number (R-S5).
 `scripts/system_setting.py` stores through `system_settings.set`, so the
 setting's own validation applies (MEMORY M-82), refuses an unknown key, and
 writes one `security_audit_events` row (`admin.system_setting_changed`) for
-an applied change. The value is in that row for a switch or a number and left
-out for a text setting, one of which holds an address.
+an applied change. Before it opens the database it refuses `nan`, `inf` and
+any negative number, which the setting's own validation lets through for a
+decimal setting. A **text** setting's value is never printed, on `get` or
+`set`: the command prints `(text, N characters; not shown)`, because one
+such setting holds an email address and a shell's output is kept. The audit
+row carries the value for a switch or a number and leaves it out for text.
+
+The dry run also prints, per account, the money held for calls in flight
+and any calls that never reported a duration (section 4), and counts
+`timezone_unknown` and `circuit_open` with the other refusals.
 
 Before any of it: a voice provider must be connected (Admin > Integrations),
 daily send approval must cover the phone channel for the day (it is ON by
@@ -328,9 +416,29 @@ day), and leads need recorded phone consent.
 - **`plan_holds`' exemptions are not applied.** The dialler uses the plain
   plan check: an operator account or a grandfathered enrollment gets no
   exception here. Stricter than the sequence path, on purpose.
-- **Two gates have no test of their own**: `stale_role` (Champion Tracker,
-  off by default) and `outside_owner_window` (best-time override). Both are
-  one line calling a function that has its own tests.
+- **A lead the dialler called can later get a sequence phone step.** The
+  dialler refuses a lead that has a phone step; nothing refuses the other
+  direction, so enrolling a dialled lead in a sequence with a phone step
+  rings it again. Reported, not fixed: that gate belongs on the sequence
+  send path.
+- **The Vapi to ElevenLabs failover can ring one person twice**, and the
+  dialler inherits it: `PhoneChannel.send` tries ElevenLabs after ANY Vapi
+  `VoiceProviderError`, a 5xx included, although Vapi may have queued the
+  call. Pre-existing on "Call now" and the sequence path; reported, not
+  fixed. The dialler records the worse of the two outcomes.
+- **A 5xx or a lost reply costs the lead for good** (section 6), and its
+  call row stays held at $2.25 for the month unless the provider's webhook
+  settles it. Nothing clears an `unknown` or `refused` claim.
+- **Three bad numbers in a row open the circuit**: a 4xx counts as a
+  not-placed dial, so three provider refusals stop the account for two
+  hours although the provider is healthy.
+- **A wrapped transport error is read as a call's**: `outcome_of` treats a
+  `VoiceProviderError` whose cause is a read time-out as unknown, although
+  today only the ElevenLabs settings lookup (a GET, which rings nobody)
+  produces that shape. Kept on the safe side on purpose.
+- **A lead with no zone of its own is never dialled**, however long it
+  waits (`timezone_unknown`). How many leads that is was not measured; the
+  dry run counts them.
 - **A stopped enrollment of any kind stops the dialler** for that lead, a
   duplicate-opener stop included. That errs towards not calling.
 - **No web screen, no REST route, no connector tool.** The switches are in
@@ -353,16 +461,27 @@ day), and leads need recorded phone consent.
 - **`calls.created_at` is the database's clock.** The budget reads it, so a
   test that pins `now` must pin the row too (MEMORY M-69);
   `place(automatic=True)` dates the row with the sweep's `now`.
-- **A network error is not one thing.** `voice_providers._transport` wraps
-  every `httpx` error as `VoiceProviderError("network error (...)")`; a
-  refused connection sent nothing, a read timeout may have placed a call.
-  The cause, not the message, tells them apart
-  (`phone_channel._outcome_unknown`).
+- **A network error is not one thing, and `_transport` does not see a
+  dial.** `voice_providers._transport` wraps an `httpx` error as
+  `VoiceProviderError("network error (...)")` for the requests made inside
+  it; both `create_call` methods POST **outside** it, so a real time-out or
+  refused connection on a dial is a raw `httpx` exception. A refused
+  connection sent nothing, a read time-out may have placed a call: the
+  exception's type tells them apart (`phone_channel.transport_outcome`). A
+  test that hand-builds `VoiceProviderError.__cause__` tests a shape a dial
+  never produces; the outcome tests drive the real clients over a fake
+  transport.
+- **`VoiceProviderError.permanent` is not "nothing happened".** It is True
+  for a 4xx and for ElevenLabs' "a callSid came back": the first rang
+  nobody, the second may be ringing. `maybe_placed` separates them.
+- **An update with `synchronize_session=False` leaves loaded rows stale**:
+  a test that re-reads a claim after a sweep needs `expire_all()` first.
 - **`ERRORS.md` cites `phone_calls.py` and `phone_channel.py` by line
   number**, so new code in those two files goes at the end of the file.
-- **`_coerce` does not refuse a negative number** for a float setting (it
-  does for a whole number), so the budget gate treats anything at or under 0
-  as "not set".
+- **`_coerce` does not refuse a negative number, `nan` or `inf`** for a
+  float setting (it refuses a negative whole number), so the budget gate
+  treats anything that is not a finite amount above 0 as "not set", and the
+  shell command refuses them.
 - **On SQLite a released SAVEPOINT commits.** pysqlite opens no transaction
   before `SAVEPOINT`, so releasing the outermost one writes the row for good.
   `_claim`'s `db.commit()` therefore looks redundant in the offline suite and

@@ -29,6 +29,15 @@ from .conftest import NOW
 
 UTC = timezone.utc
 RATE = 0.15            # the default voice_cost_per_minute
+#: What one call with no stored duration is counted at: the provider's limit.
+WORST = auto_dialler.MAX_CALL_MINUTES * RATE
+#: Where a test lead is, on its own record. NOW is Tuesday 10:00 UTC, 11:00 in
+#: London and inside the 9-17 window; the dialler refuses a lead whose zone
+#: is not its own (`timezone_unknown`), so every lead a test dials carries one.
+ZONE = "Europe/London"
+#: Far above anything a test spends: a call in flight is reserved at WORST, so
+#: the day's share must hold a full day of them for the 273 to be the bound.
+BUDGET = 100_000.0
 
 
 class FakeVoice:
@@ -69,12 +78,14 @@ def ready(db_session, owner, voice, fake_claude):
     """All three switches on and a budget far above anything a test spends."""
     system_settings.set(db_session, "phone_calling_enabled", True)
     system_settings.set(db_session, auto_dialler.FLAG, True)
-    system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 1000.0)
+    system_settings.set(db_session, auto_dialler.BUDGET_SETTING, BUDGET)
     return owner
 
 
-def make_lead(db, strategy, n=1, **kw):
-    values = dict(strategy_id=strategy.id, source="apollo", external_id=f"AD{n}",
+def make_lead(db, strategy, n=1, zone=ZONE, **kw):
+    enrichment = {**({"timezone": zone} if zone else {}), **(kw.pop("enrichment_json", None) or {})}
+    values = dict(enrichment_json=enrichment or None,
+                  strategy_id=strategy.id, source="apollo", external_id=f"AD{n}",
                   full_name=f"Test Person {n}", company=f"Example Co {n}",
                   phone=f"+1 512 555 01{n:02d}", email=f"person{n}@example.com",
                   status=m.LeadStatus.VERIFIED, phone_consent_at=NOW - timedelta(days=1),
@@ -576,37 +587,53 @@ class TestNeverTwice:
         assert of(run(db_session), ready)["dialled"] == 0
         assert voice.calls == []
 
-    def test_a_definite_failure_releases_the_claim_and_the_slot(self, db_session, ready, voice,
-                                                                verified_strategy):
+    def test_a_refusal_the_provider_answered_is_final_and_frees_the_slot(self, db_session, ready,
+                                                                         voice, verified_strategy):
+        """The request left and the provider said no (HTTP 400): nobody was
+        rung, so the slot comes back, and the lead is never dialled again --
+        only a failure from before any request left may release a claim."""
         lead = make_lead(db_session, verified_strategy)
         voice.fail = VoiceProviderError("invalid number", status=400)
         result = of(run(db_session), ready)
         assert result["dialled"] == 0 and result["failed"] == 1
         claim = db_session.query(m.AutoDialClaim).one()
-        assert (claim.lead_id, claim.status, claim.attempts) == (lead.id, auto_dialler.RELEASED, 1)
+        assert (claim.lead_id, claim.status, claim.attempts) == (lead.id, auto_dialler.REFUSED, 1)
         assert db_session.query(m.Call).one().status == "failed"
         assert phone_calls.calls_used_today(ready.id, NOW) == 0
-
-    def test_a_released_lead_is_tried_again_up_to_the_attempt_limit(self, db_session, ready,
-                                                                    voice, verified_strategy):
-        lead = make_lead(db_session, verified_strategy)
-        voice.fail = VoiceProviderError("provider down", status=503)
-        for attempt in range(auto_dialler.MAX_ATTEMPTS):
-            run(db_session, now=NOW + timedelta(minutes=30 * attempt))
-        assert len(voice.calls) == auto_dialler.MAX_ATTEMPTS
+        voice.fail = None
         later = NOW + timedelta(hours=3)
         assert auto_dialler.lead_refusal(db_session, ready, lead, later) == "already_claimed"
-        assert of(run(db_session, now=later), ready)["dialled"] == 0
-        assert len(voice.calls) == auto_dialler.MAX_ATTEMPTS
+        assert of(run(db_session, now=later), ready)["dialled"] == 0 and len(voice.calls) == 1
+
+    def test_a_script_refused_for_this_lead_counts_against_the_lead(self, db_session, ready,
+                                                                    voice, verified_strategy,
+                                                                    monkeypatch):
+        """Refused before any request left, for a reason about THIS lead's
+        script: released, and tried `MAX_ATTEMPTS` times in all."""
+        lead = make_lead(db_session, verified_strategy)
+        monkeypatch.setattr("app.services.guardrails.send_copy_block",
+                            lambda db, strategy, subject, body: ["guaranteed results"])
+        for attempt in range(auto_dialler.MAX_ATTEMPTS):
+            run(db_session, now=NOW + timedelta(minutes=30 * attempt))
+        claim = db_session.query(m.AutoDialClaim).one()
+        assert (claim.status, claim.attempts) == (auto_dialler.RELEASED, auto_dialler.MAX_ATTEMPTS)
+        later = NOW + timedelta(hours=3)
+        assert auto_dialler.lead_refusal(db_session, ready, lead, later) == "already_claimed"
+        assert of(run(db_session, now=later), ready)["dialled"] == 0 and voice.calls == []
 
     def test_a_released_lead_that_then_connects_is_dialled_once(self, db_session, ready, voice,
                                                                 verified_strategy):
+        import httpx
+
         make_lead(db_session, verified_strategy)
-        voice.fail = VoiceProviderError("provider down", status=503)
+        voice.fail = httpx.ConnectError("refused")       # nothing left this process
         run(db_session)
+        claim = db_session.query(m.AutoDialClaim).one()
+        assert (claim.status, claim.attempts) == (auto_dialler.RELEASED, 0)
         voice.fail = None
         assert of(run(db_session, now=NOW + timedelta(minutes=30)), ready)["dialled"] == 1
         assert of(run(db_session, now=NOW + timedelta(minutes=60)), ready)["dialled"] == 0
+        db_session.expire_all()
         assert db_session.query(m.AutoDialClaim).one().status == auto_dialler.DIALLED
 
     def test_an_unknown_outcome_is_never_redialled_and_keeps_its_slot(self, db_session, ready,
@@ -706,7 +733,8 @@ class TestTenancy:
                               created_at=NOW - timedelta(days=2)))
         db_session.commit()
         assert auto_dialler.budget_state(db_session, ready.id, NOW).month_spent == 0.0
-        assert auto_dialler.budget_state(db_session, other.id, NOW).month_spent == pytest.approx(15.0)
+        theirs = auto_dialler.budget_state(db_session, other.id, NOW)
+        assert theirs.month_spent == pytest.approx(15.0)
         result = run(db_session)
         assert of(result, ready)["dialled"] == 1
         assert blocked_by(db_session, result, other) == "budget_spent"
@@ -750,13 +778,15 @@ class TestMonthlyBudget:
         start = datetime(2026, 8, 1, tzinfo=UTC)
         spent_call(db_session, verified_strategy, owner, when=start, seconds=600)       # 10 min
         spent_call(db_session, verified_strategy, owner, when=NOW, seconds=20)          # floor
-        spent_call(db_session, verified_strategy, owner, when=NOW, status="ringing")    # no duration
-        spent_call(db_session, verified_strategy, owner, when=NOW, status="failed")     # never placed
+        spent_call(db_session, verified_strategy, owner, when=NOW, status="ringing")  # in flight
+        spent_call(db_session, verified_strategy, owner, when=NOW, status="failed")   # not placed
         system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 50.0)
         state = auto_dialler.budget_state(db_session, owner.id, NOW)
         floor = auto_dialler.ASSUMED_CALL_MINUTES
-        assert state.month_spent == pytest.approx((10 + floor + floor) * RATE)
-        assert state.today_spent == pytest.approx(2 * floor * RATE)
+        # A call with no stored duration is held at the provider's limit.
+        assert state.month_spent == pytest.approx((10 + floor) * RATE + WORST)
+        assert state.today_spent == pytest.approx(floor * RATE + WORST)
+        assert state.reserved == pytest.approx(WORST) and state.calls_in_flight == 1
         assert state.calls_this_month == 3 and state.calls_today == 2
 
     def test_the_month_boundary_is_utc(self, db_session, owner, verified_strategy):
@@ -778,15 +808,16 @@ class TestMonthlyBudget:
 
     def test_the_budget_is_spread_over_the_days_left(self, db_session, owner,
                                                      verified_strategy):
-        """$50 at $0.15 a minute on the first of a 30-day month: about 11
-        one-minute calls that day, not 333."""
+        """$50 at $0.15 a minute on the first of a 30-day month: a day's
+        share of $1.67, which is under one call held at the provider's limit
+        ($2.25), so ONE call at a time; and 22 such calls in the month."""
         system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 50.0)
         first = datetime(2026, 9, 1, 14, 0, tzinfo=UTC)
         state = auto_dialler.budget_state(db_session, owner.id, first)
         assert state.days_left == 30
         assert state.day_share == pytest.approx(50.0 / 30)
-        assert state.calls_today_allowed == 11
-        assert state.calls_month_allowed == 333
+        assert state.calls_today_allowed == 1
+        assert state.calls_month_allowed == 22
         # NOW is 11 August: 21 days left including today.
         assert auto_dialler.budget_state(db_session, owner.id, NOW).days_left == 21
 
@@ -795,11 +826,11 @@ class TestMonthlyBudget:
                                                                           verified_strategy):
         system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 30.0)
         last_day = datetime(2026, 9, 30, 14, 0, tzinfo=UTC)
-        assert auto_dialler.budget_state(db_session, owner.id, last_day).calls_today_allowed == 200
-        spent_call(db_session, verified_strategy, owner, seconds=60 * 190,
+        assert auto_dialler.budget_state(db_session, owner.id, last_day).calls_today_allowed == 13
+        spent_call(db_session, verified_strategy, owner, seconds=60 * 100,
                    when=datetime(2026, 9, 10, 14, 0, tzinfo=UTC))
         state = auto_dialler.budget_state(db_session, owner.id, last_day)
-        assert state.calls_today_allowed == 10 and state.calls_month_allowed == 10
+        assert state.calls_today_allowed == 6 and state.calls_month_allowed == 6
 
     def test_a_budget_that_buys_n_calls_dials_at_most_n(self, db_session, ready, voice,
                                                         verified_strategy):
@@ -807,24 +838,75 @@ class TestMonthlyBudget:
             make_lead(db_session, verified_strategy, n)
         last_day = datetime(2026, 9, 30, 14, 0, tzinfo=UTC)          # a Wednesday
         assert last_day.weekday() == 2
-        system_settings.set(db_session, auto_dialler.BUDGET_SETTING,
-                            3 * auto_dialler.ASSUMED_CALL_MINUTES * RATE)
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 3 * WORST)
         # Paced: each sweep takes its share, and the day ends at exactly N.
         for i in range(8):
             run(db_session, now=last_day + timedelta(minutes=30 * i))
         assert len(voice.calls) == 3
         assert db_session.query(m.Call).count() == 3
-        # The calls just placed have no duration yet and count at the assumed
-        # minimum, so nothing is left for the rest of the month.
+        # The calls just placed have no duration yet and are held at the
+        # provider's limit, so nothing is left for the rest of the month.
         after = of(run(db_session, now=last_day + timedelta(hours=5)), ready)
         assert after["blocked"] == "budget_spent" and len(voice.calls) == 3
 
     def test_it_cannot_overshoot_by_a_call(self, db_session, ready, voice, verified_strategy):
-        make_lead(db_session, verified_strategy)
+        """Requirement changed 2026-12-14 (review M3): a call is no longer
+        assumed to last one minute. The next call is refused unless the month
+        has room for one that runs to the provider's limit, and a placed call
+        with no duration is held at that limit -- so the month stays inside
+        the budget however long the calls in flight turn out to be."""
+        from app.integrations import voice_providers
+
+        make_lead(db_session, verified_strategy, 1)
+        make_lead(db_session, verified_strategy, 2)
         last_day = datetime(2026, 9, 30, 14, 0, tzinfo=UTC)
-        cost = auto_dialler.ASSUMED_CALL_MINUTES * RATE
-        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, round(cost - 0.01, 4))
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, round(WORST - 0.01, 4))
         assert blocked_by(db_session, run(db_session, now=last_day), ready) == "budget_spent"
+        assert voice.calls == []
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, WORST)
+        assert of(run(db_session, now=last_day), ready)["dialled"] == 1
+        after = of(run(db_session, now=last_day + timedelta(minutes=30)), ready)
+        assert after["blocked"] == "budget_spent" and len(voice.calls) == 1
+        call = db_session.query(m.Call).one()
+        call.status, call.duration_seconds = "ended", voice_providers.MAX_CALL_SECONDS
+        db_session.commit()
+        state = auto_dialler.budget_state(db_session, ready.id, last_day)
+        assert state.month_spent <= state.budget + 1e-9
+
+    def test_a_small_budget_dials_one_call_at_a_time(self, db_session, ready, voice,
+                                                     verified_strategy):
+        """$50 a month: the day's share is under one call at the provider's
+        limit, so the next call waits for the last one's real duration."""
+        for n in range(1, 4):
+            make_lead(db_session, verified_strategy, n)
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 50.0)
+        assert of(run(db_session), ready)["dialled"] == 1
+        waiting = of(run(db_session, now=NOW + timedelta(minutes=30)), ready)
+        assert waiting["blocked"] == "budget_share_spent" and len(voice.calls) == 1
+        call = db_session.query(m.Call).one()
+        call.status, call.duration_seconds = "ended", 60
+        db_session.commit()
+        assert of(run(db_session, now=NOW + timedelta(minutes=60)), ready)["dialled"] == 1
+
+    def test_a_call_that_never_reports_a_duration_stays_at_the_limit(self, db_session, owner,
+                                                                     verified_strategy):
+        """Whatever its status and however old: no duration, the maximum."""
+        old = NOW - timedelta(days=5)
+        spent_call(db_session, verified_strategy, owner, when=old, status="ended")
+        spent_call(db_session, verified_strategy, owner, when=old, status="queued")
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 50.0)
+        state = auto_dialler.budget_state(db_session, owner.id, NOW)
+        assert state.month_spent == pytest.approx(2 * WORST)
+        # Past `UNSETTLED_AFTER` they are no longer "in flight", only charged.
+        assert state.calls_in_flight == 0 and state.reserved == 0.0
+        assert state.calls_unsettled == 2
+
+    @pytest.mark.parametrize("value", [float("inf"), float("nan")])
+    def test_a_budget_that_is_not_a_number_is_no_budget(self, db_session, ready, voice,
+                                                        verified_strategy, value):
+        make_lead(db_session, verified_strategy)
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, value)
+        assert blocked_by(db_session, run(db_session), ready) == "no_budget"
         assert voice.calls == []
 
     def test_call_now_and_sequence_calls_draw_on_the_same_money(self, db_session, ready, voice,
@@ -1051,7 +1133,7 @@ class TestReport:
         assert strategy["leads"] == 4 and strategy["with_number"] == 3
         assert strategy["eligible_now"] == 1
         assert strategy["refused"] == {"no_consent": 1, "no_number": 1, "lead_dropped": 1}
-        assert account["budget_usd"] == 1000.0 and account["month_spent_usd"] == 0.0
+        assert account["budget_usd"] == BUDGET and account["month_spent_usd"] == 0.0
         assert account["calls_today"] == 0
         assert account["calls_todays_share_allows"] > 0
 

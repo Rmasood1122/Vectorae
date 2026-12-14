@@ -53,9 +53,9 @@ ELEVEN_BASE = "https://api.elevenlabs.io"
 
 class VoiceProviderError(Exception):
     def __init__(self, message: str, status: int | None = None, *,
-                 permanent: bool | None = None):
+                 permanent: bool | None = None, maybe_placed: bool = False):
         super().__init__(message)
-        self.status = status
+        self.status, self.maybe_placed = status, maybe_placed   # maybe_placed: may be ringing
         self._permanent = permanent
 
     @property
@@ -478,8 +478,9 @@ class ElevenLabsClient:
             # A callSid means Twilio may already be ringing the person: never
             # dial again automatically. Without one nothing was placed, and
             # the normal retry applies.
+            rung = bool(data.get("callSid"))
             raise VoiceProviderError("ElevenLabs did not start the call",
-                                     permanent=bool(data.get("callSid")) or None)
+                                     permanent=rung or None, maybe_placed=rung)
         return {"id": data["conversation_id"], "status": "queued"}
 
 

@@ -56,7 +56,8 @@ def test_the_default_is_a_dry_run_that_dials_nothing(cli, db_session, ready, voi
     assert "eligible now: 1" in text
     assert "no_consent: 1" in text
     assert "month-to-date estimated spend: $0.00" in text
-    assert "monthly budget: $1000.00" in text
+    assert "monthly budget: $100000.00" in text
+    assert "held for calls in flight at the provider's limit: $0.00 over 0 call(s)" in text
     assert "calls today: 0" in text
     assert "calls today's share of the budget allows:" in text
 
@@ -203,3 +204,51 @@ def test_a_text_settings_value_is_not_copied_into_the_audit_row(cli, db_session)
     assert code == 0
     event = db_session.query(m.SecurityAuditEvent).one()
     assert event.details_json == {"key": "daily_send_approval_channels", "via": "shell"}
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-5", "-0.01", "NaN", "Infinity"])
+def test_a_number_that_is_not_a_usable_amount_is_refused(cli, db_session, value):
+    """Review, 2026-12-14: `_coerce` accepts all of these for a float
+    setting. Refused here, before the database is opened. ("-inf" never gets
+    this far: the argument parser reads it as an unknown option and exits 2.)"""
+    opened = []
+
+    def factory():
+        opened.append(1)
+        return db_session
+
+    lines = []
+    code = setting_cli.main(["set", auto_dialler.BUDGET_SETTING, value, "--apply"],
+                            session_factory=factory, out=lines.append)
+    assert code == 2 and "refused" in "\n".join(lines)
+    assert opened == []
+    assert system_settings.get(db_session, auto_dialler.BUDGET_SETTING) == 0.0
+    assert db_session.query(m.SecurityAuditEvent).count() == 0
+
+
+def test_a_negative_whole_number_is_refused_before_the_database(cli, db_session):
+    opened = []
+    code = setting_cli.main(["set", "phone_daily_call_limit", "-1", "--apply"],
+                            session_factory=lambda: opened.append(1) or db_session,
+                            out=lambda line: None)
+    assert code == 2 and opened == []
+
+
+TEXT_KEY = next(key for key, (default, _) in sorted(system_settings.DEFAULTS.items())
+                if isinstance(default, str))
+
+
+def test_a_text_settings_value_is_never_printed(cli, db_session):
+    """One text setting holds an email address: `get` and `set` print the
+    type and the length, never the value."""
+    system_settings.set(db_session, TEXT_KEY, "someone@example.com")
+    db_session.commit()
+    code, text = cli(setting_cli, "get", TEXT_KEY)
+    assert code == 0 and "someone@example.com" not in text
+    assert "text, 19 characters" in text
+    code, text = cli(setting_cli, "set", TEXT_KEY, "other.person@example.com")
+    assert code == 0 and "example.com" not in text and "24 characters" in text
+    code, text = cli(setting_cli, "set", TEXT_KEY, "other.person@example.com", "--apply")
+    assert code == 0 and "example.com" not in text
+    assert system_settings.get(db_session, TEXT_KEY) == "other.person@example.com"
+

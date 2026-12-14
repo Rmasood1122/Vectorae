@@ -22,6 +22,7 @@ for when the shell is the only screen at hand.
 from __future__ import annotations
 
 import argparse
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -47,15 +48,32 @@ def parse_value(default: Any, raw: str) -> Any:
         raise Refused("a switch takes true or false")
     if isinstance(default, int):
         try:
-            return int(text)
+            number: int | float = int(text)
         except ValueError:
             raise Refused("this setting takes a whole number") from None
-    if isinstance(default, float):
+    elif isinstance(default, float):
         try:
-            return float(text)
+            number = float(text)
         except ValueError:
             raise Refused("this setting takes a number") from None
-    return raw
+        # float() reads "nan", "inf" and "-inf", and the setting's own
+        # validation lets them (and a negative amount) through.
+        if not math.isfinite(number):
+            raise Refused("this setting takes a finite number (not nan or inf)")
+    else:
+        return raw
+    if number < 0:
+        raise Refused("this setting does not take a negative number")
+    return number
+
+
+def shown(default: Any, value: Any) -> str:
+    """A value as this command prints it. A text setting is never printed:
+    one of them holds an email address, and a shell's output is kept in
+    scrollback and logs. Its type and length are."""
+    if isinstance(default, str):
+        return f"(text, {len(str(value))} characters; not shown)"
+    return repr(value)
 
 
 def _audit_details(key: str, default: Any, old: Any, new: Any) -> dict:
@@ -86,6 +104,13 @@ def main(argv: list[str] | None = None, *, session_factory=None,
         out(f"refused: unknown system setting {args.key!r}")
         return 2
     default, description = system_settings.DEFAULTS[args.key]
+    parsed = None
+    if args.command == "set":
+        try:        # refused before the database is opened
+            parsed = parse_value(default, args.value)
+        except Refused as exc:
+            out(f"refused: {exc}")
+            return 2
 
     if session_factory is None:
         from app.db.base import SessionLocal  # noqa: PLC0415
@@ -95,21 +120,21 @@ def main(argv: list[str] | None = None, *, session_factory=None,
     try:
         current = system_settings.get(session, args.key)
         if args.command == "get":
-            note = " (default)" if current == default else f" (default: {default!r})"
-            out(f"{args.key} = {current!r}{note}")
+            note = " (default)" if current == default else f" (default: {shown(default, default)})"
+            out(f"{args.key} = {shown(default, current)}{note}")
             out(f"  {description}")
             return 0
         try:
             # _coerce is the setting's own validation; system_settings.set
             # runs it again when the value is stored.
-            new = system_settings._coerce(args.key, parse_value(default, args.value))
-        except (Refused, system_settings.SettingTypeError) as exc:
+            new = system_settings._coerce(args.key, parsed)
+        except system_settings.SettingTypeError as exc:
             out(f"refused: {exc}")
             return 2
         if not args.apply:
             out(f"DRY RUN -- nothing was changed. {args.key}")
-            out(f"  current: {current!r}")
-            out(f"  new: {new!r}")
+            out(f"  current: {shown(default, current)}")
+            out(f"  new: {shown(default, new)}")
             out(f"  {description}")
             out("  Add --apply to store it.")
             return 0
@@ -119,8 +144,8 @@ def main(argv: list[str] | None = None, *, session_factory=None,
                               details=_audit_details(args.key, default, current, stored))
         session.commit()
         out(f"APPLIED. {args.key}")
-        out(f"  was: {current!r}")
-        out(f"  now: {stored!r}")
+        out(f"  was: {shown(default, current)}")
+        out(f"  now: {shown(default, stored)}")
         out(f"  {description}")
         return 0
     finally:

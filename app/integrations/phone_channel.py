@@ -124,7 +124,7 @@ class PhoneChannel(OutreachChannel):
                                 "message_id": message.message_id},
                       **self._disclosed(meta, message.body, self._owner_names(message, meta)))
         errors = []
-        unknown = False
+        outcome = NOTHING_SENT
         for provider in (self.vapi, self.eleven):
             if provider is None or (provider is self.eleven and not getattr(provider, "can_call", False)):
                 continue
@@ -137,14 +137,14 @@ class PhoneChannel(OutreachChannel):
                                   raw={"provider": provider.provider, **data})
             except VoiceProviderError as exc:
                 errors.append(f"{provider.provider}: {exc}")
-                unknown = unknown or _outcome_unknown(exc)
+                outcome = max(outcome, outcome_of(exc), key=_OUTCOME_ORDER.index)
                 if provider is self.vapi and self.eleven is not None and \
                         getattr(self.eleven, "can_call", False):
                     continue
                 return SendResult(ok=False, error="; ".join(errors),
                                   permanent_failure=exc.permanent,
-                                  raw={"outcome_unknown": True} if unknown else {})
-        return SendResult(ok=False, permanent_failure=True,
+                                  raw=_failure_raw(outcome))
+        return SendResult(ok=False, permanent_failure=True, raw=_failure_raw(outcome),
                           error="; ".join(errors) or "no voice provider configured")
 
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
@@ -157,15 +157,45 @@ class PhoneChannel(OutreachChannel):
         return self.vapi is not None or (self.eleven is not None and self.eleven.can_call)
 
 
-def _outcome_unknown(exc: VoiceProviderError) -> bool:
-    """Whether the provider may have placed the call although no answer came
-    back: the request went out and the reply was lost (a read timeout, a
-    dropped connection). A connection that never opened sent nothing, and an
-    HTTP status is an answer; both are definite. A caller that must never
-    ring one person twice reads `raw["outcome_unknown"]` and does not retry
-    (the rule SmtpChannel follows for a send, MEMORY M-71)."""
+#: What a failed create-call did, for a caller that must never ring one
+#: person twice (the automatic dialler; MEMORY M-71's rule for a send):
+#:   NOTHING_SENT  no request left this process -- nobody can have been rung
+#:   REFUSED       the request left and the provider ANSWERED no (HTTP 4xx)
+#:   UNKNOWN       the request left and nobody can say whether a call was
+#:                 placed: a lost reply, a 5xx (a gateway can time out after
+#:                 the provider queued the call), or the provider's own
+#:                 "started but did not confirm" (`maybe_placed`)
+NOTHING_SENT, REFUSED, UNKNOWN = "nothing_sent", "refused", "unknown"
+_OUTCOME_ORDER = (NOTHING_SENT, REFUSED, UNKNOWN)       # the worst one wins
+
+
+def transport_outcome(exc: BaseException) -> str:
+    """A raw `httpx` error from a create-call. Both clients POST outside
+    `voice_providers._transport()`, so this is what a real time-out or a
+    refused connection arrives as. A connection that never opened, or that
+    was never handed out by the pool, wrote nothing; anything later (the
+    request or the reply was in flight) is UNKNOWN."""
     import httpx  # noqa: PLC0415
 
-    cause = exc.__cause__
-    return isinstance(cause, httpx.HTTPError) and not isinstance(
-        cause, (httpx.ConnectError, httpx.ConnectTimeout))
+    before_the_request = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+                          httpx.UnsupportedProtocol, httpx.InvalidURL)
+    return NOTHING_SENT if isinstance(exc, before_the_request) else UNKNOWN
+
+
+def outcome_of(exc: VoiceProviderError) -> str:
+    """NOTHING_SENT, REFUSED or UNKNOWN for a provider error (see above)."""
+    import httpx  # noqa: PLC0415
+
+    if getattr(exc, "maybe_placed", False):
+        return UNKNOWN
+    if exc.status is not None:
+        return UNKNOWN if exc.status >= 500 else REFUSED
+    if isinstance(exc.__cause__, (httpx.HTTPError, httpx.InvalidURL)):
+        return transport_outcome(exc.__cause__)       # wrapped by `_transport()`
+    # No status and no transport error: raised by our own check before any
+    # request (agent not configured, an override the agent does not allow).
+    return NOTHING_SENT
+
+
+def _failure_raw(outcome: str) -> dict:
+    return {"outcome": outcome, **({"outcome_unknown": True} if outcome == UNKNOWN else {})}
