@@ -7,6 +7,15 @@ off, which is the default.
 Each run settles ONE lead completely and commits before the next (M-92), so a
 run that is stopped loses nothing it finished, and stops by itself at a soft
 time budget well under the task's limit.
+
+THE SWEEP IS NOT THE ONLY CALLER ANY MORE. The same reader also runs as a
+stage of the lead run, per batch, bounded by its own budget
+(`leadpilot.leads.websites` in app/workers/lead_tasks.py;
+docs/features/run-pipeline-v2-website-stage.md). Both are gated by the one
+`website_reader_enabled` flag and both go through `lead_website.settle`, so
+neither can read a site the other may not, and a lead the run has just opened
+is fresh and the sweep skips it. Nothing here changed when the stage was
+added except the one helper it shares.
 """
 
 from __future__ import annotations
@@ -47,10 +56,12 @@ def _clock() -> float:
 
 def _whole_number(value, default: int) -> int:
     # A hand-edited row can hold anything (M-82): fall back to the default,
-    # never to "unlimited".
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return default
-    return value
+    # never to "unlimited". The same reading as the run's website stage, which
+    # is why it lives in the service (docs/features/run-pipeline-v2-website-
+    # stage.md): one rule, read by both callers.
+    from app.services import lead_website  # noqa: PLC0415
+
+    return lead_website.whole_number(value, default)
 
 
 def read_websites_impl(db, *, now: datetime | None = None) -> dict:

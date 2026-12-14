@@ -1,0 +1,1216 @@
+# Run Pipeline v2 — step decomposition.
+#
+# owner_requirement is the owner's VERBATIM words, copied from
+# docs/program/run-pipeline-v2/PLAN-OF-RECORD.md. Never edit, tidy or correct it.
+# restatement is the architect's reading and is NOT authoritative: where the two
+# disagree, owner_requirement wins.
+#
+# acceptance_exit records the exit code MEASURED on 2026-12-13 on branch
+# claude/wonderful-cori-7s8s3s, with the reason. A step that is not built must be
+# RED; a command that fails for the wrong reason (exit 4 from a typo, a startup
+# error, a pre-existing unrelated failure) gates nothing and is a defect in this
+# plan, not evidence about the step.
+program: run-pipeline-v2
+updated: "2026-12-13"
+
+# The owner answered a numbered list on 2026-12-13. His words are recorded
+# VERBATIM in docs/program/run-pipeline-v2/OWNER-ANSWERS.md, which is the record;
+# this block exists so scripts/program/check_plan_adherence.py can tell an
+# ambiguity the OWNER answered from one an agent answered for him. Only an
+# ambiguity his words settle outright is listed here. An ambiguity his words
+# merely narrow stays in its phase's blocked_by, narrowed, and is NOT listed.
+owner_answers:
+  P2-A2:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "two tailored mails"
+    note: "Answer 5. Two mails, each tailored - one to the Owner, one to the Manager. Not one mail to two recipients."
+  P3-A1:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "3x OF TARGETED leads for example user ask for 90,000 leads per month so Vectorae find 270,000"
+    note: "Answer 1. Sourced-then-filtered: 3x of the TARGET is SOURCED, then filtered down. A 90,000/month target means sourcing 270,000/month."
+  P3-A2:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "on UI in Strategy tab it ask to provide Targeted leads per month and and ICP ceriteria"
+    note: "Answer 2. The target is a per-month number the owner enters on the Strategy tab, beside the ICP criteria - not a plan quota and not a module constant. NOT settled: which existing field holds it. strategies.monthly_lead_target already exists (migration 0127, app/services/lead_target.py, frontend/src/components/strategy/LeadTargetSettings.tsx) and strategies.icp_criteria_json already exists (migration 0128), so this may be a surfacing task rather than a new field."
+  P7-A1:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "< 90 days is correct"
+    note: "Answer 6. The freshness window is under 90 days. A pain signal older than 90 days is not fresh."
+  P12-A1:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "per Strategy I have contacted to Microsoft company they allow me to send 10,000 mails per month"
+    note: "Answer 3. 22,500 is PER STRATEGY. The same answer states a NEW FACT the owner has not reconciled: his Microsoft agreement allows 10,000 mails per month, while 22,500 a week is about 97,500 a month. Recorded as the OWNER-NUMBERS blocker on P3 and P12, not reconciled here."
+  P12-A3:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "no it never hold send because this reason"
+    note: "Answer 7. The unhealthy report does NOT hold the send; it reports only. No send-path gate is added by P12, so the R-L1 escalation is withdrawn. P12-A2 (target or dashboard label) is narrowed by this but not settled, and stays open."
+  P14-A3:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "act and report also to Manager only if No Manager on Vectorae then report to Owner"
+    note: "Answer 8. The daily audit reports to the Manager, and to the Owner only when no Manager exists on Vectorae. This also settles the no-Manager fallback half of P2-A1."
+  P14-A4:
+    answered_by: owner
+    answered_on: "2026-12-13"
+    answer: "act and report also to Manager only if No Manager on Vectorae then report to Owner"
+    note: "Answer 8. The audit MAY ACT, not only report. What it may act ON is not stated and no step here assumes any power."
+
+# Facts the owner stated on 2026-12-13 that are not phase ambiguities. They bind
+# the programme and are recorded so no step plans against the opposite.
+owner_constraints:
+  merges:
+    statement: "i will merge every PR manualy"
+    effect: "Answer 13. The owner merges every PR himself (MERGE-B, R-S4 unchanged). No step's acceptance may assume an agent merges; checked across every acceptance field on 2026-12-13 and none did."
+  hosting:
+    statement: "I have Render API on $7 and Render worker $7 already"
+    effect: "Answer 12. Render api and worker are on the $7 Starter plan - the same 512 MiB limit as free (M-38), so this is paid headroom, not more memory."
+  ci_budget:
+    statement: "it is already set to $150 and $110 of this month is already wasted"
+    effect: "Answer 15. The GitHub Actions budget is $150 a month and about $40 remains this month. One push to a non-draft PR costs about 29 runner minutes and the merge runs both workflows again (M-51), so pushes are rationed: push when a change set is complete, never per commit. An exhausted budget stops CI for every PR (M-36)."
+  legal:
+    statement: "I don't have a lawyer yet so we will not work on it yet"
+    effect: "Answer 11. Every legal-gated step stays blocked on the OWNER'S OWN DECISION, not on an absent lawyer: P8.1, P8.2, P8.3 and P13.3 in this file. The postal-address (GAP-OPS-01, GAP-OPS-04) and standing-sequence lawful-basis items live in STATUS.md section 5, which this file does not own and which was not edited."
+phases:
+  - id: P0
+    title: "Foundation, reduced on the owner's approval of 2026-12-13: one run record, one evidence store"
+    owner_requirement: "i want this workflow Behind Every Run Pipeline Button"
+    restatement: "NOT AUTHORITATIVE, AND NOT THE OWNER'S PHASE. The owner's plan is 14 phases and this is not one of them (PLAN-OF-RECORD G4: any 15th phase is invented scope). It is the architect's proposal for the enabling work the other 14 need, offered because the quoted global constraint says every phase hangs off the existing Run Pipeline control. Whether to build it, and whether to build it first, is the owner's decision, not the architect's (R-C1). ARCHITECTURE.md section 3a states exactly what breaks if it is not built. On 2026-12-13 the owner answered `approve it if it is good`, and a REDUCED P0 of two steps was approved on that answer: the run record (P0.2) and the evidence store (P0.3), about 640 estimated lines. Cut from it and deferred to P0b: the orchestrator seam (P0.1, 430 lines), the contingent erasure gate PR (P0.4) and the enrichment-merge rule (P0.5, 140 lines). The owner's approval does not make this a phase he asked for, so it is still invented scope under G4 and `scripts/program/check_plan_adherence.py` still reports it as such."
+    status: not_started
+    legal_gate: false
+    blocked_by: []
+    steps:
+      - id: P0.2
+        title: "Add a pipeline_runs table so a run has an id that P2, P12 and P14 can reference"
+        status: not_started
+        files:
+          - "alembic/versions/0133_pipeline_run_record.py"
+          - "app/db/models.py"
+          - "app/services/pipeline_stages/record.py"
+          - "docs/features/run-pipeline-v2-orchestrator.md"
+        tests:
+          - "tests/test_pipeline_run_record.py::test_upgrade_matches_the_model"
+          - "tests/test_pipeline_run_record.py::test_the_revision_chain_stays_linear"
+          - "tests/test_pipeline_run_record.py::test_one_row_is_written_before_any_step_and_is_owner_scoped"
+          - "tests/test_pipeline_run_record.py::test_no_status_or_decision_value_exceeds_its_column_length"
+        rules: ["R-C4", "R-C5", "R-C6", "R-C9"]
+        acceptance: "TWO commands. `alembic heads` prints exactly one head (measured 2026-12-13: 0132_member_seq_permission, which is why this migration is 0133). Step criterion, red until this step writes the NEW file tests/test_pipeline_run_record.py: `test -f tests/test_pipeline_run_record.py && python3 -m pytest tests/test_pipeline_run_record.py -q`. The length test counts the characters of every stored status string (M-100: compliance_audit_log.decision is String(30) and SQLite does not enforce it)"
+        acceptance_exit: "alembic heads 0, one head (measured). Step criterion 1 via the test -f guard, because this step creates the test file. CORRECT RED STATE"
+        estimate_lines: 280
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P0.3
+        title: "Add a lead_evidence table for dated, sourced per-lead evidence, with erasure wired in the same PR"
+        status: not_started
+        files:
+          - "alembic/versions/0134_lead_evidence.py"
+          - "app/db/models.py"
+          - "app/services/lead_evidence.py"
+          - "app/services/account_erasure.py"
+          - "docs/features/run-pipeline-v2-lead-evidence.md"
+        tests:
+          - "tests/test_lead_evidence.py::test_upgrade_matches_the_model"
+          - "tests/test_lead_evidence.py::test_every_row_carries_observed_at_and_source"
+          - "tests/test_lead_evidence.py::test_erasing_a_lead_erases_its_evidence"
+          - "tests/test_account_erasure.py"
+          - "tests/test_lead_erasure_correspondence.py"
+        rules: ["R-C4", "R-C5", "R-C6", "R-G1", "R-S5"]
+        acceptance: "TWO commands. Baseline over the two SEALED erasure files, green today and must stay green UNCHANGED: `python3 -m pytest tests/test_account_erasure.py tests/test_lead_erasure_correspondence.py -q`. Step criterion, red until this step writes the NEW file tests/test_lead_evidence.py: `test -f tests/test_lead_evidence.py && python3 -m pytest tests/test_lead_evidence.py tests/test_account_erasure.py tests/test_lead_erasure_correspondence.py -q`. If either sealed file needs an edit this step stops and P0.4 is raised instead"
+        acceptance_exit: "baseline 0 (24 passed, measured). Step criterion 1 via the test -f guard, because this step creates tests/test_lead_evidence.py. CORRECT RED STATE"
+        estimate_lines: 360
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P0b
+    title: "Deferred foundation: the orchestrator seam, the contingent erasure gate PR, and the enrichment-merge rule"
+    owner_requirement: "i want this workflow Behind Every Run Pipeline Button"
+    restatement: "NOT AUTHORITATIVE, AND NOT THE OWNER'S PHASE. These are the P0 steps the owner did NOT approve on 2026-12-13: he approved a reduced P0 of the run record and the evidence store only. They are kept here, with their measured acceptance commands unchanged, so that nothing is lost and nothing is started. Like P0 this is invented scope under PLAN-OF-RECORD G4 and the adherence checker reports it as such."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["DEFERRED-NOT-YET-JUSTIFIED: cut from P0 when the owner approved a reduced P0 on 2026-12-13. The owner has approved the run record and the evidence store only; the scope here is not yet justified to him and nothing in it may start until he asks for it"]
+    steps:
+      - id: P0.1
+        title: "Extract the four existing run steps behind one PipelineStep contract and a declared registry, leaving pipeline_run.run as the orchestrator"
+        status: blocked
+        files:
+          - "app/services/pipeline_stages/__init__.py"
+          - "app/services/pipeline_stages/contract.py"
+          - "app/services/pipeline_stages/registry.py"
+          - "app/services/pipeline_run.py"
+          - "docs/features/run-pipeline-v2-orchestrator.md"
+        tests:
+          - "tests/test_pipeline_run_orchestrator.py::test_the_four_steps_are_registered_in_the_order_run_used_to_hard_code"
+          - "tests/test_pipeline_run_orchestrator.py::test_a_step_that_raises_is_named_and_the_later_steps_still_run"
+          - "tests/test_pipeline_run_orchestrator.py::test_a_compliance_error_is_never_swallowed"
+          - "tests/test_pipeline_run.py"
+        rules: ["R-C1", "R-C2", "R-C6", "R-C9", "R-L6"]
+        acceptance: "TWO commands. Baseline, must be green TODAY and stay green: `python3 -m pytest tests/test_pipeline_run.py -q`. Step criterion, red until this step writes the NEW file tests/test_pipeline_run_orchestrator.py: `test -f tests/test_pipeline_run_orchestrator.py && python3 -m pytest tests/test_pipeline_run.py tests/test_pipeline_run_orchestrator.py -q`. Every pre-existing assertion in tests/test_pipeline_run.py must be unchanged (git diff shows no modified assertion). The PR carries a 'Why one PR' paragraph (R-C2, over 400 lines)"
+        acceptance_exit: "baseline 0 (103 passed, measured); step criterion 1 via the test -f guard, because this step creates tests/test_pipeline_run_orchestrator.py. CORRECT RED STATE: the behaviour is absent. The guard is deliberate — bare pytest on a missing path exits 4, which is indistinguishable from a typo"
+        estimate_lines: 430
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P0.4
+        title: "Gate PR: seal lead_evidence into the erasure correspondence list if P0.3 cannot satisfy the sealed tests unchanged"
+        status: blocked
+        files:
+          - "evals/compliance_testset.yaml"
+          - "tests/test_lead_erasure_correspondence.py"
+        tests:
+          - "tests/test_lead_erasure_correspondence.py"
+        rules: ["R-G1", "R-G5", "R-G7"]
+        acceptance: "No command: this is a gate change on its own claude/gate- branch with a written justification, plus the baseline refresh the dataset hash then requires (R-G7, GAP-GATE-03's shape). Raised only if P0.3's baseline command stops passing unchanged"
+        acceptance_exit: "not applicable: no command, and the step is contingent on P0.3 failing"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P0.5
+        title: "Make every new enrichment write a MERGE into leads.enrichment_json, never an assignment"
+        status: blocked
+        files:
+          - "app/services/lead_evidence.py"
+          - "docs/features/run-pipeline-v2-lead-evidence.md"
+        tests:
+          - "tests/test_lead_evidence.py::test_a_write_preserves_every_key_another_stage_stored"
+        rules: ["R-C1", "R-C9"]
+        acceptance: "`test -f tests/test_lead_evidence.py && python3 -m pytest tests/test_lead_evidence.py -q` exits 0. The file is created by P0.3. The test stores a website key and a provenance key, writes evidence, and asserts both survive (app/workers/lead_tasks.py:379 rewrites the whole blob per stage, the M-52 shape; app/services/lead_website.py:566 _store does it correctly and is the model to copy)"
+        acceptance_exit: "1 via the test -f guard, because the file does not exist until P0.3. CORRECT RED STATE, and dependent on P0.3 by construction"
+        estimate_lines: 140
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P1
+    title: "Ask to select a strategy"
+    owner_requirement: "when I click on Run Pipeline ask to select a strategy"
+    restatement: "NOT AUTHORITATIVE. Clicking Run Pipeline must not immediately run anything: it presents a chooser first, and the run is scoped to the strategy picked. Today the Pipeline page does the opposite — it fans out to every strategy — so this is a behaviour change, not an addition."
+    status: not_started
+    legal_gate: false
+    blocked_by: []
+    steps:
+      - id: P1.1
+        title: "Stop the Pipeline page fanning out to every strategy: this is a behaviour change, not an addition"
+        status: not_started
+        files:
+          - "frontend/src/app/(app)/pipeline/page.tsx"
+        tests:
+          - "frontend/src/tests/pipelineRunStrategyChoice.test.tsx::test_the_button_runs_nothing_until_a_strategy_is_chosen"
+          - "frontend/src/tests/pipelineRunStrategyChoice.test.tsx::test_the_old_fan_out_over_every_strategy_is_gone"
+          - "frontend/src/tests/pipelineRunPanel.test.tsx"
+        rules: ["R-C1", "R-C9", "R-G2"]
+        acceptance: "`cd frontend && npm ci && test -f src/tests/pipelineRunStrategyChoice.test.tsx && npx vitest run src/tests/pipelineRunStrategyChoice.test.tsx src/tests/pipelineRunPanel.test.tsx` exits 0. The test -f guard is REQUIRED and measured: vitest exits 0 when one named filter matches nothing as long as another matches, so without the guard this command reports PASS with the new test absent. src/tests/pipelineRunStrategyChoice.test.tsx is created by this step. Any existing assertion that pinned the fan-out is INVERTED with the changed requirement named in the PR body (M-62), never deleted"
+        acceptance_exit: "1 via the test -f guard (measured). Without the guard the same command measured EXIT 0 with the new file missing — a silent false pass, which is why the guard exists. npm ci measured 0; frontend/node_modules is absent from a fresh checkout, so a bare npx vitest exits 1 on a startup error (Cannot find module vitest/config) for a reason unrelated to any step (GAP-GATE-01's shape). CORRECT RED STATE once guarded"
+        estimate_lines: 260
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P1.2
+        title: "Add a StrategyPicker that pages listStrategies to completion rather than summing its first page"
+        status: not_started
+        files:
+          - "frontend/src/components/strategy/StrategyPicker.tsx"
+          - "frontend/src/lib/api/strategies.ts"
+        tests:
+          - "frontend/src/tests/strategyPicker.test.tsx::test_every_page_of_strategies_is_fetched_before_the_list_is_shown"
+          - "frontend/src/tests/strategyPicker.test.tsx::test_a_paused_or_unverified_strategy_is_shown_as_unrunnable_with_the_servers_reason"
+        rules: ["R-C1", "R-C9"]
+        acceptance: "`cd frontend && npm ci && npx vitest run src/tests/strategyPicker.test.tsx` exits 0. src/tests/strategyPicker.test.tsx is created by this step. The paging test asserts the second page is requested (M-97: a list call with an unstated limit is not safe to treat as complete)"
+        acceptance_exit: "1, 'No test files found' (measured, with node_modules installed). CORRECT RED STATE: the file is created by this step, and because it is the ONLY filter named, vitest fails loudly without needing a test -f guard"
+        estimate_lines: 290
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P1.3
+        title: "Put the picker in front of every Run Pipeline surface and assert no caller can post without an explicit id"
+        status: not_started
+        files:
+          - "frontend/src/components/campaigns/RunPipelineModal.tsx"
+          - "frontend/src/components/strategy/RunPipelineButton.tsx"
+          - "frontend/src/components/pipeline/PipelineRunPanel.tsx"
+          - "frontend/src/components/strategy/OutreachPanel.tsx"
+          - "frontend/src/components/campaigns/SequenceCard.tsx"
+          - "frontend/src/lib/pipelineRunGuard.ts"
+        tests:
+          - "frontend/src/tests/pipelineRunStrategyChoice.test.tsx::test_every_caller_of_runPipeline_passes_an_explicit_id"
+          - "frontend/src/tests/campaignsPage.test.tsx"
+        rules: ["R-C1", "R-C9", "R-G4"]
+        acceptance: "`cd frontend && npm ci && test -f src/tests/pipelineRunStrategyChoice.test.tsx && npx vitest run src/tests/pipelineRunStrategyChoice.test.tsx src/tests/campaignsPage.test.tsx` exits 0, and the guard test fails when one caller is edited to pass an empty id (sabotage recorded in the evidence package). The test -f guard is required for the reason measured in P1.1"
+        acceptance_exit: "1 via the test -f guard (measured). Without the guard: EXIT 0, 1 file passed, new file silently skipped. CORRECT RED STATE once guarded"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P1.4
+        title: "Leave the connector tools and the daily clock alone, and say why in the spec"
+        status: not_started
+        files:
+          - "docs/features/run-pipeline-v2-strategy-choice.md"
+        tests:
+          - "tests/mcp/test_read_tools.py"
+        rules: ["R-C1", "R-C6"]
+        acceptance: "`python3 -m pytest tests/mcp/test_read_tools.py -q` exits 0 with no tool signature changed: run_outbound and run_outbound_in_workspace already take a required strategy_id, and app/workers/pipeline_schedule_tasks.py:30 resolves one strategy per tick, so both already satisfy P1 by construction"
+        acceptance_exit: "4 — BLOCKED-BY-P0 (master import repair, not this plan). Measured: collection fails with SyntaxError: invalid imaginary literal at app/mcp/tools/campaigns.py:93, a stray merge-conflict branch label (`claude/dreamy-edison-80jijs`), confirmed present on origin/master by py_compile as well as in this tree. The M-66 / M-88 pattern. Agent FIX is repairing it on claude/fix-master-import; this command says nothing about P1.4 until that lands"
+        estimate_lines: 80
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P2
+    title: "Kickoff mail to owner and Manager"
+    owner_requirement: "then it sends mails to owner and Manager with full Details what happen when happen ho do what will happen next what Manager or Owner do next steps for Them and Tell That Vectorae send them weekly Update for This Run"
+    restatement: "NOT AUTHORITATIVE. After the run starts, Vectorae mails the owner and the Manager a full account of the run — what happened, when, who did what, what happens next, and the next steps for each recipient — and states that a weekly update for this run will follow. The reading of `ho do` is itself an open question (PLAN-OF-RECORD P2-A3) and is not settled here."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["P0.2, the run record, which supplies the run id this phase references: approved by the owner on 2026-12-13 as part of the reduced P0 and not yet built. This is now a build dependency, not an owner decision", "P2-A1 ESCALATE, NARROWED 2026-12-13: whether `Manager` is the existing workspace role, a named human or a new concept with its own address book. The second half of this blocker — who receives the mail when no member holds the role — is ANSWERED by the owner's answer 8 (`report to Manager only if No Manager on Vectorae then report to Owner`) and is no longer open", "P2-A3 ESCALATE: `ho do` reads as who does, who did, or how to do; the reading decides whether the mail needs a per-event actor", "P2-A4 ESCALATE: at kickoff `what happen` has barely happened, so whether this is one kickoff mail or a kickoff plus a completion mail is unanswered", "P2-A5 ESCALATE: `weekly Update for This Run` per run (ten runs, ten weekly mails) or one digest per strategy", "P2-A6 ESCALATE: whether these internal mails count against send caps, the daily send approval and the review queue", "a workspace has exactly one owner (app/db/models.py:3894) but any number of managers, so which manager(s) receive the mail is an owner decision"]
+    steps:
+      - id: P2.1
+        title: "Build the missing role-to-address resolution: owner and manager email addresses from a workspace, the shared prerequisite of P2, P12 and P14"
+        status: blocked
+        files:
+          - "app/services/run_recipients.py"
+          - "docs/features/run-pipeline-v2-run-recipients.md"
+        tests:
+          - "tests/test_run_recipients.py::test_owner_and_every_manager_address_is_resolved_and_deduplicated"
+          - "tests/test_run_recipients.py::test_a_workspace_with_no_manager_resolves_the_owner_alone_and_says_so"
+          - "tests/test_run_recipients.py::test_only_this_workspaces_members_are_ever_resolved"
+          - "tests/test_run_recipients.py::test_no_address_reaches_any_log_line"
+        rules: ["R-C1", "R-C4", "R-C6", "R-S1", "R-S5"]
+        acceptance: "`test -f tests/test_run_recipients.py && python3 -m pytest tests/test_run_recipients.py -q` exits 0. tests/test_run_recipients.py is created by this step. The log test reads BOTH caplog and structlog.testing.capture_logs (M-108). This module is new because workspaces.approvers (app/services/workspaces.py:174) returns user_ids only and notifications.py is Firebase push, not mail (app/services/notifications.py:221)"
+        acceptance_exit: "1 via the test -f guard, because this step creates the file. CORRECT RED STATE. Bare pytest on it measured exit 4 (file or directory not found), which is why the guard is used: exit 4 cannot be told apart from a mistyped path"
+        estimate_lines: 260
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P2.2
+        title: "Answer P2-A1 and P2-A2: who the Manager is, and whether one mail or two"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-C1", "R-S8"]
+        acceptance: "No command: ESCALATE to the owner. An agent answering it is itself drift (R-C1); the readings are enumerated in this phase's blocked_by and in PLAN-OF-RECORD"
+        acceptance_exit: "not applicable: no command, this is a product decision"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P2.3
+        title: "Render the kickoff mail with every section the owner named"
+        status: blocked
+        files:
+          - "app/services/run_notice.py"
+          - "app/services/run_notice_template.py"
+          - "docs/features/run-pipeline-v2-run-notice.md"
+        tests:
+          - "tests/test_run_notice.py::test_the_body_carries_full_details_what_happened_and_when"
+          - "tests/test_run_notice.py::test_the_body_carries_next_steps_for_the_owner_and_for_the_manager"
+          - "tests/test_run_notice.py::test_the_body_claims_only_steps_this_run_actually_attempted"
+          - "tests/test_run_notice.py::test_no_lead_name_or_address_appears_in_the_body"
+        rules: ["R-C1", "R-C6", "R-S5"]
+        acceptance: "`test -f tests/test_run_notice.py && python3 -m pytest tests/test_run_notice.py -q` exits 0. tests/test_run_notice.py is created by this step. A run whose result dict reports a step as off or refused renders no sentence claiming that step ran (D1/D4). Which sections exist at all depends on P2-A3 and P2-A4"
+        acceptance_exit: "1 via the test -f guard, because this step creates the file (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 310
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P2.4
+        title: "Send the kickoff mail from the orchestrator as a non-blocking step, claimed once per run"
+        status: blocked
+        files:
+          - "app/services/pipeline_stages/notify_start.py"
+          - "app/services/pipeline_stages/registry.py"
+          - "app/services/run_notice.py"
+        tests:
+          - "tests/test_run_notice.py::test_a_failed_notice_is_reported_by_name_and_the_run_continues"
+          - "tests/test_run_notice.py::test_one_notice_per_run_even_when_the_run_is_repeated"
+        rules: ["R-C1", "R-S6", "R-G6"]
+        acceptance: "TWO commands. Baseline, green today and must stay green: `python3 -m pytest tests/test_pipeline_run.py -q`. Step criterion: `test -f tests/test_run_notice.py && python3 -m pytest tests/test_run_notice.py tests/test_pipeline_run.py -q` with EMAIL_PROVIDER memory and the no_external_network fixture active. The once-per-run claim follows the UNIQUE-row precedent in app/services/pilot_mode.py:622, and M-110 applies: record what was mailed BEFORE mailing it"
+        acceptance_exit: "baseline 0 (103 passed, measured); step criterion 1 via the test -f guard, file created by P2.3. CORRECT RED STATE"
+        estimate_lines: 230
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P2.5
+        title: "Make the weekly update a mechanism, in the same PR that first promises it"
+        status: blocked
+        files:
+          - "app/services/run_weekly_digest.py"
+          - "app/workers/pipeline_run_tasks.py"
+          - "app/workers/celery_app.py"
+          - "docs/features/run-pipeline-v2-run-notice.md"
+        tests:
+          - "tests/test_run_weekly_digest.py::test_a_run_gets_one_weekly_update_until_it_ends"
+          - "tests/test_run_weekly_digest.py::test_the_digest_recipients_are_the_kickoff_recipients"
+          - "tests/test_run_weekly_digest.py::test_the_promise_sentence_has_a_sender"
+          - "tests/test_worker_topology.py"
+        rules: ["R-C1", "R-C6", "R-G6", "R-S6"]
+        acceptance: "TWO commands. Baseline, green today: `python3 -m pytest tests/test_worker_topology.py -q`. Step criterion: `test -f tests/test_run_weekly_digest.py && python3 -m pytest tests/test_run_weekly_digest.py tests/test_worker_topology.py -q`. test_the_promise_sentence_has_a_sender greps run_notice_template.py for the weekly-update sentence and fails if it exists while this module does not, so the mail can never promise what nothing sends (M-86: a promise in text is not a mechanism). One beat entry only (M-37). Per-run or per-strategy is P2-A5, unanswered"
+        acceptance_exit: "baseline 0 (9 passed, measured); step criterion 1 via the test -f guard, file created by this step. CORRECT RED STATE"
+        estimate_lines: 380
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P3
+    title: "Find 3x the lead target"
+    owner_requirement: "then Vectorae Start Finding Leads it find 3x leads of leads target"
+    restatement: "NOT AUTHORITATIVE. Lead finding runs for three times the strategy's lead target. Whether the 3x is the number SOURCED (then filtered down by Phases 4 to 10) or the number that must still be DELIVERED after filtering is not stated by the owner and is not decided here."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["founder-spend: lead data is the largest cost line in every tier (GAP-PRICE-03) and the spend guard refuses the forecast before any batch exists", "OWNER-NUMBERS: the owner's Microsoft agreement allows 10,000 mails per month (his answer 3) while P12's rule is 22,500 per week = 97,500 per month, about 10x; and a 90,000/month lead target means sourcing 270,000/month (his answer 1), measured at roughly $2,500-$26,000/month in provider spend. Neither is resolved."]
+    steps:
+      - id: P3.1
+        title: "Name the three disagreeing lead counts and put the owner's open question in front of them"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-sourcing-multiplier.md"
+        tests:
+          - "tests/test_lead_target_multiplier.py::test_the_spec_names_the_count_the_code_actually_multiplies"
+        rules: ["R-C1", "R-C6", "R-C9"]
+        acceptance: "`[ \"$(python3 scripts/agent/check_doc_citations.py 2>&1 | grep -cE '^citation: ')\" -eq 1 ]` — the new spec's path:line citations must resolve, measured against the repository's CURRENT baseline of exactly one pre-existing unresolved citation (see acceptance_exit). The spec quotes all three counts and states which one Run Pipeline reads today"
+        acceptance_exit: "0 at the baseline of 1 (measured). NOTE A DEFECT IN THE EARLIER PLAN: the plain command `python3 scripts/agent/check_doc_citations.py` measures EXIT 1 on an untouched tree — evals/vectorae/gap_register.csv cites app/api/sequences.py:634 (ACTIVE) and ACTIVE is not within 6 lines of it. So the plain form could never pass and would have attributed a pre-existing failure to this step. Reported, not fixed (R-C1): the register is not this agent's file"
+        estimate_lines: 130
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P3.2
+        title: "Add the multiplier as a setting with default 1, so deploying it changes no batch size"
+        status: blocked
+        files:
+          - "app/services/lead_target.py"
+          - "app/services/system_settings.py"
+          - "docs/features/run-pipeline-v2-sourcing-multiplier.md"
+        tests:
+          - "tests/test_lead_target_multiplier.py::test_the_default_changes_no_requested_leads"
+          - "tests/test_lead_target_multiplier.py::test_three_asks_for_three_times_the_paced_size"
+          - "tests/test_lead_target_multiplier.py::test_the_ceiling_the_plan_lead_room_and_the_spend_guard_still_win"
+          - "tests/test_lead_target.py"
+        rules: ["R-C1", "R-C6", "R-C9"]
+        acceptance: "TWO commands. Baseline, green today: `python3 -m pytest tests/test_lead_target.py -q`. Step criterion: `test -f tests/test_lead_target_multiplier.py && python3 -m pytest tests/test_lead_target_multiplier.py tests/test_lead_target.py -q`, with the default run's requested_leads byte-identical to today's. 0 is off, never -1: system_settings._coerce refuses a negative integer (M-82)"
+        acceptance_exit: "baseline 0 (31 passed, measured); step criterion 1 via the test -f guard, file created by this step. CORRECT RED STATE"
+        estimate_lines: 230
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P3.3
+        title: "Set the multiplier for this account"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-S2", "R-C1"]
+        acceptance: "No command: an operator setting in /admin/settings needing the owner's answer on sourced-versus-delivered and the founder's spend decision. Note the downstream ceiling (ARCHITECTURE.md section 2): 3x leads do not become 3x sends while enrolment is capped at 50 recipients and 3 per company per sweep"
+        acceptance_exit: "not applicable: no command, this is a spend and product decision"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P4
+    title: "Check job posts for every lead"
+    owner_requirement: "then it check Job Posts for every Lead"
+    restatement: "NOT AUTHORITATIVE. For each lead, the pipeline checks that company's job postings. Which board, what is kept, and what the check is FOR are not stated."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["R-C3: no job-board source exists anywhere in app/ and adding one is a new dependency plus a paid API, both needing the founder's approval in session", "R-L3: LinkedIn job data is refused outright, and naming a removed provider even in a comment breaks the sealed tests/test_linkedin_guard.py (M-34)", "founder-spend: a per-lead job check is a per-lead paid call", "ESCALATE: `check Job Posts` does not say what is checked for, so what the result is used for downstream is unanswered"]
+    steps:
+      - id: P4.1
+        title: "Record what exists and what does not: the hiring signal is Apollo headcount, not a job post"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-job-posts.md"
+        tests: []
+        rules: ["R-C1", "R-C6"]
+        acceptance: "`[ \"$(python3 scripts/agent/check_doc_citations.py 2>&1 | grep -cE '^citation: ')\" -eq 1 ]` — the new spec's citations resolve, against the measured baseline of one pre-existing unresolved citation (P3.1's acceptance_exit records it). The spec states that app/services/signal_radar.py:49 HIRING is Apollo six-month headcount growth dated at lead.created_at because it carries no date of its own, and that sourcing is dataset-only since #399 so the Apollo record is not refreshed either (GAP-LV-24)"
+        acceptance_exit: "0 at the baseline (measured). The plain command form measures 1 for a pre-existing reason and was replaced; see P3.1"
+        estimate_lines: 150
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P4.2
+        title: "Define the job-post evidence contract and a provider port with an offline fake, naming no provider"
+        status: blocked
+        files:
+          - "app/services/job_posts.py"
+          - "docs/features/run-pipeline-v2-job-posts.md"
+        tests:
+          - "tests/test_job_posts.py::test_a_post_becomes_one_dated_lead_evidence_row"
+          - "tests/test_job_posts.py::test_a_lead_with_no_company_is_skipped_not_dropped"
+          - "tests/test_job_posts.py::test_post_text_reaches_a_model_only_through_prompt_safety"
+        rules: ["R-C1", "R-C6", "R-C9", "R-L5", "R-L7", "R-G6", "R-S6"]
+        acceptance: "`test -f tests/test_job_posts.py && python3 -m pytest tests/test_job_posts.py -q` exits 0 offline with the fake and zero network; tests/test_job_posts.py is created by this step. Plus `! grep -nE 'httpx|requests' app/services/job_posts.py` (R-L7: every fetch goes through safe_fetch)"
+        acceptance_exit: "1 via the test -f guard, because this step creates the file (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P4.3
+        title: "Choose a job-post provider, its licence and its per-call price"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-C3", "R-L3", "R-L7"]
+        acceptance: "No command: needs the founder naming a provider and approving the dependency in session (R-C3)"
+        acceptance_exit: "not applicable: no command, this is a dependency approval"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P4.4
+        title: "Add the job-post check as a per-lead stage with StageIncomplete handover"
+        status: blocked
+        files:
+          - "app/workers/lead_tasks.py"
+          - "app/services/job_posts.py"
+        tests:
+          - "tests/test_job_posts_handover.py::test_one_lead_is_settled_before_the_next"
+          - "tests/test_job_posts_handover.py::test_the_stage_hands_over_before_its_time_share_is_spent"
+          - "tests/test_job_posts_handover.py::test_the_stage_starts_through_stage_may_run"
+        rules: ["R-C1", "R-C3", "R-C9", "R-G6"]
+        acceptance: "`test -f tests/test_job_posts_handover.py && python3 -m pytest tests/test_job_posts_handover.py -q` exits 0 and a 500-lead batch finishes across handovers with no SoftTimeLimitExceeded (M-92). tests/test_job_posts_handover.py is created by this step. Blocked until P4.3"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 330
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P5
+    title: "Find website problem, detect solved or not solved"
+    owner_requirement: "find website Problem Detecting Problem solved or not solved status Detecting"
+    restatement: "NOT AUTHORITATIVE. For each lead, find a problem with its website and detect whether that problem is solved or still unsolved. What counts as a website problem is not stated by the owner. This is the owner's fifth phase and is kept separate from the sixth (P6) — an earlier draft of this file merged the two, which was drift."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["P0.3, the dated evidence store this phase writes to: approved by the owner on 2026-12-13 as part of the reduced P0 and not yet built. This is now a build dependency, not an owner decision", "ESCALATE: `website Problem` is not defined. No site, no mobile layout, no TLS, no schema, slow, stale copy and poor SEO are all candidates and they need different checks"]
+    steps:
+      - id: P5.1
+        title: "Define what counts as a website problem, deterministically, over what lead_website already stores"
+        status: blocked
+        files:
+          - "app/services/website_problem.py"
+          - "docs/features/run-pipeline-v2-website-problem.md"
+        tests:
+          - "tests/test_website_problem.py::test_each_problem_names_the_stored_field_it_was_read_from"
+          - "tests/test_website_problem.py::test_a_fetch_that_failed_is_unknown_not_a_problem"
+          - "tests/test_website_problem.py::test_a_robots_disallowed_site_yields_no_problem_at_all"
+        rules: ["R-C1", "R-C6", "R-C9", "R-G6"]
+        acceptance: "`test -f tests/test_website_problem.py && python3 -m pytest tests/test_website_problem.py -q` exits 0 offline; tests/test_website_problem.py is created by this step. Every rule reads leads.enrichment_json['website'] as app/services/lead_website.py:57 KEY stores it and the module makes no fetch of its own. score_page_seo (app/services/website_builder.py:487) is NOT reused: it needs raw HTML and lead_website stores a 3000-character text excerpt (:61)"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 340
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P5.2
+        title: "State that building a prospect-facing audit makes M-86's premise product-false, and that the guard's token test stays green anyway"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-website-problem.md"
+          - "docs/features/research-claim-guard.md"
+        tests:
+          - "tests/test_generated_copy_guard.py"
+        rules: ["R-C1", "R-C6", "R-G2", "R-L1"]
+        acceptance: "`python3 -m pytest tests/test_generated_copy_guard.py -q` exits 0 UNCHANGED, and the spec records why that is not reassurance: tests/test_generated_copy_guard.py:683 scans app/ for identifiers containing screenshot / visibility_audit / serp_, so a module named website_problem passes while the premise behind check_research (M-86, GAP-OUT-07) has become false. check_research must keep holding a claim no evidence row supports; whether its wording is now too strict is reported, not changed (R-C1)"
+        acceptance_exit: "0, 115 passed in 3.96s (measured on the untouched tree). This is the intended GREEN baseline, not a red state: the step's own point is that this suite must keep passing while its premise changes. An earlier draft of this file named tests/test_research_claim_guard.py here, which does not exist — that path is removed"
+        estimate_lines: 170
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P5.3
+        title: "Add the solved / not-solved verdict as a model pass over the stored excerpt, with unknown as the fallback"
+        status: blocked
+        files:
+          - "app/services/website_problem.py"
+          - "docs/features/run-pipeline-v2-website-problem.md"
+        tests:
+          - "tests/test_website_problem_model.py::test_page_text_reaches_the_model_only_through_prompt_context"
+          - "tests/test_website_problem_model.py::test_an_unparseable_answer_falls_back_to_unknown"
+          - "tests/test_website_problem_model.py::test_the_verdict_cites_the_evidence_row_it_rests_on"
+        rules: ["R-L5", "R-C1", "R-G6", "R-S6"]
+        acceptance: "`test -f tests/test_website_problem_model.py && python3 -m pytest tests/test_website_problem_model.py -q` exits 0 with the fake_claude fixture and AI_MODE never live (M-26); the file is created by this step. The text goes through app/services/lead_website.py:695 prompt_context, which already wraps it in prompt_safety (R-L5)"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P5.4
+        title: "Store every problem and every verdict as a dated lead_evidence row, re-checkable later"
+        status: blocked
+        files:
+          - "app/services/website_problem.py"
+          - "app/services/lead_evidence.py"
+        tests:
+          - "tests/test_website_problem.py::test_a_problem_and_its_verdict_are_separate_dated_rows"
+          - "tests/test_website_problem.py::test_a_later_check_marks_the_earlier_problem_resolved_rather_than_deleting_it"
+        rules: ["R-C1", "R-C4", "R-C9"]
+        acceptance: "`test -f tests/test_website_problem.py && python3 -m pytest tests/test_website_problem.py -q` exits 0; the file is created by P5.1. The resolution test is what makes P7 answerable at all, since nothing in the repo today records that a detected problem was later fixed"
+        acceptance_exit: "1 via the test -f guard, file created by P5.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 200
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P6
+    title: "Open every website; search a domain for those with none"
+    owner_requirement: "Then open every Website of those who have leads and search domain for those who don't have websites"
+    restatement: "NOT AUTHORITATIVE. Every lead that has a website has it opened and read; a lead with no website has a domain searched for it. The owner's phrase `those who have leads` is read as `those leads that have websites`, which is itself an open question."
+    status: not_started
+    legal_gate: false
+    blocked_by: []
+    steps:
+      - id: P6.1
+        title: "Move the website reader from an off-by-default hourly sweep into the run, as a per-lead stage"
+        status: not_started
+        files:
+          - "app/workers/lead_tasks.py"
+          - "app/workers/website_tasks.py"
+          - "app/services/lead_website.py"
+          - "docs/features/run-pipeline-v2-website-stage.md"
+        tests:
+          - "tests/test_website_stage.py::test_one_lead_is_settled_before_the_next_so_a_retry_pays_nothing_twice"
+          - "tests/test_website_stage.py::test_the_stage_starts_through_stage_may_run_and_writes_its_heartbeat"
+          - "tests/test_website_stage.py::test_robots_and_safe_fetch_behaviour_is_unchanged"
+          - "tests/test_lead_website.py"
+        rules: ["R-C1", "R-C2", "R-C9", "R-L7", "R-G6"]
+        acceptance: "TWO commands. Baseline, green today and must stay green unchanged: `python3 -m pytest tests/test_lead_website.py -q`. Step criterion: `test -f tests/test_website_stage.py && python3 -m pytest tests/test_website_stage.py tests/test_lead_website.py -q`, with a 500-lead batch finishing across StageIncomplete handovers. tests/test_website_stage.py is created by this step. This is a paid, network-touching path moving into the click (app/workers/website_tasks.py:60 returns early while website_reader_enabled is not True), so the PR carries a 'Why one PR' paragraph"
+        acceptance_exit: "baseline 0 (68 passed, measured); step criterion 1 via the test -f guard, file created by this step. CORRECT RED STATE"
+        estimate_lines: 420
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P6.2
+        title: "Bound the reader per batch and report the leads it did not open"
+        status: not_started
+        files:
+          - "app/services/lead_website.py"
+          - "app/services/system_settings.py"
+        tests:
+          - "tests/test_website_stage.py::test_the_per_batch_fetch_budget_is_a_setting_and_zero_means_off"
+          - "tests/test_website_stage.py::test_leads_not_opened_are_reported_not_dropped"
+        rules: ["R-C1", "R-C9"]
+        acceptance: "`test -f tests/test_website_stage.py && python3 -m pytest tests/test_website_stage.py -q` exits 0; the file is created by P6.1. A budget of 0 leaves every lead's status unchanged, and the run's result names how many sites were not opened rather than implying all were — which matters because the owner asked for EVERY website"
+        acceptance_exit: "1 via the test -f guard, file created by P6.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 200
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P6.3
+        title: "Widen the domain search past dataset leads with no email, keeping its geography basis exactly"
+        status: not_started
+        files:
+          - "app/services/domain_lookup.py"
+          - "docs/features/run-pipeline-v2-website-stage.md"
+        tests:
+          - "tests/test_website_stage.py::test_a_lead_that_already_has_an_email_can_still_get_a_domain"
+          - "tests/test_website_stage.py::test_a_non_dataset_lead_can_still_get_a_domain"
+          - "tests/test_domain_geography.py"
+        rules: ["R-C1", "R-C9", "R-G2"]
+        acceptance: "TWO commands. Baseline, green today and must stay green UNCHANGED so M-57's recorded basis (lead, strategy, none) is byte-identical: `python3 -m pytest tests/test_domain_geography.py -q`. Step criterion: `test -f tests/test_website_stage.py && python3 -m pytest tests/test_website_stage.py tests/test_domain_geography.py -q`. Today app/services/domain_lookup.py:455 selects only Lead.source == 'dataset' with Lead.email IS NULL, so a lead that already has an email never gets a domain and therefore has no site to open. Each widened lead is one more paid Hunter domain-search call, so P6.2's budget lands first"
+        acceptance_exit: "baseline 0 (37 passed, measured); step criterion 1 via the test -f guard, file created by P6.1. CORRECT RED STATE"
+        estimate_lines: 260
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P7
+    title: "Check the pain is real-time, not already fixed"
+    owner_requirement: "then it check The Problem The Problems It get the Pain it found is that real time or not because many time AI find Pain in leads but those are 3 -5 years old and already fixed Vectorae do no this Vectorae move forward with those leads who have Pain not solved yet and have fresh leads"
+    restatement: "NOT AUTHORITATIVE. The pain found for a lead is checked for being current rather than historic, and the pipeline proceeds only with leads whose pain is unsolved and fresh. The owner offers `3 -5 years old and already fixed` as an EXAMPLE of the bad case, not as a threshold; an earlier draft of this file read it as the threshold, which would admit a two-year-old fixed pain. That reading is withdrawn and the question is in blocked_by."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["P0.3, the dated evidence store this phase writes to: approved by the owner on 2026-12-13 as part of the reduced P0 and not yet built. This is now a build dependency, not an owner decision", "P5.4 (nothing records that a detected problem was later fixed)", "ESCALATE: the owner's two conditions are not the same gate. `those who have Pain not solved yet and have fresh leads` admits only fresh-and-unsolved, which also rejects old-and-unsolved and fresh-but-fixed; the `3 -5 years old and already fixed` sentence rejects only the conjunction. Which is the rule is the owner's call", "ESCALATE: every freshness concept in the repo is explicitly a ranking input that NEVER BLOCKS A SEND (app/services/signal_radar.py:25 (NEVER BLOCKS A SEND)); making freshness a refusal reverses that convention", "ESCALATE: what happens to a lead whose pain age is UNKNOWN, which is most leads today (P7.2 measures it)"]
+    steps:
+      - id: P7.1
+        title: "Add a freshness reader over lead_evidence that answers age and resolution, and nothing else"
+        status: blocked
+        files:
+          - "app/services/pain_freshness.py"
+          - "docs/features/run-pipeline-v2-pain-freshness.md"
+        tests:
+          - "tests/test_pain_freshness.py::test_age_is_read_from_observed_at_never_from_updated_at"
+          - "tests/test_pain_freshness.py::test_a_lead_with_no_dated_evidence_answers_unknown"
+          - "tests/test_pain_freshness.py::test_the_reader_changes_no_lead_status"
+        rules: ["R-C1", "R-C6", "R-C9", "R-G6", "R-L1"]
+        acceptance: "`test -f tests/test_pain_freshness.py && python3 -m pytest tests/test_pain_freshness.py -q` exits 0 with every clock pinned and no timestamp supplied by the database (M-69); the file is created by this step. test_the_reader_changes_no_lead_status proves this step adds no gate. fpta_scoring.problem_signals (app/services/fpta_scoring.py:248) matches pain WORDS with no date at all, so it cannot answer the owner's question and is not extended here"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 270
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P7.2
+        title: "Measure what share of this account's leads carry dated pain evidence at all, before any gate is considered"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-pain-freshness.md"
+        tests:
+          - "tests/test_pain_freshness.py::test_the_coverage_report_counts_unknown_separately"
+        rules: ["R-C1", "R-S2"]
+        acceptance: "`test -f tests/test_pain_freshness.py && python3 -m pytest tests/test_pain_freshness.py -q` exits 0 and the spec records a coverage figure measured over the offline fixture corpus plus the read-only SQL a founder runs against production (R-S2 blocks an agent). Arming a gate before this is known repeats GAP-LV-16: a gate whose evidence the source cannot supply held every dataset lead at FLAGGED for ever"
+        acceptance_exit: "1 via the test -f guard, file created by P7.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 140
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P7.3
+        title: "Make freshness a ranking input, which is what the repo already supports"
+        status: blocked
+        files:
+          - "app/services/pain_freshness.py"
+          - "app/services/fpta_scoring.py"
+        tests:
+          - "tests/test_pain_freshness.py::test_stale_pain_lowers_the_timing_dimension_and_blocks_nothing"
+          - "tests/test_fpta_evidence.py"
+        rules: ["R-C1", "R-C9", "R-G2", "R-L1"]
+        acceptance: "TWO commands. Baseline, green today and must stay green unchanged so M-53's measured floors stay pinned: `python3 -m pytest tests/test_fpta_evidence.py -q`. Step criterion: `test -f tests/test_pain_freshness.py && python3 -m pytest tests/test_pain_freshness.py tests/test_fpta_evidence.py -q`, with no lead status written anywhere in the diff. This step does NOT satisfy the owner's `move forward with` — that is P7.4"
+        acceptance_exit: "baseline 0 (28 passed, measured); step criterion 1 via the test -f guard, file created by P7.1. CORRECT RED STATE"
+        estimate_lines: 240
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P7.4
+        title: "Make freshness decide which leads move forward"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-C1", "R-L1", "R-G2", "R-G5"]
+        acceptance: "No command: needs the owner's answer to this phase's four escalations. A gate that refuses a lead is a safety guard, so its test must be sealed in the commit that adds it (R-G5), which makes it a gate PR (R-G1, GAP-GATE-06)"
+        acceptance_exit: "not applicable: no command, this is a product decision plus a gate PR"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P8
+    title: "Deep enrichment: social profiles and activity, stored with backup"
+    owner_requirement: "Then Leads go to deep enrichment state in it Agent check Social Media Profiles and activity of all leads all these things will be stored with Backup"
+    restatement: "NOT AUTHORITATIVE. Leads enter a deep-enrichment stage in which an agent checks each lead's social media profiles and their activity, and everything gathered is stored with a backup. What `Backup` means is not stated."
+    status: blocked
+    legal_gate: true
+    blocked_by: ["R-L3: automated LinkedIn profile or activity reading is forbidden (M-7, M-42, GAP-LI-01 option a), enforced by the sealed tests/test_linkedin_guard.py", "R-C3: any other social provider is a new paid dependency needing founder approval", "OWNER-DECISION-LEGAL (2026-12-13): the owner answered `I don't have a lawyer yet so we will not work on it yet`. Every legal-gated step in this phase is held on HIS decision not to work on it, not on an absent lawyer's review. Here that is P8.1, P8.2 and P8.3: `stored with Backup` means a second copy of lead PII, which the sealed privacy policy and the sealed erasure tests do not cover", "ESCALATE: app/services/lead_website.py:258 states that collected social URLs are text only and nothing is ever requested; this phase asks to break that contract", "ESCALATE: `Backup` is undefined. Neon already backs the database up, so what the owner wants beyond that is unknown"]
+    steps:
+      - id: P8.1
+        title: "Record what P8 may and may not read, and why, as a spec with no code"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-social-enrichment.md"
+        tests: []
+        rules: ["R-L3", "R-L7", "R-C3", "R-C6", "R-S5"]
+        acceptance: "`[ \"$(python3 scripts/agent/check_doc_citations.py 2>&1 | grep -cE '^citation: ')\" -eq 1 ]` — the new spec's citations resolve against the measured baseline of one pre-existing unresolved citation (P3.1's acceptance_exit). The spec lists app/services/lead_website.py:65 SOCIAL_HOSTS, states which are refused by R-L3, quotes the ':258' contract that nothing is ever requested, and sets `stored with Backup` beside the erasure obligation it conflicts with. It names no removed provider (M-34)"
+        acceptance_exit: "0 at the baseline (measured). The plain command form measures 1 for a pre-existing reason and was replaced; see P3.1"
+        estimate_lines: 160
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P8.2
+        title: "Decide what `stored with Backup` means and whether it is lawful"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-S5", "R-S8", "R-C6"]
+        acceptance: "No command: founder plus lawyer. A second copy of lead PII is a new processing purpose, a new erasure target and probably a new subprocessor line (GAP-LI-04's shape). No backup mechanism of any kind exists in app/ today"
+        acceptance_exit: "not applicable: no command, this is a legal decision"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P8.3
+        title: "Define the social-profile evidence shape for an approved provider, with an offline fake and no network code"
+        status: blocked
+        files:
+          - "app/services/social_evidence.py"
+          - "docs/features/run-pipeline-v2-social-enrichment.md"
+        tests:
+          - "tests/test_social_evidence.py::test_a_profile_becomes_one_dated_lead_evidence_row"
+          - "tests/test_social_evidence.py::test_profile_text_reaches_a_model_only_through_prompt_safety"
+          - "tests/test_linkedin_guard.py"
+        rules: ["R-L3", "R-L5", "R-L7", "R-C3", "R-G1"]
+        acceptance: "TWO commands. Baseline over the SEALED guard, green today and must stay green UNCHANGED: `python3 -m pytest tests/test_linkedin_guard.py -q`. Step criterion: `test -f tests/test_social_evidence.py && python3 -m pytest tests/test_social_evidence.py tests/test_linkedin_guard.py -q`. tests/test_social_evidence.py is created by this step. Blocked on P8.1 and a named approved provider"
+        acceptance_exit: "baseline 0 (14 passed, measured); step criterion 1 via the test -f guard, file created by this step. CORRECT RED STATE"
+        estimate_lines: 290
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P9
+    title: "Rule-based scoring gate scores every lead"
+    owner_requirement: "then these loads go to scoring gate where a rule based gate score every lead"
+    restatement: "NOT AUTHORITATIVE. Every lead passes through a rule-based (non-model) scoring gate. The repo already has two such gates, so this phase is assertion and wiring rather than construction."
+    status: not_started
+    legal_gate: false
+    blocked_by: []
+    steps:
+      - id: P9.1
+        title: "Assert the deterministic gate already scores every lead, and name the leads it does not reach"
+        status: not_started
+        files:
+          - "docs/features/run-pipeline-v2-rule-gate.md"
+        tests:
+          - "tests/test_rule_gate_coverage.py::test_every_enriched_lead_reaches_the_heuristic_scorer"
+          - "tests/test_rule_gate_coverage.py::test_the_gate_being_off_is_reported_rather_than_silent"
+          - "tests/test_rule_gate_coverage.py::test_the_statuses_qualify_skips_are_enumerated"
+        rules: ["R-C1", "R-C6", "R-C9"]
+        acceptance: "`test -f tests/test_rule_gate_coverage.py && python3 -m pytest tests/test_rule_gate_coverage.py -q` exits 0; the file is created by this step. The spec records that this phase is already built twice — app/services/lead_scoring.py:218 heuristic_score run as the qualify gate (app/workers/lead_tasks.py:410, dropping below min_qualification_score before a Hunter credit is spent) and app/services/fpta_scoring.py:356 baselines with its per-dimension evidence flag"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 210
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P9.2
+        title: "Feed the website-problem and freshness evidence in as explicit, evidence-flagged dimensions"
+        status: not_started
+        files:
+          - "app/services/lead_scoring.py"
+          - "app/services/fpta_scoring.py"
+          - "app/services/lead_evidence.py"
+        tests:
+          - "tests/test_rule_gate_coverage.py::test_a_new_dimension_carries_its_evidence_flag_and_its_floor_reason"
+          - "tests/test_rule_gate_coverage.py::test_a_lead_with_no_new_evidence_scores_exactly_as_before"
+          - "tests/test_fpta_evidence.py"
+        rules: ["R-C1", "R-C9", "R-G2"]
+        acceptance: "TWO commands. Baseline, green today and must stay green unchanged: `python3 -m pytest tests/test_fpta_evidence.py -q`. Step criterion: `test -f tests/test_rule_gate_coverage.py && python3 -m pytest tests/test_rule_gate_coverage.py tests/test_fpta_evidence.py -q`, and a lead carrying no new evidence row scores byte-identically to today"
+        acceptance_exit: "baseline 0 (28 passed, measured); step criterion 1 via the test -f guard, file created by P9.1. CORRECT RED STATE"
+        estimate_lines: 340
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P9.3
+        title: "Change no weight and no threshold; list the two known defects for a product decision"
+        status: not_started
+        files:
+          - "docs/features/run-pipeline-v2-rule-gate.md"
+        tests:
+          - "tests/test_rule_gate_coverage.py::test_no_existing_weight_or_threshold_changed"
+        rules: ["R-C1", "R-G2"]
+        acceptance: "`test -f tests/test_rule_gate_coverage.py && python3 -m pytest tests/test_rule_gate_coverage.py -q` exits 0 and git diff shows no change to lead_scoring.WEIGHTS or fpta_scoring.WEIGHTS; the file is created by P9.1. The spec reports the two defects without fixing them (R-C1): an unknown title scores 0.4 against a known junior title's 0.3, so missing data outranks known-bad data (M-53), and fit_signals never reads location"
+        acceptance_exit: "1 via the test -f guard, file created by P9.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 120
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P10
+    title: "An AI verifies the gate's work and decides who is right"
+    owner_requirement: "then all leads go to AI That verify Gates work if any leads get any Problem an AI Agent Fix those verify which is right? AI or Gate"
+    restatement: "NOT AUTHORITATIVE. Every lead's gate score is reviewed by an AI; where a lead has a problem, an AI agent fixes it and settles whether the AI or the gate was right. What `Fix those` acts on — the score, the lead's data, or the gate's rule — is not stated, and an earlier draft of this file silently picked one reading (`fixing mis-scored leads`). That reading is withdrawn."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["ESCALATE: `an AI Agent Fix those` admits at least three readings — it fixes the SCORE, it fixes the lead's DATA (re-enriches), or it fixes the GATE's rule. They are three different features", "ESCALATE: `any Problem` is undefined. A disagreement between the AI and the gate, a low score, and missing evidence are all candidates", "principle-conflict, ESCALATE: app/services/adversarial_review.py:17 states only DETERMINISTIC rules may decide and M-86 records that a model instruction is advisory; letting a model settle `which is right? AI or Gate` in the model's favour reverses that, and only the owner may reverse it", "founder-spend: one adjudication call per lead per run stacks against max_ai_spend_usd_per_day of 8.3 to 53 (M-49), while one full Flow-2 strategy already costs about 8.29"]
+    steps:
+      - id: P10.1
+        title: "Record that dual scoring already exists and that only adjudication is missing"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-score-adjudication.md"
+        tests: []
+        rules: ["R-C1", "R-C6"]
+        acceptance: "`[ \"$(python3 scripts/agent/check_doc_citations.py 2>&1 | grep -cE '^citation: ')\" -eq 1 ]` — the new spec's citations resolve against the measured baseline of one pre-existing unresolved citation (P3.1's acceptance_exit). The spec states that both scorers already store the heuristic and the model side with a `used` field and clamp the model to plus or minus 15 (app/services/fpta_scoring.py:58) and 20 (app/services/lead_scoring.py:41), that on a disagreement the clamped model value simply wins (app/services/fpta_scoring.py:462 _resolve returns 'model'), and that nothing detects a problem, arbitrates or re-runs"
+        acceptance_exit: "0 at the baseline (measured). The plain command form measures 1 for a pre-existing reason and was replaced; see P3.1"
+        estimate_lines: 150
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P10.2
+        title: "Add a deterministic disagreement detector over the stored dual record, which decides nothing"
+        status: blocked
+        files:
+          - "app/services/score_adjudication.py"
+          - "docs/features/run-pipeline-v2-score-adjudication.md"
+        tests:
+          - "tests/test_score_adjudication.py::test_a_disagreement_is_detected_from_the_stored_record_with_no_model_call"
+          - "tests/test_score_adjudication.py::test_detection_writes_no_score"
+        rules: ["R-C1", "R-C6", "R-C9", "R-G6"]
+        acceptance: "`test -f tests/test_score_adjudication.py && python3 -m pytest tests/test_score_adjudication.py -q` exits 0 with fake_claude asserted never invoked; the file is created by this step. The detector is the deterministic half and can ship while the escalations above are unanswered, because it decides nothing"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 250
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P10.3
+        title: "Add the arbiter behind a flag that defaults off, never overwriting the heuristic reason"
+        status: blocked
+        files:
+          - "app/services/score_adjudication.py"
+          - "app/services/system_settings.py"
+        tests:
+          - "tests/test_score_adjudication.py::test_the_flag_defaults_off_and_nothing_is_adjudicated"
+          - "tests/test_score_adjudication.py::test_the_heuristic_score_and_reason_both_survive_an_adjudication"
+          - "tests/test_score_adjudication.py::test_a_model_failure_leaves_the_gate_score_in_place"
+          - "tests/test_score_adjudication.py::test_lead_text_reaches_the_model_only_through_prompt_safety"
+        rules: ["R-C1", "R-L5", "R-G6", "R-S6"]
+        acceptance: "`test -f tests/test_score_adjudication.py && python3 -m pytest tests/test_score_adjudication.py -q` exits 0, a forced model failure leaves fpta_overall byte-identical, and `grep -rn 'score_adjudication' tests/` shows no sealed file reading the new default (M-81). Blocked on the principle conflict above, because what the arbiter is allowed to overwrite is exactly the unanswered question"
+        acceptance_exit: "1 via the test -f guard, file created by P10.2 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 340
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P10.4
+        title: "Cap and meter adjudication spend per account per run, and stop saying so"
+        status: blocked
+        files:
+          - "app/services/score_adjudication.py"
+          - "app/services/usage_meter.py"
+        tests:
+          - "tests/test_score_adjudication.py::test_the_run_stops_adjudicating_at_the_account_cap_and_reports_it"
+          - "tests/test_founder_pricing.py"
+        rules: ["R-C1", "R-C9"]
+        acceptance: "TWO commands. Baseline, green today and must stay green unchanged: `python3 -m pytest tests/test_founder_pricing.py -q` (M-49: cap times 30 must stay at or under the tier price). Step criterion: `test -f tests/test_score_adjudication.py && python3 -m pytest tests/test_score_adjudication.py tests/test_founder_pricing.py -q`"
+        acceptance_exit: "baseline 0 (35 passed, measured); step criterion 1 via the test -f guard, file created by P10.2. CORRECT RED STATE"
+        estimate_lines: 220
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P11
+    title: "An AI sets a scheduled time for every lead"
+    owner_requirement: "then all leads which passed go to next phase then a AI set a scheduled time for every lead then every lead sent on that time"
+    restatement: "NOT AUTHORITATIVE. Leads that passed the previous phases get a per-lead send time chosen by an AI, and each lead's mail goes out at that time. An AI already chooses the send-time WINDOWS per strategy and placement inside them is per-lead and deterministic; whether that satisfies the owner is unanswered."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["ESCALATE: an AI already sets the windows (app/services/send_time.py:461 ensure_plan) and the per-lead instant is deterministic inside them. Whether that is `a AI set a scheduled time for every lead` or whether a literal per-lead model call is required is the owner's call", "ESCALATE: `every lead sent on that time` is not true today and this phase does not make it true — the stagger, override_hold, the daily approval, the review queue, the mailbox caps and four holding copy guards all sit after placement (ARCHITECTURE.md section 2). Whether the owner wants those weakened is a compliance question (R-L1), not an engineering one", "founder-spend: one model call per lead per step against a cap of 8.3 to 53 USD a day (M-49)"]
+    steps:
+      - id: P11.1
+        title: "Record what is already true: an AI picks the windows, the per-lead instant is deterministic, and the mail does not necessarily go at it"
+        status: blocked
+        files:
+          - "docs/features/run-pipeline-v2-lead-send-slot.md"
+        tests:
+          - "tests/test_lead_send_slot.py::test_the_spec_lists_every_gate_between_placement_and_transmission"
+        rules: ["R-C1", "R-C6", "R-C9"]
+        acceptance: "`test -f tests/test_lead_send_slot.py && python3 -m pytest tests/test_lead_send_slot.py -q` exits 0; the file is created by this step. The spec names each gate AFTER send_time.place chooses the instant — the first-touch stagger (app/workers/outreach_tasks.py:3187), override_hold (app/services/send_time.py:874), the daily send approval, the review queue (on by default, VIP titles on) and the five copy guards, four of which HOLD a message and move scheduled_at"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 180
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P11.2
+        title: "Make the chosen slot and its basis readable on the message, so a send time is explainable after the fact"
+        status: blocked
+        files:
+          - "app/services/lead_send_slot.py"
+          - "app/services/sequence_engine.py"
+          - "docs/features/run-pipeline-v2-lead-send-slot.md"
+        tests:
+          - "tests/test_lead_send_slot.py::test_the_basis_is_stored_as_plan_or_heuristic_or_clamped_or_held"
+          - "tests/test_lead_send_slot.py::test_a_held_message_records_which_guard_moved_it"
+          - "tests/test_send_time.py"
+        rules: ["R-C1", "R-C9", "R-L1"]
+        acceptance: "TWO commands. Baseline, green today and must stay green: `python3 -m pytest tests/test_send_time.py -q`. Step criterion: `test -f tests/test_lead_send_slot.py && python3 -m pytest tests/test_lead_send_slot.py tests/test_send_time.py -q`, with no send-time gate added or removed (R-L1) and `now` pinned (M-102); every scheduled message carries a non-null basis"
+        acceptance_exit: "baseline 0 (90 passed, measured); step criterion 1 via the test -f guard, file created by P11.1. CORRECT RED STATE. An earlier draft of this file named tests/test_sequence_engine.py here, which exists nowhere and measured exit 4 — that path is removed and replaced by the real suite covering this code, tests/test_send_time.py"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P11.3
+        title: "Add a per-lead model slot proposal, clamped by the permitted window, the override window and the first-touch horizon"
+        status: blocked
+        files:
+          - "app/services/lead_send_slot.py"
+          - "app/services/send_time.py"
+        tests:
+          - "tests/test_lead_send_slot.py::test_a_proposal_outside_the_permitted_window_is_clamped_never_used"
+          - "tests/test_lead_send_slot.py::test_a_persons_override_window_still_wins"
+          - "tests/test_lead_send_slot.py::test_a_first_touch_is_still_bounded_by_first_touch_horizon"
+          - "tests/test_best_time_window_guard.py"
+        rules: ["R-L1", "R-G1", "R-G2", "R-C1", "R-C6"]
+        acceptance: "TWO commands. Baseline over the SEALED guard, green today and must stay green UNCHANGED: `python3 -m pytest tests/test_best_time_window_guard.py -q`. Step criterion: `test -f tests/test_lead_send_slot.py && python3 -m pytest tests/test_lead_send_slot.py tests/test_best_time_window_guard.py -q`. A model-chosen instant is a proposal clamped by the existing hard window, never an authority over it; if the sealed guard needs an edit this step stops and becomes a gate PR"
+        acceptance_exit: "baseline 0 (13 passed, measured); step criterion 1 via the test -f guard, file created by P11.1. CORRECT RED STATE"
+        estimate_lines: 360
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P12
+    title: "Weekly volume health, with a report before sending mail"
+    owner_requirement: "if 22500 mails weekly is sending then Strategy is healthy and if mails are going less than 22500 a week then Strategy is un healthy it send a report to owner and Manager before sending mail very Ultra Advanced AI check why this happen is this affect more or less can this recover how to fix it for next week in how much is required to Fix"
+    restatement: "NOT AUTHORITATIVE. A strategy sending 22500 mails in a week is healthy; below that it is unhealthy, and a report goes to the owner and the Manager with an AI analysis of why, whether the effect is larger or smaller than it looks, whether it can recover, how to fix it for next week, and what fixing it costs. An earlier draft of this file dropped the clause `before sending mail` and wrote the threshold as `>=22,500`; both are corrected here, and `before sending mail` is escalated because it may mean the report HOLDS a send."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["ESCALATE: the owner wrote `22500 mails weekly is sending` for healthy and `less than 22500 a week` for unhealthy, which leaves exactly 22500 in both readings; the boundary needs stating", "P2.1 (no code resolves a manager's email address) and P2.2 (which manager)", "founder-spend: `very Ultra Advanced AI` analysis per unhealthy week per strategy", "capacity: 22500 a week is 3214 a day against per-mailbox caps of 100 and a per-account first-touch ceiling of about 1440 a day; see ARCHITECTURE.md section 2. The bar may be unreachable on this deployment, which is a fact for the owner, not a reason to change the bar", "OWNER-NUMBERS: the owner's Microsoft agreement allows 10,000 mails per month (his answer 3) while P12's rule is 22,500 per week = 97,500 per month, about 10x; and a 90,000/month lead target means sourcing 270,000/month (his answer 1), measured at roughly $2,500-$26,000/month in provider spend. Neither is resolved."]
+    steps:
+      - id: P12.1
+        title: "Count sent mails per week per strategy deterministically, with the threshold as a setting"
+        status: blocked
+        files:
+          - "app/services/send_health.py"
+          - "app/services/system_settings.py"
+          - "docs/features/run-pipeline-v2-send-health.md"
+        tests:
+          - "tests/test_send_health.py::test_the_count_is_sent_rows_in_the_week_scoped_to_the_strategy"
+          - "tests/test_send_health.py::test_the_default_threshold_is_the_owners_number"
+          - "tests/test_send_health.py::test_exactly_the_threshold_is_classified_per_the_owners_answer"
+          - "tests/test_send_health.py::test_the_week_boundary_is_the_accounts_zone_not_utc"
+        rules: ["R-C1", "R-C4", "R-C6", "R-G6"]
+        acceptance: "`test -f tests/test_send_health.py && python3 -m pytest tests/test_send_health.py -q` exits 0 with the clock pinned and the default threshold reading 22500; the file is created by this step. No weekly send-volume metric exists today — pipeline_health (app/services/pipeline_health.py:54) is a reply-rate blend and is not it. The boundary test cannot be written until the second escalation is answered"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 280
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P12.2
+        title: "Compute and report the strategy's actual weekly capacity ceiling beside the threshold"
+        status: blocked
+        files:
+          - "app/services/send_health.py"
+          - "docs/features/run-pipeline-v2-send-health.md"
+        tests:
+          - "tests/test_send_health.py::test_the_ceiling_is_computed_from_the_accounts_live_mailbox_caps"
+          - "tests/test_send_health.py::test_an_unreachable_threshold_is_named_as_capacity_not_as_a_fault"
+        rules: ["R-C1", "R-C9"]
+        acceptance: "`test -f tests/test_send_health.py && python3 -m pytest tests/test_send_health.py -q` exits 0 and the ceiling is read from the account's mailboxes, never a constant; the file is created by P12.1. 3214 a day against per-mailbox caps of 100 (Gmail, app/config.py:144; Microsoft 365, :150) and custom SMTP warming 5/10/15/20 until 29 days (app/services/custom_smtp_service.py:243), plus a first-touch stagger of about 30 per account per sweep (app/workers/outreach_tasks.py:3187), so the report must distinguish `below the bar` from `cannot reach the bar with these mailboxes`"
+        acceptance_exit: "1 via the test -f guard, file created by P12.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 270
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P12.3
+        title: "Send the unhealthy-week report to owner and Manager through the P2.1 resolver"
+        status: blocked
+        files:
+          - "app/services/send_health.py"
+          - "app/services/run_recipients.py"
+          - "app/workers/pipeline_run_tasks.py"
+          - "app/workers/celery_app.py"
+        tests:
+          - "tests/test_send_health.py::test_an_unhealthy_week_reports_to_owner_and_manager_exactly_once"
+          - "tests/test_send_health.py::test_a_healthy_week_reports_to_nobody"
+          - "tests/test_worker_topology.py"
+        rules: ["R-C1", "R-S1", "R-S5", "R-G6"]
+        acceptance: "TWO commands. Baseline, green today: `python3 -m pytest tests/test_worker_topology.py -q`. Step criterion: `test -f tests/test_send_health.py && python3 -m pytest tests/test_send_health.py tests/test_worker_topology.py -q` with one beat entry added (M-37) and exactly one report per recipient per week. Whether the report also HOLDS sending is the first escalation and is NOT built here"
+        acceptance_exit: "baseline 0 (9 passed, measured); step criterion 1 via the test -f guard, file created by P12.1. CORRECT RED STATE"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P12.4
+        title: "Add the deterministic half of the analysis: why, whether the effect is larger or smaller, whether it can recover"
+        status: blocked
+        files:
+          - "app/services/send_health_rca.py"
+          - "docs/features/run-pipeline-v2-send-health.md"
+        tests:
+          - "tests/test_send_health_rca.py::test_each_cause_cites_the_count_it_rests_on"
+          - "tests/test_send_health_rca.py::test_messages_held_by_the_review_queue_are_a_named_cause"
+          - "tests/test_send_health_rca.py::test_no_cause_at_all_reports_insufficient_evidence"
+        rules: ["R-C1", "R-C6", "R-C9", "R-G6"]
+        acceptance: "`test -f tests/test_send_health_rca.py && python3 -m pytest tests/test_send_health_rca.py -q` exits 0 with no model call; the file is created by this step. The causes are read from facts the repo already measures (held review rows, deferred_cap, mailbox caps, enrolment caps, lead supply); the review-queue cause exists because STATUS.md records 354 messages held while send_review_vip_titles defaults True and this account's ICP is owners and founders"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 400
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P12.5
+        title: "Add how to fix it for next week and what fixing it costs, as a model pass over the deterministic causes"
+        status: blocked
+        files:
+          - "app/services/send_health_rca.py"
+        tests:
+          - "tests/test_send_health_rca.py::test_no_cost_figure_is_emitted_without_a_measured_input"
+          - "tests/test_send_health_rca.py::test_the_narrative_adds_no_cause_the_deterministic_half_did_not_find"
+        rules: ["R-C1", "R-L5", "R-G6", "R-S6"]
+        acceptance: "`test -f tests/test_send_health_rca.py && python3 -m pytest tests/test_send_health_rca.py -q` exits 0 with fake_claude; the file is created by P12.4. A week with no measurable cause emits insufficient_evidence rather than a story (the GAP-SPEED-01 discipline). Blocked on founder spend"
+        acceptance_exit: "1 via the test -f guard, file created by P12.4 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 280
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P13
+    title: "Check every folder, draft a human-sounding reply, score it, send if it passes"
+    owner_requirement: "Vectorae check every Folder included Inbox Spam Junk and Sent folder and detect every mail related to that Strategy Get Details Then Draft reply looks Human written with no AI an AI check that score if reply passed it send reply"
+    restatement: "NOT AUTHORITATIVE. Every mailbox folder — Inbox, Spam, Junk and Sent — is checked for mail related to the strategy, the details are extracted, a reply is drafted that reads as human-written, an AI scores it, and a passing reply is sent."
+    status: blocked
+    legal_gate: true
+    blocked_by: ["OWNER-DECISION-LEGAL (2026-12-13): the owner answered `I don't have a lawyer yet so we will not work on it yet`. Every legal-gated step in this phase is held on HIS decision not to work on it, not on an absent lawyer's review. Here that is P13.3: reading the Sent folder is excluded BY NAME with a stated reason (app/services/ms365_inbox.py:83 FOLDERS_NOT_READ) and widening what is downloaded touches the SEALED privacy policy, which an agent may not edit", "R-G1: auto-send needs reply_copilot_enabled, whose False default is pinned by the sealed tests/test_reply_copilot.py (M-81, GAP-OUT-04 half-open)", "ESCALATE: `if reply passed it send reply` does not say what score passes, nor whether a human ever sees it first; today a draft is queued for a person", "ESCALATE: `every Folder included` lists four — whether `included` means `including, among others` (so all folders) or exactly those four changes what is read"]
+    steps:
+      - id: P13.1
+        title: "Read Spam on the Gmail path, which today queries the inbox only"
+        status: blocked
+        files:
+          - "app/integrations/gmail.py"
+          - "docs/features/run-pipeline-v2-folder-sweep.md"
+        tests:
+          - "tests/test_gmail_folder_sweep.py::test_the_query_covers_spam_and_the_folder_set_is_asserted"
+          - "tests/test_gmail_folder_sweep.py::test_our_own_sends_are_still_excluded"
+        rules: ["R-C1", "R-C6", "R-C9", "R-L1", "R-G6"]
+        acceptance: "`test -f tests/test_gmail_folder_sweep.py && python3 -m pytest tests/test_gmail_folder_sweep.py -q` exits 0 and every message still reaches route_inbound_impl unchanged (no send-path or compliance code in the diff, R-L1); the file is created by this step. Today app/integrations/gmail.py:401 queries `in:inbox -from:me`, so a reply that landed in spam ends no sequence"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 260
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P13.2
+        title: "Read Junk and Spam on the custom SMTP path, which today selects INBOX only"
+        status: blocked
+        files:
+          - "app/services/smtp_inbox.py"
+          - "docs/features/run-pipeline-v2-folder-sweep.md"
+        tests:
+          - "tests/test_smtp_inbox_folders.py::test_the_folder_list_is_asserted_and_junk_is_in_it"
+          - "tests/test_smtp_inbox_folders.py::test_a_body_is_downloaded_only_after_the_header_triage_matches"
+          - "tests/test_smtp_inbox_folders.py::test_a_folder_the_server_does_not_have_is_skipped_not_fatal"
+          - "tests/test_smtp_inbox.py"
+        rules: ["R-C1", "R-C6", "R-C9", "R-L1", "R-G6"]
+        acceptance: "TWO commands. Baseline, green today and must stay green: `python3 -m pytest tests/test_smtp_inbox.py -q`. Step criterion: `test -f tests/test_smtp_inbox_folders.py && python3 -m pytest tests/test_smtp_inbox_folders.py tests/test_smtp_inbox.py -q`. The mailbox is still opened read-only and the header-first triage is unchanged, because it is the privacy control and not an optimisation (app/services/smtp_inbox.py:68 MAILBOX is 'INBOX' today, :135 selects it readonly)"
+        acceptance_exit: "baseline 0 (31 passed, measured); step criterion 1 via the test -f guard, file created by this step. CORRECT RED STATE"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P13.3
+        title: "Read the Sent folder"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-C1", "R-L5", "R-S5"]
+        acceptance: "No command: ESCALATE. app/services/ms365_inbox.py:83 excludes sentitems by name because it holds no inbound mail about our sends, and our own sends already live in `messages`. Widening what is downloaded is a privacy-policy change; the policy is sealed and an agent may not edit it (STATUS.md section 5). The owner must say what Sent is wanted FOR before any code is written"
+        acceptance_exit: "not applicable: no command, this is a legal decision"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P13.4
+        title: "Make `related to that Strategy` real: record what each inbound mail was matched by, and match nothing by guess"
+        status: blocked
+        files:
+          - "app/services/inbound_match.py"
+          - "app/workers/outreach_tasks.py"
+          - "docs/features/run-pipeline-v2-folder-sweep.md"
+        tests:
+          - "tests/test_inbound_match.py::test_a_mail_matching_nobodys_lead_is_stored_unrouted_and_never_guessed"
+          - "tests/test_inbound_match.py::test_the_match_basis_is_recorded_on_the_row"
+          - "tests/test_inbound_match.py::test_a_mail_is_reachable_from_its_strategy"
+        rules: ["R-C1", "R-C4", "R-C9"]
+        acceptance: "`test -f tests/test_inbound_match.py && python3 -m pytest tests/test_inbound_match.py -q` exits 0 and an unmatched mail touches no Lead row; the file is created by this step. Inbound is matched to a LEAD today, never to a strategy, so the owner's `related to that Strategy` has no query behind it; the strategy is reached through the lead (R-C4)"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 290
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P13.5
+        title: "Add the AI score of a draft, after the deterministic checks and never instead of them"
+        status: blocked
+        files:
+          - "app/services/reply_draft_score.py"
+          - "app/services/reply_copilot.py"
+          - "docs/features/run-pipeline-v2-reply-scoring.md"
+        tests:
+          - "tests/test_reply_draft_score.py::test_a_draft_that_fails_a_deterministic_check_is_never_scored"
+          - "tests/test_reply_draft_score.py::test_the_score_and_its_reasons_are_stored_with_the_draft"
+          - "tests/test_reply_draft_score.py::test_a_scoring_failure_leaves_the_draft_pending_not_approved"
+          - "tests/test_reply_copilot.py"
+        rules: ["R-C1", "R-C6", "R-L5", "R-G1", "R-G6"]
+        acceptance: "TWO commands. Baseline over the SEALED suite, green today and must stay green UNCHANGED: `python3 -m pytest tests/test_reply_copilot.py -q`. Step criterion: `test -f tests/test_reply_draft_score.py && python3 -m pytest tests/test_reply_draft_score.py tests/test_reply_copilot.py -q`. The score orders and explains; it never promotes a draft that draft_problems (app/services/reply_copilot.py:684) rejected, which keeps the deterministic-decides convention (adversarial_review.py:17). What score `passed` means is unanswered"
+        acceptance_exit: "baseline 0 (62 passed, measured); step criterion 1 via the test -f guard, file created by this step. CORRECT RED STATE"
+        estimate_lines: 340
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P13.6
+        title: "Gate PR: let a passing reply send itself"
+        status: blocked
+        files:
+          - "app/services/system_settings.py"
+          - "tests/test_reply_copilot.py"
+        tests:
+          - "tests/test_reply_copilot.py"
+        rules: ["R-G1", "R-G2", "R-L1"]
+        acceptance: "No command: its own claude/gate- branch flipping reply_copilot_enabled with a written justification, the affected sealed tests setting the flag explicitly rather than leaning on the default (the prescribed fix, as #332 did for waterfall_enrichment_enabled), plus the operator's separate reply_copilot_auto_send_allowed decision. This is the open half of GAP-OUT-04"
+        acceptance_exit: "not applicable: no command, this is a gate PR plus an operator decision"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""
+  - id: P14
+    title: "Strict daily audit by at least 7 agents, report to Manager only"
+    owner_requirement: "a Very Strict Daily audit must run on every Strategy by minimum 7 Agents every Agent check every single thing in very detail and make very detailed easy to understand report and send to Manager only"
+    restatement: "NOT AUTHORITATIVE. Every strategy is audited daily by at least seven agents, each checking everything in detail, producing one very detailed and easy-to-understand report sent to the Manager and to nobody else."
+    status: blocked
+    legal_gate: false
+    blocked_by: ["P2.1 (no code resolves a manager's email address) and P2.2 (which manager)", "founder-spend: seven detailed model audits a day per strategy exceeds max_ai_spend_usd_per_day on every tier the product sells (M-49), and the owner says `on every Strategy`, which multiplies it again", "ESCALATE: `minimum 7 Agents` — seven model agents, or seven audit subjects? No multi-agent runtime exists in app/; the seven files under .claude/agents/ are Claude Code roles for building this repository, not a runtime feature", "ESCALATE: `every single thing` is unbounded, so what each agent checks must be enumerated by someone"]
+    steps:
+      - id: P14.1
+        title: "Define the seven subjects and the panel contract, with no collector written yet"
+        status: blocked
+        files:
+          - "app/services/audit_panel/__init__.py"
+          - "app/services/audit_panel/contract.py"
+          - "docs/features/run-pipeline-v2-audit-panel.md"
+        tests:
+          - "tests/test_audit_panel.py::test_seven_subjects_are_declared_and_each_names_what_it_checks"
+          - "tests/test_audit_panel.py::test_a_subject_with_no_collector_is_reported_as_not_checked"
+        rules: ["R-C1", "R-C6", "R-C9"]
+        acceptance: "`test -f tests/test_audit_panel.py && python3 -m pytest tests/test_audit_panel.py -q` exits 0; the file is created by this step. The spec states that the seven files under .claude/agents/ are Claude Code roles for building this repo, NOT a runtime feature, and records that reading `minimum 7 Agents` as seven audit subjects is an ASSUMPTION awaiting the owner's answer"
+        acceptance_exit: "1 via the test -f guard, file created by this step (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 240
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P14.2
+        title: "Add the first four deterministic collectors over facts the repo already measures"
+        status: blocked
+        files:
+          - "app/services/audit_panel/collectors_leads.py"
+          - "app/services/audit_panel/collectors_sending.py"
+          - "docs/features/run-pipeline-v2-audit-panel.md"
+        tests:
+          - "tests/test_audit_panel.py::test_each_finding_cites_a_count_or_a_row_id"
+          - "tests/test_audit_panel.py::test_a_collector_that_raises_is_reported_and_the_rest_still_run"
+          - "tests/test_audit_panel.py::test_every_read_is_owner_scoped"
+        rules: ["R-C1", "R-C2", "R-C4", "R-C9", "R-G6"]
+        acceptance: "`test -f tests/test_audit_panel.py && python3 -m pytest tests/test_audit_panel.py -q` exits 0 with fake_claude asserted never invoked; the file is created by P14.1. The collectors reuse app/services/doctor.py:628 examine_account and app/services/doctor_pipeline_health.py:284 account_findings rather than re-deriving them. The PR carries a 'Why one PR' paragraph (R-C2, over 400 lines)"
+        acceptance_exit: "1 via the test -f guard, file created by P14.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 420
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P14.3
+        title: "Add the remaining three deterministic collectors: compliance, copy guards, spend"
+        status: blocked
+        files:
+          - "app/services/audit_panel/collectors_compliance.py"
+          - "app/services/audit_panel/collectors_spend.py"
+        tests:
+          - "tests/test_audit_panel.py::test_all_seven_collectors_are_registered"
+          - "tests/test_audit_panel.py::test_a_held_message_appears_with_the_guard_that_held_it"
+        rules: ["R-C1", "R-C2", "R-C4", "R-C9", "R-G6"]
+        acceptance: "`test -f tests/test_audit_panel.py && python3 -m pytest tests/test_audit_panel.py -q` exits 0 and the panel reports all seven subjects as checked; the file is created by P14.1. Split from P14.2 to stay inside R-C2"
+        acceptance_exit: "1 via the test -f guard, file created by P14.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 400
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P14.4
+        title: "Render one detailed, easy-to-understand report and name its recipient, or say there is none"
+        status: blocked
+        files:
+          - "app/services/audit_panel/report.py"
+          - "app/services/run_recipients.py"
+        tests:
+          - "tests/test_audit_panel.py::test_a_workspace_with_no_manager_produces_a_report_that_states_it_has_no_recipient"
+          - "tests/test_audit_panel.py::test_the_report_contains_no_lead_address_or_name"
+        rules: ["R-C1", "R-C6", "R-S1", "R-S5"]
+        acceptance: "`test -f tests/test_audit_panel.py && python3 -m pytest tests/test_audit_panel.py -q` exits 0 and a workspace with no manager produces a report stating it has no recipient rather than silently sending to nobody (the GAP-UI-01 failure mode); the file is created by P14.1. Blocked on P2.1 and P2.2"
+        acceptance_exit: "1 via the test -f guard, file created by P14.1 (bare pytest measured 4). CORRECT RED STATE"
+        estimate_lines: 300
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P14.5
+        title: "Schedule the daily panel on the existing beat, one entry, default off"
+        status: blocked
+        files:
+          - "app/workers/pipeline_run_tasks.py"
+          - "app/workers/celery_app.py"
+          - "app/services/system_settings.py"
+        tests:
+          - "tests/test_audit_panel.py::test_one_beat_entry_is_added_and_the_flag_defaults_off"
+          - "tests/test_worker_topology.py"
+        rules: ["R-C1", "R-G6"]
+        acceptance: "TWO commands. Baseline, green today: `python3 -m pytest tests/test_worker_topology.py -q`. Step criterion: `test -f tests/test_audit_panel.py && python3 -m pytest tests/test_audit_panel.py tests/test_worker_topology.py -q` with exactly one new beat entry (M-37: beat runs in one container and a second entry is a second place to get that wrong)"
+        acceptance_exit: "baseline 0 (9 passed, measured); step criterion 1 via the test -f guard, file created by P14.1. CORRECT RED STATE"
+        estimate_lines: 180
+        evidence: ""
+        agent: ""
+        completed: ""
+      - id: P14.6
+        title: "Add the model agents over the collectors"
+        status: blocked
+        files: []
+        tests: []
+        rules: ["R-C1", "R-L5"]
+        acceptance: "No command: blocked on the founder's spend decision and on the owner's answer to `minimum 7 Agents`. Seven detailed model reviews a day per strategy against a cap of 8.3 to 53 USD a day, while one full Flow-2 strategy already costs about 8.29 (M-49). The deterministic panel in P14.1 to P14.5 is the part that ships without it, and it is the part that cites counts"
+        acceptance_exit: "not applicable: no command, this is a spend and product decision"
+        estimate_lines: 0
+        evidence: ""
+        agent: ""
+        completed: ""

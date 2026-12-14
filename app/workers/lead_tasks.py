@@ -25,6 +25,7 @@ import uuid
 from datetime import datetime, timezone
 
 from celery import chain
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1160,22 +1161,294 @@ def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
     return asked
 
 
-def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
-                             resume: bool = False) -> dict:
-    """Close the batch and score its leads. `resume=True` (a re-run of a
-    stopped batch) scores only leads that have no score yet and does NOT send
-    the lead_sourced webhook again: the batch's leads were already announced."""
+#: The same two bounds the find and verify stages carry: a batch of hundreds
+#: of leads cannot be read inside one task, and one pass over the whole batch
+#: before the next pass is what M-92 says cannot finish and cannot resume.
+WEBSITE_TIME_SHARE = 0.6
+WEBSITE_CHUNK = 100
+WEBSITE_TASK_NAME = "leadpilot.leads.websites"
+
+#: Why an OPTIONAL stage or step ended early (the `stopped` key of its
+#: result). None of them fails the batch: the chain goes on to finalize.
+STOPPED_TIME_LIMIT = "time_limit"      # the soft time limit, nothing to hand over
+STOPPED_STAGE_ERROR = "stage_error"    # an unexpected error; the class is logged
+STOPPED_NO_PROGRESS = "no_progress"    # a run stored nothing, so no handover
+
+
+def read_lead_websites_impl(session: Session, batch_id: uuid.UUID) -> dict:
+    """Open the website of every lead of this batch that has a domain, one
+    lead completely before the next.
+
+    Spec: docs/features/run-pipeline-v2-website-stage.md carries the
+    reasoning. In short: this stage changes no lead status and no `BatchStage`
+    (no migration), calls no model and sends nothing, and it reads no circuit
+    breaker because every fetch is to a DIFFERENT host through `safe_fetch`,
+    which has no breaker and no shared quota, so M-90 lands here as "store one
+    site's refusal and move to the next lead".
+
+    IT CANNOT FAIL THE BATCH, and that is enforced in two places, not stated.
+    Here: one lead's exception is caught, a failure mark is stored for it, and
+    a soft time limit hands over when this run stored anything. In the task:
+    it runs through `_run_stage(..., optional=True)`, which answers anything
+    else that escapes -- the time limit with nothing stored, an error outside
+    the per-lead `try` -- with `{"stopped": ...}` instead of a retry, so the
+    chain goes on to finalize. A batch FAILED here would leave its verified
+    leads unfinalized and stop the strategy being sourced (GAP-LV-18).
+
+    IT ALWAYS MAKES PROGRESS OR STOPS. A handover (`StageIncomplete`) is
+    raised only when this run stored at least one record, and every stored
+    record spends the batch's budget, so the handovers of one batch are
+    bounded by the budget. A lead whose `settle` raises gets a failure mark
+    (`lead_website.mark_unreadable`), so it is not selected again on the next
+    handover; when even the mark cannot be stored the run counts it, and a
+    run that stored nothing ends with `stopped: no_progress`.
+
+    WEBSITE PROBLEMS (docs/features/run-pipeline-v2-website-problems.md):
+    when `website_problems_enabled` is on, each lead is checked right after
+    its record is committed, over that stored record. Off by default; while
+    off the module is not imported and the result carries no key of it.
+    """
+    from app.services import lead_website, system_settings  # noqa: PLC0415
+
     batch = session.get(LeadBatch, batch_id)
+    if batch is None:
+        return {"skipped": "no_batch"}
+    if system_settings.get(session, "website_reader_enabled") is not True:
+        # Unchanged default (False): moving a paid, network-touching path into
+        # the click is an operator's decision, not a deploy's (M-81). The flag
+        # is settable in /admin/settings with no deploy.
+        return {"skipped": "disabled"}
+    defaults = system_settings.DEFAULTS
+    refresh_days = lead_website.whole_number(
+        system_settings.get(session, "website_reader_refresh_days"),
+        defaults["website_reader_refresh_days"][0])
+    budget = min(
+        lead_website.whole_number(
+            system_settings.get(session, lead_website.STAGE_BUDGET_SETTING),
+            defaults[lead_website.STAGE_BUDGET_SETTING][0]),
+        lead_website.STAGE_BUDGET_CEILING)
+    now = _heartbeat_now()
+    if budget <= 0:
+        # 0 is off: nothing fetched and no lead changed, but the run still
+        # says how many it left (the owner asked for EVERY website).
+        return {"skipped": "zero_budget",
+                **lead_website.batch_not_opened(session, batch_id, now=now,
+                                                refresh_days=refresh_days)}
+
+    # The budget is a bound on the BATCH, not on one run: a handover must not
+    # be able to spend it again. The leads that already hold a record carry
+    # the proof of what was spent, so no counter column is needed.
+    remaining = budget - lead_website.batch_opened_count(session, batch_id)
+    if remaining <= 0:
+        return {"read": 0, "ok": 0, "copied": 0, "errors": 0,
+                **lead_website.batch_not_opened(session, batch_id, now=now,
+                                                refresh_days=refresh_days)}
+    take = min(remaining, WEBSITE_CHUNK)
+    lead_ids = lead_website.batch_due_lead_ids(
+        session, batch_id, now=now, refresh_days=refresh_days, limit=take + 1)
+    more_after_chunk = remaining > take and len(lead_ids) > take
+    lead_ids = lead_ids[:take]
+
+    counts = {"read": 0, "ok": 0, "copied": 0, "errors": 0}
+    problems = _WebsiteProblems(session, batch, now, counts)
+    deadline = _clock() + settings.pipeline_step_timeout_seconds * WEBSITE_TIME_SHARE
+    stored = 0      # records committed by THIS run: what "progress" means here
+
+    def finish(stopped: str | None = None) -> dict:
+        if stopped:
+            counts["stopped"] = stopped
+        counts.update(lead_website.batch_not_opened(session, batch_id, now=now,
+                                                   refresh_days=refresh_days))
+        logger.info("website stage finished for batch %s: %s", batch_id, counts)
+        return counts
+
+    for index, lead_id in enumerate(lead_ids):
+        if index and _clock() >= deadline:
+            if not stored:
+                # Out of its time share with nothing stored: every lead so
+                # far failed and could not even be marked. A handover would
+                # select the same leads again, so the stage ends instead.
+                return finish(STOPPED_NO_PROGRESS)
+            # `after` is not needed: the stored record IS the cursor -- a
+            # settled lead no longer matches the query (M-92).
+            raise StageIncomplete(lead_id, counts)
+        try:
+            lead = session.get(Lead, lead_id)
+            if lead is None or lead.status is LeadStatus.DROPPED:
+                continue
+            outcome = lead_website.settle(session, lead, now=now,
+                                          refresh_days=refresh_days)
+            # The heartbeat, per lead: a long read must not read as stalled
+            # (M-107). Written explicitly -- `onupdate` does not fire when no
+            # column of the batch changed.
+            batch.updated_at = now
+            session.commit()
+            stored += 1
+        except SoftTimeLimitExceeded:
+            # Out of time mid-lead: nothing of this lead is stored and the
+            # leads before it are committed. With progress made the rest is
+            # handed to a fresh task; with none, the exception goes up to
+            # `_run_stage(optional=True)`, which ends the stage cleanly.
+            session.rollback()
+            if stored:
+                raise StageIncomplete(lead_id, counts) from None
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one site never stops a batch
+            session.rollback()
+            counts["errors"] += 1
+            # The class only: the text can quote a URL or a page (ERRORS.md §5).
+            logger.error("website stage: lead %s could not be settled (%s)",
+                         lead_id, type(exc).__name__)
+            stored += _mark_unreadable(session, batch, lead_id, now, counts)
+            continue
+        if outcome == "copied":
+            counts["copied"] += 1
+        else:
+            counts["read"] += 1
+            counts["ok"] += outcome == lead_website.OK
+        try:
+            problems.check(lead_id)
+        except SoftTimeLimitExceeded:
+            # This lead's record is committed, so there is progress to hand over.
+            raise StageIncomplete(lead_id, counts) from None
+    if more_after_chunk:
+        if not stored:
+            return finish(STOPPED_NO_PROGRESS)
+        raise StageIncomplete(lead_ids[-1] if lead_ids else batch_id, counts)
+    return finish()
+
+
+def _mark_unreadable(session: Session, batch: LeadBatch, lead_id, now: datetime,
+                     counts: dict) -> int:
+    """Store the reader's failure mark on a lead whose settle raised, in a
+    commit of its own. 1 when stored, 0 when even that failed (counted as
+    `unmarked`; the caller's no-progress rule is what bounds the stage then).
+    The soft time limit is not caught: it belongs to the caller's caller."""
+    from app.services import lead_website  # noqa: PLC0415
+
+    try:
+        lead = session.get(Lead, lead_id)
+        if lead is None or lead.status is LeadStatus.DROPPED:
+            return 0
+        lead_website.mark_unreadable(lead, now=now)
+        batch.updated_at = now
+        session.commit()
+        return 1
+    except SoftTimeLimitExceeded:
+        session.rollback()
+        raise
+    except Exception as exc:  # noqa: BLE001 -- counted, never raised
+        session.rollback()
+        counts["unmarked"] = counts.get("unmarked", 0) + 1
+        logger.error("website stage: lead %s could not be marked unreadable (%s)",
+                     lead_id, type(exc).__name__)
+        return 0
+
+
+class _WebsiteProblems:
+    """The website-problems check of the website stage, behind
+    `website_problems_enabled` (default False).
+
+    Off: no key is added to the stage's `counts`, `check` returns at once and
+    the module is never imported, so the stage's result and its work are what
+    they were before this existed. On: each lead is checked AFTER its website record is
+    committed, in a commit of its own, so a failed check can never lose the
+    record (and that lead is simply not checked this run: `problem_errors`).
+    It records dated `lead_evidence` rows and changes no status and no score
+    column. The owner is the batch's strategy's owner (R-C4); with no owner
+    nothing is checked.
+    """
+
+    def __init__(self, session: Session, batch: LeadBatch, now: datetime,
+                 counts: dict) -> None:
+        self.session, self.batch, self.now = session, batch, now
+        self.module = None
+        self.owner_id = None
+        self.counts = counts        # the stage's own dict, updated in place
+        try:
+            from app.services import system_settings  # noqa: PLC0415
+
+            if system_settings.get(session, "website_problems_enabled") is not True:
+                return
+            from app.db.models import Strategy as _Strategy  # noqa: PLC0415
+            from app.services import notifications, website_problems  # noqa: PLC0415
+
+            self.owner_id = notifications.owner_of_strategy(
+                session, session.get(_Strategy, batch.strategy_id))
+            if self.owner_id is None:
+                self.counts["problems_skipped"] = "no_owner"
+                return
+            self.module = website_problems
+            self.counts.update({"problems_checked": 0, "problems_new": 0,
+                                "problems_fixed": 0, "problem_errors": 0})
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- an optional step is off when unreadable
+            session.rollback()
+            self.module = None
+            self.counts["problems_skipped"] = "unreadable"
+            logger.error("website stage: website problems could not be switched on (%s)",
+                         type(exc).__name__)
+
+    def check(self, lead_id) -> None:
+        if self.module is None:
+            return
+        try:
+            lead = self.session.get(Lead, lead_id)
+            if lead is None or lead.status is LeadStatus.DROPPED:
+                return
+            found = self.module.check_lead(self.session, lead, now=self.now,
+                                           owner_user_id=self.owner_id, commit=False)
+            self.batch.updated_at = self.now
+            self.session.commit()
+        except SoftTimeLimitExceeded:
+            self.session.rollback()
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one lead's check never stops a batch
+            self.session.rollback()
+            self.counts["problem_errors"] += 1
+            logger.error("website stage: problems of lead %s could not be checked (%s)",
+                         lead_id, type(exc).__name__)
+            return
+        self.counts["problems_checked"] += 1
+        found = found if isinstance(found, dict) else {}
+        for key, name in (("new", "problems_new"), ("fixed", "problems_fixed")):
+            value = found.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                self.counts[name] += value
+
+
+def _status_counts(session: Session, batch_id: uuid.UUID) -> tuple[dict, int]:
     rows = session.execute(select(Lead.status).where(Lead.batch_id == batch_id)).scalars().all()
     summary = {status.value: 0 for status in LeadStatus}
     for s in rows:
         summary[s.value] += 1
+    return summary, len(rows)
+
+
+def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
+                             resume: bool = False) -> dict:
+    """Close the batch and score its leads. `resume=True` (a re-run of a
+    stopped batch) scores only leads that have no score yet and does NOT send
+    the lead_sourced webhook again: the batch's leads were already announced.
+
+    Run Pipeline v2 adds two optional steps, each behind a flag that defaults
+    to False and each through `_v2_step`, which cannot raise: pain freshness
+    BEFORE the batch is closed, the scoring gate (and its verifier) AFTER the
+    existing scoring. With both off each step only reads its own switch
+    (`enabled`) and answers `{"skipped": "disabled"}`: no lead is read or
+    written by it and `summary_json` has the same keys as before it existed.
+    """
+    batch = session.get(LeadBatch, batch_id)
+    pain = _v2_step(session, batch_id, "pain_freshness", record_pain_freshness_impl)
+    summary, total = _status_counts(session, batch_id)
     from app.services import lead_search_cursor  # noqa: PLC0415
 
     # The search position the source stage stored is kept: the next search
     # of the same criteria reads it from here.
     batch.summary_json = {**lead_search_cursor.carried(batch),
-                          "counts": summary, "total": len(rows)}
+                          "counts": summary, "total": total,
+                          **_v2_summary(PAIN_SUMMARY_KEY, pain)}
     batch.stage = BatchStage.FINALIZED
     session.commit()
     logger.info("batch %s finalized: %s", batch_id, batch.summary_json)
@@ -1192,9 +1465,270 @@ def finalize_lead_batch_impl(session: Session, batch_id: uuid.UUID, *,
         lead_scoring.score_batch(session, batch_id, only_unscored=resume)
     # score_batch logs its own outcome, with the eligible count and the reason
     # for a zero (app/services/lead_scoring.py score_batch).
+
+    # The scoring gate reads what the scorers above wrote, so it runs after
+    # them; and before the webhook and the standing enrolment, so a lead it
+    # drops is neither announced nor enrolled.
+    gate = _v2_step(session, batch_id, "scoring_gate",
+                    lambda s, b: apply_scoring_gate_impl(s, b, resume=resume))
+    if _v2_summary(GATE_SUMMARY_KEY, gate):
+        try:
+            # A NEW dict (a mutation inside a JSON column is not seen), with
+            # the status counts taken again: the gate may have dropped leads.
+            # `search_cursor` and every other key are carried (M-107).
+            summary, total = _status_counts(session, batch_id)
+            batch.summary_json = {**(batch.summary_json or {}),
+                                  "counts": summary, "total": total,
+                                  **_v2_summary(GATE_SUMMARY_KEY, gate)}
+            session.commit()
+        except Exception as exc:  # noqa: BLE001 -- the batch is already FINALIZED
+            session.rollback()
+            logger.error("batch %s: scoring-gate counts could not be stored (%s)",
+                         batch_id, type(exc).__name__)
     if not resume:
         _emit_lead_sourced(session, batch)
     return batch.summary_json
+
+
+# --------------------------------------------------------------------------
+# Run Pipeline v2: the optional steps of finalize
+# (docs/features/run-pipeline-v2-pain-freshness.md, -scoring-gate.md,
+#  -gate-verifier.md). Every one is OFF by default.
+#
+# v2 adds steps INSIDE existing tasks (website problems in the website stage;
+# pain freshness and the scoring gate with its verifier here), each behind a
+# system setting that defaults to False and each unable to fail a batch. No
+# task was added to the chain for them, so a deploy that overlaps an old and
+# a new worker cannot publish a task name the old one does not know (M-35).
+# (This note is here and not in the module docstring on purpose: lines added
+# at the top of this file move `path:line` citations the gap register holds.)
+# --------------------------------------------------------------------------
+
+#: Keys of `LeadBatch.summary_json`, present only when the step RAN.
+PAIN_SUMMARY_KEY = "pain_freshness"
+GATE_SUMMARY_KEY = "scoring_gate"
+
+#: `enrichment_json["dropped_reason"]` of a lead the scoring gate refused
+#: (owner decision 2026-12-13: a lead that fails the gate is dropped).
+#: Classified in lead_recovery.TERMINAL: re-running the email chain would pay
+#: the verifier again for the same verdict.
+GATE_DROP_REASON = "failed_scoring_gate"
+#: Where the status the lead held before that drop is kept, so the drop can
+#: be undone by whoever later builds a re-gate.
+GATE_DROPPED_FROM = "scoring_gate_dropped_from"
+#: The only statuses the gate may drop FROM: a lead whose email question is
+#: settled. A lead still waiting for its verdict (EMAIL_FOUND -- the verifier
+#: stopped, "resume the batch to verify them") would fail the email rule for a
+#: reason that is ours, not the lead's, so it is recorded and left.
+GATE_DROPPABLE = (LeadStatus.VERIFIED, LeadStatus.FLAGGED)
+
+
+def _v2_step(session: Session, batch_id: uuid.UUID, name: str, impl) -> dict:
+    """Run one optional v2 step of a stage. NEVER raises, the soft time limit
+    included: a step that fails or runs out of time is rolled back, logged by
+    its exception's class and answered as `{"stopped": ...}`, and the stage it
+    sits in goes on. That is what "cannot fail the batch" means for a step.
+
+    The spend guard's stop is not a failure and is not swallowed."""
+    from app.services import spend_guard  # noqa: PLC0415
+
+    try:
+        result = impl(session, batch_id)
+        return result if isinstance(result, dict) else {"result": result}
+    except spend_guard.MonthlySpendCapReached:
+        raise
+    except SoftTimeLimitExceeded:
+        session.rollback()
+        logger.error("batch %s: optional step %s ran out of time; the stage continues",
+                     batch_id, name)
+        return {"stopped": STOPPED_TIME_LIMIT}
+    except Exception as exc:  # noqa: BLE001 -- an optional step never fails a batch
+        session.rollback()
+        logger.error("batch %s: optional step %s failed (%s); the stage continues",
+                     batch_id, name, type(exc).__name__)
+        return {"stopped": STOPPED_STAGE_ERROR, "error_class": type(exc).__name__}
+
+
+def _v2_summary(key: str, result: dict) -> dict:
+    """What a step adds to the batch summary: nothing while it is switched
+    off (so the summary is byte-for-byte what it was), its counts otherwise."""
+    if not isinstance(result, dict) or result.get("skipped") == "disabled":
+        return {}
+    return {key: result}
+
+
+def _batch_owner_id(session: Session, batch: LeadBatch):
+    from app.db.models import Strategy as _Strategy  # noqa: PLC0415
+    from app.services import notifications  # noqa: PLC0415
+
+    return notifications.owner_of_strategy(session, session.get(_Strategy, batch.strategy_id))
+
+
+def record_pain_freshness_impl(session: Session, batch_id: uuid.UUID) -> dict:
+    """RECORD, for each lead of the batch that is not dropped, whether a
+    fresh, unsolved pain is on record (`Lead.pain_freshness_json`), and
+    return the batch's counts. `{"skipped": "disabled"}` and no work while
+    `pain_freshness_enabled` is off, which is the default.
+
+    IT CHANGES NO LEAD'S STATUS AND HOLDS NOTHING BACK. Owner decision
+    2026-12-13: a lead with NO recorded pain moves forward, so the
+    no-evidence policy passed is "advance". What a HELD-BACK lead (every pain
+    on record solved, stale or undated) should then do -- wait, be dropped,
+    be scored lower -- the owner has not said, so that verdict is recorded
+    and nothing acts on it. It must never become a status move to `dropped`
+    made here in passing: a held-back lead may have fresh evidence next run.
+
+    Two queries for the whole batch and one commit, so there is nothing to
+    hand over (M-92 is about a stage that makes a paid call per lead)."""
+    from app.services import pain_freshness  # noqa: PLC0415
+
+    if not pain_freshness.enabled(session):
+        return {"skipped": "disabled"}
+    batch = session.get(LeadBatch, batch_id)
+    if batch is None:
+        return {"skipped": "no_batch"}
+    owner_id = _batch_owner_id(session, batch)
+    if owner_id is None:
+        return {"skipped": "no_owner"}
+    leads = session.execute(
+        select(Lead).where(Lead.batch_id == batch_id, Lead.status != LeadStatus.DROPPED)
+        .order_by(Lead.created_at, Lead.id)
+    ).scalars().all()
+    now = _heartbeat_now()
+    policy = pain_freshness.POLICY_ADVANCE
+    selection = pain_freshness.select(session, leads, now=now, owner_user_id=owner_id,
+                                      no_evidence_policy=policy)
+    as_of = now.isoformat()
+    verdicts = {v.lead_id: v for v in (*selection.advance, *selection.hold_back)}
+    for lead in leads:
+        verdict = verdicts.get(lead.id)
+        if verdict is None:
+            continue        # not this owner's: counted under `not_owned`
+        lead.pain_freshness_json = {
+            "version": 1, "decision": verdict.decision, "reason": verdict.reason,
+            "no_evidence_policy": verdict.no_evidence_policy, "as_of": as_of,
+            "counts": dict(verdict.counts)}
+    batch.updated_at = now          # the heartbeat (M-107)
+    session.commit()
+    return {"as_of": as_of, "no_evidence_policy": selection.no_evidence_policy,
+            "acted_on": False, **selection.counts}
+
+
+def apply_scoring_gate_impl(session: Session, batch_id: uuid.UUID, *,
+                            resume: bool = False) -> dict:
+    """Score each surviving lead of the batch against the scoring gate, store
+    the breakdown, have the verifier check it when its own flag is on, and
+    DROP a lead whose final answer is a fail. `{"skipped": "disabled"}` and
+    no work while `scoring_gate_enabled` is off, which is the default.
+
+    THE DROP (owner decision 2026-12-13). Final answer = the verifier's
+    `passed` when the verifier ran for that lead, else the gate's own. A
+    failing lead in GATE_DROPPABLE is moved to DROPPED with
+    `dropped_reason = GATE_DROP_REASON`, its previous status kept beside it,
+    and any live enrolment stopped by the one rule every status writer uses
+    (`sequence_engine.stop_for_status`). Three kinds of failing lead are
+    RECORDED AND LEFT, each counted in `failed_not_dropped`: one whose email
+    is not settled yet; a call-only lead (it has no email by definition, so
+    an email-weighted gate would empty the call sheet); an imported customer
+    (a consent-only win-back list, not a cold lead).
+
+    ORDER. Every breakdown is stored and committed first; the verifier's
+    usage metering commits the session, so nothing unflushed may be pending
+    when it runs. Then one `verify_many` for the batch -- it caps its own
+    model calls -- with the FAILING breakdowns first, because those are the
+    leads about to be dropped and the cap should be spent on them. Then the
+    drops, one lead per commit. A run that stops before the drops has
+    recorded and dropped nothing; `resume=True` picks up leads that have no
+    breakdown, or (verifier on) no verification, yet.
+
+    The gate's threshold is the module's own and is not changed here. The
+    counts returned go into the batch summary so the number of leads PASSING
+    per batch is measurable (the owner's target is stated in passing leads).
+    """
+    from app.services import gate_verifier, scoring_gate  # noqa: PLC0415
+
+    if not scoring_gate.enabled(session):
+        return {"skipped": "disabled"}
+    from app.db.models import User  # noqa: PLC0415
+    from app.services import lead_status, sequence_engine  # noqa: PLC0415
+    from app.services.local_business import is_customer  # noqa: PLC0415
+
+    batch = session.get(LeadBatch, batch_id)
+    if batch is None:
+        return {"skipped": "no_batch"}
+    owner_id = _batch_owner_id(session, batch)
+    owner = session.get(User, owner_id) if owner_id is not None else None
+    if owner is None:
+        return {"skipped": "no_owner"}
+    verifier_on = gate_verifier.enabled(session)
+    now = _heartbeat_now()
+
+    lead_ids = session.execute(
+        select(Lead.id).where(Lead.batch_id == batch_id, Lead.status != LeadStatus.DROPPED)
+        .order_by(Lead.created_at, Lead.id)
+    ).scalars().all()
+    counts = {"evaluated": 0, "passed": 0, "failed": 0, "dropped": 0,
+              "failed_not_dropped": 0, "not_owned": 0, "verifier": verifier_on,
+              "drop_reason": GATE_DROP_REASON}
+    payloads: dict = {}
+    for lead_id in lead_ids:
+        lead = session.get(Lead, lead_id)
+        if lead is None:
+            continue
+        if resume and lead.scoring_gate_json is not None and (
+                not verifier_on or lead.gate_verification_json is not None):
+            continue        # already decided by an earlier run
+        result = scoring_gate.score_lead(session, lead_id, owner, now)
+        if result is None:
+            counts["not_owned"] += 1
+            continue
+        payload = result.to_json()
+        lead.scoring_gate_json = payload
+        payloads[lead_id] = payload
+    batch.updated_at = now
+    session.commit()
+    counts["evaluated"] = len(payloads)
+    if payloads:
+        counts["threshold"] = next(iter(payloads.values())).get("threshold")
+
+    final = {lead_id: payload.get("passed") is True for lead_id, payload in payloads.items()}
+    if verifier_on and payloads:
+        # Failing first (False sorts before True); the sort is stable, so the
+        # batch's own order is kept inside each half.
+        order = sorted(payloads, key=lambda lead_id: final[lead_id])
+        outcome = gate_verifier.verify_many(session, [payloads[i] for i in order],
+                                           user_id=owner.id)
+        for lead_id, verification in zip(order, outcome.results):
+            lead = session.get(Lead, lead_id)
+            if lead is None:
+                continue
+            lead.gate_verification_json = verification.to_json()
+            final[lead_id] = verification.passed is True
+        batch.updated_at = _heartbeat_now()
+        session.commit()
+        counts["verifier_counts"] = dict(outcome.counts)
+
+    for lead_id, passed in final.items():
+        if passed:
+            counts["passed"] += 1
+            continue
+        counts["failed"] += 1
+        lead = session.get(Lead, lead_id)
+        if (lead is None or lead.status not in GATE_DROPPABLE
+                or lead_status.is_call_only(lead) or is_customer(lead)):
+            counts["failed_not_dropped"] += 1
+            continue
+        previous = lead.status
+        lead.status = LeadStatus.DROPPED
+        lead.enrichment_json = {**(lead.enrichment_json or {}),
+                                "dropped_reason": GATE_DROP_REASON,
+                                GATE_DROPPED_FROM: previous.value}
+        sequence_engine.stop_for_status(session, lead, commit=False)
+        batch.updated_at = _heartbeat_now()
+        session.commit()
+        counts["dropped"] += 1
+    logger.info("batch %s scoring gate: %s", batch_id, counts)
+    return counts
 
 
 def _emit_lead_sourced(session: Session, batch: LeadBatch) -> None:
@@ -1299,7 +1833,16 @@ def _stage_may_run(session: Session, batch_id: uuid.UUID) -> bool:
     return batch is None or not lead_search_recovery.was_cleared(batch)
 
 
-def _run_stage(impl, batch_id: str, task) -> dict | int:
+def _run_stage(impl, batch_id: str, task, *, optional: bool = False) -> dict | int:
+    """Run one stage of the chain for a batch.
+
+    `optional=True` is for a stage whose failure must never cost the batch
+    (the website stage, and any v2 stage): an exception -- the soft time
+    limit included -- is rolled back, logged by its class and answered as
+    `{"stopped": ...}`. No retry is scheduled, `batch.error` is not written
+    and the batch is never set FAILED by it, so the chain goes on to finalize
+    with whatever the stage had already committed. `StageIncomplete` and the
+    spend guard's stop behave as for every stage."""
     from app.services import spend_guard  # noqa: PLC0415  (F07)
 
     session = SessionLocal()
@@ -1322,6 +1865,13 @@ def _run_stage(impl, batch_id: str, task) -> dict | int:
         raise  # not a failure: the task wrapper continues the stage
     except Exception as exc:
         session.rollback()
+        if optional:
+            stopped = (STOPPED_TIME_LIMIT if isinstance(exc, SoftTimeLimitExceeded)
+                       else STOPPED_STAGE_ERROR)
+            # The class only: the text can quote a URL or a page (ERRORS.md §5).
+            logger.error("optional lead stage stopped for batch %s (%s: %s); the chain "
+                         "continues", batch_id, stopped, type(exc).__name__)
+            return {"stopped": stopped, "error_class": type(exc).__name__}
         batch = session.get(LeadBatch, uuid.UUID(batch_id))
         exhausted = _retries_exhausted(task)
         if batch is not None:
@@ -1381,6 +1931,19 @@ def verify_emails(self, _prev=None, *, batch_id: str, after: str | None = None):
         # Hand the rest to a fresh task (fresh time limit, fresh retries).
         # replace() keeps the rest of the chain, so finalize still follows.
         raise self.replace(verify_emails.s(batch_id=batch_id, after=str(more.after)))
+
+
+@celery_app.task(name=WEBSITE_TASK_NAME, bind=True, max_retries=3)
+def read_lead_websites(self, _prev=None, *, batch_id: str):
+    """Open every lead's own website, one lead at a time. Handed over as
+    find_emails is: no cursor, because the stored record is the cursor -- a
+    lead already read no longer matches the query (M-92). `replace()` keeps
+    the rest of the chain, so finalize still follows."""
+    try:
+        # optional: this stage can never fail the batch (see the impl).
+        return _run_stage(read_lead_websites_impl, batch_id, self, optional=True)
+    except StageIncomplete:
+        raise self.replace(read_lead_websites.s(batch_id=batch_id))
 
 
 @celery_app.task(name="leadpilot.leads.finalize", bind=True, max_retries=3)
@@ -1504,13 +2067,26 @@ def start_recovery_chain(batch_id: str):
 
 
 def start_lead_chain(batch_id: str):
-    """Enqueue the full sourcing chain for a batch."""
+    """Enqueue the full sourcing chain for a batch.
+
+    The website stage sits AFTER verify and BEFORE finalize: the company
+    domain it needs is put on the lead by the find-emails stage, and finalize
+    is the stage that closes the batch and scores it, so reading the sites
+    before it keeps the batch open while the reading happens. It is a no-op
+    while `website_reader_enabled` is off, which is the default, so this
+    changes nothing about an existing deployment's run
+    (docs/features/run-pipeline-v2-website-stage.md).
+
+    The import, resume and recovery chains above are deliberately NOT changed
+    (R-C1): each finishes one stalled thing cheaply, and adding a network
+    stage to them is a separate decision."""
     return chain(
         source_leads.s(batch_id),
         enrich_leads.s(batch_id=batch_id),
         qualify_leads.s(batch_id=batch_id),
         find_missing_emails.s(batch_id=batch_id),
         verify_emails.s(batch_id=batch_id),
+        read_lead_websites.s(batch_id=batch_id),
         finalize_lead_batch.s(batch_id=batch_id),
     ).apply_async()
 
@@ -1851,6 +2427,13 @@ def _discover_for(session: Session, strategy_id: uuid.UUID, *, now=None) -> str:
         # None = not paced (no target, or the switch is off): the fixed size.
         paced = lead_target.paced_size(session, session.get(Strategy, strategy_id),
                                        now or datetime.now(timezone.utc))
+        if paced is not None:
+            # Run Pipeline v2, "find 3x the lead target": only for a strategy
+            # the monthly target ALREADY paces (so both switches agree), and
+            # only while lead_target_multiplier_enabled is on. Off -- the
+            # default -- returns `paced` untouched without reading anything.
+            paced = _multiplied_size(session, strategy_id, criteria, paced,
+                                     now or datetime.now(timezone.utc))
         if paced is not None and paced <= 0:
             outcome = DISCOVERY_TARGET_MET
             return outcome
@@ -1876,6 +2459,51 @@ def _discover_for(session: Session, strategy_id: uuid.UUID, *, now=None) -> str:
     finally:
         if outcome != DISCOVERY_STARTED:
             session.rollback()          # nothing was written; release the lock
+
+
+def _multiplied_size(session: Session, strategy_id: uuid.UUID, criteria, paced: int,
+                     now: datetime) -> int:
+    """`paced`, or -- when `lead_target_multiplier_enabled` is on -- what
+    `lead_target_multiplier.plan_for_run` asks for this run (three times the
+    monthly target from the free dataset, bounded by its own named ceilings).
+
+    The existing number is kept whenever the plan has nothing to say about
+    this strategy: the flag off, no target stored, no owner found, or the
+    criteria cannot name a source. A plan that answers 0 for a strategy WITH
+    a target (goal met, day's share met, no plan room, nothing in the
+    dataset) is returned as 0, which the caller reports as target met.
+    Reads only. Never raises: any failure keeps the existing number."""
+    from app.services import lead_target_multiplier  # noqa: PLC0415
+
+    try:
+        if not lead_target_multiplier.enabled(session):
+            return paced
+        from app.db.models import Strategy  # noqa: PLC0415
+        from app.services import business_dataset, notifications  # noqa: PLC0415
+
+        strategy = session.get(Strategy, strategy_id)
+        owner_id = notifications.owner_of_strategy(session, strategy)
+        if owner_id is None:
+            return paced
+        try:
+            source = business_dataset.choose_source(session, criteria)
+        except ValueError:
+            return paced        # the caller refuses these criteria itself
+        plan = lead_target_multiplier.plan_for_run(
+            session, strategy, now=now, owner_user_id=owner_id, source=source,
+            criteria=criteria)
+        if plan.reason in (lead_target_multiplier.FLAG_OFF, lead_target_multiplier.NO_TARGET,
+                           lead_target_multiplier.NOT_OWNER):
+            return paced
+        logger.info("lead target x%s for strategy %s: this_run=%s limited_by=%s reason=%s",
+                    plan.multiplier, strategy_id, plan.this_run, plan.limited_by, plan.reason)
+        return int(plan.this_run)
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the multiplier never stops sourcing
+        logger.error("lead target multiplier failed for strategy %s (%s); the paced size "
+                     "is used", strategy_id, type(exc).__name__)
+        return paced
 
 
 # --------------------------------------------------------------------------

@@ -16,7 +16,17 @@ import {
   canSourceLeads, contactableLeads, launchErrorMessage,
   sourceErrorMessage, sourcingProgress,
 } from "@/lib/leadOutreach";
+import { useStrategyChoice } from "@/components/strategy/useStrategyChoice";
+import type { StrategyRequirement } from "@/components/strategy/StrategyPicker";
 import type { StrategyOut } from "@/lib/api/types";
+
+/** What this card's button needs of a strategy: the same rule the card is
+ *  rendered by (canSourceLeads), not the pipeline run's. A lead search does
+ *  not need an active campaign, and this card never asked for one. */
+const SOURCE_REQUIREMENT: StrategyRequirement = {
+  canChoose: (s) => canSourceLeads(s.status),
+  needs: "Finding leads needs status verified.",
+};
 
 /** Two steps for a VERIFIED strategy: find leads, then email the verified ones.
  *  Nothing is sent from this panel until the person has read the list and
@@ -47,14 +57,29 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
     },
   });
 
+  // The button is labelled "Run Pipeline", so it asks which strategy first
+  // (run-pipeline-v2 P1.3; the owner's words: "I want this workflow in every
+  // Run Pipeline Button: when I click on Run Pipeline ask to select a
+  // strategy"). What it posts is unchanged: a lead search for the strategy
+  // confirmed in the chooser, which opens with this page's own marked.
   const source = useMutation({
-    mutationFn: () => sourceLeads(strategyId, DEFAULT_SOURCE_LEADS),
-    onSuccess: () => {
-      setStarted(true);
+    mutationFn: (chosen: StrategyOut) => sourceLeads(chosen.id, DEFAULT_SOURCE_LEADS),
+    onSuccess: (_batch, chosen) => {
+      // The progress line below is this page's strategy's; it only starts
+      // polling when that is the one the search was started for.
+      if (chosen.id === strategyId) setStarted(true);
       toast.success("Finding 200 qualified leads. This takes a few minutes.");
-      queryClient.invalidateQueries({ queryKey: ["strategy-leads", strategyId] });
+      queryClient.invalidateQueries({ queryKey: ["strategy-leads", chosen.id] });
     },
     onError: (err) => toast.error(sourceErrorMessage(err)),
+  });
+  const choice = useStrategyChoice({
+    preselectedId: strategyId,
+    title: "Which campaign should find leads?",
+    description: "Pick one campaign. Finding leads can spend provider credits, so "
+      + "nothing starts until you choose.",
+    requirement: SOURCE_REQUIREMENT,
+    onChosen: (chosen) => source.mutate(chosen),
   });
 
   const launch = useMutation({
@@ -106,10 +131,11 @@ export function OutreachPanel({ strategy }: { strategy: StrategyOut }) {
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={source.isPending}
-                    onClick={() => source.mutate()}>
+                    onClick={choice.ask}>
               {source.isPending ? "Starting..." : "Run Pipeline"}
             </Button>
           </div>
+          {choice.picker}
 
           {leads.length > 0 && (
             <div className="space-y-2">

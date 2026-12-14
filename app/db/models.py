@@ -1410,6 +1410,18 @@ class Lead(TimestampMixin, Base):
     first_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # --- migration 0135: Run Pipeline v2 records ----------------------------
+    # Each is written by exactly ONE lead stage and is its own column, not a
+    # key of `enrichment_json`, which the stages rewrite wholesale (MEMORY
+    # M-52). NULL = never evaluated: every row while the v2 flags are off.
+    # Derived from the person's data, so the lead-level erasure clears all
+    # three (app/services/account_erasure.py LEAD_ROW_SCRUB).
+    # scoring_gate.GateResult.to_json(): status, title, scores, dates, counts.
+    scoring_gate_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # gate_verifier.Verification.to_json() for that breakdown.
+    gate_verification_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # The pain-freshness verdict: decision, reason, policy, as_of, counts.
+    pain_freshness_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     strategy: Mapped["Strategy"] = relationship(back_populates="leads")
     batch: Mapped["LeadBatch | None"] = relationship(back_populates="leads")
@@ -7514,6 +7526,129 @@ class CallSheetItem(Base):
         Boolean, default=False, server_default=false(), nullable=False
     )
     phone_shown_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
+class PipelineRun(Base):
+    """One Run Pipeline, from the moment it is asked for
+    (docs/features/run-pipeline-v2-orchestrator.md).
+
+    The row is written and COMMITTED before the first stage does any work, so
+    a run has an id that later work can reference and a worker killed
+    mid-run (it has been killed for memory, MEMORY M-38) still leaves the
+    record that the run started. `status` is therefore `running` until
+    something finishes it; a run left `running` with no `finished_at` is a run
+    that died, not a run that is still going.
+
+    Holds no lead data: a strategy, who asked, when, and counts.
+    """
+
+    __tablename__ = "pipeline_runs"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    strategy_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # Who asked for the run. SET NULL, not CASCADE: this is an actor column,
+    # not the row's owner -- the strategy is (app/services/account_export.py
+    # OWNERSHIP) -- so erasing a member must not take the strategy's own
+    # history with them.
+    started_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    # running | completed | failed | cancelled (app/services/pipeline_stages/
+    # record.py STATUSES, whose lengths are asserted against this column).
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    # manual | schedule | connector | autopilot
+    trigger_source: Mapped[str] = mapped_column(String(20), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Per-stage counts. Never a lead's name, address or phone (R-S5).
+    summary_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class LeadEvidence(Base):
+    """One dated, sourced observation about one lead
+    (docs/features/run-pipeline-v2-lead-evidence.md).
+
+    Its own table, NOT a key inside `leads.enrichment_json`: the lead stages
+    rewrite that blob wholesale, so one stage's write erases another's
+    (MEMORY M-52), and the rule that would stop that is deferred (P0.5).
+
+    `observed_at` and `source` are the point of the table and are both NOT
+    NULL: an observation with no date cannot be told from a stale one, and one
+    with no source cannot be checked. `fixed_at` is how a problem that was
+    later put right stops counting as a live problem.
+    """
+
+    __tablename__ = "lead_evidence"
+    __table_args__ = (
+        # Re-recording the same observation from the same source on a later
+        # run is one row, not two.
+        UniqueConstraint("lead_id", "kind", "source", "observed_at",
+                         name="uq_lead_evidence_observation"),
+        Index("ix_lead_evidence_lead_observed", "lead_id", "observed_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # The run that recorded it, when a run did. SET NULL so a deleted run does
+    # not take the observation with it.
+    pipeline_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("pipeline_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    # What kind of thing was observed (app/services/lead_evidence.py KINDS).
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    # WHO says so: a named provider, "company_website", an operator.
+    source: Mapped[str] = mapped_column(String(60), nullable=False)
+    # WHERE in that source, if it can be pointed at: a URL, a record id.
+    source_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # WHEN the thing was observed to be true -- not when we wrote it down.
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # When the observed problem was seen to be put right, if it ever was.
+    fixed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detail_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class PipelineClaim(Base):
+    """A once-only claim: "this thing, for this scope, has been taken"
+    (app/services/pipeline_claims.py).
+
+    Written and COMMITTED before the thing it guards is done, so a worker
+    killed after a mail went out does not send it again (MEMORY M-110), and
+    UNIQUE so the database decides between two workers claiming at once.
+    `scope` names the kind of owner of the claim ("run", "strategy"),
+    `scope_id` is that owner's id as text, `key` is what was claimed
+    ("kickoff:owner", "weekly:3:manager"). No foreign key on purpose: one
+    column holds ids of different tables. Holds no personal data.
+    """
+
+    __tablename__ = "pipeline_claims"
+    __table_args__ = (
+        UniqueConstraint("scope", "scope_id", "key", name="uq_pipeline_claims_once"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    scope: Mapped[str] = mapped_column(String(40), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    key: Mapped[str] = mapped_column(String(60), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new

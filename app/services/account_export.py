@@ -160,6 +160,9 @@ OWNERSHIP: dict[str, list[str]] = {
     "autopilot_launches": ["strategy_id", "product_id", "user_id"],  # opt-in + state
     "lead_batches": ["strategy_id", "product_id", "user_id"],
     "leads": ["strategy_id", "product_id", "user_id"],
+    # Run Pipeline v2 (docs/features/run-pipeline-v2-orchestrator.md): one
+    # record per run -- when it started, who asked, how it ended, counts.
+    "pipeline_runs": ["strategy_id", "product_id", "user_id"],
     "reply_sentiment_weeks": ["strategy_id", "product_id", "user_id"],
     "research_steps": ["strategy_id", "product_id", "user_id"],
     "roi_snapshots": ["strategy_id", "product_id", "user_id"],
@@ -175,6 +178,9 @@ OWNERSHIP: dict[str, list[str]] = {
     "crm_lead_meta": ["lead_id", "strategy_id", "product_id", "user_id"],
     "crm_lead_tags": ["lead_id", "strategy_id", "product_id", "user_id"],
     "crm_notes": ["lead_id", "strategy_id", "product_id", "user_id"],
+    # Dated, sourced observations about the prospect
+    # (docs/features/run-pipeline-v2-lead-evidence.md).
+    "lead_evidence": ["lead_id", "strategy_id", "product_id", "user_id"],
     "displacement_alerts": ["lead_id", "strategy_id", "product_id", "user_id"],
     "inbound_replies": ["lead_id", "strategy_id", "product_id", "user_id"],
     "meeting_outcomes": ["lead_id", "strategy_id", "product_id", "user_id"],
@@ -230,6 +236,9 @@ EXCLUDED: dict[str, str] = {
     "oauth_clients": ("connector OAuth client registrations (RFC 7591): anonymous, no "
                       "owner column; the person is bound at consent, in "
                       "oauth_authorization_codes and auth_sessions"),
+    "pipeline_claims": ("Run Pipeline v2 once-only markers (a run or strategy id as "
+                        "text and a short key such as kickoff:owner); no owner "
+                        "column, no foreign key, nothing personal"),
     "voice_clone_deletions": ("voice twin: provider voice ids still to be deleted at "
                               "ElevenLabs after an erasure; no owner column, nothing "
                               "personal"),

@@ -6,8 +6,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listStrategies } from "@/lib/api/strategies";
 import { useCampaign, useSequences } from "@/lib/api/hooks";
 import { pauseCampaign, resumeCampaign } from "@/lib/api/campaigns";
-import { type PipelineRunRow, type PipelineRunStrategy, rowFromError, rowFromResult,
-         runPipeline } from "@/lib/api/pipelineRun";
+import { type PipelineRunRow, type PipelineRunStrategy,
+         runChosenStrategy } from "@/lib/api/pipelineRun";
+import { useStrategyChoice } from "@/components/strategy/useStrategyChoice";
 import type { SequenceOut, StrategyOut } from "@/lib/api/types";
 import { AsyncState } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -115,25 +116,34 @@ function SequencesPanel({ strategyId, strategy }: {
   // words it (refused / rate limited / failed included). One call, never
   // retried: the route allows 5 an hour and a call can start paid sourcing.
   const [runResult, setRunResult] = useState<{ strategyId: string; row: PipelineRunRow } | null>(null);
-  const target: PipelineRunStrategy = strategy ?? { id: strategyId };
-  // The button opens RunPipelineModal ("Verified leads first"); its Run calls this.
-  const [askRun, setAskRun] = useState(false);
+  // P1.3 (the owner's words: "I want this workflow in every Run Pipeline
+  // Button: when I click on Run Pipeline ask to select a strategy"). The
+  // button opens the strategy chooser with THIS strategy marked; the one
+  // confirmed there is handed to RunPipelineModal ("Verified leads first"),
+  // and its Run makes the call. `strategy` (the page's own row) is no longer
+  // a run target by itself: only what the chooser handed back is.
+  const [runFor, setRunFor] = useState<PipelineRunStrategy | null>(null);
+  const choice = useStrategyChoice({
+    preselectedId: strategyId,
+    onChosen: (chosen) => setRunFor(chosen),
+  });
   const { mutate: runNow, isPending: isRunning } = useMutation({
-    mutationFn: async ({ verifiedLeadsFirst, source }: { verifiedLeadsFirst: boolean; source?: string }): Promise<PipelineRunRow> => {
-      try {
-        return rowFromResult(target,
-          await runPipeline(strategyId, { verifiedLeadsFirst, source }));
-      } catch (err) {
-        return rowFromError(target, err);
-      }
-    },
+    mutationFn: ({ target, verifiedLeadsFirst, source }: {
+      target: PipelineRunStrategy; verifiedLeadsFirst: boolean; source?: string;
+    }): Promise<PipelineRunRow> =>
+      runChosenStrategy(target, { verifiedLeadsFirst, source }),
     onSuccess: (row) => {
-      setRunResult({ strategyId, row });
-      toast(row.text, row.state === "done" ? "success"
+      setRunResult({ strategyId: row.strategyId, row });
+      // Named when it is not the strategy this tab is showing: its result
+      // row is not shown here (below), so the toast is where it is said.
+      toast(row.strategyId === strategyId ? row.text : `${row.name}: ${row.text}`,
+        row.state === "done" ? "success"
         : row.state === "failed" ? "error" : "info");
       qc.invalidateQueries({ queryKey: ["sequences"] });
       qc.invalidateQueries({ queryKey: ["campaign"] });
     },
+    // runChosenStrategy only throws when it was handed no strategy.
+    onError: (err) => toast(err instanceof Error ? err.message : "Nothing was run.", "error"),
   });
   // A result belongs to the strategy it was run for, not to whichever one is
   // selected afterwards.
@@ -146,11 +156,16 @@ function SequencesPanel({ strategyId, strategy }: {
   const [enrolling, setEnrolling] = useState<SequenceOut | null>(null);
   return (
     <>
-      {askRun && (
+      {choice.picker}
+      {runFor && (
         <RunPipelineModal
-          strategyId={strategyId}
-          onClose={() => setAskRun(false)}
-          onRun={(verifiedFirst, source) => { setAskRun(false); runNow({ verifiedLeadsFirst: verifiedFirst, source }); }}
+          strategyId={runFor.id}
+          onClose={() => setRunFor(null)}
+          onRun={(verifiedFirst, source) => {
+            const target = runFor;
+            setRunFor(null);
+            runNow({ target, verifiedLeadsFirst: verifiedFirst, source });
+          }}
         />
       )}
       {enrolling && (
@@ -208,7 +223,7 @@ function SequencesPanel({ strategyId, strategy }: {
             strategyId={strategyId}
             sequence={seq}
             isRunning={isRunning}
-            onRun={() => setAskRun(true)}
+            onRun={choice.ask}
             onEnroll={() => setEnrolling(seq)}
             onDelete={() => setDeleting(seq)}
           />

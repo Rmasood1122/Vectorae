@@ -48,6 +48,8 @@ and write below is scoped by `strategy.id`.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -89,6 +91,9 @@ SPEND_REFUSED = "spend_guard_refused"
 AUTOPILOT_SOURCES = "autopilot_sources"
 PUBLISH_FAILED = "publish_failed"
 FORECAST_NOT_LINKED = "forecast_not_linked"
+#: Run Pipeline v2, only while `lead_target_multiplier_enabled` is on: this
+#: month's lead target (times its multiplier) is already sourced.
+LEAD_TARGET_MET = "lead_target_met"
 
 #: Verified leads first, and some are waiting: no search, on purpose.
 VERIFIED_WAITING = "verified_leads_waiting"
@@ -109,6 +114,8 @@ _SOURCING_TEXT = {
     NO_ICP: ("This strategy has no lead-search criteria on record yet, so no search was "
              "started. Use Find leads once; Run Pipeline reuses those criteria."),
     OWNER_NOT_FOUND: "The account that owns this strategy was not found.",
+    LEAD_TARGET_MET: ("This month's lead target for this strategy is already sourced, so "
+                      "no new lead search was started."),
     VERIFIED_WAITING: ("Verified leads in this strategy have not been contacted yet, so no "
                        "new lead search was started (verified leads first)."),
 }
@@ -414,6 +421,16 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
     if owner is None:
         return _sourcing(REFUSED, OWNER_NOT_FOUND)
     requested = lead_target.per_run(db)
+    # Run Pipeline v2, "find 3x the lead target": while
+    # lead_target_multiplier_enabled is OFF (the default) this is one flag
+    # read and `requested` is untouched. On, for a strategy with a monthly
+    # target, the run asks for the plan's `this_run`, so the forecast below
+    # sees the real size; a plan that asks for nothing is refused here.
+    multiplied = _multiplied_request(db, strategy, owner, criteria, now)
+    if multiplied is not None:
+        if multiplied <= 0:
+            return _sourcing(REFUSED, LEAD_TARGET_MET)
+        requested = multiplied
     try:
         # F07, as the Find-leads button and Autopilot: refused before a batch exists.
         forecast = spend_guard_api.guard_enrichment_run(db, owner, strategy, requested)
@@ -464,6 +481,41 @@ def _decide_sourcing(db: Session, strategy: Strategy, errors: list[str],
         return _sourcing(STARTED, FORECAST_NOT_LINKED, batch_id=batch_id,
                          requested=requested)
     return _sourcing(STARTED, batch_id=batch_id, requested=requested)
+
+
+def _multiplied_request(db: Session, strategy: Strategy, owner: User, criteria,
+                        now: datetime) -> int | None:
+    """What `lead_target_multiplier.plan_for_run` asks for this click, or None
+    to keep the number the click uses today.
+
+    None whenever the 3x layer has nothing to say: its flag is off, monthly
+    targets are off (the top-up is gated on that switch, so the two must
+    agree), the strategy has no target, or the criteria name no source. A
+    number -- 0 included -- only for a strategy with a target. Reads only and
+    never raises: any failure keeps today's number."""
+    from app.services import business_dataset, lead_target_multiplier  # noqa: PLC0415
+
+    try:
+        if not lead_target_multiplier.enabled(db) or not lead_target.enabled(db):
+            return None
+        try:
+            source = business_dataset.choose_source(db, criteria)
+        except ValueError:
+            return None         # refused as NO_ICP a few lines below
+        plan = lead_target_multiplier.plan_for_run(
+            db, strategy, now=now, owner_user_id=owner.id, source=source,
+            criteria=criteria)
+        if plan.reason in (lead_target_multiplier.FLAG_OFF, lead_target_multiplier.NO_TARGET,
+                           lead_target_multiplier.NOT_OWNER):
+            return None
+        logger.info("pipeline_run lead_target_multiplier strategy=%s this_run=%s "
+                    "limited_by=%s reason=%s", strategy.id, plan.this_run,
+                    plan.limited_by, plan.reason)
+        return int(plan.this_run)
+    except Exception as exc:  # noqa: BLE001 -- the multiplier never stops a click
+        logger.error("pipeline_run lead_target_multiplier_failed strategy=%s error_type=%s",
+                     strategy.id, type(exc).__name__)
+        return None
 
 
 def verified_waiting(db: Session, strategy: Strategy) -> int:
@@ -620,9 +672,159 @@ def _enrollment_text(outcome: dict | None) -> str | None:
             or f"Nobody was enrolled ({code.replace('_', ' ')}).")
 
 
+# --------------------------------------------------------------------------
+# Run Pipeline v2: the run record and the kickoff notice
+# (docs/features/run-pipeline-v2-orchestrator.md, run-pipeline-v2-run-notice.md)
+# --------------------------------------------------------------------------
+#: The two switches that make a run leave a record. Both default to False;
+#: while both are off `run` is `_run_steps` and nothing below is entered.
+NOTICE_FLAG = "run_notice_enabled"
+DIGEST_FLAG = "run_weekly_digest_enabled"
+
+#: How this run was asked for (`pipeline_runs.trigger_source`). A context
+#: variable rather than an argument of `run`, so the three entry points say
+#: it without changing the call every caller and test already makes.
+_TRIGGER: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "pipeline_run_trigger", default="manual")
+
+#: What of a run's result is kept on its record: codes and counts only, never
+#: a sentence (a sentence can quote a provider), a name or an address (R-S5).
+_SUMMARY_KEYS = ("sourcing", "sourcing_reason", "sourcing_requested_leads", "autopilot",
+                 "messages_dispatched_now", "messages_held_for_next_sweep",
+                 "verified_waiting", "nothing_happened", "ok")
+
+
+@contextlib.contextmanager
+def triggered_by(trigger: str):
+    """Name what asked for the run(s) started inside the block: one of
+    `pipeline_stages.record.TRIGGERS`. Read only when a record is written."""
+    token = _TRIGGER.set(trigger)
+    try:
+        yield
+    finally:
+        _TRIGGER.reset(token)
+
+
+def _flag(db: Session, key: str) -> bool:
+    """A v2 switch, read defensively: only a stored `true` is on (M-82)."""
+    from app.services import system_settings  # noqa: PLC0415
+
+    try:
+        return system_settings.get(db, key) is True
+    except Exception:  # noqa: BLE001 -- unreadable means off
+        return False
+
+
+def _record_summary(result: dict) -> dict:
+    summary = {key: result.get(key) for key in _SUMMARY_KEYS}
+    summary["enrolled"] = int((result.get("enrollment") or {}).get("enrolled") or 0)
+    summary["errors"] = list(result.get("errors") or [])
+    return summary
+
+
+def _record_start(db: Session, strategy: Strategy, user: User, now: datetime | None):
+    """The run's record, committed before any stage (M-110), or None when
+    both switches are off or the record could not be written. Never raises:
+    a run is never refused for want of its record."""
+    if not (_flag(db, NOTICE_FLAG) or _flag(db, DIGEST_FLAG)):
+        return None
+    from app.services.pipeline_stages import record  # noqa: PLC0415
+
+    try:
+        return record.start(db, strategy.id, user, trigger=_TRIGGER.get(),
+                            now=_aware(now) if now is not None else None)
+    except Exception as exc:  # noqa: BLE001 -- the run goes on without a record
+        db.rollback()
+        logger.error("pipeline_run record_start_failed strategy=%s error_type=%s",
+                     strategy.id, type(exc).__name__)
+        return None
+
+
+def _record_finish(db: Session, run_row, status: str, *, summary: dict | None = None,
+                   error: str | None = None) -> None:
+    """Close the record. Never raises."""
+    from app.services.pipeline_stages import record  # noqa: PLC0415
+
+    try:
+        record.finish(db, run_row, status, summary=summary, error=error)
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.error("pipeline_run record_finish_failed run=%s error_type=%s",
+                     getattr(run_row, "id", None), type(exc).__name__)
+
+
+def _kickoff(db: Session, strategy: Strategy, user: User, run_id, started_at, trigger: str,
+             result: dict) -> None:
+    """The kickoff mails for a recorded run: the owner and every manager, the
+    owner alone when there is no manager (run_notice.send_kickoff). Each
+    reader's slot is claimed in `pipeline_claims` under the run before their
+    mail is handed over, so a repeat for the same run mails nobody twice.
+    Never raises, and never changes the run's result."""
+    try:
+        if not _flag(db, NOTICE_FLAG):
+            return
+        from app.services import pipeline_claims, run_notice  # noqa: PLC0415
+
+        claim, release = pipeline_claims.for_run(db)
+        run_notice.send_kickoff(db, strategy, run_id=run_id, started_at=started_at,
+                                started_by=user, trigger=trigger, result=result,
+                                enabled=True, claim=claim, release=release)
+    except Exception as exc:  # noqa: BLE001 -- a notice must never fail a run
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.error("pipeline_run kickoff_failed strategy=%s run=%s error_type=%s",
+                     strategy.id, run_id, type(exc).__name__)
+
+
 def run(db: Session, strategy: Strategy, user: User, *, now: datetime | None = None,
         enqueue=None, verified_leads_first: bool = False,
         source_requested: str | None = None) -> dict:
+    """Run the pipeline for ONE strategy and report every step (`_run_steps`
+    has the contract). The one entry point of the route, both connector tools
+    and the daily schedule, so what follows cannot differ between them (M-93).
+
+    RUN PIPELINE v2, OFF BY DEFAULT. While `run_notice_enabled` and
+    `run_weekly_digest_enabled` are both off this is `_run_steps` and nothing
+    else: no row, no commit, no key in the result. With either on, the run is
+    recorded in `pipeline_runs` BEFORE any step (M-110), closed afterwards --
+    `failed` when a step failed or the run raised -- and the result gains
+    `run_id`. With `run_notice_enabled` on, the kickoff mails are then sent.
+    A record or a mail that fails is logged and never fails the run."""
+    run_row = _record_start(db, strategy, user, now)
+    if run_row is None:
+        return _run_steps(db, strategy, user, now=now, enqueue=enqueue,
+                          verified_leads_first=verified_leads_first,
+                          source_requested=source_requested)
+    from app.services.pipeline_stages import record  # noqa: PLC0415
+
+    run_id, started_at, trigger = run_row.id, run_row.started_at, run_row.trigger_source
+    try:
+        result = _run_steps(db, strategy, user, now=now, enqueue=enqueue,
+                            verified_leads_first=verified_leads_first,
+                            source_requested=source_requested)
+    except BaseException as exc:
+        # The raise is the caller's (a ComplianceError is never swallowed,
+        # R-L6). The record says the run ended; the type only, never the text.
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        _record_finish(db, run_row, record.FAILED, error=f"raised: {type(exc).__name__}")
+        raise
+    result["run_id"] = str(run_id)
+    errors = list(result.get("errors") or [])
+    _record_finish(db, run_row, record.FAILED if errors else record.COMPLETED,
+                   summary=_record_summary(result),
+                   error=("steps failed: " + ", ".join(errors)) if errors else None)
+    _kickoff(db, strategy, user, run_id, started_at, trigger, result)
+    return result
+
+
+def _run_steps(db: Session, strategy: Strategy, user: User, *, now: datetime | None = None,
+               enqueue=None, verified_leads_first: bool = False,
+               source_requested: str | None = None) -> dict:
     """Run the pipeline for ONE strategy and report every step.
 
     `strategy` is already ownership-checked and has passed `refusal`; `user`

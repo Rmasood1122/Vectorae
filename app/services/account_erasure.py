@@ -171,6 +171,11 @@ DELETED: frozenset[str] = frozenset({
     # when account_export began exporting it.
     "custom_smtp_accounts",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
+    # Run Pipeline v2: the run records and the dated evidence recorded about
+    # each prospect (docs/features/run-pipeline-v2-orchestrator.md,
+    # docs/features/run-pipeline-v2-lead-evidence.md). Operational and
+    # personal; no legal retention asks for either.
+    "pipeline_runs", "lead_evidence",
     "linkedin_connection_matches", "linkedin_connections", "linkedin_imports",
     "linkedin_network_messages",
     # L0/L3 (0097): the user's task queue and consent rows go with the
@@ -706,9 +711,31 @@ LEAD_SCRUB: dict[str, dict | str] = {
     # suppression-list entry and the consent-ledger erasure event written by
     # the same request; a second copy of the number here adds no protection.
     "whatsapp_optins": {"phone": ERASED_TEXT, "evidence": None, "consent_text": None},
+    # Every observation recorded about the person, whatever it was and
+    # whoever said it (docs/features/run-pipeline-v2-lead-evidence.md). Not
+    # scrubbed column by column: the row IS the observation, and nothing
+    # counts them.
+    "lead_evidence": DELETE,
     "crm_notes": DELETE,                  # free text about the person; no counts read it
     "displacement_alerts": DELETE,        # a post excerpt and a drafted DM to the person
     "crm_custom_field_values": DELETE,    # values typed about the person
+}
+
+
+#: Columns of the LEAD'S OWN ROW that the lead-level erasure clears here
+#: (migration 0135, Run Pipeline v2): the scoring-gate breakdown, the
+#: verifier's answer and the pain-freshness verdict. Each is derived from the
+#: person's data -- a job title, an email status, scores, what was observed
+#: about them -- so it goes with the rest, as the scores do. The route
+#: (app/api/leads.py) clears the row's older columns itself; these are
+#: cleared by erase_lead_correspondence, which that route calls, so the list
+#: of what a v2 stage stores and the list of what an erasure clears sit in
+#: files that change together. A new v2 record column on `leads` belongs here.
+#: Not part of LEAD_SCRUB: that dict is keyed by tables that hang off a lead.
+LEAD_ROW_SCRUB: dict[str, None] = {
+    "scoring_gate_json": None,
+    "gate_verification_json": None,
+    "pain_freshness_json": None,
 }
 
 
@@ -790,6 +817,9 @@ def erase_lead_correspondence(db: Session, lead_id: uuid.UUID,
         else:
             counts[name] = db.execute(update(table).where(where).values(action)
                                       .execution_options(synchronize_session=False)).rowcount or 0
+    leads = _table("leads")
+    db.execute(update(leads).where(leads.c.id == lead_id).values(LEAD_ROW_SCRUB)
+               .execution_options(synchronize_session=False))
     # A plan to come back to the person later is cancelled, not just blanked.
     db.execute(update(ReengagementPlan)
                .where(ReengagementPlan.lead_id == lead_id,

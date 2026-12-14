@@ -597,6 +597,14 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                                      "one hourly run. 0 = none."),
     "website_reader_refresh_days": (30, "Days before a lead's website is read "
                                     "again. 0 = read once, never again."),
+    # The same reader as a stage of the lead run
+    # (docs/features/run-pipeline-v2-website-stage.md). Gated by
+    # website_reader_enabled above, so this bounds the stage rather than
+    # switching it on: the stage reads nothing while the reader is off.
+    "website_stage_fetch_budget": (100, "Most leads of one lead batch whose "
+                                   "website the run opens. 0 = open none; the "
+                                   "run then reports every lead it did not "
+                                   "open and changes no lead."),
     # Monthly lead target (docs/features/monthly-lead-target.md). OFF by
     # default: while off a strategy's stored target paces nothing and lead
     # sourcing runs at its fixed size, as before.
@@ -608,6 +616,67 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "lead_target_max_leads_per_run": (50, "Most leads one paced lead search "
                                       "asks for. Refused above "
                                       "leads_max_per_run. 0 = none."),
+    # ----------------------------------------------------------------------
+    # Run Pipeline v2 (docs/features/run-pipeline-v2-*.md). EVERY ONE IS OFF.
+    # The owner's instruction was "Build it But turn off in Production": each
+    # key below switches on one module that was built as a library, and with
+    # all of them at their default the product behaves exactly as it did
+    # before they existed. tests/test_run_pipeline_v2_flags.py pins every
+    # default; flipping one is a reviewed change, not configuration (M-81).
+    # Each key is the one its module names in its own FLAG constant.
+    # -- lead chain (app/workers/lead_tasks.py) --
+    "website_problems_enabled": (False, "Run Pipeline v2: after a lead's "
+                                 "website is read, record dated website "
+                                 "problems as evidence. Needs the website "
+                                 "reader on. Changes no score and no status."),
+    "pain_freshness_enabled": (False, "Run Pipeline v2: before a lead batch "
+                               "is closed, record for each lead whether a "
+                               "fresh, unsolved pain is on record. Records "
+                               "only: no lead is held, dropped or moved."),
+    "scoring_gate_enabled": (False, "Run Pipeline v2: after scoring, record "
+                             "the rule-by-rule gate breakdown on each lead. "
+                             "Records only: no lead is held or dropped."),
+    "gate_verifier_enabled": (False, "Run Pipeline v2: have a model check "
+                              "each gate breakdown (at most 50 model calls a "
+                              "batch). Needs the scoring gate on. Records "
+                              "only."),
+    "lead_target_multiplier_enabled": (False, "Run Pipeline v2: source three "
+                                       "times a strategy's monthly lead target "
+                                       "from the free dataset. Needs monthly "
+                                       "lead targets on. Triples sourcing for "
+                                       "a strategy that has a target."),
+    "job_posts_enabled": (False, "Run Pipeline v2: read dated job posts as "
+                          "evidence. NOT WIRED: no stage reads this yet, so "
+                          "switching it on changes nothing."),
+    "domain_search_enabled": (False, "Run Pipeline v2: look up a website for "
+                              "leads that have none, inside a monthly budget. "
+                              "NOT WIRED: no stage reads this yet, so "
+                              "switching it on changes nothing."),
+    # -- send side, replies, reports (wired by the second integration) --
+    "lead_send_slot_model_enabled": (False, "Run Pipeline v2: let a model "
+                                     "propose each lead's send time inside "
+                                     "the existing send windows."),
+    "reply_draft_scoring_enabled": (False, "Run Pipeline v2: score a Reply "
+                                    "Copilot draft before a person sees it. "
+                                    "Approves and sends nothing."),
+    "run_notice_enabled": (False, "Run Pipeline v2: email the account's own "
+                           "people when a Run Pipeline starts."),
+    "run_weekly_digest_enabled": (False, "Run Pipeline v2: email the "
+                                  "account's own people a weekly update for "
+                                  "a run."),
+    "send_health_enabled": (False, "Run Pipeline v2: weekly send-volume "
+                            "health report per strategy."),
+    "send_health_rca_model_enabled": (False, "Run Pipeline v2: let a model "
+                                      "word the send-health report's summary "
+                                      "(numbers are checked against the "
+                                      "facts)."),
+    "audit_panel_enabled": (False, "Run Pipeline v2: audit each sending "
+                            "strategy every three days and email the report "
+                            "to its managers (the owner when there is none). "
+                            "It may PAUSE a campaign by itself; every other "
+                            "action is only proposed."),
+    "audit_panel_model_enabled": (False, "Run Pipeline v2: let a model reword "
+                                  "the audit panel's findings."),
 }
 
 #: Whole-number settings with a ceiling of their own: the name of the

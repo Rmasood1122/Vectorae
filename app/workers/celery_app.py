@@ -110,6 +110,9 @@ celery_app = Celery(
         # strategy at the local time its owner chose
         # (app/services/pipeline_schedule.py).
         "app.workers.pipeline_schedule_tasks",
+        # Run Pipeline v2 reports (weekly update, send health, strategy
+        # audit): daily; each does nothing while its own switch is off.
+        "app.workers.run_report_tasks",
     ],
 )
 
@@ -213,6 +216,8 @@ celery_app.conf.task_routes = {
     "app.workers.spend_guard_tasks.*": {"queue": "default"},
     # Feature A2: short per-account database work.
     "app.workers.audit_tasks.*": {"queue": "default"},
+    # Run Pipeline v2 reports: short database work and a few service mails.
+    "app.workers.run_report_tasks.*": {"queue": "default"},
     # Feature A4: may re-channel a scheduled send -- runs beside the sends.
     "app.workers.channel_tasks.*": {"queue": "outreach"},
     # Feature A5: scoring over outcomes, like the other learning sweeps.
@@ -660,5 +665,29 @@ celery_app.conf.beat_schedule = {
     "lead-target-top-up": {
         "task": "leadpilot.leads.lead_target_top_up",
         "schedule": _hourly(),
+    },
+    # Run Pipeline v2 reports (app/workers/run_report_tasks.py). Daily, each
+    # in the first minutes of a burst so the database is woken with the other
+    # sweeps. Every entry always exists; each task returns `disabled` after
+    # one settings read while its own switch is off, which is the default.
+    # A once-only claim per strategy means a second run the same day, or two
+    # beats in a deploy overlap (M-37), mails nobody twice.
+    #   weekly update   -- run_weekly_digest_enabled
+    "run-weekly-digest": {
+        "task": "app.workers.run_report_tasks.weekly_run_digest",
+        "schedule": crontab(hour=12, minute=2),
+    },
+    #   send health     -- send_health_enabled. Daily, but one report per
+    #   strategy per finished ISO week: the first sweep of the week does it
+    #   and the later ones find the claim taken. A report, never a send gate.
+    "send-health-report": {
+        "task": "app.workers.run_report_tasks.send_health_report",
+        "schedule": crontab(hour=12, minute=3),
+    },
+    #   strategy audit  -- audit_panel_enabled. Daily; each strategy is
+    #   audited when its last audit is three or more days old.
+    "strategy-audit-panel": {
+        "task": "app.workers.run_report_tasks.strategy_audit_panel",
+        "schedule": crontab(hour=12, minute=32),
     },
 }
