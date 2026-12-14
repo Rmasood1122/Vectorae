@@ -143,7 +143,7 @@ non-GET request automatically unless ERRORS.md marks its error code retryable.
 | `POST /webhooks/calendly` | `Calendly-Webhook-Signature` + timestamp tolerance | insert-first (same pattern) |
 | `POST /webhooks/stripe` | `Stripe-Signature` (`stripe_billing.verify_webhook`) | see `app/api/billing.py` |
 | `POST /webhooks/hubspot`, `/webhooks/salesforce` | relay HMAC with timestamp (`verify_relay_signature`) | see `app/api/crm_integrations.py` |
-| `POST /webhooks/vapi`, `/webhooks/vapi/inbound`, `/webhooks/elevenlabs` | HMAC / static secret (`app/api/calls.py:319-334`) | see handler |
+| `POST /webhooks/vapi`, `/webhooks/vapi/inbound`, `/webhooks/elevenlabs` | HMAC / static secret (`app/api/calls.py:238-253`) | see handler |
 | `POST /webhooks/recall` | Svix signature; **closed** (503) with no secret | see handler |
 | `POST /meetings/{meeting_id}/transcript` | HMAC with `MEETING_RECORDING_WEBHOOK_SECRET`; 503 when unset | append-only chunks |
 

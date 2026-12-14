@@ -60,6 +60,9 @@ OWNERSHIP: dict[str, list[str]] = {
     # sheet was mailed for and which leads were listed. Counts and dates only.
     "call_sheet_runs": ["owner_id"],
     "call_sheet_items": ["owner_id"],
+    # Automatic dialler (docs/features/auto-dialler.md): which leads it took
+    # and how each claim ended. Ids, a status and timestamps only.
+    "auto_dial_claims": ["owner_id"],
     # Connector consent: which client was approved, when, for which scopes
     # (the code itself is a one-way hash and never exported).
     "oauth_authorization_codes": ["user_id"],

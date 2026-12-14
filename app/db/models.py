@@ -7536,6 +7536,50 @@ class CallSheetItem(Base):
     phone_shown_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
 
+class AutoDialClaim(Base):
+    """The automatic dialler's claim on one lead
+    (docs/features/auto-dialler.md, migration 0137).
+
+    Written and COMMITTED before the provider is asked to dial, so a worker
+    killed mid-sweep leaves the record that this lead was taken and the next
+    sweep does not dial it again (MEMORY M-110). `lead_id` is unique: two
+    sweeps running at once (two beats overlap during a deploy, M-37) cannot
+    both claim one lead -- the database refuses the second insert.
+
+    status: claimed   taken, the dial has not settled (a killed worker leaves
+                      it here; it is never retried)
+            dialled   the provider accepted the call; `call_id` names it
+            unknown   the provider could not be heard after the request went
+                      out; the call may have been placed, so never retried
+            released  a definite failure before anyone was rung; may be
+                      claimed again while `attempts` is under the limit
+
+    Holds no phone, name or address.
+    """
+
+    __tablename__ = "auto_dial_claims"
+    __table_args__ = (
+        UniqueConstraint("lead_id", name="uq_auto_dial_claims_lead"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+    call_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("calls.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=1, server_default="1",
+                                          nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class PipelineRun(Base):
     """One Run Pipeline, from the moment it is asked for
     (docs/features/run-pipeline-v2-orchestrator.md).

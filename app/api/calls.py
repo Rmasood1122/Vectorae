@@ -38,12 +38,11 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.api.leads import _owned_lead, _owned_strategy
-from app.core.plans import PlanLimitExceeded, check_send_channel, plan_limit_response
 from app.core.rate_limiting import enforce_rate_limit
 from app.services import local_business
 from app.db.base import get_db
-from app.db.models import Call, CallOutcome, CrmActivityKind, Lead, ProcessedWebhook, Strategy, User
-from app.services import credentials, crm_events, phone_calls, system_settings, usage_meter
+from app.db.models import Call, CallOutcome, CrmActivityKind, Lead, ProcessedWebhook, User
+from app.services import call_gate, credentials, crm_events, phone_calls
 from app.workers import call_tasks
 
 logger = logging.getLogger(__name__)
@@ -167,96 +166,16 @@ def revoke_consent(lead_id: uuid.UUID, db: Session = Depends(get_db),
 def call_now(lead_id: uuid.UUID, body: CallNowIn, db: Session = Depends(get_db),
              current_user: User = Depends(get_current_user)) -> Call:
     """Place one AI call now -- through every gate a sequence call passes
-    except the send window (the user is pressing the button, on purpose)."""
+    except the send window (the user is pressing the button, on purpose).
+
+    The gate list is NOT here: it is `app/services/call_gate.py`, the one list
+    this route and the automatic dialler both dial through (MEMORY M-93)."""
     enforce_rate_limit(str(current_user.id), "ai_action", "RATE_LIMIT_AI_ACTION")
     lead = _owned_lead(db, lead_id, current_user)
-    local_business.refuse_channel(lead, "phone")
-    from app.services import voice_twin  # noqa: PLC0415
-
-    # Voice twin guard 2: a brief that tells the AI to hide that it is an AI
-    # is refused, with the reason.
     try:
-        voice_twin.refuse_concealment(body.brief, voice_twin.owner_names(db, current_user.id))
-    except voice_twin.VoiceTwinError as exc:
+        return call_gate.place(db, current_user, lead, body.brief)
+    except (call_gate.CallRefused, call_gate.CallNotPlaced) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    from app.integrations import voice_providers  # noqa: PLC0415
-    from app.integrations.outreach_base import OutboundMessage  # noqa: PLC0415
-    from app.integrations.phone_channel import PhoneChannel  # noqa: PLC0415
-    from app.workers.lead_tasks import is_suppressed  # noqa: PLC0415
-
-    if not system_settings.get(db, "phone_calling_enabled"):
-        raise HTTPException(status_code=409, detail="AI calling is disabled by the administrator")
-    if voice_twin.calls_paused(db, current_user.id):
-        raise HTTPException(status_code=409,
-                            detail="AI calls are paused after a disclosure incident -- read "
-                                   "the transcript and resume them in Settings > Voice")
-    try:  # plan channels: only Scale and Enterprise include phone
-        check_send_channel(current_user, "phone")
-    except PlanLimitExceeded as exc:
-        raise HTTPException(status_code=402, detail=plan_limit_response(exc))
-    if not phone_calls.e164(lead.phone):
-        raise HTTPException(status_code=422, detail="this lead has no dialable phone number")
-    if is_suppressed(db, lead.email, lead.phone, linkedin=lead.linkedin_url):
-        raise HTTPException(status_code=409, detail="this contact is on the suppression list")
-    # F05 Guardrails Studio: this is the one cold send that does not pass
-    # through send_message_impl, so the account's exclusion lists are checked
-    # here too (no-op while guardrails_enabled is off).
-    from app.services import guardrails  # noqa: PLC0415
-
-    if guardrails.send_block(db, lead, db.get(Strategy, lead.strategy_id)) is not None:
-        raise HTTPException(status_code=409, detail="this contact is on your exclusion list")
-    # F10 Champion Tracker: a person confirmed to have left the company this
-    # lead was sourced at is never contacted through the old lead again (same
-    # SAFETY GUARD as the send chokepoint; not behind the flag).
-    from app.services import champion_tracker  # noqa: PLC0415
-
-    if champion_tracker.departure_block(db, lead, db.get(Strategy, lead.strategy_id)):
-        raise HTTPException(status_code=409,
-                            detail="this person has left the company -- contact them at "
-                                   "their new company instead")
-    if champion_tracker.derived_opt_out(db, lead, current_user.id):
-        raise HTTPException(status_code=409,
-                            detail="this person opted out under an earlier record")
-    if not phone_calls.consent_ok(db, lead):
-        raise HTTPException(status_code=409,
-                            detail="no phone consent recorded for this lead -- record it first")
-    vapi, eleven = voice_providers.get_clients(db, current_user.id)
-    if vapi is None and not (eleven is not None and eleven.can_call):
-        raise HTTPException(status_code=503, detail="no AI voice provider is configured")
-    if not phone_calls.reserve_call_slot(db, current_user.id):
-        raise HTTPException(status_code=429, detail="daily AI call limit reached")
-
-    strategy = db.get(Strategy, lead.strategy_id)
-    try:
-        # P0-5b: the call script is a model call, counted to the account.
-        with usage_meter.user_scope(db, current_user.id, "outreach"):
-            call, meta = phone_calls.prepare_call(db, strategy, lead, body.brief,
-                                                  owner_id=current_user.id)
-        db.commit()
-        result = PhoneChannel(session=db, vapi=vapi, eleven=eleven).send(OutboundMessage(
-            message_id=str(uuid.uuid4()), lead_id=str(lead.id), to_address=call.to_number,
-            body=call.script_json["first_message"], metadata=meta))
-    except Exception as exc:  # noqa: BLE001
-        db.rollback()
-        phone_calls.release_call_slot(current_user.id)
-        from app.core.errors import public_detail  # noqa: PLC0415
-
-        why = public_detail(exc, "the voice provider returned an error",
-                            event="api.call_now_failed", lead_id=str(lead.id))
-        raise HTTPException(status_code=502, detail=f"the call could not be placed: {why}") from exc
-    if not result.ok:
-        phone_calls.mark_send_failed(db, call, result.error or "call failed", current_user.id)
-        # The provider's own error text stays on the call record and in the
-        # log; the response says what happened, not the provider's body.
-        logger.warning("call_now: provider refused call %s: %s", call.id, result.error)
-        raise HTTPException(status_code=502, detail="the call could not be placed: the voice "
-                                                    "provider refused it (see the call record)")
-    call.provider_call_id = result.provider_message_id
-    call.provider = (result.raw or {}).get("provider") or call.provider
-    call.status = "ringing"
-    call.control_url = (result.raw or {}).get("control_url") or None
-    db.commit()
-    return call
 
 
 @router.post("/calls/{call_id}/takeover")

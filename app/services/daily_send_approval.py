@@ -778,3 +778,20 @@ def notify_if_needed(db: Session, hold: Hold, now: datetime | None = None) -> bo
     except Exception:  # noqa: BLE001
         db.rollback()
     return True
+
+
+def channel_hold(db: Session, owner_id, channel: str,
+                 now: datetime | None = None) -> Hold | None:
+    """`send_hold` for an AUTOMATIC send that is not a `messages` row: the
+    automatic dialler's calls (docs/features/auto-dialler.md). The same
+    switch, the same gated channels and the same decision as `send_hold`;
+    only the message lookup is absent, because the caller is by definition
+    automatic. None = today is approved for `channel` (or the gate is off).
+    RAISES on any lookup failure; the caller fails closed. Sends no
+    notification."""
+    now = _aware(now or _now())
+    if not enabled(db):
+        return None
+    if channel not in gated_channels(db):
+        return None
+    return _channel_hold(db, _uuid(owner_id), channel, now)

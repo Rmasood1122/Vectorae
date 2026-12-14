@@ -134,6 +134,9 @@ DELETED: frozenset[str] = frozenset({
     # Daily call sheet (docs/features/daily-call-sheet.md): run and
     # listed-lead bookkeeping, no phone or address in either.
     "call_sheet_runs", "call_sheet_items",
+    # Automatic dialler claims (docs/features/auto-dialler.md): ids and a
+    # status, no phone or address.
+    "auto_dial_claims",
     # Connector consent records (docs/features/mcp-connector.md); the
     # sessions they started are auth_sessions rows, deleted above.
     "oauth_authorization_codes",

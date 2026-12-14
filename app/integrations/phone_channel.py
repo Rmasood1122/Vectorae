@@ -124,6 +124,7 @@ class PhoneChannel(OutreachChannel):
                                 "message_id": message.message_id},
                       **self._disclosed(meta, message.body, self._owner_names(message, meta)))
         errors = []
+        unknown = False
         for provider in (self.vapi, self.eleven):
             if provider is None or (provider is self.eleven and not getattr(provider, "can_call", False)):
                 continue
@@ -136,11 +137,13 @@ class PhoneChannel(OutreachChannel):
                                   raw={"provider": provider.provider, **data})
             except VoiceProviderError as exc:
                 errors.append(f"{provider.provider}: {exc}")
+                unknown = unknown or _outcome_unknown(exc)
                 if provider is self.vapi and self.eleven is not None and \
                         getattr(self.eleven, "can_call", False):
                     continue
                 return SendResult(ok=False, error="; ".join(errors),
-                                  permanent_failure=exc.permanent)
+                                  permanent_failure=exc.permanent,
+                                  raw={"outcome_unknown": True} if unknown else {})
         return SendResult(ok=False, permanent_failure=True,
                           error="; ".join(errors) or "no voice provider configured")
 
@@ -152,3 +155,17 @@ class PhoneChannel(OutreachChannel):
 
     def health_check(self) -> bool:
         return self.vapi is not None or (self.eleven is not None and self.eleven.can_call)
+
+
+def _outcome_unknown(exc: VoiceProviderError) -> bool:
+    """Whether the provider may have placed the call although no answer came
+    back: the request went out and the reply was lost (a read timeout, a
+    dropped connection). A connection that never opened sent nothing, and an
+    HTTP status is an answer; both are definite. A caller that must never
+    ring one person twice reads `raw["outcome_unknown"]` and does not retry
+    (the rule SmtpChannel follows for a send, MEMORY M-71)."""
+    import httpx  # noqa: PLC0415
+
+    cause = exc.__cause__
+    return isinstance(cause, httpx.HTTPError) and not isinstance(
+        cause, (httpx.ConnectError, httpx.ConnectTimeout))
