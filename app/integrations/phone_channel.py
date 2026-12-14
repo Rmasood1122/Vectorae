@@ -114,8 +114,19 @@ class PhoneChannel(OutreachChannel):
             "transfer_number": meta.get("transfer_number") or None,
         }
 
-    def send(self, message: OutboundMessage) -> SendResult:
+    def send(self, message: OutboundMessage, *, capped_provider_only: bool = False) -> SendResult:
+        """Place the call. Vapi first, then ElevenLabs when Vapi raised a
+        provider error -- unless `capped_provider_only`, which ONLY the
+        automatic dialler sets: then Vapi alone is asked and nothing fails
+        over. Two reasons: a failover after an error that may have queued the
+        call rings one person twice, and Vapi is the only provider whose
+        request carries a maximum duration (`maxDurationSeconds`).
+
+        `self.worst_outcome` is the worst thing any provider asked in this
+        call did (see `_OUTCOME_ORDER`), also when an exception leaves this
+        method: the exception is the LAST failure, not the worst."""
         meta = message.metadata or {}
+        self.worst_outcome = NOTHING_SENT
         self._guard(message)
         kwargs = dict(to_number=message.to_address, customer_name=meta.get("customer_name"),
                       server_url=meta.get("server_url") or "",
@@ -124,28 +135,42 @@ class PhoneChannel(OutreachChannel):
                                 "message_id": message.message_id},
                       **self._disclosed(meta, message.body, self._owner_names(message, meta)))
         errors = []
-        outcome = NOTHING_SENT
-        for provider in (self.vapi, self.eleven):
+        providers = (self.vapi,) if capped_provider_only else (self.vapi, self.eleven)
+        for provider in providers:
             if provider is None or (provider is self.eleven and not getattr(provider, "can_call", False)):
                 continue
+            dialling = False
             try:
                 if isinstance(provider, voice_providers.ElevenLabsClient):
                     voice_providers.require_overrides(
                         provider, voice_providers.overrides_needed(kwargs["voice_id"]))
+                dialling = True
                 data = provider.create_call(**kwargs)
                 return SendResult(ok=True, provider_message_id=data.get("id"),
                                   raw={"provider": provider.provider, **data})
             except VoiceProviderError as exc:
                 errors.append(f"{provider.provider}: {exc}")
-                outcome = max(outcome, outcome_of(exc), key=_OUTCOME_ORDER.index)
+                # A check made BEFORE the dial (the agent-settings lookup)
+                # rang nobody, whatever its error was.
+                self._saw(outcome_of(exc) if dialling else NOTHING_SENT)
                 if provider is self.vapi and self.eleven is not None and \
                         getattr(self.eleven, "can_call", False):
-                    continue
+                    continue        # to ElevenLabs, unless `providers` is Vapi alone
                 return SendResult(ok=False, error="; ".join(errors),
                                   permanent_failure=exc.permanent,
-                                  raw=_failure_raw(outcome))
-        return SendResult(ok=False, permanent_failure=True, raw=_failure_raw(outcome),
+                                  raw=_failure_raw(self.worst_outcome))
+            except Exception as exc:
+                # Not handled here (unchanged); only remembered, so a caller
+                # reading `worst_outcome` is not told less than happened.
+                if dialling:
+                    self._saw(transport_outcome(exc))
+                raise
+        return SendResult(ok=False, permanent_failure=True,
+                          raw=_failure_raw(self.worst_outcome),
                           error="; ".join(errors) or "no voice provider configured")
+
+    def _saw(self, outcome: str) -> None:
+        self.worst_outcome = max(self.worst_outcome, outcome, key=_OUTCOME_ORDER.index)
 
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
         return []   # results arrive on the provider webhook
@@ -160,13 +185,20 @@ class PhoneChannel(OutreachChannel):
 #: What a failed create-call did, for a caller that must never ring one
 #: person twice (the automatic dialler; MEMORY M-71's rule for a send):
 #:   NOTHING_SENT  no request left this process -- nobody can have been rung
-#:   REFUSED       the request left and the provider ANSWERED no (HTTP 4xx)
+#:   REJECTED_US   the request left and the provider refused the ACCOUNT, not
+#:                 the call: a rejected key (401, 403), no credit (402), a
+#:                 rate limit (429). Nothing was placed.
+#:   REFUSED       the request left and the provider ANSWERED no to this
+#:                 request (any other 4xx: a number it will not dial)
 #:   UNKNOWN       the request left and nobody can say whether a call was
 #:                 placed: a lost reply, a 5xx (a gateway can time out after
 #:                 the provider queued the call), or the provider's own
 #:                 "started but did not confirm" (`maybe_placed`)
-NOTHING_SENT, REFUSED, UNKNOWN = "nothing_sent", "refused", "unknown"
-_OUTCOME_ORDER = (NOTHING_SENT, REFUSED, UNKNOWN)       # the worst one wins
+NOTHING_SENT, REJECTED_US, REFUSED, UNKNOWN = ("nothing_sent", "rejected_us", "refused",
+                                               "unknown")
+_OUTCOME_ORDER = (NOTHING_SENT, REJECTED_US, REFUSED, UNKNOWN)       # the worst one wins
+#: HTTP statuses that are about us, not about the number.
+ACCOUNT_STATUSES = frozenset({401, 402, 403, 429})
 
 
 def transport_outcome(exc: BaseException) -> str:
@@ -179,6 +211,8 @@ def transport_outcome(exc: BaseException) -> str:
 
     before_the_request = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
                           httpx.UnsupportedProtocol, httpx.InvalidURL)
+    if isinstance(exc, VoiceProviderError):
+        return outcome_of(exc)
     return NOTHING_SENT if isinstance(exc, before_the_request) else UNKNOWN
 
 
@@ -189,7 +223,9 @@ def outcome_of(exc: VoiceProviderError) -> str:
     if getattr(exc, "maybe_placed", False):
         return UNKNOWN
     if exc.status is not None:
-        return UNKNOWN if exc.status >= 500 else REFUSED
+        if exc.status >= 500:
+            return UNKNOWN
+        return REJECTED_US if exc.status in ACCOUNT_STATUSES else REFUSED
     if isinstance(exc.__cause__, (httpx.HTTPError, httpx.InvalidURL)):
         return transport_outcome(exc.__cause__)       # wrapped by `_transport()`
     # No status and no transport error: raised by our own check before any

@@ -68,7 +68,9 @@ class CallRefused(Exception):
 
 #: What happened to a call that was not placed (`CallNotPlaced.outcome`).
 #: Only NOTHING_SENT says nobody can have been rung AND nobody was asked.
-NOTHING_SENT, REFUSED, UNKNOWN = "nothing_sent", "refused", "unknown"
+NOTHING_SENT, REJECTED_US, REFUSED, UNKNOWN = ("nothing_sent", "rejected_us", "refused",
+                                               "unknown")
+_WORST = (NOTHING_SENT, REJECTED_US, REFUSED, UNKNOWN)
 
 
 class CallNotPlaced(Exception):
@@ -79,8 +81,12 @@ class CallNotPlaced(Exception):
                     script could not be written or was refused, the spend cap
                     stopped the model call, the provider could not be reached
                     at all. Nobody was rung.
-      REFUSED       the request left and the provider answered no (HTTP 4xx).
-                    Nobody was rung; asking again would get the same answer.
+      REJECTED_US   the request left and the provider refused the ACCOUNT
+                    (401, 402, 403, 429). Nobody was rung, and it says
+                    nothing about this lead.
+      REFUSED       the request left and the provider answered no to THIS
+                    request (any other 4xx). Nobody was rung; asking again
+                    would get the same answer.
       UNKNOWN       the request left and nobody can say: a call MAY be
                     ringing. A caller that must not ring a person twice never
                     retries (`outcome_unknown` is True).
@@ -338,12 +344,20 @@ def place(db: Session, owner: User, lead: Lead, brief: str, *,
         raise refused
     owner_id, lead_id = owner.id, lead.id
     vapi, eleven = voice_providers.get_clients(db, owner_id)
+    if automatic and vapi is None:
+        # An automatic call is placed through ONE provider and never fails
+        # over, and only Vapi's request carries a maximum call duration --
+        # what the dialler's budget holds a call in flight at.
+        raise CallRefused("no_capped_provider", 503,
+                          "automatic calls need Vapi: it is the only voice provider "
+                          "whose calls carry a maximum duration")
     if not phone_calls.reserve_call_slot(db, owner_id, now=now):
         raise CallRefused("daily_limit_reached", 429, "daily AI call limit reached")
 
     strategy = db.get(Strategy, lead.strategy_id)
     call_id: uuid.UUID | None = None
     dialling = False
+    channel = None
     try:
         # P0-5b: the call script is a model call, counted to the account.
         with usage_meter.user_scope(db, owner_id, "outreach"):
@@ -359,13 +373,17 @@ def place(db: Session, owner: User, lead: Lead, brief: str, *,
         db.commit()
         call_id = call.id
         dialling = True
-        result = PhoneChannel(session=db, vapi=vapi, eleven=eleven).send(OutboundMessage(
+        channel = PhoneChannel(session=db, vapi=vapi, eleven=eleven)
+        result = channel.send(OutboundMessage(
             message_id=str(uuid.uuid4()), lead_id=str(lead_id), to_address=call.to_number,
-            body=call.script_json["first_message"], metadata=meta))
+            body=call.script_json["first_message"], metadata=meta),
+            **({"capped_provider_only": True} if automatic else {}))
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         if automatic:
-            raise _automatic_failure(db, exc, dialling, call_id, owner_id, lead_id, now) from exc
+            seen = getattr(channel, "worst_outcome", NOTHING_SENT)
+            raise _automatic_failure(db, exc, dialling, call_id, owner_id, lead_id, now,
+                                     seen) from exc
         phone_calls.release_call_slot(owner_id, now)
         why = public_detail(exc, "the voice provider returned an error",
                             event="api.call_now_failed", lead_id=str(lead_id))
@@ -384,7 +402,8 @@ def place(db: Session, owner: User, lead: Lead, brief: str, *,
         logger.warning("call_not_placed_provider_refused", call_id=str(call_id),
                        outcome_unknown=outcome == UNKNOWN,
                        **({"outcome": outcome} if automatic else {}))
-        raise CallNotPlaced({UNKNOWN: "outcome_unknown", NOTHING_SENT: "not_placed"}.get(
+        raise CallNotPlaced({UNKNOWN: "outcome_unknown", NOTHING_SENT: "not_placed",
+                             REJECTED_US: "provider_rejected_account"}.get(
                                 outcome, "provider_refused"),
                             "the call could not be placed: the voice provider refused it "
                             "(see the call record)",
@@ -410,13 +429,14 @@ def _mark_unknown(db: Session, call_id: uuid.UUID | None, why: str) -> None:
 
 def _automatic_failure(db: Session, exc: BaseException, dialling: bool,
                        call_id: uuid.UUID | None, owner_id: uuid.UUID, lead_id: uuid.UUID,
-                       now: datetime | None) -> CallNotPlaced:
+                       now: datetime | None, seen: str = NOTHING_SENT) -> CallNotPlaced:
     """Settle an automatic call that raised, and say what it was.
 
     Before the provider was asked (`dialling` False), or stopped by our own
     guard, or a connection that never opened: NOTHING_SENT -- the call row is
     marked failed and the daily slot comes back. Anything else raised while
     the provider was being asked: UNKNOWN -- the row and the slot are kept.
+    Never milder than `seen`, the worst outcome the channel met on the way.
 
     Logs the exception's TYPE and ids only. Its text is never logged or
     returned: a database error quotes the row, which holds the number and the
@@ -434,6 +454,12 @@ def _automatic_failure(db: Session, exc: BaseException, dialling: bool,
         outcome = phone_channel.transport_outcome(exc)
     else:
         outcome = UNKNOWN
+    # `seen` is the worst thing the channel saw before this exception left
+    # it: the exception is the LAST failure and may be milder than an earlier
+    # one (a 5xx, then a refused connection). Never told less than happened.
+    if seen in _WORST:
+        outcome = max(outcome, seen, key=_WORST.index)
+        ours = ours and outcome == NOTHING_SENT
     error_type = type(exc).__name__
     if outcome == UNKNOWN:
         _mark_unknown(db, call_id, error_type)
@@ -445,7 +471,9 @@ def _automatic_failure(db: Session, exc: BaseException, dialling: bool,
     logger.warning("call_gate_automatic_call_not_placed", error_type=error_type,
                    outcome=outcome, lead_id=str(lead_id),
                    call_id=str(call_id) if call_id else None)
-    code = "outcome_unknown" if outcome == UNKNOWN else ("lead_refused" if ours else "not_placed")
+    code = {UNKNOWN: "outcome_unknown", REFUSED: "provider_refused",
+            REJECTED_US: "provider_rejected_account"}.get(
+                outcome, "lead_refused" if ours else "not_placed")
     return CallNotPlaced(code, "the call could not be placed", outcome=outcome,
                          outcome_unknown=outcome == UNKNOWN, call_id=call_id, lead_fault=ours)
 

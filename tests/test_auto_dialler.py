@@ -786,7 +786,7 @@ class TestMonthlyBudget:
         # A call with no stored duration is held at the provider's limit.
         assert state.month_spent == pytest.approx((10 + floor) * RATE + WORST)
         assert state.today_spent == pytest.approx(floor * RATE + WORST)
-        assert state.reserved == pytest.approx(WORST) and state.calls_in_flight == 1
+        assert state.held == pytest.approx(WORST) and state.calls_in_flight == 1
         assert state.calls_this_month == 3 and state.calls_today == 2
 
     def test_the_month_boundary_is_utc(self, db_session, owner, verified_strategy):
@@ -871,7 +871,28 @@ class TestMonthlyBudget:
         call.status, call.duration_seconds = "ended", voice_providers.MAX_CALL_SECONDS
         db_session.commit()
         state = auto_dialler.budget_state(db_session, ready.id, last_day)
-        assert state.month_spent <= state.budget + 1e-9
+        assert state.month_spent == pytest.approx(state.budget)
+
+    def test_a_second_call_that_would_cross_the_budget_is_refused(self, db_session, ready, voice,
+                                                                  verified_strategy):
+        """Room for one call at the limit and a cent short of a second: the
+        second is not dialled while the first is in flight, and the month is
+        inside the budget even when the first runs to the limit."""
+        from app.integrations import voice_providers
+
+        make_lead(db_session, verified_strategy, 1)
+        make_lead(db_session, verified_strategy, 2)
+        last_day = datetime(2026, 9, 30, 14, 0, tzinfo=UTC)
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, round(2 * WORST - 0.01, 4))
+        assert of(run(db_session, now=last_day), ready)["dialled"] == 1
+        second = of(run(db_session, now=last_day + timedelta(minutes=30)), ready)
+        assert second["blocked"] == "budget_spent" and len(voice.calls) == 1
+        call = db_session.query(m.Call).one()
+        call.status, call.duration_seconds = "ended", voice_providers.MAX_CALL_SECONDS
+        db_session.commit()
+        state = auto_dialler.budget_state(db_session, ready.id, last_day)
+        assert state.month_spent == pytest.approx(WORST) and state.month_spent < state.budget
+        assert state.calls_month_allowed == 0
 
     def test_a_small_budget_dials_one_call_at_a_time(self, db_session, ready, voice,
                                                      verified_strategy):
@@ -888,18 +909,21 @@ class TestMonthlyBudget:
         db_session.commit()
         assert of(run(db_session, now=NOW + timedelta(minutes=60)), ready)["dialled"] == 1
 
-    def test_a_call_that_never_reports_a_duration_stays_at_the_limit(self, db_session, owner,
-                                                                     verified_strategy):
-        """Whatever its status and however old: no duration, the maximum."""
+    def test_a_call_never_ended_and_never_timed_stays_at_the_limit(self, db_session, owner,
+                                                                   verified_strategy):
+        """Not in a state the provider reported as ended, and no duration,
+        however old: held at the maximum (an outcome nobody knows). A call
+        the provider ENDED without a duration is in
+        tests/test_auto_dialler_outcomes.py (second review, N-M1)."""
         old = NOW - timedelta(days=5)
-        spent_call(db_session, verified_strategy, owner, when=old, status="ended")
         spent_call(db_session, verified_strategy, owner, when=old, status="queued")
+        spent_call(db_session, verified_strategy, owner, when=old, status="ringing")
         system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 50.0)
         state = auto_dialler.budget_state(db_session, owner.id, NOW)
         assert state.month_spent == pytest.approx(2 * WORST)
-        # Past `UNSETTLED_AFTER` they are no longer "in flight", only charged.
-        assert state.calls_in_flight == 0 and state.reserved == 0.0
-        assert state.calls_unsettled == 2
+        # Past `UNSETTLED_AFTER` they are no longer "in flight", still held.
+        assert state.calls_in_flight == 0 and state.calls_unsettled == 2
+        assert state.held == pytest.approx(2 * WORST)
 
     @pytest.mark.parametrize("value", [float("inf"), float("nan")])
     def test_a_budget_that_is_not_a_number_is_no_budget(self, db_session, ready, voice,

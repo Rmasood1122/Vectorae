@@ -57,7 +57,9 @@ def test_the_default_is_a_dry_run_that_dials_nothing(cli, db_session, ready, voi
     assert "no_consent: 1" in text
     assert "month-to-date estimated spend: $0.00" in text
     assert "monthly budget: $100000.00" in text
-    assert "held for calls in flight at the provider's limit: $0.00 over 0 call(s)" in text
+    assert "settled (calls the provider ended): $0.00" in text
+    assert ("held at the provider's limit for calls not ended: $0.00 "
+            "(0 in flight, 0 never reported ended)") in text
     assert "calls today: 0" in text
     assert "calls today's share of the budget allows:" in text
 

@@ -97,13 +97,27 @@ product bounds what calls cost. `auto_dialler_monthly_budget_usd` does, per
   `voice_cost_per_minute` (default $0.15), and never less than
   `ASSUMED_CALL_MINUTES` (**1.0 minute**). A call that was never placed
   (`status = failed`) costs nothing.
-- **A call with no stored duration is held at the provider's limit**:
-  `MAX_CALL_MINUTES`, 15 minutes (`voice_providers.MAX_CALL_SECONDS`), $2.25
-  at the default rate. That is every call still ringing or in progress, and
-  every call whose webhook never stored a duration, whatever its status and
-  however old. The real cost replaces the $2.25 when the duration arrives.
-  Up to `UNSETTLED_AFTER` (30 minutes) such a call is reported as "in
-  flight"; after that as "never reported a duration". The money is the same.
+- **A call with no stored duration** is counted by whether the provider
+  has reported it over (`calls.status`; the code writes `queued`, `ringing`,
+  `in_progress`, `ended` and `failed`):
+
+  | The call row | Counted at |
+  |---|---|
+  | `failed`: never placed | nothing |
+  | a stored duration | that, and at least one minute |
+  | `ended` by the provider with no duration (a no-answer: `record_end_of_call` stores none) | `ASSUMED_CALL_MINUTES`, one minute, $0.15 |
+  | not ended (`queued`, `ringing`, `in_progress`), which includes an outcome nobody knows | **held at the provider's limit**: `MAX_CALL_MINUTES`, 15 minutes (`voice_providers.MAX_CALL_SECONDS`), $2.25, until the provider ends it |
+
+  A held call is "in flight" for `UNSETTLED_AFTER` (30 minutes) and "never
+  reported ended" after that; the money is the same. The dry run shows the
+  month's **settled** spend and the money **held** separately.
+- **An unknown outcome costs $2.25 of the month.** Its call row is never
+  ended unless the provider's webhook arrives, so the hold stays to the end
+  of the month. On $50 that is 4.5% of the month each: **22 unknown outcomes
+  in one month stop the dialler for the rest of it** (22 x $2.25 = $49.50,
+  leaving less than one call at the limit), and fewer if real calls were
+  made. Nothing clears a hold; the circuit (section 7) is what keeps an
+  outage from producing 22 of them.
 - **Fails closed:** a budget of 0 or less, or one that is not a finite
   number (`inf`, `nan`), is "no budget set" (`no_budget`); a
   `voice_cost_per_minute` of 0 is refused too (`no_call_rate`): free calls
@@ -134,9 +148,10 @@ reachable; about 11 a day is the most, and in practice fewer:**
   one call a sweep.
 - A one-minute call costs $0.15, so the day's share then allows the next;
   the day ends after about 11 such calls, or sooner if calls run long.
-- A call whose duration never arrives stays at $2.25, which is more than a
-  day's share: nothing more is dialled that day, and the following days'
-  shares are smaller.
+- A call nobody answered is ended by the provider with no duration and
+  costs the assumed minute. A call that is never reported ended (an unknown
+  outcome) stays at $2.25, which is more than a day's share: nothing more is
+  dialled that day, and the following days' shares are smaller.
 - Measured the other way: the month's $50 holds at most **22** calls at the
   limit.
 
@@ -171,7 +186,8 @@ expects, and each gate was removed in turn to see its test fail (section 10).
 | Account suspended | `account_suspended` | dialler | `test_a_suspended_account_dials_nothing` |
 | Plan entitlement, no exemptions | `plan_not_entitled` | dialler + `place` | `test_a_plan_without_calling_dials_nothing`, `test_a_growth_account_an_admin_allowed_dials` |
 | Calls paused after a disclosure incident | `calls_paused` | dialler + `place` | `test_calls_paused_after_a_disclosure_incident` |
-| Voice provider configured | `no_provider` | dialler + `place` | `test_no_provider_configured` |
+| A voice provider is configured | `no_provider` | dialler + `place` | `test_no_provider_configured` |
+| **That provider is Vapi** (the only one whose call carries a maximum duration; an automatic call never fails over) | `no_capped_provider` | dialler (`_gate_provider`) + `place(automatic=True)` | `test_an_account_without_vapi_is_refused_and_nothing_is_asked`, `test_the_dial_function_itself_refuses_an_automatic_call_without_vapi` (outcomes file) |
 | A budget is set | `no_budget` | dialler | `test_no_budget_dials_nothing_and_says_so` |
 | A call rate is set | `no_call_rate` | dialler | `test_a_zero_rate_fails_closed` |
 | Month's budget | `budget_spent` | dialler | `test_it_cannot_overshoot_by_a_call`, `test_a_budget_that_buys_n_calls_dials_at_most_n` |
@@ -252,20 +268,41 @@ lead, `lead_id` unique. No phone, name or address.
 `call_gate._automatic_failure`). The rule: **only a failure from before any
 request left this process may release a claim.**
 
-| What happened | Examples | Claim | Lead | Daily slot, call row |
-|---|---|---|---|---|
-| **Unknown**: a request left and nobody can say whether a call was placed | read or write time-out, dropped connection, protocol error; **HTTP 5xx** (a gateway can time out after the provider queued the call); ElevenLabs answering 200 with a Twilio `callSid` and no conversation; any other exception while the provider was being asked | `unknown` | **never dialled again** | slot **kept**; row kept, so the budget holds it at $2.25 |
-| **Refused**: the request left and the provider answered no | HTTP 4xx (invalid number, rejected key, rate limit) | `refused` | **never dialled again** | slot given back; row `failed`, costs nothing |
-| **Nothing sent, about this lead's call** | a forbidden phrase in its script; a suppression found by the adapter at the last moment | `released` | attempt **counted**; `MAX_ATTEMPTS` (2) in all | slot given back; row `failed` |
-| **Nothing sent, an outage** | the script could not be written, the model spend cap, a database error before the dial; connection refused, DNS failure, connect or pool time-out; provider not configured or an ElevenLabs override not allowed | `released` | attempt **given back**: costs the lead nothing | slot given back; row `failed` |
+| What happened | Examples | Claim | Lead | Daily slot, call row | Circuit |
+|---|---|---|---|---|---|
+| **Unknown**: a request left and nobody can say whether a call was placed | read or write time-out, dropped connection, protocol error; **HTTP 5xx** (a gateway can time out after the provider queued the call); any other exception while the provider was being asked | `unknown` | **never dialled again** | slot **kept**; row kept, so the budget holds it at $2.25 | counts |
+| **Refused, this call**: the provider answered no to the request | HTTP 400, 404, 422 and any other 4xx not in the next row (a number it will not dial) | `refused` | **never dialled again** | slot given back; row `failed`, costs nothing | **not counted** |
+| **Refused, the account**: the provider rejected us, not the number | HTTP **401, 403** (key), **402** (no credit), **429** (rate limit) | `released` | attempt **given back** | slot given back; row `failed` | **opens at once** |
+| **Nothing sent, about this lead's call** | a forbidden phrase in its script; a suppression found by the adapter at the last moment | `released` | attempt **counted**; `MAX_ATTEMPTS` (2) in all | slot given back; row `failed` | not counted |
+| **Nothing sent, an outage** | the script could not be written, the model spend cap, a database error before the dial; connection refused, DNS failure, connect or pool time-out | `released` | attempt **given back**: costs the lead nothing | slot given back; row `failed` | counts |
+
+(The last column is the circuit of section 7.) 402 was added to the
+reviewer's 401 / 403 / 429 by the builder: "no credit" is about the account.
+
+**One provider, no failover.** `PhoneChannel.send` tries ElevenLabs after
+any Vapi provider error. For "Call now" and a sequence phone step that is
+unchanged. An automatic call passes `capped_provider_only=True` and asks
+**Vapi alone**: a Vapi 502 followed by a successful ElevenLabs call would
+ring one number twice, and Vapi is the only provider whose request carries a
+maximum duration (`maxDurationSeconds`), which is what the budget's hold
+relies on. An account with ElevenLabs only is refused (`no_capped_provider`).
+So the ElevenLabs agent-settings lookup (`require_overrides`, a GET before
+the dial) never runs for the dialler, and at the channel a failure of that
+lookup is always "nothing sent", whatever its transport error.
+
+The channel also remembers the **worst** outcome it met
+(`PhoneChannel.worst_outcome`), and `call_gate._automatic_failure` never
+classes a failure milder than that: the exception that leaves `send` is the
+last failure, not the worst.
 
 Classification follows the exceptions the clients really raise: both
 `create_call` methods POST outside `voice_providers._transport()`, so a
 time-out or refused connection reaches `call_gate.place` as a raw `httpx`
-exception (`phone_channel.transport_outcome`); an HTTP status or the
-provider's own refusal arrives as a `VoiceProviderError`
-(`phone_channel.outcome_of`, reported as `raw["outcome"]`).
-`VoiceProviderError.maybe_placed` is new and marks the callSid case.
+exception (`phone_channel.transport_outcome`); an HTTP status arrives as a
+`VoiceProviderError` (`phone_channel.outcome_of`, reported as
+`raw["outcome"]`). `VoiceProviderError.maybe_placed` marks ElevenLabs'
+"a callSid came back with no conversation" as unknown for any caller that
+reads the outcome.
 
 A 5xx therefore costs the lead for good, although the provider may have
 placed nothing. That is the price of never ringing a person twice; the
@@ -283,25 +320,34 @@ Per account, per sweep:
    UTC day, rounded up, never above `MAX_DIALS_PER_SWEEP` (**15**).
    **Every attempt counts toward it, placed or not**, so a failing provider
    is asked no more often than a working one.
-3. Leads are ranked by `call_sheet.score_of` (the call score, best first);
-   ties go to the older lead. At most `SCAN_CAP` (2,000) leads are read per
-   account, oldest first, **after** the permanent exclusions: the query
-   leaves out a lead with no phone, a status the dialler does not call, a
-   paused campaign, a final claim, an earlier call, a phone step of a
-   sequence and, while `phone_require_consent` is on, no recorded consent.
-   So an old lead that can never be dialled does not hide a newer one.
-   Refusals that can lift (the window, a missing time zone, a paused
-   enrollment, an exclusion list) are not filtered and still use the scan.
+3. Leads are read a **page** at a time: `SCAN_CAP` (2,000) per page, oldest
+   first, in a total order (`created_at`, `id`) with the owner filter in
+   every page, and ranked inside the page by `call_sheet.score_of` (the call
+   score, best first; ties to the older lead). The sweep reads the next page
+   while its quota is unfilled, its time is not used and nothing stopped the
+   account, up to `MAX_SCAN_PAGES` (**5**, so 10,000 leads); reaching that
+   limit is reported (`scan_limit_reached`). So a block of leads that are
+   refused -- no time zone, do-not-call, an exclusion list, a stopped
+   enrollment -- cannot hide the leads behind it, and none of those gates is
+   re-implemented in SQL. The query itself leaves out only what can never
+   lift: no phone, a status the dialler does not call, a paused campaign, a
+   final claim, an earlier call, a phone step of a sequence and, while
+   `phone_require_consent` is on, no recorded consent. **Ranking is per
+   page**: an account with more than 2,000 candidates dials its best of the
+   oldest 2,000 first.
 4. **The circuit.** `BREAKER_FAILURES` (**3**) not-placed dials in a row
    stop the account (`circuit_open`), in the sweep and across sweeps (the
-   run is read from the account's last claims). For `BREAKER_COOLDOWN`
-   (**2 hours**) nothing is asked; then **one** probe is dialled, and a
-   probe that fails re-opens it. A dial that connects closes it. Counted:
-   unknown outcomes, provider refusals and outages. Not counted: a refusal
-   about one lead's script. An outage therefore costs at most 3 dial
-   attempts, 3 scripts and 3 voicemail renders, then one of each per two
-   hours; the leads it touched are given back unless a request had left
-   (section 6).
+   run is read from the account's last claims, in the order the dials were
+   made: each dial of a sweep is stamped a microsecond after the one
+   before). A refusal of the **account** (401, 402, 403, 429) opens it at
+   once. For `BREAKER_COOLDOWN` (**2 hours**) nothing is asked; then **one**
+   probe is dialled, and a probe that fails re-opens it. A dial that
+   connects closes it. Counted: unknown outcomes and outages. **Not
+   counted:** a refusal about one number (400, 404, 422) and a refusal about
+   one lead's script, so a list with bad numbers cannot pause a provider
+   that is working. An outage therefore costs at most 3 dial attempts, 3
+   scripts and 3 voicemail renders, then one of each per two hours; the
+   leads it touched are given back unless a request had left (section 6).
 5. **Time is shared out.** A sweep has `SWEEP_SECONDS` (150). Each account
    may start dials until its share is used, the time left divided by the
    accounts left, and the starting account moves on by one each sweep
@@ -371,9 +417,10 @@ decimal setting. A **text** setting's value is never printed, on `get` or
 such setting holds an email address and a shell's output is kept. The audit
 row carries the value for a switch or a number and leaves it out for text.
 
-The dry run also prints, per account, the money held for calls in flight
-and any calls that never reported a duration (section 4), and counts
-`timezone_unknown` and `circuit_open` with the other refusals.
+The dry run also prints, per account, the month's settled spend and the
+money held for calls not ended, apart (section 4), names `circuit_open` and
+`no_capped_provider` among what blocks an account, and counts
+`timezone_unknown` with the other refusals.
 
 Before any of it: a voice provider must be connected (Admin > Integrations),
 daily send approval must cover the phone channel for the day (it is ON by
@@ -421,21 +468,30 @@ day), and leads need recorded phone consent.
   direction, so enrolling a dialled lead in a sequence with a phone step
   rings it again. Reported, not fixed: that gate belongs on the sequence
   send path.
-- **The Vapi to ElevenLabs failover can ring one person twice**, and the
-  dialler inherits it: `PhoneChannel.send` tries ElevenLabs after ANY Vapi
-  `VoiceProviderError`, a 5xx included, although Vapi may have queued the
-  call. Pre-existing on "Call now" and the sequence path; reported, not
-  fixed. The dialler records the worse of the two outcomes.
+- **The Vapi to ElevenLabs failover can ring one person twice** on "Call
+  now" and on a sequence phone step: `PhoneChannel.send` tries ElevenLabs
+  after ANY Vapi provider error, a 5xx included. Pre-existing; reported, not
+  fixed. The dialler does not fail over (section 6).
+- **An account with ElevenLabs only cannot use the dialler**
+  (`no_capped_provider`). The ElevenLabs call request carries no maximum
+  duration, so the budget's hold would not be a bound there.
 - **A 5xx or a lost reply costs the lead for good** (section 6), and its
   call row stays held at $2.25 for the month unless the provider's webhook
-  settles it. Nothing clears an `unknown` or `refused` claim.
-- **Three bad numbers in a row open the circuit**: a 4xx counts as a
-  not-placed dial, so three provider refusals stop the account for two
-  hours although the provider is healthy.
-- **A wrapped transport error is read as a call's**: `outcome_of` treats a
-  `VoiceProviderError` whose cause is a read time-out as unknown, although
-  today only the ElevenLabs settings lookup (a GET, which rings nobody)
-  produces that shape. Kept on the safe side on purpose.
+  ends it. Nothing clears an `unknown` or `refused` claim, or a hold.
+- **Overlapping sweeps each compute their own allowance, and no lock is
+  taken** (MEMORY M-99: production's database endpoint is pooled, and a
+  session lock is unsafe there). Two sweeps can overlap for an account
+  during a deploy (two beats, MEMORY M-37) or when
+  `scripts/auto_dialler.py --run-once --apply` is run beside the schedule.
+  The claim stops them dialling the same lead and the daily counter is
+  atomic, but each reads the money before the other's call is written. On
+  $50 a sweep places at most one call, so two overlapping sweeps place two:
+  the day's share is passed by one call, and at the very end of the month,
+  when what is left holds exactly one call at the limit, the month can be
+  passed by **one call, at most $2.25**, per extra overlapping sweep. On a
+  larger budget the possible overshoot is one sweep's quota (at most 15
+  calls, $33.75 at the limit) per extra overlapping sweep.
+- **Ranking is per page** (section 7).
 - **A lead with no zone of its own is never dialled**, however long it
   waits (`timezone_unknown`). How many leads that is was not measured; the
   dry run counts them.

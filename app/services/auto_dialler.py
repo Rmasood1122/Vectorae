@@ -116,9 +116,13 @@ MAX_DIALS_PER_SWEEP = 15
 #: about THAT lead's call (a forbidden phrase in its script). An outage does
 #: not count against the lead; a request that left is never retried at all.
 MAX_ATTEMPTS = 2
-#: Leads read per account per sweep, oldest first, AFTER the permanent
-#: exclusions (`candidates`).
+#: Leads read per PAGE, oldest first, AFTER the permanent exclusions
+#: (`candidates`); and how many pages one account's sweep reads at most. A
+#: sweep pages on while its quota is unfilled, so a block of leads that are
+#: refused (no time zone, do-not-call, a stopped enrollment) cannot hide the
+#: leads behind it.
 SCAN_CAP = 2000
+MAX_SCAN_PAGES = 5
 #: No new dial is started after this many seconds of a sweep (the task's soft
 #: limit is `pipeline_step_timeout_seconds`, 300 by default).
 SWEEP_SECONDS = 150
@@ -129,9 +133,16 @@ DIAL_BRIEF = "Introduce the offer and ask for a short meeting."
 #: auto_dial_claims.status
 CLAIMED, DIALLED, RELEASED, UNKNOWN = "claimed", "dialled", "released", "unknown"
 REFUSED = "refused"         # the provider answered no: final, never dialled again
+#: The provider refused the ACCOUNT (401, 402, 403, 429): opens the circuit
+#: at once, whatever came before.
+ACCOUNT_REJECTED = "provider_rejected_account"
 #: `auto_dial_claims.reason` of a claim whose dial was attempted and not
-#: placed by the provider or by an outage of ours. What the circuit counts.
-NOT_PLACED_REASONS = frozenset({"not_placed", "provider_refused", "outcome_unknown"})
+#: placed by an outage, ours or the provider's. What the circuit counts. A
+#: refusal about one number (`provider_refused`: 400, 404, 422) is NOT here:
+#: a list with bad numbers must not pause a provider that is working.
+NOT_PLACED_REASONS = frozenset({"not_placed", "outcome_unknown", ACCOUNT_REJECTED})
+#: `calls.status` values the provider has reported as over.
+ENDED_STATUSES = frozenset({"ended"})
 
 #: Lead statuses the dialler calls: sourced-and-verified leads and leads
 #: already emailed. A call-only lead (flagged, no email, the `call_only`
@@ -165,9 +176,15 @@ class Budget:
     calls_this_month: int       # calls counted (a never-placed call is not)
     calls_today: int
     days_left: int              # of the month, today included
-    reserved: float = 0.0       # of month_spent: calls in flight, at the limit
-    calls_in_flight: int = 0
-    calls_unsettled: int = 0    # no duration and too old to be in flight
+    held: float = 0.0           # of month_spent: calls not ended, at the limit
+    calls_in_flight: int = 0    # held, and young enough to be in progress
+    calls_unsettled: int = 0    # held, and too old to be: outcome never reported
+
+    @property
+    def settled(self) -> float:
+        """Of month_spent: calls the provider ended (their duration, or the
+        assumed minute when it reported none)."""
+        return max(0.0, self.month_spent - self.held)
 
     @property
     def is_set(self) -> bool:
@@ -222,16 +239,26 @@ class Budget:
 
 
 def _minutes(call_status: str | None, duration_seconds: int | None) -> float:
-    """Billable minutes one call row is counted at. A call that was never
-    placed (`failed`: the provider refused, or the script could not be
-    written) costs nothing. A call with no stored duration is held at the
-    provider's limit, whatever its status and however old it is: one whose
-    webhook never arrives must not count as a minute for ever."""
+    """Billable minutes one call row is counted at.
+
+    | the row                                          | counted at          |
+    |--------------------------------------------------|---------------------|
+    | `failed`: never placed                           | nothing             |
+    | a stored duration                                | it, at least 1 min  |
+    | ended by the provider, no duration (a no-answer) | ASSUMED_CALL_MINUTES|
+    | not ended (queued, ringing, in progress, or an   | MAX_CALL_MINUTES,   |
+    |   outcome nobody knows), no duration             |   held until it ends|
+    """
     if call_status == "failed":
         return 0.0
-    if duration_seconds is None:
-        return MAX_CALL_MINUTES
-    return max(ASSUMED_CALL_MINUTES, duration_seconds / 60.0)
+    if duration_seconds is not None:
+        return max(ASSUMED_CALL_MINUTES, duration_seconds / 60.0)
+    return ASSUMED_CALL_MINUTES if call_status in ENDED_STATUSES else MAX_CALL_MINUTES
+
+
+def _is_held(call_status: str | None, duration_seconds: int | None) -> bool:
+    return (duration_seconds is None and call_status != "failed"
+            and call_status not in ENDED_STATUSES)
 
 
 def _number(value) -> float:
@@ -253,7 +280,7 @@ def budget_state(db: Session, owner_id: uuid.UUID, now: datetime | None = None) 
         .where(Call.user_id == owner_id,
                Call.created_at >= month_start, Call.created_at < next_month)).all()
     rate = _number(system_settings.get(db, "voice_cost_per_minute"))
-    month = today = reserved = 0.0
+    month = today = held = 0.0
     month_calls = today_calls = in_flight = unsettled = 0
     for status, duration, created_at in rows:
         minutes = _minutes(status, duration)
@@ -265,16 +292,16 @@ def budget_state(db: Session, owner_id: uuid.UUID, now: datetime | None = None) 
         if created >= day_start:
             today += minutes * rate
             today_calls += 1
-        if duration is None:
+        if _is_held(status, duration):
+            held += minutes * rate
             if now - created <= UNSETTLED_AFTER:
-                reserved += minutes * rate
                 in_flight += 1
             else:
                 unsettled += 1
     return Budget(budget=_number(system_settings.get(db, BUDGET_SETTING)), rate=rate,
                   month_spent=month, today_spent=today, calls_this_month=month_calls,
                   calls_today=today_calls, days_left=(next_month - day_start).days,
-                  reserved=reserved, calls_in_flight=in_flight, calls_unsettled=unsettled)
+                  held=held, calls_in_flight=in_flight, calls_unsettled=unsettled)
 
 
 # ---------------------------------------------------------------------------
@@ -352,9 +379,13 @@ def _gate_provider(db: Session, account: Account, now: datetime) -> str | None:
     from app.integrations import voice_providers  # noqa: PLC0415
 
     vapi, eleven = voice_providers.get_clients(db, account.owner.id)
-    if vapi is None and not (eleven is not None and eleven.can_call):
-        return "no_provider"
-    return None
+    if vapi is not None:
+        return None
+    # An automatic call goes through Vapi alone (`call_gate.place`): one
+    # provider, so a failover cannot ring a person twice, and the only one
+    # whose request caps the call's length -- which is what the budget holds
+    # a call in flight at. ElevenLabs alone is refused, by name.
+    return "no_capped_provider" if (eleven is not None and eleven.can_call) else "no_provider"
 
 
 def _gate_budget_set(db: Session, account: Account, now: datetime) -> str | None:
@@ -417,21 +448,29 @@ def _gate_send_approval(db: Session, account: Account, now: datetime) -> str | N
 def failure_streak(db: Session, owner_id: uuid.UUID) -> tuple[int, datetime | None]:
     """(not-placed results in a row, when the newest was) over this
     account's most recent dial outcomes, newest first, up to
-    `BREAKER_FAILURES`. A dial that connected ends the run. Claims a gate
-    refused before any dial are not outcomes and are not read."""
+    `BREAKER_FAILURES`. A dial that connected ends the run. A refusal of the
+    ACCOUNT counts as a full run by itself. Claims a gate refused before any
+    dial, and refusals about one number, are not outcomes and are not read.
+
+    The order is the order the dials were made in: `_settle` stamps each
+    dial of a sweep one microsecond after the one before."""
     rows = db.execute(
-        select(AutoDialClaim.status, AutoDialClaim.settled_at)
+        select(AutoDialClaim.status, AutoDialClaim.settled_at, AutoDialClaim.reason)
         .where(AutoDialClaim.owner_id == owner_id, AutoDialClaim.settled_at.isnot(None),
                or_(AutoDialClaim.status == DIALLED,
                    AutoDialClaim.reason.in_(NOT_PLACED_REASONS)))
-        .order_by(AutoDialClaim.settled_at.desc(), AutoDialClaim.id)
+        .order_by(AutoDialClaim.settled_at.desc(), AutoDialClaim.claimed_at.desc(),
+                  AutoDialClaim.id)
         .limit(BREAKER_FAILURES)).all()
     streak, newest = 0, None
-    for status, settled_at in rows:
+    for status, settled_at, reason in rows:
         if status == DIALLED:
             break
-        streak += 1
         newest = newest or _utc(settled_at)
+        if reason == ACCOUNT_REJECTED:
+            streak = BREAKER_FAILURES
+            break
+        streak += 1
     return streak, newest
 
 
@@ -440,7 +479,10 @@ def _gate_circuit(db: Session, account: Account, now: datetime) -> str | None:
     `BREAKER_FAILURES` dials: nothing is asked again until the cool-down has
     passed, and then one probe (`_dial_account`)."""
     streak, newest = failure_streak(db, account.owner.id)
-    if streak >= BREAKER_FAILURES and newest is not None and now - newest < BREAKER_COOLDOWN:
+    # `newest` carries the dial's place in its sweep as microseconds
+    # (`_settle`), so the cool-down is measured from its second.
+    if (streak >= BREAKER_FAILURES and newest is not None
+            and now - newest.replace(microsecond=0) < BREAKER_COOLDOWN):
         return "circuit_open"
     return None
 
@@ -679,8 +721,12 @@ def _owned_leads(owner_id: uuid.UUID):
             .where(Product.user_id == owner_id))
 
 
-def candidates(owner_id: uuid.UUID, *, require_consent: bool = True):
-    """Leads of one account a sweep reads, oldest first, at most `SCAN_CAP`.
+def candidates(owner_id: uuid.UUID, *, require_consent: bool = True,
+               after: tuple[datetime, uuid.UUID] | None = None):
+    """ONE PAGE of the leads of one account a sweep reads: oldest first, at
+    most `SCAN_CAP`. `after` is the `(created_at, id)` of the last lead of the
+    page before; the order is total and stable, and the owner filter is in
+    every page.
 
     Everything that can NEVER become diallable by waiting is excluded in the
     query, so the cap applies to leads that could be dialled and an old
@@ -714,6 +760,10 @@ def candidates(owner_id: uuid.UUID, *, require_consent: bool = True):
                     Lead.id.notin_(phone_step)))
     if require_consent:
         query = query.where(Lead.phone_consent_at.isnot(None))
+    if after is not None:
+        created_at, lead_id = after
+        query = query.where(or_(Lead.created_at > created_at,
+                                and_(Lead.created_at == created_at, Lead.id > lead_id)))
     return query.order_by(Lead.created_at, Lead.id).limit(SCAN_CAP)
 
 
@@ -777,8 +827,12 @@ def _claim(db: Session, owner_id: uuid.UUID, lead_id: uuid.UUID,
 
 def _settle(db: Session, claim_id: uuid.UUID, status: str, now: datetime, *,
             reason: str | None = None, call_id: uuid.UUID | None = None,
-            give_back_attempt: bool = False) -> None:
-    values: dict = {"status": status, "settled_at": now, "reason": (reason or None)}
+            give_back_attempt: bool = False, order: int = 0) -> None:
+    """`order` is the dial's place in its sweep: every claim of a sweep would
+    otherwise carry the sweep's one `now`, and "the newest three" (the
+    circuit) would be decided by a random id."""
+    values: dict = {"status": status, "settled_at": now + timedelta(microseconds=order),
+                    "reason": (reason or None)}
     if call_id is not None:
         values["call_id"] = call_id
     if give_back_attempt:
@@ -794,36 +848,37 @@ def _settle(db: Session, claim_id: uuid.UUID, status: str, now: datetime, *,
 
 
 def _settle_not_placed(db: Session, claim_id: uuid.UUID, exc: call_gate.CallNotPlaced,
-                       now: datetime) -> str:
+                       now: datetime, order: int = 0) -> str:
     """What a dial that was not placed does to the claim. Returns "unknown"
     or "failed" (the counter it goes in).
 
-    | what happened                               | claim      | lead's attempts |
-    |---------------------------------------------|------------|-----------------|
-    | UNKNOWN: a request left, no usable answer   | `unknown`  | final           |
-    | REFUSED: the provider answered no (4xx)     | `refused`  | final           |
-    | NOTHING_SENT, about this lead's own script  | `released` | counted         |
-    | NOTHING_SENT, an outage (ours or theirs)    | `released` | given back      |
+    | what happened                               | claim      | lead's attempts | circuit       |
+    |---------------------------------------------|------------|-----------------|---------------|
+    | UNKNOWN: a request left, no usable answer   | `unknown`  | final           | counts        |
+    | REFUSED: the provider said no to THIS call  | `refused`  | final           | not counted   |
+    | REJECTED_US: it refused the ACCOUNT         | `released` | given back      | opens at once |
+    | NOTHING_SENT, about this lead's own script  | `released` | counted         | not counted   |
+    | NOTHING_SENT, an outage (ours or theirs)    | `released` | given back      | counts        |
 
     The daily slot and the call row are settled in `call_gate.place`: kept
-    for UNKNOWN, given back / marked failed for the rest. Only the last two
-    rows -- nothing left this process -- can ever be dialled again.
+    for UNKNOWN, given back / marked failed for the rest. A released claim
+    is one where nobody can have been rung.
     """
     if exc.outcome == call_gate.UNKNOWN:
-        _settle(db, claim_id, UNKNOWN, now, reason=exc.code, call_id=exc.call_id)
+        _settle(db, claim_id, UNKNOWN, now, reason=exc.code, call_id=exc.call_id, order=order)
         return "unknown"
     if exc.outcome == call_gate.REFUSED:
-        _settle(db, claim_id, REFUSED, now, reason=exc.code, call_id=exc.call_id)
+        _settle(db, claim_id, REFUSED, now, reason=exc.code, call_id=exc.call_id, order=order)
         return "failed"
     _settle(db, claim_id, RELEASED, now, reason=exc.code, call_id=exc.call_id,
-            give_back_attempt=not exc.lead_fault)
+            give_back_attempt=not exc.lead_fault, order=order)
     return "failed"
 
 
 def _dial_account(db: Session, owner: User, now: datetime, deadline: float,
                   clock: Callable[[], float]) -> dict:
     out: dict = {"blocked": None, "quota": 0, "dialled": 0, "failed": 0, "unknown": 0,
-                 "refused": {}, "stopped_early": False}
+                 "refused": {}, "stopped_early": False, "scan_limit_reached": False}
     account = account_state(db, owner, now)
     blockers = account_blockers(db, account, now)
     if blockers:
@@ -834,18 +889,46 @@ def _dial_account(db: Session, owner: User, now: datetime, deadline: float,
     refused: Counter[str] = Counter()
     # The run of not-placed dials carries over from earlier sweeps, so after
     # a cool-down ONE failed probe re-opens the circuit.
-    streak = min(failure_streak(db, owner_id)[0], BREAKER_FAILURES - 1)
+    state = {"streak": min(failure_streak(db, owner_id)[0], BREAKER_FAILURES - 1), "order": 0}
     require_consent = bool(system_settings.get(db, "phone_require_consent"))
-    leads = ranked(db, owner_id, list(db.execute(
-        candidates(owner_id, require_consent=require_consent)).scalars()))
+    after: tuple[datetime, uuid.UUID] | None = None
+    # Page through the account's candidates, oldest first and best score
+    # first inside a page, until the quota is filled, the account's time is
+    # used, something stops the account, or `MAX_SCAN_PAGES` are read.
+    for page_no in range(MAX_SCAN_PAGES):
+        page = list(db.execute(candidates(owner_id, require_consent=require_consent,
+                                          after=after)).scalars())
+        if not page:
+            break
+        after = (page[-1].created_at, page[-1].id)
+        full_page = len(page) >= SCAN_CAP
+        if not _dial_page(db, owner, now, deadline, clock, ranked(db, owner_id, page), quota,
+                          out, refused, state):
+            break
+        if not full_page:
+            break
+        if page_no == MAX_SCAN_PAGES - 1:
+            out["scan_limit_reached"] = True
+            logger.warning("auto_dialler_scan_limit_reached", owner_id=str(owner_id),
+                           pages=MAX_SCAN_PAGES)
+    out["refused"] = dict(refused)
+    return out
+
+
+def _dial_page(db: Session, owner: User, now: datetime, deadline: float,
+               clock: Callable[[], float], leads: list[Lead], quota: int, out: dict,
+               refused: Counter, state: dict) -> bool:
+    """Dial one page of ranked leads. False = stop the account for this
+    sweep (quota filled, time used, or something stopped the account)."""
+    owner_id = owner.id
     for lead in leads:
         # Every ATTEMPT counts, placed or not: a failing provider is asked
         # no more often than a working one.
         if out["dialled"] + out["unknown"] + out["failed"] >= quota:
-            break
+            return False
         if clock() > deadline:
             out["stopped_early"] = True
-            break
+            return False
         lead_id = lead.id
         reason = lead_refusal(db, owner, lead, now)
         if reason is not None:
@@ -855,44 +938,47 @@ def _dial_account(db: Session, owner: User, now: datetime, deadline: float,
         if claim_id is None:
             refused["already_claimed"] += 1
             continue
+        state["order"] += 1
+        order = state["order"]
         try:
             call = call_gate.place(db, owner, lead, DIAL_BRIEF, now=now, automatic=True)
         except call_gate.CallRefused as exc:
             # A gate refused at the dial (the state moved since the read
             # above). Nothing was dialled: the claim goes back whole.
-            _settle(db, claim_id, RELEASED, now, reason=exc.code, give_back_attempt=True)
+            _settle(db, claim_id, RELEASED, now, reason=exc.code, give_back_attempt=True,
+                    order=order)
             refused[exc.code] += 1
             if exc.code in _ACCOUNT_STOPS:
                 out["blocked"] = exc.code
-                break
+                return False
             continue
         except call_gate.CallNotPlaced as exc:
-            counter = _settle_not_placed(db, claim_id, exc, now)
+            counter = _settle_not_placed(db, claim_id, exc, now, order)
             out[counter] += 1
             logger.warning("auto_dialler_outcome_unknown" if counter == "unknown"
                            else "auto_dialler_dial_failed", owner_id=str(owner_id),
                            lead_id=str(lead_id), claim_id=str(claim_id), reason=exc.code,
                            outcome=exc.outcome)
             if exc.code in NOT_PLACED_REASONS:
-                streak += 1
-                if streak >= BREAKER_FAILURES:
+                state["streak"] = (BREAKER_FAILURES if exc.code == ACCOUNT_REJECTED
+                                   else state["streak"] + 1)
+                if state["streak"] >= BREAKER_FAILURES:
                     out["blocked"] = "circuit_open"
                     logger.error("auto_dialler_circuit_open", owner_id=str(owner_id),
-                                 failures=streak)
-                    break
+                                 failures=state["streak"], reason=exc.code)
+                    return False
             continue
-        streak = 0
-        _settle(db, claim_id, DIALLED, now, call_id=call.id)
+        state["streak"] = 0
+        _settle(db, claim_id, DIALLED, now, call_id=call.id, order=order)
         out["dialled"] += 1
         logger.info("auto_dialler_dialled", owner_id=str(owner_id), lead_id=str(lead_id),
                     call_id=str(call.id))
-    out["refused"] = dict(refused)
-    return out
+    return True
 
 
 #: Refusals at the dial that are true for every further lead of the account
 #: this sweep: stop instead of claiming and releasing each one.
-_ACCOUNT_STOPS = frozenset({"daily_limit_reached"} | {
+_ACCOUNT_STOPS = frozenset({"daily_limit_reached", "no_capped_provider"} | {
     check.code for check in call_gate.CHECKS if check.scope == call_gate.ACCOUNT})
 
 
@@ -941,7 +1027,8 @@ def sweep(db: Session, now: datetime | None = None, *,
             logger.error("auto_dialler_account_failed", owner_id=owner_id,
                          error=type(exc).__name__)
             results[owner_id] = {"blocked": "error", "quota": 0, "dialled": 0, "failed": 0,
-                                 "unknown": 0, "refused": {}, "stopped_early": False}
+                                 "unknown": 0, "refused": {}, "stopped_early": False,
+                                 "scan_limit_reached": False}
     summary = {"accounts": len(results),
                "dialled": sum(r["dialled"] for r in results.values()),
                "failed": sum(r["failed"] for r in results.values()),
@@ -1026,9 +1113,10 @@ def report(db: Session, now: datetime | None = None) -> dict:
             "blockers": blockers,
             "budget_usd": round(budget.budget, 2),
             "month_spent_usd": round(budget.month_spent, 2),
-            "reserved_for_calls_in_flight_usd": round(budget.reserved, 2),
+            "settled_spend_usd": round(budget.settled, 2),
+            "held_for_unfinished_calls_usd": round(budget.held, 2),
             "calls_in_flight": budget.calls_in_flight,
-            "calls_with_no_duration_charged_at_the_limit": budget.calls_unsettled,
+            "calls_never_reported_ended": budget.calls_unsettled,
             "calls_this_month": budget.calls_this_month,
             "calls_today": budget.calls_today,
             "call_slots_left_today": account.slots_left,

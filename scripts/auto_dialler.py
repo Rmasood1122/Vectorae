@@ -56,12 +56,11 @@ def print_report(report: dict, out: Callable[[str], None]) -> None:
             f"(call slots left today: {account['call_slots_left_today']})")
         out(f"  month-to-date estimated spend: {_money(account['month_spent_usd'])} "
             f"over {account['calls_this_month']} call(s)")
-        out(f"    of it held for calls in flight at the provider's limit: "
-            f"{_money(account['reserved_for_calls_in_flight_usd'])} "
-            f"over {account['calls_in_flight']} call(s)")
-        if account["calls_with_no_duration_charged_at_the_limit"]:
-            out(f"    calls that never reported a duration, charged at the limit: "
-                f"{account['calls_with_no_duration_charged_at_the_limit']}")
+        out(f"    settled (calls the provider ended): {_money(account['settled_spend_usd'])}")
+        out(f"    held at the provider's limit for calls not ended: "
+            f"{_money(account['held_for_unfinished_calls_usd'])} "
+            f"({account['calls_in_flight']} in flight, "
+            f"{account['calls_never_reported_ended']} never reported ended)")
         out(f"  monthly budget: {_money(account['budget_usd'])}")
         out(f"  today's share of the budget: {_money(account['todays_share_usd'])} "
             f"({account['days_left_in_month']} day(s) left in the month)")
@@ -96,6 +95,8 @@ def print_sweep(result: dict, out: Callable[[str], None]) -> None:
         out(f"  blocked: {row['blocked'] or 'no'}")
         out(f"  allowed this sweep: {row['quota']}  dialled: {row['dialled']}  "
             f"failed: {row['failed']}  outcome unknown: {row['unknown']}")
+        if row.get("scan_limit_reached"):
+            out("  the lead scan reached its page limit before the allowance was used")
         if row["stopped_early"]:
             out("  stopped early: this account's share of the sweep's time ran out")
         for reason, count in sorted(row["refused"].items()):

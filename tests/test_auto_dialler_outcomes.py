@@ -58,8 +58,8 @@ class FakeHttp:
     """Stands where `httpx.Client` does. `answer` is what a POST meets: a
     response, or the exception the transport raises."""
 
-    def __init__(self, answer):
-        self.answer, self.posts = answer, []
+    def __init__(self, answer, get_error=None):
+        self.answer, self.posts, self.gets, self.get_error = answer, [], [], get_error
 
     def __enter__(self):
         return self
@@ -68,17 +68,21 @@ class FakeHttp:
         return False
 
     def get(self, url, **kwargs):
+        self.gets.append(url)
+        if self.get_error is not None:
+            raise self.get_error
         return FakeResponse(200, OVERRIDES_ON)
 
     def post(self, url, **kwargs):
         if "/text-to-speech/" in url:
             return FakeResponse(200)
         self.posts.append(url)
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        if self.answer == OK:
+        answer = self.answer.pop(0) if isinstance(self.answer, list) else self.answer
+        if isinstance(answer, Exception):
+            raise answer
+        if answer == OK:
             return FakeResponse(200, {"id": f"call-{len(self.posts)}"})
-        return self.answer
+        return answer
 
 
 @pytest.fixture()
@@ -90,10 +94,11 @@ def provider(monkeypatch, voice):
     def _use(name, answer):
         http = FakeHttp(answer)
         monkeypatch.setattr(voice_providers, "_http", lambda: http)
-        vapi = voice_providers.VapiClient("key", "phone-number-id") if name == "vapi" else None
+        vapi = voice_providers.VapiClient("key", "phone-number-id") \
+            if name in ("vapi", "both") else None
         eleven = voice_providers.ElevenLabsClient("key", agent_id="agent",
                                                   agent_phone_number_id="number") \
-            if name == "elevenlabs" else None
+            if name in ("elevenlabs", "both") else None
         monkeypatch.setattr("app.integrations.voice_providers.get_clients",
                             lambda db, user_id=None: (vapi, eleven))
         return http
@@ -112,21 +117,23 @@ def claim_of(db):
 
 
 class TestACallThatMayBeRinging:
-    def test_a_callsid_with_no_conversation_is_never_dialled_again(self, db_session, ready,
-                                                                   provider, verified_strategy):
+    def test_a_callsid_with_no_conversation_is_reported_as_maybe_ringing(self, db_session, ready,
+                                                                         provider,
+                                                                         verified_strategy):
         """ElevenLabs answered 200 with a Twilio callSid and no conversation:
-        the person's phone may already be ringing."""
-        make_lead(db_session, verified_strategy)
-        http = provider("elevenlabs", FakeResponse(200, {"success": False, "callSid": "CA1"}))
-        first = of(run(db_session), ready)
-        assert (first["dialled"], first["unknown"], first["failed"]) == (0, 1, 0)
-        assert claim_of(db_session).status == auto_dialler.UNKNOWN
-        assert phone_calls.calls_used_today(ready.id, NOW) == 1        # the slot is kept
-        assert db_session.query(m.Call).one().status != "failed"
-        http.answer = FakeResponse(200, {"success": True, "conversation_id": "c1"})
-        for i in (1, 2, 5):
-            run(db_session, now=NOW + timedelta(minutes=30 * i))
-        assert len(http.posts) == 1
+        the person's phone may already be ringing. An automatic call never
+        reaches ElevenLabs (it is Vapi only), so this is read at the channel,
+        where a later caller of ElevenLabs would see it."""
+        from app.integrations import phone_channel
+        from app.integrations.outreach_base import OutboundMessage
+
+        lead = make_lead(db_session, verified_strategy)
+        provider("elevenlabs", FakeResponse(200, {"success": False, "callSid": "CA1"}))
+        _, eleven = voice_providers.get_clients(db_session, ready.id)
+        result = phone_channel.PhoneChannel(session=db_session, vapi=None, eleven=eleven).send(
+            OutboundMessage(message_id="m1", lead_id=str(lead.id), to_address="+442079460101",
+                            body="Hello", metadata={}))
+        assert result.ok is False and result.raw["outcome"] == phone_channel.UNKNOWN
 
     @pytest.mark.parametrize("status", [500, 502, 503, 504])
     def test_a_server_error_after_the_request_left_is_unknown(self, db_session, ready, provider,
@@ -177,16 +184,56 @@ class TestNothingLeftThisProcess:
         http.answer = OK
         assert of(run(db_session, now=NOW + timedelta(minutes=30)), ready)["dialled"] == 1
 
-    def test_a_refusal_the_provider_answered_is_final(self, db_session, ready, provider,
-                                                      verified_strategy):
-        make_lead(db_session, verified_strategy)
-        http = provider("vapi", FakeResponse(400))
-        assert of(run(db_session), ready)["failed"] == 1
-        assert claim_of(db_session).status == auto_dialler.REFUSED
+    @pytest.mark.parametrize("status", [400, 404, 422])
+    def test_a_refusal_about_the_number_is_final_for_that_lead_only(self, db_session, ready,
+                                                                    provider, verified_strategy,
+                                                                    status):
+        """The provider answered no to THIS request: the lead is never
+        dialled again, and a list of bad numbers does not pause a provider
+        that is working."""
+        for n in range(1, 13):
+            make_lead(db_session, verified_strategy, n)
+        http = provider("vapi", FakeResponse(status))
+        first = of(run(db_session), ready)
+        assert 12 > first["quota"] > auto_dialler.BREAKER_FAILURES
+        assert first["failed"] == first["quota"] and first["blocked"] is None
+        db_session.expire_all()
+        claims = db_session.query(m.AutoDialClaim).all()
+        assert {c.status for c in claims} == {auto_dialler.REFUSED}
         assert phone_calls.calls_used_today(ready.id, NOW) == 0
+        asked = len(http.posts)
         http.answer = OK
-        run(db_session, now=NOW + timedelta(hours=4))
+        later = of(run(db_session, now=NOW + timedelta(minutes=30)), ready)
+        assert later["blocked"] is None and later["dialled"] >= 1
+        assert len(http.posts) == asked + later["dialled"]        # the refused are not re-asked
+
+    @pytest.mark.parametrize("status", [401, 402, 403, 429])
+    def test_a_refusal_of_the_account_stops_it_and_gives_the_lead_back(self, db_session, ready,
+                                                                       provider,
+                                                                       verified_strategy, status):
+        """A rejected key, no credit, a rate limit: the provider refused US,
+        not the number. Nothing was placed, so the lead keeps its attempt and
+        the circuit opens at once instead of spending a lead a sweep."""
+        for n in range(1, 31):
+            make_lead(db_session, verified_strategy, n)
+        http = provider("vapi", FakeResponse(status))
+        first = of(run(db_session), ready)
+        assert (first["failed"], first["blocked"]) == (1, "circuit_open") and len(http.posts) == 1
+        claim = claim_of(db_session)
+        assert (claim.status, claim.attempts) == (auto_dialler.RELEASED, 0)
+        assert phone_calls.calls_used_today(ready.id, NOW) == 0
+        for i in (1, 2, 3):                 # 90 minutes: inside the cool-down
+            held = of(run(db_session, now=NOW + timedelta(minutes=30 * i)), ready)
+            assert held["blocked"] == "circuit_open"
         assert len(http.posts) == 1
+        probe_at = NOW + auto_dialler.BREAKER_COOLDOWN + timedelta(minutes=30)
+        assert of(run(db_session, now=probe_at), ready)["failed"] == 1 and len(http.posts) == 2
+        http.answer = OK
+        healthy = of(run(db_session, now=probe_at + auto_dialler.BREAKER_COOLDOWN), ready)
+        assert healthy["dialled"] >= 1
+        db_session.expire_all()
+        assert db_session.query(m.AutoDialClaim).filter(
+            m.AutoDialClaim.status == auto_dialler.REFUSED).count() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -502,3 +549,359 @@ class TestFailuresLogNoLeadData:
         assert caught.value.status_code == 502
         assert caught.value.detail == ("the call could not be placed: "
                                        "the voice provider returned an error")
+
+
+# ---------------------------------------------------------------------------
+# Second review, N-B1: an automatic call uses ONE provider and never fails over
+# ---------------------------------------------------------------------------
+
+
+def two_providers(monkeypatch, vapi_fail=None, eleven_fail=None):
+    from .test_auto_dialler import FakeVoice
+
+    vapi, eleven = FakeVoice("vapi", fail=vapi_fail), FakeVoice("elevenlabs", fail=eleven_fail)
+    monkeypatch.setattr("app.integrations.voice_providers.get_clients",
+                        lambda db, user_id=None: (vapi, eleven))
+    return vapi, eleven
+
+
+class TestOneProviderForAnAutomaticCall:
+    def test_a_5xx_from_vapi_never_reaches_the_second_provider(self, db_session, ready, voice,
+                                                               verified_strategy, monkeypatch):
+        """Vapi 502 = Vapi may have queued the call. Asking ElevenLabs next
+        would ring the same number a second time."""
+        make_lead(db_session, verified_strategy)
+        vapi, eleven = two_providers(
+            monkeypatch, vapi_fail=voice_providers.VoiceProviderError("bad gateway", status=502))
+        result = of(run(db_session), ready)
+        assert (result["dialled"], result["unknown"]) == (0, 1)
+        assert len(vapi.calls) == 1 and eleven.calls == []
+        assert claim_of(db_session).status == auto_dialler.UNKNOWN
+        vapi.fail = None
+        run(db_session, now=NOW + timedelta(minutes=30))
+        run(db_session, now=NOW + timedelta(hours=4))
+        assert len(vapi.calls) == 1 and eleven.calls == []
+
+    def test_no_later_error_turns_unknown_into_nothing_sent(self, db_session, ready, voice,
+                                                            verified_strategy, monkeypatch):
+        """The second review's N2: Vapi 502, then ElevenLabs unreachable.
+        The last exception said "nothing sent"; the first said "may ring"."""
+        make_lead(db_session, verified_strategy)
+        vapi, eleven = two_providers(
+            monkeypatch, vapi_fail=voice_providers.VoiceProviderError("bad gateway", status=502),
+            eleven_fail=httpx.ConnectError("unreachable"))
+        run(db_session)
+        assert claim_of(db_session).status == auto_dialler.UNKNOWN
+        run(db_session, now=NOW + timedelta(minutes=30))
+        assert len(vapi.calls) == 1 and eleven.calls == []
+
+    def test_a_failure_is_never_classed_milder_than_what_the_channel_saw(self, db_session,
+                                                                         ready):
+        """`_automatic_failure` is handed the channel's worst outcome: a
+        refused connection AFTER a request that left is still unknown."""
+        from app.services import call_gate
+
+        failure = call_gate._automatic_failure(
+            db_session, httpx.ConnectError("unreachable"), True, None, ready.id, ready.id, NOW,
+            call_gate.UNKNOWN)
+        assert failure.outcome == call_gate.UNKNOWN and failure.code == "outcome_unknown"
+        alone = call_gate._automatic_failure(
+            db_session, httpx.ConnectError("unreachable"), True, None, ready.id, ready.id, NOW)
+        assert alone.outcome == call_gate.NOTHING_SENT
+
+    def test_the_channel_keeps_the_worst_outcome_it_saw(self, db_session, ready, voice,
+                                                        verified_strategy, monkeypatch):
+        """With failover (not the automatic path): the exception that leaves
+        `send` is the LAST one; `worst_outcome` remembers the first."""
+        from app.integrations import phone_channel
+        from app.integrations.outreach_base import OutboundMessage
+
+        lead = make_lead(db_session, verified_strategy)
+        vapi, eleven = two_providers(
+            monkeypatch, vapi_fail=voice_providers.VoiceProviderError("bad gateway", status=502),
+            eleven_fail=httpx.ConnectError("unreachable"))
+        monkeypatch.setattr(voice_providers, "require_overrides", lambda client, needed: None)
+        channel = phone_channel.PhoneChannel(session=db_session, vapi=vapi, eleven=eleven)
+        with pytest.raises(httpx.ConnectError):
+            channel.send(OutboundMessage(message_id="m1", lead_id=str(lead.id),
+                                         to_address="+442079460101", body="Hello", metadata={}))
+        assert channel.worst_outcome == phone_channel.UNKNOWN
+
+    def test_an_account_without_vapi_is_refused_and_nothing_is_asked(self, db_session, ready,
+                                                                     voice, verified_strategy,
+                                                                     monkeypatch):
+        from .test_auto_dialler import FakeVoice
+
+        make_lead(db_session, verified_strategy)
+        eleven = FakeVoice("elevenlabs")
+        monkeypatch.setattr("app.integrations.voice_providers.get_clients",
+                            lambda db, user_id=None: (None, eleven))
+        assert blocked_by(db_session, run(db_session), ready) == "no_capped_provider"
+        assert eleven.calls == []
+        report = auto_dialler.report(db_session, now=NOW)
+        account = next(a for a in report["accounts"] if a["owner_id"] == str(ready.id))
+        assert "no_capped_provider" in account["blockers"]
+
+    def test_the_dial_function_itself_refuses_an_automatic_call_without_vapi(
+            self, db_session, ready, voice, verified_strategy, monkeypatch):
+        from app.services import call_gate
+
+        from .test_auto_dialler import FakeVoice
+
+        lead = make_lead(db_session, verified_strategy)
+        eleven = FakeVoice("elevenlabs")
+        monkeypatch.setattr("app.integrations.voice_providers.get_clients",
+                            lambda db, user_id=None: (None, eleven))
+        with pytest.raises(call_gate.CallRefused) as caught:
+            call_gate.place(db_session, ready, lead, auto_dialler.DIAL_BRIEF, now=NOW,
+                            automatic=True)
+        assert caught.value.code == "no_capped_provider"
+        assert eleven.calls == [] and phone_calls.calls_used_today(ready.id, NOW) == 0
+        assert db_session.query(m.Call).count() == 0
+
+    def test_call_now_still_fails_over(self, db_session, ready, voice, verified_strategy,
+                                       monkeypatch):
+        """Unchanged for the button (its double-ring risk is reported, not
+        fixed): Vapi refuses, ElevenLabs places the call."""
+        from app.services import call_gate
+
+        lead = make_lead(db_session, verified_strategy)
+        vapi, eleven = two_providers(
+            monkeypatch, vapi_fail=voice_providers.VoiceProviderError("bad gateway", status=502))
+        monkeypatch.setattr(voice_providers, "require_overrides", lambda client, needed: None)
+        monkeypatch.setattr(voice_providers, "ElevenLabsClient", type(eleven))
+        call = call_gate.place(db_session, ready, lead, "Introduce the offer.")
+        assert (call.status, call.provider) == ("ringing", "elevenlabs")
+        assert len(vapi.calls) == 1 and len(eleven.calls) == 1
+
+    def test_call_now_still_works_on_elevenlabs_alone(self, db_session, ready, voice,
+                                                      verified_strategy, monkeypatch):
+        from app.services import call_gate
+
+        from .test_auto_dialler import FakeVoice
+
+        lead = make_lead(db_session, verified_strategy)
+        eleven = FakeVoice("elevenlabs")
+        monkeypatch.setattr("app.integrations.voice_providers.get_clients",
+                            lambda db, user_id=None: (None, eleven))
+        monkeypatch.setattr(voice_providers, "require_overrides", lambda client, needed: None)
+        monkeypatch.setattr(voice_providers, "ElevenLabsClient", type(eleven))
+        assert call_gate.place(db_session, ready, lead, "Introduce the offer.").status == "ringing"
+
+    def test_the_elevenlabs_settings_lookup_never_runs_for_the_dialler(self, db_session, ready,
+                                                                       provider,
+                                                                       verified_strategy):
+        make_lead(db_session, verified_strategy)
+        http = provider("both", OK)
+        assert of(run(db_session), ready)["dialled"] == 1
+        assert http.gets == [] and len(http.posts) == 1
+        assert "api.vapi.ai" in http.posts[0]
+
+    def test_a_failed_settings_lookup_is_never_a_call_that_may_ring(self, db_session, ready,
+                                                                    provider, verified_strategy):
+        """The lookup is a GET made BEFORE the dial: its time-out rang
+        nobody, whatever the transport error was."""
+        from app.integrations import phone_channel
+        from app.integrations.outreach_base import OutboundMessage
+
+        lead = make_lead(db_session, verified_strategy)
+        http = provider("elevenlabs", OK)
+        http.get_error = httpx.ReadTimeout("slow settings page")
+        _, eleven = voice_providers.get_clients(db_session, ready.id)
+        result = phone_channel.PhoneChannel(session=db_session, vapi=None, eleven=eleven).send(
+            OutboundMessage(message_id="m1", lead_id=str(lead.id), to_address="+442079460101",
+                            body="Hello", metadata={}))
+        assert result.ok is False and http.posts == []
+        assert result.raw["outcome"] == phone_channel.NOTHING_SENT
+
+
+# ---------------------------------------------------------------------------
+# Second review, N-M1: what a call with no stored duration costs
+# ---------------------------------------------------------------------------
+
+RATE = 0.15
+WORST = auto_dialler.MAX_CALL_MINUTES * RATE
+ASSUMED = auto_dialler.ASSUMED_CALL_MINUTES * RATE
+
+
+def call_row(db, strategy, user, *, status, when=NOW, seconds=None):
+    call = m.Call(strategy_id=strategy.id, user_id=user.id, provider="vapi",
+                  to_number="+442079460199", status=status, duration_seconds=seconds,
+                  created_at=when)
+    db.add(call)
+    db.commit()
+    return call
+
+
+class TestACallWithNoStoredDuration:
+    @pytest.mark.parametrize("status", ["queued", "ringing", "in_progress"])
+    def test_a_call_the_provider_has_not_ended_is_held_at_the_limit(self, db_session, owner,
+                                                                    verified_strategy, status):
+        call_row(db_session, verified_strategy, owner, status=status)
+        state = auto_dialler.budget_state(db_session, owner.id, NOW)
+        assert state.month_spent == pytest.approx(WORST)
+        assert state.held == pytest.approx(WORST) and state.settled == 0.0
+
+    def test_a_call_the_provider_ended_without_a_duration_is_charged_the_assumed_minute(
+            self, db_session, owner, verified_strategy):
+        """A no-answer: `record_end_of_call` stores `ended` and no duration."""
+        call = call_row(db_session, verified_strategy, owner, status="ringing")
+        phone_calls.record_end_of_call(db_session, call, ended_reason="customer-did-not-answer",
+                                       transcript=None, recording_url=None,
+                                       duration_seconds=None)
+        assert (call.status, call.duration_seconds) == ("ended", None)
+        state = auto_dialler.budget_state(db_session, owner.id, NOW)
+        assert state.month_spent == pytest.approx(ASSUMED)
+        assert state.held == 0.0 and state.settled == pytest.approx(ASSUMED)
+
+    def test_a_failed_call_costs_nothing(self, db_session, owner, verified_strategy):
+        call_row(db_session, verified_strategy, owner, status="failed")
+        assert auto_dialler.budget_state(db_session, owner.id, NOW).month_spent == 0.0
+
+    def test_an_ended_call_with_a_duration_is_charged_what_it_ran(self, db_session, owner,
+                                                                  verified_strategy):
+        call_row(db_session, verified_strategy, owner, status="ended", seconds=300)
+        state = auto_dialler.budget_state(db_session, owner.id, NOW)
+        assert state.month_spent == pytest.approx(5 * RATE) and state.held == 0.0
+
+    def test_no_answers_do_not_stop_the_month(self, db_session, ready, voice, verified_strategy):
+        """The second review's N3: on $50, a call nobody answered left $2.25
+        held for the rest of the month; 22 of them stopped the dialler."""
+        system_settings.set(db_session, auto_dialler.BUDGET_SETTING, 50.0)
+        for n in range(1, 4):
+            make_lead(db_session, verified_strategy, n)
+        assert of(run(db_session), ready)["dialled"] == 1
+        call = db_session.query(m.Call).one()
+        phone_calls.record_end_of_call(db_session, call, ended_reason="customer-did-not-answer",
+                                       transcript=None, recording_url=None,
+                                       duration_seconds=None)
+        assert of(run(db_session, now=NOW + timedelta(minutes=30)), ready)["dialled"] == 1
+        state = auto_dialler.budget_state(db_session, ready.id, NOW + timedelta(minutes=30))
+        assert state.settled == pytest.approx(ASSUMED) and state.held == pytest.approx(WORST)
+
+    def test_an_unknown_outcome_keeps_its_hold_all_month(self, db_session, ready, provider,
+                                                         verified_strategy):
+        make_lead(db_session, verified_strategy)
+        provider("vapi", FakeResponse(502))
+        assert of(run(db_session), ready)["unknown"] == 1
+        later = auto_dialler.budget_state(db_session, ready.id, NOW + timedelta(days=10))
+        assert later.held == pytest.approx(WORST) and later.calls_unsettled == 1
+
+    def test_the_dry_run_shows_held_and_settled_money_apart(self, db_session, ready, voice,
+                                                            verified_strategy):
+        call_row(db_session, verified_strategy, ready, status="ringing")
+        call_row(db_session, verified_strategy, ready, status="ended", seconds=120)
+        report = auto_dialler.report(db_session, now=NOW)
+        account = next(a for a in report["accounts"] if a["owner_id"] == str(ready.id))
+        assert account["month_spent_usd"] == pytest.approx(WORST + 2 * RATE)
+        assert account["settled_spend_usd"] == pytest.approx(2 * RATE)
+        assert account["held_for_unfinished_calls_usd"] == pytest.approx(WORST)
+
+
+# ---------------------------------------------------------------------------
+# Second review: the scan pages past leads that are refused
+# ---------------------------------------------------------------------------
+
+
+class TestScanPaging:
+    def test_older_leads_with_no_time_zone_do_not_hide_a_newer_one(self, db_session, ready,
+                                                                   voice, verified_strategy,
+                                                                   monkeypatch):
+        monkeypatch.setattr(auto_dialler, "SCAN_CAP", 5)
+        for n in range(11, 16):                       # older, consented, no zone
+            make_lead(db_session, verified_strategy, n, zone=None)
+        newest = make_lead(db_session, verified_strategy, 1)
+        result = of(run(db_session), ready)
+        assert result["dialled"] == 1 and result["refused"] == {"timezone_unknown": 5}
+        assert db_session.query(m.AutoDialClaim).one().lead_id == newest.id
+
+    def test_a_block_of_do_not_call_leads_is_paged_past(self, db_session, ready, voice,
+                                                        verified_strategy, monkeypatch):
+        from app.services import do_not_call
+
+        monkeypatch.setattr(auto_dialler, "SCAN_CAP", 2)
+        for n in range(11, 16):
+            lead = make_lead(db_session, verified_strategy, n)
+            db_session.add(m.SuppressionEntry(phone=do_not_call.phone_forms(lead.phone)[0],
+                                              reason=do_not_call.REASON))
+        db_session.commit()
+        make_lead(db_session, verified_strategy, 1)
+        assert of(run(db_session), ready)["dialled"] == 1
+
+    def test_the_scan_stops_at_a_named_number_of_pages(self, db_session, ready, voice,
+                                                       verified_strategy, monkeypatch):
+        monkeypatch.setattr(auto_dialler, "SCAN_CAP", 2)
+        monkeypatch.setattr(auto_dialler, "MAX_SCAN_PAGES", 2)
+        for n in range(11, 16):
+            make_lead(db_session, verified_strategy, n, zone=None)
+        make_lead(db_session, verified_strategy, 1)
+        result = of(run(db_session), ready)
+        assert result["dialled"] == 0 and result["refused"] == {"timezone_unknown": 4}
+        assert result["scan_limit_reached"] is True
+
+    def test_paging_stops_when_the_quota_is_filled(self, db_session, ready, voice,
+                                                   verified_strategy, monkeypatch):
+        monkeypatch.setattr(auto_dialler, "SCAN_CAP", 2)
+        system_settings.set(db_session, "phone_daily_call_limit", 56)     # 2 a sweep at NOW
+        for n in range(1, 9):
+            make_lead(db_session, verified_strategy, n)
+        result = of(run(db_session), ready)
+        assert result["quota"] == 2 and result["dialled"] == 2 and len(voice.calls) == 2
+        assert result["scan_limit_reached"] is False
+
+    def test_every_page_is_one_accounts_own_leads(self, db_session, ready, voice,
+                                                  verified_strategy, monkeypatch):
+        monkeypatch.setattr(auto_dialler, "SCAN_CAP", 1)
+        mine = {make_lead(db_session, verified_strategy, n, zone=None if n < 3 else "Europe/London").id
+                for n in range(1, 5)}
+        other, other_strategy = other_account(db_session)
+        theirs = {make_lead(db_session, other_strategy, n).id for n in range(11, 15)}
+        seen = []
+        after = None
+        for _ in range(10):
+            page = db_session.execute(auto_dialler.candidates(ready.id, after=after)).scalars().all()
+            if not page:
+                break
+            seen += [lead.id for lead in page]
+            after = (page[-1].created_at, page[-1].id)
+        assert set(seen) == mine and len(seen) == len(mine)
+        result = run(db_session)
+        db_session.expire_all()
+        for claim in db_session.query(m.AutoDialClaim):
+            assert (claim.lead_id in mine) == (claim.owner_id == ready.id)
+            assert (claim.lead_id in theirs) == (claim.owner_id == other.id)
+        assert of(result, ready)["dialled"] == 2 and of(result, other)["dialled"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Second review, minor: the circuit reads one sweep's dials in the order made
+# ---------------------------------------------------------------------------
+
+
+class TestTheOrderOfOneSweepsDials:
+    def test_each_dial_of_a_sweep_is_settled_at_its_own_instant(self, db_session, ready,
+                                                                provider, verified_strategy):
+        """Every claim of a sweep used to carry the sweep's one `now`, so
+        "the newest three" was decided by a random id."""
+        for n in range(1, 9):
+            make_lead(db_session, verified_strategy, n)
+        provider("vapi", [httpx.ConnectError("down"), httpx.ConnectError("down"), OK, OK, OK,
+                          OK, OK, OK, OK, OK])
+        result = of(run(db_session), ready)
+        assert result["failed"] == 2 and result["dialled"] >= 1
+        db_session.expire_all()
+        stamps = [c.settled_at for c in db_session.query(m.AutoDialClaim)]
+        assert len(set(stamps)) == len(stamps)
+        # Two failures then dials that connected: the run is over.
+        assert auto_dialler.failure_streak(db_session, ready.id)[0] == 0
+
+    def test_failures_after_a_connected_dial_are_the_run(self, db_session, ready, provider,
+                                                         verified_strategy):
+        for n in range(1, 9):
+            make_lead(db_session, verified_strategy, n)
+        system_settings.set(db_session, "phone_daily_call_limit", 84)     # 3 a sweep at NOW
+        provider("vapi", [OK, httpx.ConnectError("down"), httpx.ConnectError("down")])
+        result = of(run(db_session), ready)
+        assert (result["quota"], result["dialled"], result["failed"]) == (3, 1, 2)
+        assert auto_dialler.failure_streak(db_session, ready.id)[0] == 2
+
