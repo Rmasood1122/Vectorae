@@ -62,6 +62,7 @@ def test_the_default_is_a_dry_run_that_dials_nothing(cli, db_session, ready, voi
             "(0 in flight, 0 never reported ended)") in text
     assert "calls today: 0" in text
     assert "calls today's share of the budget allows:" in text
+    assert "provider refusals in a row: 0 of 5 (a call that connects resets it)" in text
 
 
 def test_the_dry_run_says_why_nothing_would_be_dialled(cli, db_session, owner, voice,  # noqa: F811

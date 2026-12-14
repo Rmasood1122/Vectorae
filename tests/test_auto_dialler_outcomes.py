@@ -188,24 +188,26 @@ class TestNothingLeftThisProcess:
     def test_a_refusal_about_the_number_is_final_for_that_lead_only(self, db_session, ready,
                                                                     provider, verified_strategy,
                                                                     status):
-        """The provider answered no to THIS request: the lead is never
-        dialled again, and a list of bad numbers does not pause a provider
-        that is working."""
+        """The provider answered no to THIS request while other calls
+        connect: that lead is never dialled again, and one bad number does
+        not pause a provider that is working. (A run of refusals with
+        nothing connecting is `TestASystematicRefusal`.)"""
         for n in range(1, 13):
             make_lead(db_session, verified_strategy, n)
-        http = provider("vapi", FakeResponse(status))
+        http = provider("vapi", [OK, FakeResponse(status)] + [OK] * 40)
         first = of(run(db_session), ready)
-        assert 12 > first["quota"] > auto_dialler.BREAKER_FAILURES
-        assert first["failed"] == first["quota"] and first["blocked"] is None
+        assert first["quota"] > 2
+        assert (first["failed"], first["blocked"]) == (1, None)
+        assert first["dialled"] == first["quota"] - 1
         db_session.expire_all()
-        claims = db_session.query(m.AutoDialClaim).all()
-        assert {c.status for c in claims} == {auto_dialler.REFUSED}
-        assert phone_calls.calls_used_today(ready.id, NOW) == 0
+        final = db_session.query(m.AutoDialClaim).filter(
+            m.AutoDialClaim.status == auto_dialler.REFUSED).all()
+        assert [(c.attempts, c.reason) for c in final] == [(1, "provider_refused")]
+        assert phone_calls.calls_used_today(ready.id, NOW) == first["dialled"]
         asked = len(http.posts)
-        http.answer = OK
         later = of(run(db_session, now=NOW + timedelta(minutes=30)), ready)
-        assert later["blocked"] is None and later["dialled"] >= 1
-        assert len(http.posts) == asked + later["dialled"]        # the refused are not re-asked
+        assert later["blocked"] is None
+        assert len(http.posts) == asked + later["dialled"]        # the refused is not re-asked
 
     @pytest.mark.parametrize("status", [401, 402, 403, 429])
     def test_a_refusal_of_the_account_stops_it_and_gives_the_lead_back(self, db_session, ready,
@@ -905,3 +907,179 @@ class TestTheOrderOfOneSweepsDials:
         assert (result["quota"], result["dialled"], result["failed"]) == (3, 1, 2)
         assert auto_dialler.failure_streak(db_session, ready.id)[0] == 2
 
+
+
+# ---------------------------------------------------------------------------
+# Third review: a SYSTEMATIC refusal (a wrong phone-number id, a request
+# shape the provider rejects) must not retire the lead pool
+# ---------------------------------------------------------------------------
+
+
+def _statuses(db):
+    db.expire_all()
+    return sorted((c.status, c.attempts, c.reason) for c in db.query(m.AutoDialClaim))
+
+
+def _final(db):
+    return [row for row in _statuses(db)
+            if row[0] in (auto_dialler.REFUSED, auto_dialler.UNKNOWN)]
+
+
+class TestASystematicRefusal:
+    @pytest.mark.parametrize("status", [400, 404, 422])
+    def test_every_call_refused_opens_the_circuit_and_keeps_every_lead(
+            self, db_session, ready, provider, verified_strategy, status):
+        for n in range(1, 31):
+            make_lead(db_session, verified_strategy, n)
+        http = provider("vapi", FakeResponse(status))
+        limit = auto_dialler.REFUSAL_STREAK
+        first = of(run(db_session), ready)
+        assert first["quota"] > limit
+        assert (first["failed"], first["blocked"]) == (limit, "circuit_open")
+        assert len(http.posts) == limit
+        assert _statuses(db_session) == [
+            (auto_dialler.RELEASED, 0, auto_dialler.PROVIDER_REFUSING)] * limit
+        assert phone_calls.calls_used_today(ready.id, NOW) == 0
+        for i in (1, 2, 3):                 # 90 minutes: inside the cool-down
+            held = of(run(db_session, now=NOW + timedelta(minutes=30 * i)), ready)
+            assert held["blocked"] == "circuit_open"
+        assert len(http.posts) == limit
+        # After the cool-down ONE probe; refused again, it is given back too.
+        probe_at = NOW + auto_dialler.BREAKER_COOLDOWN + timedelta(minutes=30)
+        probe = of(run(db_session, now=probe_at), ready)
+        assert (probe["failed"], probe["blocked"]) == (1, "circuit_open")
+        assert len(http.posts) == limit + 1
+        assert of(run(db_session, now=probe_at + timedelta(minutes=30)),
+                  ready)["blocked"] == "circuit_open"
+        assert _final(db_session) == []
+        # The configuration is fixed: the same leads are dialled.
+        http.answer = OK
+        healthy = of(run(db_session, now=probe_at + auto_dialler.BREAKER_COOLDOWN), ready)
+        assert healthy["blocked"] is None and healthy["dialled"] == healthy["quota"] > 1
+        assert _final(db_session) == []
+
+    def test_many_sweeps_of_refusals_leave_no_lead_final(self, db_session, ready, provider,
+                                                         verified_strategy):
+        """The reviewer's run: 30 leads, status 400, ten sweeps."""
+        for n in range(1, 31):
+            make_lead(db_session, verified_strategy, n)
+        http = provider("vapi", FakeResponse(400))
+        for i in range(10):                                   # 4.5 hours: two probes
+            run(db_session, now=NOW + timedelta(minutes=30 * i))
+        assert len(http.posts) == auto_dialler.REFUSAL_STREAK + 2
+        assert _final(db_session) == []
+
+    def test_the_run_is_counted_across_sweeps(self, db_session, ready, provider,
+                                              verified_strategy):
+        for n in range(1, 13):
+            make_lead(db_session, verified_strategy, n)
+        system_settings.set(db_session, "phone_daily_call_limit", 56)     # 2 a sweep at NOW
+        http = provider("vapi", FakeResponse(400))
+        first = of(run(db_session), ready)
+        assert (first["failed"], first["blocked"]) == (2, None)
+        assert len(_final(db_session)) == 2                   # below the run: final
+        system_settings.set(db_session, "phone_daily_call_limit", 273)
+        second = of(run(db_session, now=NOW + timedelta(minutes=30)), ready)
+        assert second["quota"] > 3
+        assert (second["failed"], second["blocked"]) == (3, "circuit_open")
+        assert len(http.posts) == auto_dialler.REFUSAL_STREAK
+        assert _statuses(db_session) == [
+            (auto_dialler.RELEASED, 0, auto_dialler.PROVIDER_REFUSING)] * 5
+
+    def test_a_call_that_connects_ends_the_run(self, db_session, ready, provider,
+                                               verified_strategy):
+        """Four refusals, a call that connects, three more: the four were
+        bad numbers and stay final; the run starts again from nothing."""
+        for n in range(1, 13):
+            make_lead(db_session, verified_strategy, n)
+        system_settings.set(db_session, "phone_daily_call_limit", 224)    # 8 a sweep at NOW
+        no = FakeResponse(400)
+        provider("vapi", [no, no, no, no, OK, no, no, no])
+        result = of(run(db_session), ready)
+        assert (result["quota"], result["dialled"], result["failed"]) == (8, 1, 7)
+        assert result["blocked"] is None
+        assert len(_final(db_session)) == 7
+        assert auto_dialler.refusal_streak(db_session, ready.id) == 3
+
+    @pytest.mark.parametrize("success_is, streak", [("last", 0), ("first", 4)])
+    def test_the_order_inside_a_sweep_decides_the_run(self, db_session, ready, provider,
+                                                      verified_strategy, success_is, streak):
+        """The same five outcomes in one sweep, one `now`: which came last
+        is what counts, and it is not left to a random id."""
+        for n in range(1, 13):
+            make_lead(db_session, verified_strategy, n)
+        system_settings.set(db_session, "phone_daily_call_limit", 140)    # 5 a sweep at NOW
+        no = FakeResponse(400)
+        provider("vapi", [no, no, no, no, OK] if success_is == "last" else [OK, no, no, no, no])
+        result = of(run(db_session), ready)
+        assert (result["quota"], result["dialled"], result["failed"]) == (5, 1, 4)
+        assert result["blocked"] is None
+        assert auto_dialler.refusal_streak(db_session, ready.id) == streak
+        assert len(_final(db_session)) == 4
+
+    def test_an_unknown_outcome_in_the_run_stays_final(self, db_session, ready, provider,
+                                                       verified_strategy):
+        """Only a definite "no" is given back. A call that may be ringing in
+        the middle of the run keeps its own handling."""
+        for n in range(1, 13):
+            make_lead(db_session, verified_strategy, n)
+        no = FakeResponse(400)
+        provider("vapi", [no, no, httpx.ReadTimeout("late"), no, no, no, OK, OK, OK, OK])
+        result = of(run(db_session), ready)
+        assert result["blocked"] == "circuit_open" and result["unknown"] == 1
+        rows = _statuses(db_session)
+        assert rows.count((auto_dialler.RELEASED, 0, auto_dialler.PROVIDER_REFUSING)) == 5
+        assert [r[0] for r in _final(db_session)] == [auto_dialler.UNKNOWN]
+
+    def test_another_accounts_refusals_do_not_count(self, db_session, ready, provider,
+                                                    verified_strategy):
+        make_lead(db_session, verified_strategy)
+        other, other_strategy = other_account(db_session)
+        for n in range(11, 11 + auto_dialler.REFUSAL_STREAK - 1):
+            lead = make_lead(db_session, other_strategy, n, phone=None)
+            db_session.add(m.AutoDialClaim(
+                owner_id=other.id, lead_id=lead.id, status=auto_dialler.REFUSED, attempts=1,
+                reason="provider_refused", claimed_at=NOW - timedelta(hours=1),
+                settled_at=NOW - timedelta(hours=1)))
+        db_session.commit()
+        provider("vapi", FakeResponse(400))
+        result = of(run(db_session), ready)
+        assert (result["failed"], result["blocked"]) == (1, None)
+        assert auto_dialler.refusal_streak(db_session, ready.id) == 1
+        assert auto_dialler.refusal_streak(db_session, other.id) == 4
+        mine = [c for c in db_session.query(m.AutoDialClaim) if c.owner_id == ready.id]
+        assert [(c.status, c.attempts) for c in mine] == [(auto_dialler.REFUSED, 1)]
+        theirs = [c for c in db_session.query(m.AutoDialClaim) if c.owner_id == other.id]
+        assert {c.status for c in theirs} == {auto_dialler.REFUSED}
+
+    def test_the_dry_run_names_the_run_and_why_the_circuit_is_open(self, db_session, ready,
+                                                                   provider, verified_strategy):
+        for n in range(1, 31):
+            make_lead(db_session, verified_strategy, n)
+        system_settings.set(db_session, "phone_daily_call_limit", 56)     # 2 a sweep
+        provider("vapi", FakeResponse(400))
+        run(db_session)
+
+        def account():
+            report = auto_dialler.report(db_session, now=NOW + timedelta(minutes=45))
+            return next(a for a in report["accounts"] if a["owner_id"] == str(ready.id))
+
+        assert (account()["provider_refusals_in_a_row"], account()["circuit_open_because"]) \
+            == (2, None)
+        run(db_session, now=NOW + timedelta(minutes=30))
+        system_settings.set(db_session, "phone_daily_call_limit", 273)
+        run(db_session, now=NOW + timedelta(minutes=40))
+        now = account()
+        assert now["blocked"] == "circuit_open"
+        assert now["provider_refusals_in_a_row"] == auto_dialler.REFUSAL_STREAK
+        assert now["circuit_open_because"] == auto_dialler.PROVIDER_REFUSING
+
+    def test_the_dry_run_names_the_other_causes(self, db_session, ready, provider,
+                                                verified_strategy):
+        for n in range(1, 9):
+            make_lead(db_session, verified_strategy, n)
+        provider("vapi", FakeResponse(429))
+        run(db_session)
+        report = auto_dialler.report(db_session, now=NOW + timedelta(minutes=30))
+        account = next(a for a in report["accounts"] if a["owner_id"] == str(ready.id))
+        assert account["circuit_open_because"] == auto_dialler.ACCOUNT_REJECTED

@@ -271,10 +271,22 @@ request left this process may release a claim.**
 | What happened | Examples | Claim | Lead | Daily slot, call row | Circuit |
 |---|---|---|---|---|---|
 | **Unknown**: a request left and nobody can say whether a call was placed | read or write time-out, dropped connection, protocol error; **HTTP 5xx** (a gateway can time out after the provider queued the call); any other exception while the provider was being asked | `unknown` | **never dialled again** | slot **kept**; row kept, so the budget holds it at $2.25 | counts |
-| **Refused, this call**: the provider answered no to the request | HTTP 400, 404, 422 and any other 4xx not in the next row (a number it will not dial) | `refused` | **never dialled again** | slot given back; row `failed`, costs nothing | **not counted** |
+| **Refused, this call**: the provider answered no to the request | HTTP 400, 404, 422 and any other 4xx not in the next row (a number it will not dial) | `refused` | **never dialled again** | slot given back; row `failed`, costs nothing | **not counted** alone (a run: next row) |
+| **Refused, five in a row with nothing connecting**: the provider is refusing us (a wrong phone-number id, a request shape it rejects), not five bad numbers | the fifth consecutive HTTP 400 / 404 / 422 of an account, counted across sweeps, with no placed call in between | every claim of that run: `released`, reason `provider_refusing_requests` | attempt **given back**, all `REFUSAL_STREAK` (5) of them | already given back / `failed` | **opens** |
 | **Refused, the account**: the provider rejected us, not the number | HTTP **401, 403** (key), **402** (no credit), **429** (rate limit) | `released` | attempt **given back** | slot given back; row `failed` | **opens at once** |
 | **Nothing sent, about this lead's call** | a forbidden phrase in its script; a suppression found by the adapter at the last moment | `released` | attempt **counted**; `MAX_ATTEMPTS` (2) in all | slot given back; row `failed` | not counted |
 | **Nothing sent, an outage** | the script could not be written, the model spend cap, a database error before the dial; connection refused, DNS failure, connect or pool time-out | `released` | attempt **given back**: costs the lead nothing | slot given back; row `failed` | counts |
+
+**Why giving a refused lead back is safe.** A 4xx is a definite answer that
+nothing was placed: the provider read the request and said no, so nobody was
+rung, and dialling that lead again later cannot ring anyone twice. That is
+the difference from a 5xx or a lost reply, which stay final. A call that
+connects ends the run (`refusal_run`); refusals before it stay final, as
+bad numbers. An unknown outcome or an outage inside the run neither extends
+it nor ends it, and keeps its own handling. After the cool-down the probe is
+one dial: refused again, it re-opens the circuit and that lead is given back
+too, so a misconfiguration costs 5 requests, then one per two hours, and no
+lead.
 
 (The last column is the circuit of section 7.) 402 was added to the
 reviewer's 401 / 403 / 429 by the builder: "no credit" is about the account.
@@ -343,9 +355,11 @@ Per account, per sweep:
    once. For `BREAKER_COOLDOWN` (**2 hours**) nothing is asked; then **one**
    probe is dialled, and a probe that fails re-opens it. A dial that
    connects closes it. Counted: unknown outcomes and outages. **Not
-   counted:** a refusal about one number (400, 404, 422) and a refusal about
-   one lead's script, so a list with bad numbers cannot pause a provider
-   that is working. An outage therefore costs at most 3 dial attempts, 3
+   counted:** a single refusal about one number (400, 404, 422) and a
+   refusal about one lead's script, so a list with bad numbers cannot pause
+   a provider that is working. **`REFUSAL_STREAK` (5) such refusals in a
+   row with no call placed in between** open it too, and the leads of that
+   run are given back (section 6). An outage therefore costs at most 3 dial attempts, 3
    scripts and 3 voicemail renders, then one of each per two hours; the
    leads it touched are given back unless a request had left (section 6).
 5. **Time is shared out.** A sweep has `SWEEP_SECONDS` (150). Each account
@@ -420,7 +434,11 @@ row carries the value for a switch or a number and leaves it out for text.
 The dry run also prints, per account, the month's settled spend and the
 money held for calls not ended, apart (section 4), names `circuit_open` and
 `no_capped_provider` among what blocks an account, and counts
-`timezone_unknown` with the other refusals.
+`timezone_unknown` with the other refusals. It prints `provider refusals in
+a row: N of 5` for every account, and for an open circuit `circuit open
+because:` one of `provider_refusing_requests` (the run of refusals),
+`provider_rejected_account` (401, 402, 403, 429) or `dials_not_placed`
+(outages and unknown outcomes).
 
 Before any of it: a voice provider must be connected (Admin > Integrations),
 daily send approval must cover the phone channel for the day (it is ON by
@@ -477,7 +495,7 @@ day), and leads need recorded phone consent.
   duration, so the budget's hold would not be a bound there.
 - **A 5xx or a lost reply costs the lead for good** (section 6), and its
   call row stays held at $2.25 for the month unless the provider's webhook
-  ends it. Nothing clears an `unknown` or `refused` claim, or a hold.
+  ends it. Nothing clears an `unknown` claim, a `refused` claim below a run of five, or a hold.
 - **Overlapping sweeps each compute their own allowance, and no lock is
   taken** (MEMORY M-99: production's database endpoint is pooled, and a
   session lock is unsafe there). Two sweeps can overlap for an account
@@ -491,6 +509,18 @@ day), and leads need recorded phone consent.
   passed by **one call, at most $2.25**, per extra overlapping sweep. On a
   larger budget the possible overshoot is one sweep's quota (at most 15
   calls, $33.75 at the limit) per extra overlapping sweep.
+- **A call the provider ended with no duration is counted at one minute.**
+  If a Vapi status update marks a call `ended` and the end-of-call report is
+  lost, or carries no duration, an answered call of up to 15 minutes is
+  charged `ASSUMED_CALL_MINUTES`: the month can be under-counted by up to
+  **$2.10** per such call ($2.25 less $0.15).
+- **A provider concurrency limit caps throughput.** A 429 is read as the
+  provider refusing the account and pauses it for 2 hours each time, so a
+  provider that answers 429 when too many calls are in progress holds an
+  account far below 273 a day. Not measured against a live provider.
+- **Fewer than five refusals in a row stay final.** A misconfiguration that
+  refuses only some requests, with calls connecting in between, still
+  retires the refused leads one by one; nothing clears a `refused` claim.
 - **Ranking is per page** (section 7).
 - **A lead with no zone of its own is never dialled**, however long it
   waits (`timezone_unknown`). How many leads that is was not measured; the

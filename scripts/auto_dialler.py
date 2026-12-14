@@ -52,6 +52,10 @@ def print_report(report: dict, out: Callable[[str], None]) -> None:
                 f"{', '.join(account['blockers'])}")
         else:
             out("  blocked: no")
+        if account["circuit_open_because"]:
+            out(f"  circuit open because: {account['circuit_open_because']}")
+        out(f"  provider refusals in a row: {account['provider_refusals_in_a_row']} of "
+            f"{account['provider_refusal_limit']} (a call that connects resets it)")
         out(f"  calls today: {account['calls_today']} "
             f"(call slots left today: {account['call_slots_left_today']})")
         out(f"  month-to-date estimated spend: {_money(account['month_spent_usd'])} "

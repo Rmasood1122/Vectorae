@@ -108,6 +108,11 @@ UNSETTLED_AFTER = timedelta(seconds=2 * MAX_CALL_SECONDS)
 #: closes the circuit.
 BREAKER_FAILURES = 3
 BREAKER_COOLDOWN = timedelta(hours=2)
+#: Refusals of a request (400, 404, 422) in a row, with NO call placed in
+#: between, that are read as the provider refusing US (a wrong phone-number
+#: id, a request shape it rejects) and not as that many bad numbers. One
+#: refusal among calls that connect stays final for its lead.
+REFUSAL_STREAK = 5
 #: Hard ceiling on dials per account per sweep, whatever the allowance says.
 #: Sized so the daily limit of 273 is reachable inside a US calling day
 #: (about 22 half-hour sweeps between 9:00 Eastern and 17:00 Pacific).
@@ -136,11 +141,21 @@ REFUSED = "refused"         # the provider answered no: final, never dialled aga
 #: The provider refused the ACCOUNT (401, 402, 403, 429): opens the circuit
 #: at once, whatever came before.
 ACCOUNT_REJECTED = "provider_rejected_account"
+#: One refusal of a request (400, 404, 422): final for that lead.
+NUMBER_REFUSED = "provider_refused"
+#: `REFUSAL_STREAK` such refusals in a row with nothing connecting: the
+#: claims of that run are given back under this reason and the circuit
+#: opens, as for a refusal of the account.
+PROVIDER_REFUSING = "provider_refusing_requests"
+#: Reasons that open the circuit by themselves, whatever came before.
+_OPENS_AT_ONCE = frozenset({ACCOUNT_REJECTED, PROVIDER_REFUSING})
 #: `auto_dial_claims.reason` of a claim whose dial was attempted and not
 #: placed by an outage, ours or the provider's. What the circuit counts. A
-#: refusal about one number (`provider_refused`: 400, 404, 422) is NOT here:
-#: a list with bad numbers must not pause a provider that is working.
-NOT_PLACED_REASONS = frozenset({"not_placed", "outcome_unknown", ACCOUNT_REJECTED})
+#: single refusal about one number (`provider_refused`) is NOT here: a list
+#: with bad numbers must not pause a provider that is working. A RUN of them
+#: is (`PROVIDER_REFUSING`, `refusal_run`).
+NOT_PLACED_REASONS = frozenset({"not_placed", "outcome_unknown", ACCOUNT_REJECTED,
+                                PROVIDER_REFUSING})
 #: `calls.status` values the provider has reported as over.
 ENDED_STATUSES = frozenset({"ended"})
 
@@ -467,11 +482,77 @@ def failure_streak(db: Session, owner_id: uuid.UUID) -> tuple[int, datetime | No
         if status == DIALLED:
             break
         newest = newest or _utc(settled_at)
-        if reason == ACCOUNT_REJECTED:
+        if reason in _OPENS_AT_ONCE:
             streak = BREAKER_FAILURES
             break
         streak += 1
     return streak, newest
+
+
+def _refusal_rows(db: Session, owner_id: uuid.UUID) -> list[tuple]:
+    """This account's newest dial outcomes that bear on the refusal run,
+    newest first: calls that connected, single refusals, and claims a run
+    already gave back. An unknown outcome or an outage is not read: it
+    neither extends the run nor ends it (they have their own count)."""
+    return list(db.execute(
+        select(AutoDialClaim.id, AutoDialClaim.status, AutoDialClaim.reason)
+        .where(AutoDialClaim.owner_id == owner_id, AutoDialClaim.settled_at.isnot(None),
+               or_(AutoDialClaim.status == DIALLED,
+                   AutoDialClaim.reason.in_((NUMBER_REFUSED, PROVIDER_REFUSING))))
+        .order_by(AutoDialClaim.settled_at.desc(), AutoDialClaim.claimed_at.desc(),
+                  AutoDialClaim.id)
+        .limit(REFUSAL_STREAK)).all())
+
+
+def refusal_run(db: Session, owner_id: uuid.UUID) -> list[uuid.UUID]:
+    """The claims of this account's current run of refused requests: newest
+    first, back to the last call that connected, at most `REFUSAL_STREAK`."""
+    run: list[uuid.UUID] = []
+    for claim_id, status, _reason in _refusal_rows(db, owner_id):
+        if status == DIALLED:
+            break
+        run.append(claim_id)
+    return run
+
+
+def refusal_streak(db: Session, owner_id: uuid.UUID) -> int:
+    return len(refusal_run(db, owner_id))
+
+
+def circuit_cause(db: Session, owner_id: uuid.UUID) -> str | None:
+    """Why this account's run of failures is long enough to open the
+    circuit, whether or not the cool-down has passed: `PROVIDER_REFUSING`,
+    `ACCOUNT_REJECTED`, or "dials_not_placed" (outages and unknown
+    outcomes). None when it is not."""
+    streak, _newest = failure_streak(db, owner_id)
+    if streak < BREAKER_FAILURES:
+        return None
+    newest = db.execute(
+        select(AutoDialClaim.reason)
+        .where(AutoDialClaim.owner_id == owner_id, AutoDialClaim.settled_at.isnot(None),
+               AutoDialClaim.reason.in_(NOT_PLACED_REASONS))
+        .order_by(AutoDialClaim.settled_at.desc(), AutoDialClaim.claimed_at.desc(),
+                  AutoDialClaim.id).limit(1)).scalar()
+    return newest if newest in _OPENS_AT_ONCE else "dials_not_placed"
+
+
+def _give_back_refusal_run(db: Session, owner_id: uuid.UUID) -> int:
+    """If this account's refused requests now make a full run, give every
+    lead of it back and return how many; else 0. Safe because a 4xx is a
+    definite answer that nothing was placed: nobody was rung, the slot was
+    already returned and the call row is `failed`. The claims keep their
+    `settled_at`, so the cool-down runs from the newest refusal."""
+    run = refusal_run(db, owner_id)
+    if len(run) < REFUSAL_STREAK:
+        return 0
+    db.execute(update(AutoDialClaim)
+               .where(AutoDialClaim.id.in_(run), AutoDialClaim.owner_id == owner_id,
+                      AutoDialClaim.status == REFUSED)
+               .values(status=RELEASED, reason=PROVIDER_REFUSING,
+                       attempts=AutoDialClaim.attempts - 1)
+               .execution_options(synchronize_session=False))
+    db.commit()
+    return len(run)
 
 
 def _gate_circuit(db: Session, account: Account, now: datetime) -> str | None:
@@ -856,6 +937,7 @@ def _settle_not_placed(db: Session, claim_id: uuid.UUID, exc: call_gate.CallNotP
     |---------------------------------------------|------------|-----------------|---------------|
     | UNKNOWN: a request left, no usable answer   | `unknown`  | final           | counts        |
     | REFUSED: the provider said no to THIS call  | `refused`  | final           | not counted   |
+    | ... `REFUSAL_STREAK` of them, none connected| `released` | given back      | opens         |
     | REJECTED_US: it refused the ACCOUNT         | `released` | given back      | opens at once |
     | NOTHING_SENT, about this lead's own script  | `released` | counted         | not counted   |
     | NOTHING_SENT, an outage (ours or theirs)    | `released` | given back      | counts        |
@@ -959,6 +1041,16 @@ def _dial_page(db: Session, owner: User, now: datetime, deadline: float,
                            else "auto_dialler_dial_failed", owner_id=str(owner_id),
                            lead_id=str(lead_id), claim_id=str(claim_id), reason=exc.code,
                            outcome=exc.outcome)
+            if exc.outcome == call_gate.REFUSED:
+                # Final for this lead -- unless it completes a run of
+                # refusals with nothing connecting: then the provider is
+                # refusing US, and the whole run goes back.
+                given_back = _give_back_refusal_run(db, owner_id)
+                if given_back:
+                    out["blocked"] = "circuit_open"
+                    logger.error("auto_dialler_circuit_open", owner_id=str(owner_id),
+                                 failures=given_back, reason=PROVIDER_REFUSING)
+                    return False
             if exc.code in NOT_PLACED_REASONS:
                 state["streak"] = (BREAKER_FAILURES if exc.code == ACCOUNT_REJECTED
                                    else state["streak"] + 1)
@@ -1111,6 +1203,10 @@ def report(db: Session, now: datetime | None = None) -> dict:
             "plan": str(getattr(owner.plan, "value", owner.plan)),
             "blocked": blockers[0] if blockers else None,
             "blockers": blockers,
+            "provider_refusals_in_a_row": refusal_streak(db, owner_id),
+            "provider_refusal_limit": REFUSAL_STREAK,
+            "circuit_open_because": (circuit_cause(db, owner_id)
+                                     if "circuit_open" in blockers else None),
             "budget_usd": round(budget.budget, 2),
             "month_spent_usd": round(budget.month_spent, 2),
             "settled_spend_usd": round(budget.settled, 2),
