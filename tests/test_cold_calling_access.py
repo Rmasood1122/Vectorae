@@ -388,7 +388,10 @@ class TestRevoke:
 
 @pytest.mark.parametrize("kind", ["allow", "revoke"])
 class TestWhoMayCall:
-    @pytest.mark.parametrize("user_id", [str(uuid.uuid4()), "not-a-uuid"])
+    @pytest.mark.parametrize("user_id", [
+        # A FIXED id: uuid4() here gives each xdist worker a different test id,
+        # and the gate (PYTEST_ADDOPTS=-n 2) then fails the whole collection.
+        "00000000-0000-4000-8000-000000000001", "not-a-uuid"])
     def test_an_unknown_account_is_404(self, client, admin, kind, user_id):
         assert _press(client, admin, user_id, kind).status_code == 404
 
