@@ -124,7 +124,11 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "phone_require_consent": (True, "Only AI-call leads with recorded phone "
                               "consent. Turning this off is a legal decision "
                               "for your jurisdiction, not a product one."),
-    "phone_daily_call_limit": (40, "AI calls per account per day."),
+    # 273 is the founder's stated target of 2026-12-14 ("~273 dials/day"),
+    # raised from 40. It is PER ACCOUNT PER DAY (phone_calls.reserve_call_slot
+    # counts one owner's calls), not a deployment total, and it is a ceiling:
+    # nothing here makes an account place that many calls.
+    "phone_daily_call_limit": (273, "AI calls per account per day."),
     # Voice twin (docs/features/voice-twin.md). OFF by default, and it needs
     # phone_calling_enabled too: an account owner may clone their OWN voice
     # (written consent first) for AI calls, and turn on AI answering of

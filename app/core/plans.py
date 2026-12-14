@@ -343,24 +343,59 @@ def check_feature(user, feature: str) -> None:
         )
 
 
+# Cold-calling access (docs/features/cold-calling-access.md, founder's rule of
+# 2026-12-14). Scale has the phone channel by plan. An administrator may allow
+# it for a NAMED Growth account (users.cold_calling_allowed, migration 0136).
+# The grant is read for this ONE plan and this ONE channel: the same flag on a
+# free, starter, leads_only or pay_per_meeting account gives nothing.
+COLD_CALLING_CHANNEL = "phone"
+COLD_CALLING_GRANT_PLAN = "growth"
+
+
+def cold_calling_granted(user) -> bool:
+    """True when this account has the phone channel by an administrator's
+    grant rather than by its plan: Growth AND users.cold_calling_allowed.
+
+    `is True`, not truthiness: the stand-in users many tests pass (a
+    MagicMock, a SimpleNamespace) must never read as granted, and a missing
+    attribute is "not allowed". An entitlement only -- whether a call may be
+    placed is still decided by phone_calling_enabled, the consent rule and
+    the daily limit (app/services/phone_calls.py).
+    """
+    plan_name = getattr(user, "plan", "free") or "free"
+    plan_name = getattr(plan_name, "value", plan_name)
+    return (plan_name == COLD_CALLING_GRANT_PLAN
+            and getattr(user, "cold_calling_allowed", False) is True)
+
+
 def check_channel(user, channel: str) -> None:
-    """Raise PlanLimitExceeded if the channel is not in the user's plan."""
+    """Raise PlanLimitExceeded if the channel is not in the user's plan.
+
+    One exception, for the phone channel only: a Growth account an
+    administrator allowed (cold_calling_granted)."""
     plan_name = getattr(user, "plan", "free") or "free"
     plan = get_plan(plan_name)
     allowed = plan.get("channels", ["gmail"])
 
-    if channel not in allowed:
-        upgrade_to = _PLAN_UPGRADE_PATH.get(plan_name)
-        raise PlanLimitExceeded(
-            limit_key="channels",
-            current_plan=plan_name,
-            upgrade_to=upgrade_to,
-            message=(
-                f"{plan['display_name']} plan does not include {channel} channel. "
-                + (f"Allowed: {', '.join(allowed)}." if allowed
-                   else "It includes no sending channels.")
-            ),
-        )
+    if channel in allowed:
+        return
+    if channel == COLD_CALLING_CHANNEL and cold_calling_granted(user):
+        return
+    upgrade_to = _PLAN_UPGRADE_PATH.get(plan_name)
+    message = (
+        f"{plan['display_name']} plan does not include {channel} channel. "
+        + (f"Allowed: {', '.join(allowed)}." if allowed
+           else "It includes no sending channels.")
+    )
+    if (channel == COLD_CALLING_CHANNEL
+            and getattr(plan_name, "value", plan_name) == COLD_CALLING_GRANT_PLAN):
+        message += " An administrator can allow calling for this account."
+    raise PlanLimitExceeded(
+        limit_key="channels",
+        current_plan=plan_name,
+        upgrade_to=upgrade_to,
+        message=message,
+    )
 
 
 def check_plan_quantity(user, resource: str, requested: int, what: str) -> None:

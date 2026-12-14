@@ -212,6 +212,9 @@ ACTION_LABELS: dict[str, str] = {
                                               "key rotation would change"),
     "admin.call_sheet_previewed": ("An administrator read a preview of the account's "
                                    "call sheet"),
+    "admin.cold_calling_allowed": "An administrator allowed calling for this account",
+    "admin.cold_calling_revoked": ("An administrator withdrew this account's permission "
+                                   "to use calling"),
     "lead_search.stalled_cleared": "A lead search that had stopped was cleared",
     "sequence.launch_lawful_basis": "The lawful-basis statement was confirmed for a launch",
     "sequence.auto_enroll_on": "Automatic enrolment was switched on for a sequence",

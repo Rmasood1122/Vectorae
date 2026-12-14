@@ -94,6 +94,9 @@ def _email_fields(user) -> dict[str, Any]:
         "email_verified": bool(getattr(user, "email_verified", False)),
         "email_verified_at": getattr(user, "email_verified_at", None),
         "onboarding_email_sent_at": getattr(user, "onboarding_email_sent_at", None),
+        # docs/features/cold-calling-access.md: the grant itself, whatever the
+        # plan. It has an effect on a Growth account only.
+        "cold_calling_allowed": bool(getattr(user, "cold_calling_allowed", False)),
     }
 
 
