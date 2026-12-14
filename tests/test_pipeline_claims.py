@@ -111,7 +111,11 @@ def test_one_linear_head_and_the_activation_script_names_it():
     config = Config(os.path.join(ROOT, "alembic.ini"))
     config.set_main_option("script_location", os.path.join(ROOT, "alembic"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == [module.revision] == [act.TARGET_REVISION]
+    # 0135 was the head when this was written; migration 0136
+    # (docs/features/cold-calling-access.md) moved it. What must still hold is
+    # ONE head that the activation script names, and 0135 as the only child of
+    # 0134 -- both asserted here and below.
+    assert script.get_heads() == [act.TARGET_REVISION]
     for revision in script.walk_revisions():
         parents = (revision.down_revision if isinstance(revision.down_revision, tuple)
                    else (revision.down_revision,))

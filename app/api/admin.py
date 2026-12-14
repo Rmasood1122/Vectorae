@@ -50,6 +50,9 @@ class UserSummary(BaseModel):
     is_admin: bool
     is_suspended: bool
     plan: Optional[str]
+    # An administrator's grant of the phone channel; it only has an effect on
+    # a Growth account (docs/features/cold-calling-access.md).
+    cold_calling_allowed: bool = False
     created_at: Optional[datetime]
     strategy_count: int
     active_campaign_count: int
@@ -159,6 +162,50 @@ async def unsuspend_user(
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
     return {"status": "active", "user_id": user_id}
+
+
+# ---------------------------------------------------------------------------
+# Cold-calling access for one named Growth account
+# (docs/features/cold-calling-access.md)
+# ---------------------------------------------------------------------------
+
+@router.post("/users/{user_id}/cold-calling/allow")
+def allow_cold_calling(
+    user_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Allow the phone channel for one Growth account. An entitlement only:
+    it places no call, and calling stays off and consent-only by default.
+    Refused (409) for any other plan; Scale already has the channel."""
+    from app.services import cold_calling_access  # noqa: PLC0415
+
+    try:
+        return cold_calling_access.allow(db, user_id, admin, request=request)
+    except cold_calling_access.UnknownAccount:
+        raise HTTPException(status_code=404, detail="User not found")
+    except cold_calling_access.PlanNotEligible as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "cold_calling_plan_not_eligible", "plan": exc.plan,
+            "message": exc.message,
+        })
+
+
+@router.post("/users/{user_id}/cold-calling/revoke")
+def revoke_cold_calling(
+    user_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Take that permission away again. Never refused by plan."""
+    from app.services import cold_calling_access  # noqa: PLC0415
+
+    try:
+        return cold_calling_access.revoke(db, user_id, admin, request=request)
+    except cold_calling_access.UnknownAccount:
+        raise HTTPException(status_code=404, detail="User not found")
 
 
 @router.post("/users/{user_id}/plan")

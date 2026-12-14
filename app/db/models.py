@@ -449,6 +449,14 @@ class User(TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     suspended_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Migration 0136 (docs/features/cold-calling-access.md): an administrator's
+    # grant of the phone channel to THIS account. Read by plans.check_channel
+    # and only for a Growth account -- Scale has the channel by plan, and the
+    # flag gives nothing to any other plan. An entitlement only: it does not
+    # switch calling on (phone_calling_enabled) or touch the consent rule.
+    cold_calling_allowed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
     last_active_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

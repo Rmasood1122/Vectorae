@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { adminApi, type AdminEmailResult } from "@/lib/api/admin";
+import { adminApi, type AdminEmailResult, type ColdCallingResult } from "@/lib/api/admin";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,10 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+
+/** docs/features/cold-calling-access.md: the one plan an administrator's
+ *  grant applies to. Scale has calling by plan; no other plan may have it. */
+const COLD_CALLING_GRANT_PLAN = "growth";
 
 type EmailAction = "onboarding" | "verification";
 /** The server's own sentence for the last email button pressed on a row. */
@@ -32,6 +36,20 @@ export default function AdminUsersPage() {
       toast.success("User updated");
     },
     onError: () => toast.error("Action failed"),
+  });
+
+  // docs/features/cold-calling-access.md: an entitlement only. The server
+  // refuses any plan but Growth and its sentence is shown as the error.
+  const callingMutation = useMutation({
+    mutationFn: ({ id, allow }: { id: string; allow: boolean }): Promise<ColdCallingResult> =>
+      allow ? adminApi.allowColdCalling(id) : adminApi.revokeColdCalling(id),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ["admin", "users"] });
+      toast.success(result.cold_calling_allowed ? "Calling allowed" : "Calling revoked");
+    },
+    onError: (err: unknown) =>
+      toast.error((err instanceof Error && err.message)
+        || "The request failed. Nothing was changed."),
   });
 
   // docs/features/onboarding-email.md: neither button can send a second
@@ -78,6 +96,7 @@ export default function AdminUsersPage() {
               <TableHead>Status</TableHead>
               <TableHead>Email verified</TableHead>
               <TableHead>Onboarding email</TableHead>
+              <TableHead>Calling</TableHead>
               <TableHead className="text-right">Strategies</TableHead>
               <TableHead className="text-right">Active Campaigns</TableHead>
               <TableHead>Signed up from</TableHead>
@@ -140,6 +159,26 @@ export default function AdminUsersPage() {
                     >
                       {emailAnswers[user.id].text}
                     </p>
+                  )}
+                </TableCell>
+                <TableCell className="text-sm">
+                  {user.plan === COLD_CALLING_GRANT_PLAN ? (
+                    <div className="flex flex-col items-start gap-1">
+                      <Badge variant={user.cold_calling_allowed ? "secondary" : "outline"}>
+                        {user.cold_calling_allowed ? "Calling allowed" : "Calling not allowed"}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={callingMutation.isPending}
+                        onClick={() => callingMutation.mutate(
+                          { id: user.id, allow: !user.cold_calling_allowed })}
+                      >
+                        {user.cold_calling_allowed ? "Revoke calling" : "Allow calling"}
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
                 <TableCell className="text-right">{user.strategy_count}</TableCell>

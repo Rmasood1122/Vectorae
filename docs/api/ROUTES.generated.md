@@ -82,6 +82,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/admin/tutorials/{slug}/unpublish` | admin | `app.api.admin` | `admin_unpublish_tutorial` |
 | GET | `/admin/users` | admin | `app.api.admin` | `list_users` |
 | GET | `/admin/users/{user_id}` | admin | `app.api.admin` | `get_user_detail` |
+| POST | `/admin/users/{user_id}/cold-calling/allow` | admin | `app.api.admin` | `allow_cold_calling` |
+| POST | `/admin/users/{user_id}/cold-calling/revoke` | admin | `app.api.admin` | `revoke_cold_calling` |
 | POST | `/admin/users/{user_id}/onboarding-email` | admin | `app.api.admin` | `send_onboarding_email` |
 | POST | `/admin/users/{user_id}/plan` | admin | `app.api.admin` | `update_user_plan` |
 | GET | `/admin/users/{user_id}/smtp-accounts` | admin | `app.api.admin` | `admin_list_user_smtp_accounts` |

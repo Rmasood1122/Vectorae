@@ -45,6 +45,20 @@ export interface AdminUser {
   email_verified?: boolean;
   email_verified_at?: string | null;
   onboarding_email_sent_at?: string | null;
+  /** An administrator's grant of the phone channel. It has an effect on a
+   *  Growth account only: Scale has calling by plan, no other plan may have
+   *  it. docs/features/cold-calling-access.md */
+  cold_calling_allowed?: boolean;
+}
+
+/** The answer to Allow calling / Revoke calling. `changed` is false when the
+ *  account was already in that state. A plan that is not Growth is refused
+ *  with 409 `cold_calling_plan_not_eligible` and the server's own sentence. */
+export interface ColdCallingResult {
+  status: "allowed" | "revoked";
+  user_id: string;
+  cold_calling_allowed: boolean;
+  changed: boolean;
 }
 
 /** The answer to either Admin > Users email button. A refusal (409) or a
@@ -302,6 +316,14 @@ export const adminApi = {
 
   unsuspendUser: async (userId: string) =>
     apiClient.post(`/admin/users/${userId}/unsuspend`),
+
+  /** Allows the phone channel for one Growth account. An entitlement only:
+   *  it places no call and switches nothing on. */
+  allowColdCalling: async (userId: string) =>
+    apiClient.post<ColdCallingResult>(`/admin/users/${userId}/cold-calling/allow`),
+
+  revokeColdCalling: async (userId: string) =>
+    apiClient.post<ColdCallingResult>(`/admin/users/${userId}/cold-calling/revoke`),
 
   /** Sends the one-time onboarding email; never a second copy, never to an
    *  unverified address. */

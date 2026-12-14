@@ -16,6 +16,10 @@ countries have their own rules. Vectorae therefore:
   limit (`phone_daily_call_limit`);
 - honours a stop request in the call by suppressing the number.
 
+Which accounts may use the channel at all (Scale by plan, a Growth account
+only when an administrator allows it) and the default daily limit are in
+`docs/features/cold-calling-access.md`.
+
 It does **not** check national Do-Not-Call registries. That is the operator's
 responsibility before enabling the channel. None of this is legal advice.
 
