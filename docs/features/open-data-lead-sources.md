@@ -67,6 +67,14 @@ see "The business-phone rule" below.
    this source word the ICP location as **the county alone** (`Travis County`).
    `Travis County, Texas` will **not** work: the parts of one location string
    are ANDed, so it demands a state these rows do not have.
+2a. **Connecticut's industry is `naics_code`, not `business_type`** (corrected
+   2026-12-14). `business_type` is the legal form (LLC 352,298, Stock 58,199,
+   Non-Stock 28,129 of the active slice), which no strategy's industry term
+   matches: the first 4,000 rows imported under it sourced 0 leads in a live
+   run. `naics_code` holds a NAICS title and code on 439,956 of 451,141 active
+   rows (97.5%, measured 2026-12-14). Rows imported before the correction need
+   a re-import; it updates them in place by `accountnumber`.
+
 2. **Filtering Connecticut first is what makes it worth reading.** Over all
    1,312,751 rows its email fill looks like 62%; over the 451,141 rows with
    status `Active` — which the entry's `where` selects — it is **97.8%**. A

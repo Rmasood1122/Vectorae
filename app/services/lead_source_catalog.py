@@ -487,12 +487,12 @@ SOURCES: tuple[OpenDataSource, ...] = (
         domain="data.ct.gov",
         dataset_id="n7gp-d28j",
         columns=_m(external_key="accountnumber", business_name="name",
-                   industry="business_type", city="billingcity", state="billingstate",
+                   industry="naics_code", city="billingcity", state="billingstate",
                    postal_code="billingpostalcode", email="business_email_address"),
         licence="Public Domain, as stated on the portal entry",
         commercial_use="Public domain; commercial reuse allowed",
         measured_rows=451_141, measured_on=_MEASURED,
-        measured_fill=_fill(business_name=451_141, email=441_077, industry=451_139,
+        measured_fill=_fill(business_name=451_141, email=441_077, industry=439_956,
                             city=440_747),
         where="status='Active'",
         attribution="Connecticut Secretary of the State",
@@ -505,7 +505,11 @@ SOURCES: tuple[OpenDataSource, ...] = (
                "worth reading. The biggest email-bearing source in the catalogue. "
                "`business_email_address` is the address the FILER gave the registry, "
                "which may be an accountant's or a registered agent's rather than the "
-               "business's -- treat it as a lead to verify, not a confirmed contact."),
+               "business's -- treat it as a lead to verify, not a confirmed contact. "
+               "Industry is `naics_code` (a NAICS title and code, 439,956 active rows, "
+               "measured 2026-12-14), NOT `business_type`: that column is the legal "
+               "form (LLC, Stock, Non-Stock), which no strategy's industry term matches, "
+               "so the first 4,000 rows imported under it sourced nothing."),
         tags=("registry", "statewide", "has-email"),
     ),
     OpenDataSource(

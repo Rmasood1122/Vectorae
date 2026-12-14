@@ -354,3 +354,15 @@ class TestTheAssumedOwnerTitle:
         raw = {catalog.ASSUMED_TITLE_COLUMN: "Owner",
                source.columns["business_name"]: "Lone Star Air"}
         assert bd.title_from_raw(raw) is None
+
+
+def test_connecticut_industry_is_the_naics_title_not_the_legal_form():
+    """Requirement (2026-12-14): a dataset search matches a strategy's industry
+    term against `industry`. Connecticut's `business_type` is the legal form
+    (LLC, Stock), so rows imported under it matched no industry at all."""
+    from app.services import lead_source_catalog as catalog
+
+    source = next(s for s in catalog.SOURCES if s.key == "ct_business_registry_active")
+    columns = dict(source.columns)
+    assert columns["industry"] == "naics_code"
+    assert "business_type" not in columns.values()
