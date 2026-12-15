@@ -750,7 +750,10 @@ def build_compliant_email(lead: Lead, subject: str, body: str, *,
     account_profile.footer_address around this call (see compliance_footer
     for the order); with neither, both use the deployment string."""
     token = make_unsubscribe_token(lead.id, lead.email)
-    url = f"{settings.public_base_url.rstrip('/')}/unsubscribe/{token}"
+    # settings.recipient_link_base, NOT public_base_url: recipient links move
+    # to the deployment's own domain independently of the OAuth redirect URIs
+    # public_base_url pins (app/config.py (link_base_url)).
+    url = f"{settings.recipient_link_base}/unsubscribe/{token}"
     headers = {
         "List-Unsubscribe": f"<{url}>",
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",

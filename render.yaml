@@ -163,6 +163,13 @@ services:
         sync: false
       - key: PUBLIC_BASE_URL       # this service's own https URL
         sync: false
+      # Recipient-facing links only (unsubscribe, open pixel, click redirect).
+      # Unset = fall back to PUBLIC_BASE_URL. Set it to keep those links off
+      # the shared *.onrender.com hostname; do NOT repoint PUBLIC_BASE_URL for
+      # that -- it pins every OAuth redirect URI.
+      # docs/features/recipient-link-domain.md
+      - key: LINK_BASE_URL
+        sync: false
       # The Vercel origin. NOT cosmetic: GET /auth/verify redirects the browser
       # to "$FRONTEND_URL/login?verified=true", and app/config.py defaults it to
       # http://localhost:3000 -- so leaving it unset does not fail the boot
@@ -303,6 +310,9 @@ services:
       - key: LIMIT_EXEMPT_EMAILS   # optional; must match the api's value
         sync: false
       - key: PUBLIC_BASE_URL
+        sync: false
+      # Recipient-facing links only; see the api service above.
+      - key: LINK_BASE_URL
         sync: false
       # The Vercel origin. NOT cosmetic: GET /auth/verify redirects the browser
       # to "$FRONTEND_URL/login?verified=true", and app/config.py defaults it to

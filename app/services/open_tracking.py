@@ -70,7 +70,7 @@ def parse_token(token: str) -> uuid.UUID | None:
 
 
 def pixel_url(message_id) -> str:
-    return f"{settings.public_base_url.rstrip('/')}/t/o/{make_token(message_id)}.gif"
+    return f"{settings.recipient_link_base}/t/o/{make_token(message_id)}.gif"
 
 
 def tracking_enabled(session: Session, lead: Lead) -> bool:
@@ -194,7 +194,7 @@ def parse_click_token(token: str, url: str) -> uuid.UUID | None:
 def click_url(message_id, url: str) -> str:
     from urllib.parse import quote  # noqa: PLC0415
 
-    return (f"{settings.public_base_url.rstrip('/')}/t/c/{make_click_token(message_id, url)}"
+    return (f"{settings.recipient_link_base}/t/c/{make_click_token(message_id, url)}"
             f"?u={quote(url, safe='')}")
 
 

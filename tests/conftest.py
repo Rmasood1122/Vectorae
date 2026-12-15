@@ -1046,6 +1046,25 @@ def no_external_network(monkeypatch, request):
             pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def no_sent_copy_imap(monkeypatch):
+    """Stub the sent-copy client, as the network guard above asks callers to.
+
+    A successful SMTP send files a copy in the mailbox's own Sent folder
+    (`app/services/smtp_sent_folder.py`), which opens an IMAP connection, so
+    every test that sends would otherwise reach the network. Stubbed at this
+    entry point and NOT at `smtp_inbox.login`, which the inbox tests drive
+    through the real `connect`. The return value is the same None a mailbox
+    with no reachable IMAP gives, so no test sees a copy it did not arrange.
+    `tests/test_smtp_sent_folder.py` overrides this to test the filing
+    itself.
+    """
+    from app.services import smtp_sent_folder
+
+    monkeypatch.setattr(smtp_sent_folder, "file_sent_copy",
+                        lambda session, account, raw, **kwargs: None)
+
+
 # --------------------------------------------------------------------------
 # Authentication
 # --------------------------------------------------------------------------

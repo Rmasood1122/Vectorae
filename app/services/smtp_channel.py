@@ -116,12 +116,36 @@ class SmtpChannel(OutreachChannel):
             logger.warning("smtp: QUIT failed after an accepted send, account %s: %s",
                            self._account.id, _log_reason(exc))
 
+        # The recipient has it; now file a copy in the mailbox's own Sent
+        # folder. SMTP writes nothing there (docs/features/smtp-sent-folder.md)
+        # and these bytes are the ones that were actually sent, compliance
+        # headers included -- a rebuild could differ from what was delivered.
+        # Never raises, never resends, and a failure is recorded on the row:
+        # an uncopied message is still a delivered message.
+        self._file_sent_copy(msg)
+
         provider_id = msg["Message-ID"]
         return SendResult(
             ok=True,
             provider_message_id=provider_id,
             rfc_message_id=provider_id,
         )
+
+    def _file_sent_copy(self, msg) -> None:
+        """Put the sent bytes in the mailbox's Sent folder, if a session was
+        handed in. No session (an older caller, a health check) means no row
+        to record the outcome on, so the copy is skipped rather than filed
+        silently."""
+        if self._session is None:
+            return
+        try:
+            from app.services import smtp_sent_folder  # noqa: PLC0415
+
+            smtp_sent_folder.file_sent_copy(
+                self._session, self._account, msg.as_bytes())
+        except Exception as exc:  # noqa: BLE001 - a copy must not break a send
+            logger.warning("smtp: filing the sent copy failed for account %s: %s",
+                           self._account.id, type(exc).__name__)
 
     @staticmethod
     def _mailbox_unusable(error: str) -> SendResult:

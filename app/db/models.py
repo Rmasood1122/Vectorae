@@ -2084,6 +2084,17 @@ class CustomSmtpAccount(TimestampMixin, Base):
     # server's reply names the mailbox and can quote the message (R-S5).
     imap_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
+    # --- Sent copies (migration 0138, docs/features/smtp-sent-folder.md)
+    # SMTP writes nothing to the sender's own mailbox, so a copy of each sent
+    # message is filed by IMAP APPEND after the send succeeded. `sent_folder`
+    # caches the folder found by RFC 6154 SPECIAL-USE or by name, so the
+    # discovery LIST runs once per mailbox and not once per send. NULL means
+    # "not discovered yet". `sent_copy_last_error` is a COARSE reason from
+    # smtp_sent_folder.ERRORS, never the server's own reply (R-S5); NULL means
+    # the last attempt did not fail. Neither gates a send.
+    sent_folder: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sent_copy_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
 
 class SuppressionEntry(Base):
     """Contacts who must NEVER be messaged again. Checked at sourcing time

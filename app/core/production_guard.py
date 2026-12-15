@@ -241,6 +241,44 @@ def _check_public_base_url(problems: list[str]) -> None:
         )
 
 
+def _check_link_base_url(problems: list[str]) -> None:
+    """LINK_BASE_URL, when set, is what recipient-facing links are built from.
+
+    Checked ONLY when it is non-empty. Unset is a supported state: the
+    unsubscribe link, open pixel and click redirect fall back to
+    PUBLIC_BASE_URL (app/config.py (recipient_link_base)), which is what every
+    deployment did before this setting existed.
+
+    Deliberately NOT flagged: PUBLIC_BASE_URL being a shared platform hostname
+    (*.onrender.com and friends) with LINK_BASE_URL unset. That is the very
+    defect this setting exists to fix, and it is tempting to fail the boot on
+    it -- but every problem here is FATAL (the caller raises
+    ProductionConfigError), so a deployment already in that state would
+    crash-loop on its next auto-deploy instead of merely sending
+    poorly-branded links. A live deployment is not taken down to report a
+    deliverability smell.
+    """
+    value = os.getenv("LINK_BASE_URL", "").strip()
+    if not value:
+        return
+    if "localhost" in value or "127.0.0.1" in value:
+        problems.append(
+            f"LINK_BASE_URL is {value!r}. Unsubscribe links built from it "
+            "would be unreachable for recipients (CAN-SPAM). Unset it to fall "
+            "back to PUBLIC_BASE_URL, or set it to a public https:// origin."
+        )
+    elif value.startswith("http://"):
+        problems.append(
+            f"LINK_BASE_URL is {value!r}; use https:// for links that appear "
+            "in outbound email."
+        )
+    elif not value.startswith("https://"):
+        problems.append(
+            f"LINK_BASE_URL is {value!r}; it must be a full origin such as "
+            "https://links.example.com, with no path."
+        )
+
+
 def _check_redis_url(problems: list[str]) -> None:
     """REDIS_URL must not silently fall back to localhost.
 
@@ -397,6 +435,7 @@ def validate_production_config(app_env: str | None = None) -> None:
     _check_rotation_keys(problems)
     _check_cors_origins(problems)
     _check_public_base_url(problems)
+    _check_link_base_url(problems)
     _check_redis_url(problems)
     _check_sender_identity(problems)
     _check_email_delivery(problems)

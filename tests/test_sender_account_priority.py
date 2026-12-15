@@ -174,7 +174,9 @@ class TestSpreadAndCap:
             self, db_session, fake_claude, wired, email_sequence, verified_leads,
             verified_strategy):
         boxes = [_smtp(db_session, verified_strategy, n) for n in ("one", "two", "three")]
-        assert all(svc.warmup_limit(box) == 5 for box in boxes)     # week-1 warm-up cap
+        # Flat warmup cap since 2026-12-15 (was a 5/day week-1 step); this test
+        # only needs the cap to be above the 2 messages each mailbox takes.
+        assert all(svc.warmup_limit(box) == svc.WARMUP_DAILY_CAP for box in boxes)
         messages = self._six_due(db_session, email_sequence, verified_strategy)
         assert len(messages) == 6
         for msg in messages:
@@ -189,16 +191,25 @@ class TestSpreadAndCap:
         msg.status, msg.sent_at, msg.sender_ref = m.MessageStatus.SENT, sent_at, f"smtp:{box.id}"
         db.commit()
 
-    def test_a_mailbox_that_sent_five_today_is_skipped(
+    def test_a_mailbox_at_its_effective_cap_is_skipped(
             self, db_session, fake_claude, email_sequence, verified_leads, verified_strategy):
+        """Renamed and re-pinned 2026-12-15: the warmup cap became a flat
+        WARMUP_DAILY_CAP, so five sends no longer fills a mailbox. The
+        behaviour under test is unchanged -- a mailbox at its EFFECTIVE cap
+        (the lower of the warmup cap and its own daily_limit) is skipped -- so
+        the cap is now set explicitly instead of leaning on the old week-1 5
+        (R-G2: the requirement moved, the assertion did not weaken)."""
         full = _smtp(db_session, verified_strategy, "full")
         spare = _smtp(db_session, verified_strategy, "spare")
+        full.daily_limit = 5          # effective cap: min(WARMUP_DAILY_CAP, 5)
+        db_session.commit()
         messages = self._six_due(db_session, email_sequence, verified_strategy)
         for msg in messages[:5]:
             self._mark_sent(db_session, msg, full, NOW - timedelta(hours=1))
         assert svc.pick_account(db_session, full.user_id, now=NOW) == spare
         self._mark_sent(db_session, messages[5], spare, NOW)
         assert svc.sends_today(db_session, full.id, NOW) == 5
+        assert svc.warmup_limit(full) == 5, "daily_limit must still bind"
         spare.daily_limit = 1
         db_session.commit()
         assert svc.pick_account(db_session, full.user_id, now=NOW) is None
