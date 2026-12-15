@@ -139,7 +139,25 @@ class Settings(BaseSettings):
     microsoft_token_refresh_leeway_seconds: int = 120
 
     # --- Outreach compliance & sending (M3) --------------------------------
-    public_base_url: str = "http://localhost:8000"  # used in unsubscribe links
+    public_base_url: str = "http://localhost:8000"  # this service's own origin
+    # The origin RECIPIENT-FACING links are built from: the unsubscribe link
+    # and its RFC 8058 header, the open pixel and the click redirect. Empty =
+    # fall back to public_base_url, so nothing moves until an operator sets it.
+    #
+    # Separate from public_base_url ON PURPOSE, and it must stay separate:
+    # public_base_url also builds every OAuth REDIRECT URI (Microsoft 365,
+    # Gmail, HubSpot, Salesforce -- app/api/crm_integrations.py
+    # (_redirect_uri), app/integrations/microsoft365.py (_redirect_uri)), and
+    # those are registered byte-for-byte with each provider. Repointing
+    # public_base_url at a nicer domain therefore breaks every "Connect"
+    # button with AADSTS50011 / redirect_uri_mismatch, which is why moving
+    # recipient links could not just be an env-var change.
+    #
+    # Why it exists: every delivered email's unsubscribe link pointed at the
+    # service's shared *.onrender.com hostname, which matches no sending
+    # domain (a spam signal receivers weigh) and still showed the pre-rename
+    # product name. Reported by the founder 2026-12-15 from real mail.
+    link_base_url: str = ""
     sender_identity: str = "2897 N. Druid Hills Rd. #299, Atlanta, GA 30329"  # CAN-SPAM footer identity
     gmail_daily_cap: int = 100
     # Microsoft 365 (Exchange Online) sends through Graph. Counted per mailbox
@@ -1197,6 +1215,30 @@ class Settings(BaseSettings):
         """
         env = (self.app_env or "").strip().lower()
         return bool(self.enable_debug_routes) and env in DEBUG_ROUTE_ENVS
+
+    @property
+    def recipient_link_base(self) -> str:
+        """The origin for links a RECIPIENT clicks, with no trailing slash.
+
+        `link_base_url` when set, else `public_base_url`. Every builder of a
+        recipient-facing URL reads this and nothing reads it for an OAuth
+        redirect URI -- see the comment on `link_base_url` for why those two
+        must not share a setting.
+        """
+        return ((self.link_base_url or self.public_base_url) or "").rstrip("/")
+
+    @property
+    def recipient_link_host(self) -> str:
+        """`recipient_link_base`'s hostname, lowercased, or "" if unparseable.
+
+        `app/services/message_personalization.py` (_own_domains) allowlists
+        the hosts generated copy may link to; without this the unsubscribe
+        host would not be on it.
+        """
+        try:
+            return (urlparse(self.recipient_link_base).hostname or "").lower()
+        except ValueError:
+            return ""
 
     @property
     def mcp_resource(self) -> str:

@@ -43,7 +43,11 @@ def _own_domains(session: Session, strategy: Strategy) -> set[str]:
     from app.config import settings  # noqa: PLC0415
     from app.services import deliverability  # noqa: PLC0415
 
-    hosts = {_host(settings.frontend_url), _host(settings.public_base_url)}
+    # recipient_link_host too: once recipient links move to their own domain
+    # (app/config.py (link_base_url)) that host is no longer public_base_url's,
+    # and a link on it would be stripped from generated copy.
+    hosts = {_host(settings.frontend_url), _host(settings.public_base_url),
+             settings.recipient_link_host}
     try:
         product = strategy.product
         user = product.user if product is not None else None
