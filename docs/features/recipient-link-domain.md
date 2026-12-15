@@ -3,10 +3,33 @@
 Status: built 2026-12-15, not deployed. Off until an operator sets the variable.
 Register row: GAP-DELIV-02. Rule IDs: R-L2, R-S2, R-C1.
 
-## The defect
+## What was reported, and what was measured
 
-Every unsubscribe link in every delivered email pointed at the service's shared
-`*.onrender.com` hostname. Founder-reported 2026-12-15 from real mail.
+**Reported 2026-12-15:** every unsubscribe link in delivered email pointed at
+the service's shared `*.onrender.com` hostname.
+
+**Measured after this change was built, and it does not reproduce.** Read
+through the connector:
+
+- message `fe933eaa`, **sent 2026-12-15T09:34:21Z**, footer reads
+  `Unsubscribe instantly: https://api.calendarharvest.com/unsubscribe/...`
+- a body rendered for a message scheduled tomorrow carries the same host
+- `GET /unsubscribe/<bogus>` answers HTTP 400 on **both** hosts, so the
+  Render-assigned hostname still serves the route -- which is what keeps links
+  in already-delivered mail working
+
+Production's `PUBLIC_BASE_URL` is therefore already the custom domain. Where
+the `onrender.com` link was seen is unestablished; the likeliest explanation is
+mail sent before the domain was pointed. **The original severity claim was
+wrong, and this change fixes nothing that is currently broken.** It is recorded
+as preventive, and `LINK_BASE_URL` does not need to be set on this deployment:
+the fallback already yields the right host.
+
+What it does buy is the ability to move recipient links *at all*, which was not
+previously possible without breaking OAuth -- and a guard against the value
+being set to something unusable.
+
+## Why moving them was not an env-var change
 
 Two separate costs:
 
@@ -19,9 +42,7 @@ Two separate costs:
    longer exists (R-C8 covers user-visible text; a hostname is not caught by
    `scripts/gate/brand_lint.py`).
 
-## Why this was not an env-var change
-
-The obvious fix is to repoint `PUBLIC_BASE_URL`. That breaks production.
+The obvious move is to repoint `PUBLIC_BASE_URL`. That breaks production.
 
 `settings.public_base_url` has **14 readers**, and they are not all the same
 kind of thing. Among them:
@@ -102,8 +123,17 @@ recipient-facing outreach links, and moving them was not asked for (R-C1).
 
 ## Operator steps
 
+**None are needed on this deployment.** `PUBLIC_BASE_URL` is already
+`https://api.calendarharvest.com`, the founder's chosen origin, and the
+fallback resolves to it. Setting `LINK_BASE_URL` to the same value would be a
+no-op.
+
+These apply only if the link origin should ever differ from the API origin --
+for example a subdomain of the sending domain, which aligns better but needs
+its own DNS record and certificate:
+
 1. Point a hostname you own at this service and let the platform issue a
-   certificate for it. `api.calendarharvest.com` already resolves to this API.
+   certificate for it.
 2. Set `LINK_BASE_URL` to that origin on **both** `leadpilot-api` and
    `leadpilot-worker`. The worker mints the unsubscribe token for a send
    (`app/workers/outreach_tasks.py`), so a value set on the api alone puts the
