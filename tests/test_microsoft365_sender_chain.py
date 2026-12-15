@@ -127,6 +127,30 @@ class TestDailyCap:
         account = outreach_tasks._account_for_strategy(db_session, verified_strategy, now=NOW)
         assert isinstance(account, m.GmailAccount)
 
+    def test_the_default_cap_is_three_thousand(self):
+        """Founder instruction 2026-12-15 (GAP-OUT-28), raised from 100.
+
+        Pinned so a later change to the number is a deliberate decision. Note
+        this path has NO warmup ramp -- unlike custom SMTP
+        (`custom_smtp_service.WARMUP_DAILY_CAP`) -- so this is the figure a
+        mailbox may send on its FIRST day.
+        """
+        from app.config import Settings
+
+        assert Settings().microsoft365_daily_cap == 3000
+
+    def test_microsoft_has_no_warmup_ramp(self):
+        """The premise of the comment above, asserted: nothing in the
+        Microsoft send path consults account age, so the cap is the only
+        limit."""
+        import inspect
+
+        from app.integrations import microsoft365
+
+        source = inspect.getsource(microsoft365)
+        assert "warmup" not in source.lower(), \
+            "a warmup ramp now exists here -- the cap comment must be corrected"
+
     def test_under_the_cap_microsoft_is_still_used(self, db_session, verified_strategy,
                                                    gmail_account, microsoft365_account,
                                                    monkeypatch):

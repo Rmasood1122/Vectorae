@@ -204,33 +204,39 @@ class TestWarmupLimit:
         db_session.flush()
         return acct
 
-    def test_day_1_capped_at_5(self, db_session, test_user):
+    # REQUIREMENT CHANGED 2026-12-15 (founder instruction, GAP-OUT-28): the
+    # four-week 5 / 10 / 15 / 20 ramp is replaced by a FLAT
+    # WARMUP_DAILY_CAP for every day of warmup. These expectations are
+    # inverted with that requirement named, not loosened to pass (R-G2, M-62):
+    # the old ones asserted a ramp the product no longer has.
+
+    def test_day_1_is_already_at_the_flat_cap(self, db_session, test_user):
+        """There is no ramp: a mailbox added today sends the full cap today."""
         acct = self._account_aged(db_session, test_user, 0)
-        assert svc.warmup_limit(acct) == 5
+        assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP
 
-    def test_day_7_still_capped_at_5(self, db_session, test_user):
-        acct = self._account_aged(db_session, test_user, 6)
-        assert svc.warmup_limit(acct) == 5
+    def test_every_day_of_warmup_is_the_same_cap(self, db_session, test_user):
+        for days_old in (0, 6, 7, 14, 21, 27):
+            acct = self._account_aged(db_session, test_user, days_old)
+            assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP, days_old
 
-    def test_day_8_cap_is_10(self, db_session, test_user):
-        acct = self._account_aged(db_session, test_user, 7)
-        assert svc.warmup_limit(acct) == 10
-
-    def test_day_15_cap_is_15(self, db_session, test_user):
-        acct = self._account_aged(db_session, test_user, 14)
-        assert svc.warmup_limit(acct) == 15
-
-    def test_day_22_cap_is_20(self, db_session, test_user):
-        acct = self._account_aged(db_session, test_user, 21)
-        assert svc.warmup_limit(acct) == 20
+    def test_the_flat_cap_is_twenty(self, db_session, test_user):
+        """The founder asked for 20 per mailbox; pinned so a later edit to the
+        constant is a deliberate decision and not a drive-by."""
+        assert svc.WARMUP_DAILY_CAP == 20
 
     def test_day_29_fully_warmed_uses_daily_limit(self, db_session, test_user):
         acct = self._account_aged(db_session, test_user, 28)
         assert svc.warmup_limit(acct) == 50
 
+    def test_the_last_warmup_day_is_still_capped(self, db_session, test_user):
+        """Day 28 is warmup, day 29 is not -- the boundary the ramp used."""
+        acct = self._account_aged(db_session, test_user, svc.WARMUP_DAYS - 1)
+        assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP
+
     def test_cap_never_exceeds_daily_limit(self, db_session, test_user):
         acct = self._account_aged(db_session, test_user, 0)
-        acct.daily_limit = 3  # lower than warmup cap of 5
+        acct.daily_limit = 3  # lower than the flat warmup cap
         assert svc.warmup_limit(acct) == 3
 
     def test_pick_account_respects_warmup(self, db_session, test_user):
@@ -238,13 +244,13 @@ class TestWarmupLimit:
         acct = _make_smtp_account(db_session, test_user, daily_limit=50)
         acct.created_at = datetime.now(timezone.utc) - timedelta(days=0)
         db_session.flush()
-        # 4 sends today — still under warmup cap of 5
+        # One under the flat warmup cap — still pickable
         with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
-            mock_sends.return_value = 4
+            mock_sends.return_value = svc.WARMUP_DAILY_CAP - 1
             assert svc.pick_account(db_session, test_user.id) is not None
-        # 5 sends today — at warmup cap, should skip
+        # At the cap — skipped, even though daily_limit is 50
         with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
-            mock_sends.return_value = 5
+            mock_sends.return_value = svc.WARMUP_DAILY_CAP
             assert svc.pick_account(db_session, test_user.id) is None
 
 

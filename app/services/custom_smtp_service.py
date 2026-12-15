@@ -6,11 +6,12 @@ that is still under its effective daily limit (the lower of daily_limit and
 the warmup cap computed from account age).
 
 Warmup schedule (days since created_at):
-  1–7   → 5 sends/day
-  8–14  → 10 sends/day
-  15–21 → 15 sends/day
-  22–28 → 20 sends/day
+  1–28  → WARMUP_DAILY_CAP sends/day
   29+   → account.daily_limit (fully warmed)
+
+The ramp was 5 / 10 / 15 / 20 across four weeks until 2026-12-15, when the
+founder asked for a flat 20 per mailbox through warmup. It is no longer a
+ramp: a mailbox created today may send WARMUP_DAILY_CAP on its first day.
 """
 
 from __future__ import annotations
@@ -36,6 +37,16 @@ SEND_FAILED_PREFIX = "smtp send failed: "
 
 #: Audit target type, the same string the connector tools use.
 AUDIT_TARGET = "smtp_account"
+
+#: Sends a day a mailbox may make while it is still warming up, capped by its
+#: own `daily_limit`. 20 on the founder's instruction of 2026-12-15, replacing
+#: the 5 / 10 / 15 / 20 four-week ramp -- so this is a FLAT cap, not a ramp,
+#: and a mailbox connected today may send 20 on its first day. A new domain
+#: with no sending history is exactly what receivers treat as suspicious, so
+#: this number trades deliverability for volume; it is not a safety limit.
+WARMUP_DAILY_CAP = 20
+#: Days a mailbox counts as warming up. Day 1 is the day it was added.
+WARMUP_DAYS = 28
 
 #: Machine-readable code for any attempt to use a removed mailbox (ERRORS.md).
 REMOVED_CODE = "smtp_account_removed"
@@ -243,8 +254,9 @@ def remove_account(
 def warmup_limit(account: CustomSmtpAccount) -> int:
     """Return the warmup-capped send limit for this account based on its age.
 
-    Days since created_at → cap:  1-7 → 5, 8-14 → 10, 15-21 → 15, 22-28 → 20,
-    29+ → account.daily_limit (fully warmed, no cap).
+    Days since created_at → cap: 1-28 → WARMUP_DAILY_CAP, 29+ →
+    account.daily_limit (fully warmed, no cap). Always the LOWER of the two,
+    so a mailbox whose owner set a smaller daily_limit keeps it.
     """
     created = account.created_at
     if created is None:
@@ -252,17 +264,9 @@ def warmup_limit(account: CustomSmtpAccount) -> int:
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     age_days = (datetime.now(timezone.utc) - created).days + 1
-    if age_days <= 7:
-        cap = 5
-    elif age_days <= 14:
-        cap = 10
-    elif age_days <= 21:
-        cap = 15
-    elif age_days <= 28:
-        cap = 20
-    else:
+    if age_days > WARMUP_DAYS:
         return account.daily_limit
-    return min(cap, account.daily_limit)
+    return min(WARMUP_DAILY_CAP, account.daily_limit)
 
 
 def sends_today(session: Session, account_id: uuid.UUID, now: datetime | None = None) -> int:

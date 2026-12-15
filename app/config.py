@@ -142,12 +142,17 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8000"  # used in unsubscribe links
     sender_identity: str = "2897 N. Druid Hills Rd. #299, Atlanta, GA 30329"  # CAN-SPAM footer identity
     gmail_daily_cap: int = 100
-    # Microsoft 365 (Exchange Online) sends through Graph. Exchange Online's
-    # own published limits are far higher, but this is cold outbound from a
-    # work mailbox: the conservative figure protects the mailbox, not the
-    # service. Counted per mailbox by app/integrations/microsoft365.py
-    # (sends_today), NOT by sequence_engine's Gmail allowance.
-    microsoft365_daily_cap: int = 100
+    # Microsoft 365 (Exchange Online) sends through Graph. Counted per mailbox
+    # by app/integrations/microsoft365.py (sends_today), NOT by
+    # sequence_engine's Gmail allowance.
+    # Raised 100 -> 3000 on the founder's instruction of 2026-12-15. Exchange
+    # Online's own published limit is 10,000 recipients a day, so 3000 is
+    # inside the SERVICE limit -- but there is NO warmup ladder on this path
+    # (unlike custom SMTP, app/services/custom_smtp_service.py (warmup_limit)),
+    # so a mailbox reconnected today can send 3000 cold emails tomorrow from a
+    # domain with no sending history. That is a reputation risk this number
+    # does not manage; it protects the service, not the mailbox.
+    microsoft365_daily_cap: int = 3000
     gmail_warmup_start_sends: int = 10
     gmail_warmup_daily_increment: int = 10
     send_window_start_hour: int = 9
