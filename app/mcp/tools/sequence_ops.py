@@ -56,7 +56,11 @@ WRITE_TOOLS = frozenset({"create_sequence", "enroll_leads_in_sequence",
                           # SHAPE: both RENUMBER steps, so both are gated on the
                           # sequence having no mail at stake. The gate is the
                           # service's (M-93); tests/mcp/test_sequence_shape_tools.py.
-                          "remove_sequence_step", "reorder_sequence_steps"})
+                          "remove_sequence_step", "reorder_sequence_steps",
+                          # GAP-LV-15: the first MANUAL writer of a stopped
+                          # status. The status rule is the service's, so route
+                          # and tool cannot drift (M-93).
+                          "pause_sequence", "resume_sequence"})
 
 
 class StepBrief(BaseModel):
@@ -452,6 +456,92 @@ def register(server) -> None:
                         f"{counts['continuing']} enrollment(s) in flight will receive "
                         f"them; {counts['completed_not_resumed']} completed and "
                         f"{counts['stopped']} stopped enrollment(s) will not."),
+            **summary,
+        }
+
+    @server.tool(
+        name="pause_sequence",
+        title="Pause one sequence",
+        description=(
+            "STOPS one sequence sending and enrolling, reversibly, without "
+            "touching the strategy's other sequences. Mail already queued stays "
+            "queued and goes out when the sequence is resumed -- nothing is "
+            "cancelled and nothing is deleted, so this is the control to reach "
+            "for when a cadence is duplicating another one or its copy is wrong. "
+            "Returns `held`: how many messages the pause is holding back. "
+            "Refused for a COMPLETED or already-paused sequence. Note a DRAFT "
+            "sequence CAN send, so pausing a draft is meaningful. "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Pause sequence", idempotent=False),
+    )
+    def pause_sequence(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+    ) -> dict[str, Any]:
+        TOOL = "pause_sequence"
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                summary = sequence_admin.pause_sequence(call.db, sequence, commit=False)
+            except ValueError as exc:
+                # PauseRefused: the status rule doing its job. The rule is the
+                # service's, so the tool cannot drift from the REST route (M-93).
+                call.db.rollback()
+                reason = getattr(exc, "message", None) or str(exc)
+                audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                      outcome="refused", detail=reason)
+                raise ToolError(reason) from None
+            except HTTPException as exc:
+                raise refused(call, TOOL, exc, target_type="sequence",
+                              target_id=sequence_uuid) from None
+            audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                  outcome="paused",
+                  detail=(f"{summary['paused_from_status']} -> paused "
+                          f"held={summary['held']}"))
+        return {
+            "summary": (f"Sequence '{sequence.name}' is paused; "
+                        f"{summary['held']} queued message(s) are held and will go "
+                        f"out if you resume it."),
+            "sequence_id": str(sequence_uuid),
+            **summary,
+        }
+
+    @server.tool(
+        name="resume_sequence",
+        title="Resume a paused sequence",
+        description=(
+            "Undoes pause_sequence: the sequence goes back to the status it was "
+            "paused from (draft, pending_approval or active) and its held mail "
+            "may go out again. Returns `released`: how many messages that is. "
+            "Refused when the sequence is not paused. Requires leadpilot:write "
+            "scope."),
+        annotations=destructive("Resume sequence", idempotent=False),
+    )
+    def resume_sequence(
+        sequence_id: Annotated[str, Field(description="Sequence UUID from list_sequences")],
+    ) -> dict[str, Any]:
+        TOOL = "resume_sequence"
+        sequence_uuid = parse_id(sequence_id, "sequence_id")
+        with tool_call(scope=scopes.WRITE) as call:
+            try:
+                sequence = _owned_sequence(call.db, sequence_uuid, call.user)
+                summary = sequence_admin.resume_sequence(call.db, sequence, commit=False)
+            except ValueError as exc:
+                call.db.rollback()
+                reason = getattr(exc, "message", None) or str(exc)
+                audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                      outcome="refused", detail=reason)
+                raise ToolError(reason) from None
+            except HTTPException as exc:
+                raise refused(call, TOOL, exc, target_type="sequence",
+                              target_id=sequence_uuid) from None
+            audit(call, TOOL, target_type="sequence", target_id=sequence_uuid,
+                  outcome="resumed",
+                  detail=f"paused -> {summary['status']} released={summary['released']}")
+        return {
+            "summary": (f"Sequence '{sequence.name}' is {summary['status']} again; "
+                        f"{summary['released']} queued message(s) may now go out."),
+            "sequence_id": str(sequence_uuid),
             **summary,
         }
 

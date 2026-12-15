@@ -1590,6 +1590,15 @@ class Sequence(TimestampMixin, Base):
     campaign_ends_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # --- Manual pause (migration 0139, docs/features/sequence-pause.md) ---
+    # NULL = not paused. When `status` is PAUSED this holds the status the
+    # sequence returns to on resume (draft | pending_approval | active).
+    # It is NOT "always resume to active": resuming a PENDING_APPROVAL
+    # sequence to ACTIVE would walk around the manager-approval gate, and a
+    # DRAFT one would skip sequence_launch.launch_checks.
+    paused_from_status: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
     # --- Standing sequence (migration 0120, docs/features/standing-sequence.md)
     # auto_enroll = "every newly verified lead of this strategy is enrolled
     # here when its batch finalizes". The four auto_enroll_* columns are the

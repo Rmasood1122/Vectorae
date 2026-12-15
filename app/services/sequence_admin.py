@@ -776,6 +776,112 @@ def reorder_steps(db: Session, sequence: Sequence, order: list[int], *,
 # --------------------------------------------------------------------------
 
 
+# --------------------------------------------------------------------------
+# Manual pause / resume (GAP-LV-15, docs/features/sequence-pause.md)
+# --------------------------------------------------------------------------
+#: The statuses a person may pause. COMPLETED is absent on purpose: it is
+#: final (`end_expired_campaigns` writes it when a campaign's deadline has
+#: passed) and `app/api/email_network.py` and
+#: `app/services/doctor_pipeline_health.py` both read `!= COMPLETED` to mean
+#: "still live", so making it resumable would need auditing both.
+PAUSABLE_STATUSES: frozenset[SequenceStatus] = frozenset({
+    SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL, SequenceStatus.ACTIVE})
+
+
+class PauseRefused(ValueError):
+    """Pause/resume refused. Carries .status (the status that refused it),
+    .action ("pause" or "resume") and .code (the API error code)."""
+
+    #: ONE code for both directions, not `cannot_pause` / `cannot_resume`.
+    #: ERRORS.md section 3 registers only the first backticked code per table
+    #: row (`check_agent_config.py` (app_error_codes)), so two codes need two
+    #: rows, and ERRORS.md sits exactly on its 200-line budget with no prose
+    #: left to rewrap. Raising that budget to fit this change would be
+    #: loosening a check to make my own work pass. Nothing is lost: the
+    #: endpoint called (`/pause` or `/resume`) and the tool name already say
+    #: which direction refused, and `message` names the status and the reason.
+    CODE = "sequence_pause_refused"
+
+    def __init__(self, *, status: SequenceStatus, action: str,
+                 reason: str | None = None) -> None:
+        self.status = status
+        self.action = action
+        self.code = self.CODE
+        super().__init__(reason or f"Status is {status.value}")
+
+
+def _restored_status(sequence: Sequence) -> SequenceStatus:
+    """The status `resume_sequence` puts back, from `paused_from_status`.
+
+    Refuses rather than guesses when the column holds nothing usable (a row
+    paused before migration 0139, a hand-edited row, a downgrade/upgrade
+    cycle). There is no safe default: ACTIVE would start sending and DRAFT
+    sends too -- `draft` is deliberately outside STOPPED_SEQUENCE_STATUSES
+    because Autopilot enrolls into a DRAFT sequence and only then marks it
+    ACTIVE -- so a guess here mails people. Failing closed makes it the
+    operator's explicit decision instead.
+    """
+    raw = (sequence.paused_from_status or "").strip()
+    try:
+        status = SequenceStatus(raw)
+    except ValueError:
+        status = None
+    if status not in PAUSABLE_STATUSES:
+        raise PauseRefused(
+            status=sequence.status, action="resume",
+            reason="This sequence does not record the status it was paused "
+                   "from, so resuming it would be a guess about whether it "
+                   "may send. Set its status deliberately instead.")
+    return status
+
+
+def pause_sequence(db: Session, sequence: Sequence, *, commit: bool = True) -> dict:
+    """Stop ONE sequence sending and enrolling, reversibly (GAP-LV-15).
+
+    Writes `SequenceStatus.PAUSED`, which the GAP-LV-08 gate already honours:
+    `sequence_engine.enroll_leads` raises SequenceStopped and
+    `app/workers/outreach_tasks.py` returns `sequence_paused` for a message
+    that is already queued. No send-path code is added or changed (R-L1) --
+    this supplies the writer the gate has been waiting for.
+
+    Queued mail is LEFT QUEUED, not cancelled: that is what makes the pause
+    reversible, and the send path says so at its own gate. `held` reports how
+    much is being held back so the caller can say what the pause is worth.
+
+    The prior status goes to `paused_from_status` so `resume_sequence` can put
+    it back verbatim -- see migration 0139 for why resuming to ACTIVE would be
+    an approval bypass rather than a restore.
+    """
+    if sequence.status not in PAUSABLE_STATUSES:
+        raise PauseRefused(status=sequence.status, action="pause")
+    held = pending_count(db, sequence.id)
+    sequence.paused_from_status = sequence.status.value
+    sequence.status = SequenceStatus.PAUSED
+    if commit:
+        db.commit()
+    return {"status": SequenceStatus.PAUSED.value,
+            "paused_from_status": sequence.paused_from_status,
+            "held": held}
+
+
+def resume_sequence(db: Session, sequence: Sequence, *, commit: bool = True) -> dict:
+    """Undo `pause_sequence`: put back the status it was paused from.
+
+    `released` is how many still-pending messages the sequence may now send --
+    the same count `pause_sequence` reported as `held`, re-read, because mail
+    can have been queued or cancelled while it was paused.
+    """
+    if sequence.status is not SequenceStatus.PAUSED:
+        raise PauseRefused(status=sequence.status, action="resume")
+    back = _restored_status(sequence)
+    sequence.status = back
+    sequence.paused_from_status = None
+    released = pending_count(db, sequence.id)
+    if commit:
+        db.commit()
+    return {"status": back.value, "released": released}
+
+
 def end_expired_campaigns(db: Session, *, now: datetime | None = None) -> dict:
     """Beat sweep: every ACTIVE sequence whose `campaign_ends_at` has passed
     is marked COMPLETED.
