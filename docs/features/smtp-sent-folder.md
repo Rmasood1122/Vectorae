@@ -25,10 +25,21 @@ message to sit under.
 Measured on this account through the connector (`list_smtp_accounts`,
 2026-12-15): both mailboxes are **custom SMTP**, so both were affected.
 
-| Mailbox | SMTP host | Sends today |
-|---|---|---|
-| `carladuggan@toplines.online` | `smtp.office365.com:587` | 0 |
-| `akash@toplines.online` | `mail.privateemail.com:587` | 5 |
+| Mailbox | SMTP host | Sends today | `test_smtp_account` |
+|---|---|---|---|
+| `carladuggan@toplines.online` | `smtp.office365.com:587` | 0 | **login FAILS** |
+| `akash@toplines.online` | `mail.privateemail.com:587` | 5 | login accepted |
+
+The Microsoft mailbox's SMTP login was tested through the connector on
+2026-12-15 and **failed**, which is a larger problem than its Sent folder:
+that mailbox is not sending at all, and `sends_today: 0` agrees. Nothing can
+appear in its Sent folder because nothing leaves it. Microsoft disabling SMTP
+AUTH basic authentication is the likely cause and fits the reported
+end-of-December-2026 default-off, but the failure is a connection-or-login
+error and this product stores only a coarse reason, so the exact cause is
+unconfirmed. Either way the remedy is the same: connect that mailbox through
+Microsoft 365 OAuth, which restores sending, files its own Sent copy and lets
+`ms365_inbox` read bounces back.
 
 Neither is connected through Microsoft 365 OAuth, so the Graph send path
 (`app/integrations/microsoft365.py`) — which does not have this problem, see
