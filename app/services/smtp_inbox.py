@@ -68,6 +68,22 @@ IMAP_STARTTLS_PORT = 143
 MAILBOX = "INBOX"
 CONNECT_TIMEOUT = 30
 
+#: SMTP host -> IMAP host, for providers whose IMAP endpoint is NOT the
+#: `smtp.` -> `imap.` substitution below. Microsoft is the one that matters
+#: here: `smtp.office365.com` would derive `imap.office365.com`, which is not
+#: a Microsoft endpoint at all, so the poll could never connect. Its real
+#: IMAP host is `outlook.office365.com` -- which only accepts OAuth, basic
+#: authentication for IMAP having been off since 2022, so a mailbox added as
+#: custom SMTP still cannot be read; connecting it through Microsoft 365
+#: (app/integrations/microsoft365.py) is the only route that can.
+#: Namecheap Private Email is listed to pin the measured value: its IMAP and
+#: SMTP host are the same name, which the derivation already leaves alone.
+KNOWN_IMAP_HOSTS = {
+    "smtp.office365.com": "outlook.office365.com",
+    "smtp-mail.outlook.com": "outlook.office365.com",
+    "mail.privateemail.com": "mail.privateemail.com",
+}
+
 #: At most this many UIDs are considered in one poll. A mailbox with more
 #: waiting is caught up over the following polls: the watermark advances per
 #: message, so nothing is re-read and nothing is skipped (M-92's shape).
@@ -113,29 +129,37 @@ class ImapUnavailable(Exception):
 def imap_endpoint(account: CustomSmtpAccount) -> tuple[str, int]:
     """(host, port) for this mailbox's IMAP server.
 
-    `imap_host` wins when it is set. Otherwise the host is DERIVED from
-    `smtp_host` by the one substitution that is right for essentially every
-    provider -- a leading `smtp.` becomes `imap.` -- and left alone when that
-    prefix is absent. A wrong guess costs a failed connection and an
-    `imap_last_error`, never a wrong mailbox: the credentials are the user's
-    own and the server either answers or does not. An operator sets
-    `imap_host` explicitly when the derivation is wrong.
+    `imap_host` wins when it is set. Otherwise the host comes from
+    KNOWN_IMAP_HOSTS when the SMTP host is one this product has verified, and
+    is otherwise DERIVED from `smtp_host` by the one substitution that is
+    right for essentially every provider -- a leading `smtp.` becomes
+    `imap.` -- and left alone when that prefix is absent. A wrong guess costs
+    a failed connection and an `imap_last_error`, never a wrong mailbox: the
+    credentials are the user's own and the server either answers or does not.
+    An operator sets `imap_host` explicitly when the derivation is wrong.
     """
     host = (account.imap_host or "").strip()
     if not host:
         smtp_host = (account.smtp_host or "").strip()
-        host = ("imap." + smtp_host[len("smtp."):] if smtp_host.lower().startswith("smtp.")
-                else smtp_host)
+        known = KNOWN_IMAP_HOSTS.get(smtp_host.lower())
+        if known:
+            host = known
+        else:
+            host = ("imap." + smtp_host[len("smtp."):]
+                    if smtp_host.lower().startswith("smtp.") else smtp_host)
     if not host:
         raise ImapUnavailable(ERROR_NO_HOST)
     return host, int(account.imap_port or IMAP_SSL_PORT)
 
 
-def connect(account: CustomSmtpAccount):
-    """Log in and SELECT INBOX **read-only**, returning the live connection.
+def login(account: CustomSmtpAccount, *, timeout: int | None = None):
+    """Log in, returning a connection in the AUTHENTICATED state -- no folder
+    selected.
 
-    Read-only is load-bearing: this is the user's real mailbox, so the poll
-    must not mark their mail \\Seen or move it. Tests replace this function.
+    Split out of `connect` so filing a sent copy (`smtp_sent_folder`) can LIST
+    and APPEND without SELECTing anything: APPEND is legal in the
+    authenticated state (RFC 3501 6.3.11), and selecting a folder to write to
+    it would be an extra round trip against the user's real mailbox.
     """
     from app.core.crypto import decrypt  # noqa: PLC0415
 
@@ -148,12 +172,13 @@ def connect(account: CustomSmtpAccount):
         logger.error("smtp_inbox: credential decrypt failed",
                      account_id=str(account.id))
         raise ImapUnavailable(ERROR_DECRYPT) from None
+    seconds = CONNECT_TIMEOUT if timeout is None else timeout
     try:
         if port == IMAP_STARTTLS_PORT:
-            conn = imaplib.IMAP4(host, port, timeout=CONNECT_TIMEOUT)
+            conn = imaplib.IMAP4(host, port, timeout=seconds)
             conn.starttls()
         else:
-            conn = imaplib.IMAP4_SSL(host, port, timeout=CONNECT_TIMEOUT)
+            conn = imaplib.IMAP4_SSL(host, port, timeout=seconds)
     except Exception:
         raise ImapUnavailable(ERROR_CONNECT) from None
     try:
@@ -161,6 +186,16 @@ def connect(account: CustomSmtpAccount):
     except Exception:
         _close(conn)
         raise ImapUnavailable(ERROR_LOGIN) from None
+    return conn
+
+
+def connect(account: CustomSmtpAccount):
+    """Log in and SELECT INBOX **read-only**, returning the live connection.
+
+    Read-only is load-bearing: this is the user's real mailbox, so the poll
+    must not mark their mail \\Seen or move it. Tests replace this function.
+    """
+    conn = login(account)
     try:
         status, _ = conn.select(MAILBOX, readonly=True)
         if status != "OK":

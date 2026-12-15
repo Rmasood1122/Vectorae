@@ -323,6 +323,15 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # enrollment and the send chokepoint, its forbidden phrases in the
     # pre-launch review and at send, and its approved claims in claim
     # verification. Opt-outs (the suppression list) are enforced either way.
+    # ON by default, unlike most flags here: SMTP writes nothing to the
+    # sender's own mailbox, so without this a custom SMTP mailbox holds no
+    # record of what it sent (docs/features/smtp-sent-folder.md). Filing the
+    # copy runs only after the send succeeded and every failure is swallowed,
+    # so switching it on cannot cost a message -- switching it OFF costs the
+    # owner their own Sent folder.
+    "smtp_save_to_sent_enabled": (True, "File a copy of every email sent "
+                                  "through a custom SMTP mailbox in that "
+                                  "mailbox's Sent folder over IMAP."),
     "guardrails_enabled": (False, "Enforce each account's exclusion lists "
                            "(customers, open deals, churned, do-not-contact) "
                            "at sourcing and at send time, and its approved-"
