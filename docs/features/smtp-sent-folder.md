@@ -187,4 +187,9 @@ that reaches for one (R-G6). It is stubbed at `file_sent_copy` and **not** at
   the worker log. Reported, not fixed (R-C1).
 - The Microsoft 365 path's Sent Items behaviour is assumed from Microsoft's
   documented default, not observed.
+- A folder whose name is not ASCII is decoded from IMAP UTF-7 for the
+  comparison but handed back to `APPEND` as a plain string, which `imaplib`
+  does not re-encode to UTF-7 -- so a localised Sent folder ("Gesendete
+  Elemente" is still ASCII; a Cyrillic or CJK one is not) would be refused
+  and recorded as `ERROR_APPEND`. Not hit by either mailbox here.
 - The test file is not sealed (GAP-GATE-06's open enumeration).
