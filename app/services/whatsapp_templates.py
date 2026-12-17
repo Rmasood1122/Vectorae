@@ -438,7 +438,7 @@ _GENERATE_SYSTEM = (
     "placeholders exactly {{1}}, {{2}}... sequential from 1, each described "
     "in variable_descriptions; (5) body under "
     f"{settings.whatsapp_template_body_max_chars} characters; "
-    "(6) no emojis walls, no ALL CAPS, no misleading familiarity."
+    "(6) no emoji walls and no ALL CAPS; and because this is the FIRST message this person has had from us, the body must read as a first message -- never claim a prior call, conversation, meeting, request, sign-up or purchase, and never thank them for something they have not done. Offering a call is fine; referring back to one is not. This one is also checked in code (check_false_familiarity), and a candidate that breaks it is DROPPED, not corrected."
 )
 
 _GENERATE_PROMPT = """STRATEGY CONTEXT
@@ -507,6 +507,81 @@ _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _SLOT = re.compile(r"\{\{\s*\d+\s*\}\}")
 
 
+# --------------------------------------------------------------------------
+# Rule 6 of _GENERATE_SYSTEM, enforced (GAP-WA-02)
+# --------------------------------------------------------------------------
+#
+# "No misleading familiarity" was a PROMPT rule with nothing behind it, and a
+# prompt rule is advisory (M-86). A cold first-touch body claiming a prior
+# call, conversation, request or purchase is simply false: these are the
+# FIRST message to a prospect sourced from a public licence register.
+#
+# Precision is the hard part, not detection (M-85). These go to HVAC,
+# plumbing and electrical contractors, and ordinary trade copy talks about
+# calls, quotes, callbacks and competitors being discussed. So each pattern
+# requires a CLAIM CONSTRUCTION -- a completed interaction asserted between
+# us and them -- never a bare keyword. "Happy to walk through it on a call"
+# is an offer; "following up on our call" is a claim.
+#
+# A matched body is REPORTED, not rewritten: the fix is the brief that
+# produced it, and a drafted candidate is dropped rather than silently
+# repaired (generate_drafts' existing behaviour).
+_FALSE_FAMILIARITY = (
+    # a prior exchange asserted as shared ground
+    (re.compile(r"\bas (?:we |previously )?(?:discussed|agreed|mentioned)\b", re.I),
+     "as discussed"),
+    (re.compile(r"\bas (?:i )?promised\b", re.I), "as promised"),
+    (re.compile(r"\bper our (?:call|conversation|chat|discussion|meeting|email)\b",
+                re.I), "per our conversation"),
+    (re.compile(r"\bsince we (?:last )?(?:spoke|talked|met)\b", re.I),
+     "since we spoke"),
+    # following up ON a prior contact (bare "following up" is not a claim)
+    (re.compile(r"\b(?:following|circling|checking|touching) (?:up|back|base)\b"
+                r"[^.\n]{0,30}?\b(?:on|after|re|about)\b[^.\n]{0,30}?"
+                r"\b(?:our|my|your|the) (?:call|conversation|chat|message|"
+                r"email|enquiry|inquiry|request|quote|visit|meeting|note|"
+                r"voicemail|last)\b", re.I),
+     "following up on a prior contact"),
+    (re.compile(r"\bjust (?:following up|circling back)\b", re.I),
+     "just following up"),
+    # a completed conversation, in the past
+    (re.compile(r"\b(?:great|good|lovely|nice) (?:speaking|talking|chatting|"
+                r"meeting)\b[^.\n]{0,20}?\b(?:with you|to you|yesterday|"
+                r"earlier|last week|today)\b", re.I),
+     "a conversation that did not happen"),
+    # thanks for something they never did
+    (re.compile(r"\bthank(?:s| you)\b[^.\n]{0,20}?\bfor\b[^.\n]{0,25}?"
+                r"\b(?:your time|the call|the chat|meeting|signing up|your "
+                r"order|your purchase|your enquiry|your inquiry|getting in "
+                r"touch|reaching out)\b", re.I),
+     "thanks for something they have not done"),
+    # a request or sign-up asserted on their part
+    (re.compile(r"\byou (?:asked|requested|enquired|inquired|signed up|"
+                r"got in touch|reached out|wanted)\b", re.I),
+     "a request they did not make"),
+    (re.compile(r"\byour recent (?:order|purchase|booking|appointment|"
+                r"enquiry|inquiry|request|visit|call)\b", re.I),
+     "a transaction that did not happen"),
+    (re.compile(r"\b(?:after|following) your (?:enquiry|inquiry|request|"
+                r"call|visit|sign[- ]?up)\b", re.I),
+     "a request they did not make"),
+    # reaching out AGAIN implies a first time
+    (re.compile(r"\b(?:reaching out|messaging|writing) again\b", re.I),
+     "a previous message that was never sent"),
+)
+
+
+def check_false_familiarity(body: str | None) -> list[str]:
+    """Claims of a prior relationship in a COLD template body ([] = none).
+
+    Each entry names the claim, not the matched text, because the fix is to
+    the brief that produced it. Deterministic; no model call.
+    """
+    text = body or ""
+    return sorted({label for pattern, label in _FALSE_FAMILIARITY
+                   if pattern.search(text)})
+
+
 def generated_body_problems(body: str, source: str) -> list[str]:
     """Why a model-drafted template body breaks the drafter's hard rules
     ([] = none). Deterministic. A drafted body has no link (nothing in the
@@ -523,6 +598,11 @@ def generated_body_problems(body: str, source: str) -> list[str]:
                        if n not in known})
     if invented:
         problems.append(f"it states numbers not in the research ({', '.join(invented)})")
+    familiar = check_false_familiarity(body)
+    if familiar:
+        problems.append(
+            "it claims a relationship that does not exist "
+            f"({', '.join(familiar)})")
     return problems
 
 
