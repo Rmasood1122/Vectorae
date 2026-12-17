@@ -632,6 +632,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/strategies/{strategy_id}/versions/{version_id}` | user | `app.api.ai_intelligence` | `get_version` |
 | POST | `/strategies/{strategy_id}/versions/{version_id}/apply` | user | `app.api.ai_intelligence` | `apply_version` |
 | POST | `/strategies/{strategy_id}/versions/{version_id}/dismiss` | user | `app.api.ai_intelligence` | `dismiss_version` |
+| GET | `/strategies/{strategy_id}/whatsapp-optin-links` | user | `app.api.whatsapp_optin` | `strategy_optin_links` |
 | POST | `/support/chat` | user | `app.api.support` | `chat` |
 | GET | `/support/chat/sessions` | user | `app.api.support` | `list_sessions` |
 | POST | `/support/chat/sessions` | user | `app.api.support` | `new_session` |
