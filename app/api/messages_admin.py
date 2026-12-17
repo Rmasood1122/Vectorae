@@ -233,3 +233,53 @@ def preview_reschedule(
         "earliest_scheduled": min((m.scheduled_at for m in messages), default=None),
         "latest_scheduled": max((m.scheduled_at for m in messages), default=None),
     }
+
+
+# --------------------------------------------------------------------------
+# Resend a rejected email from a different mailbox (GAP-OUT-29)
+# --------------------------------------------------------------------------
+
+
+@router.get("/{message_id}/resend")
+def resend_offer(
+    message_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Whether this email can be resent from another mailbox, and why not.
+
+    Reports; changes nothing. A bounce (the recipient's address was rejected)
+    is never resendable -- only a rejection of OUR sending reputation.
+    """
+    from app.services import bounce_resend  # noqa: PLC0415
+
+    try:
+        return bounce_resend.resend_offer(db, current_user, message_id)
+    except bounce_resend.ResendError as exc:
+        raise HTTPException(
+            status_code=exc.status,
+            detail={"error": "message_not_resendable", "message": exc.detail},
+        ) from None
+
+
+@router.post("/{message_id}/resend")
+def resend_message(
+    message_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Requeue a reputation-rejected email, barred from the refused mailbox.
+
+    Does not send: the message returns to SCHEDULED with the body that was
+    already rendered and approved, and the ordinary dispatch path carries it,
+    so every compliance check still runs (R-L1).
+    """
+    from app.services import bounce_resend  # noqa: PLC0415
+
+    try:
+        return bounce_resend.resend(db, current_user, message_id)
+    except bounce_resend.ResendError as exc:
+        raise HTTPException(
+            status_code=exc.status,
+            detail={"error": "message_not_resendable", "message": exc.detail},
+        ) from None
