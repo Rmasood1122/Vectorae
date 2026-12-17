@@ -1,5 +1,6 @@
-"""Migration 0070 creates exactly the table the model declares (create-only;
-same technique as tests/test_consent_migration.py)."""
+"""Migration 0070 creates the table the model declares, with every later
+migration that touches it replayed on top (same technique as
+tests/test_consent_migration.py; FOLLOW_UPS per MEMORY.md M-56)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,9 @@ from app.db import models as m  # noqa: F401
 from app.db.base import Base
 
 MIGRATION = "0070_linkedin_network_messages.py"
+# Every later migration that touches TABLES, oldest first. Replaying 0070
+# ALONE against the live model breaks the moment one is added -- M-56.
+FOLLOW_UPS = ("0140_linkedin_msg_product_key.py",)
 TABLES = ["linkedin_network_messages"]
 _PREREQ = ["users", "products", "linkedin_connections"]
 
@@ -63,6 +67,8 @@ def from_migration(tmp_path):
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             _load(MIGRATION).upgrade()
+            for name in FOLLOW_UPS:
+                _load(name).upgrade()
     yield sa.inspect(engine)
     engine.dispose()
 
@@ -86,10 +92,19 @@ def test_every_row_goes_when_the_account_goes(from_migration):
         assert rules[("user_id",)] == "CASCADE"
 
 
-def test_one_message_per_connection(from_migration):
+def test_one_message_per_connection_PER_PRODUCT(from_migration):
+    """Changed requirement (GAP-LI-12): the key spans product_id.
+
+    This asserted ("connection_id", "user_id") until 0140. That key held one
+    message per connection across EVERY product a user sells, and
+    network_messages.draft matched it, so drafting about a second product
+    returned the first product's row. The two-column key must now be GONE,
+    or the defect is still reachable.
+    """
     uniques = {tuple(sorted(u["column_names"]))
                for u in from_migration.get_unique_constraints("linkedin_network_messages")}
-    assert ("connection_id", "user_id") in uniques
+    assert ("connection_id", "product_id", "user_id") in uniques
+    assert ("connection_id", "user_id") not in uniques
 
 
 def test_connection_fk_cascades(from_migration):
@@ -108,3 +123,29 @@ def test_downgrade_round_trips(tmp_path):
             module.downgrade()
     assert not set(TABLES) & set(sa.inspect(engine).get_table_names())
     engine.dispose()
+
+
+def test_no_follow_up_migration_is_missing():
+    """Guard the guard: a later migration that touches one of these tables and
+    is not in FOLLOW_UPS makes test_table_matches_the_model compare a partial
+    schema against the full model -- which is exactly how it broke when 0140
+    was added. This fails instead, naming the file to add.
+
+    The WHOLE file is scanned, not the body after ``def upgrade``: 0140 names
+    the table in a module-level ``_TABLE`` constant, so a body-only scan (the
+    shape tests/test_business_dataset_migration.py uses) misses it and the
+    guard silently guards nothing. The cost is that a migration merely
+    mentioning the table in a comment is reported too; adding it to FOLLOW_UPS
+    is harmless, and a false report is cheaper than a missed one.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    versions = os.path.join(root, "alembic", "versions")
+    missing = []
+    for name in sorted(os.listdir(versions)):
+        if not name.endswith(".py") or name == MIGRATION or name in FOLLOW_UPS:
+            continue
+        with open(os.path.join(versions, name), encoding="utf-8") as fh:
+            source = fh.read()
+        if any(f'"{table}"' in source or f"'{table}'" in source for table in TABLES):
+            missing.append(name)
+    assert not missing, f"add to FOLLOW_UPS (oldest first): {missing}"
