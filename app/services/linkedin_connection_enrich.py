@@ -46,6 +46,7 @@ from app.db.models import (
 )
 from app.integrations.base import DomainMatch, RawLead
 from app.services import email_network_filter as flt
+from app.services import linkedin_profile
 from app.services import provenance
 from app.services.email_network_messages import country_for_domain
 
@@ -260,6 +261,15 @@ def convert(db: Session, user: User, strategy: Strategy, *, min_score: int,
             title=(conn.position or None) and conn.position[:200],
             company=(conn.company or None) and conn.company[:200],
             email=result["email"], status=LeadStatus.EMAIL_FOUND,
+            # GAP-LI-10: the profile URL went only into enrichment_json below,
+            # and `personalization_context.linkedin_url_for` looks for the key
+            # `linkedin_url`, so nothing recovered it. `sequence_engine` gates a
+            # LinkedIn-first sequence on `Lead.linkedin_url.isnot(None)` and
+            # `linkedin_tasks.create` refuses an empty URL, so every lead this
+            # path built was unreachable on LinkedIn. Canonicalised through the
+            # one home of the slug rule; None for a row that had no URL, which
+            # fails closed rather than inventing one.
+            linkedin_url=linkedin_profile.public_profile_url(conn.profile_url),
             enrichment_json={
                 "company_domain": domain,
                 # The region rules (notice, no tracking pixel in the EU/UK)

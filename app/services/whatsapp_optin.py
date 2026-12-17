@@ -37,6 +37,7 @@ from app.db.models import (
     SequenceEnrollment,
     WhatsAppOptIn,
 )
+from app.config import settings
 from app.services import crypto
 from app.services import sequence_engine as engine
 from app.workers.lead_tasks import is_suppressed
@@ -281,3 +282,71 @@ def parse_optin_token(token: str) -> uuid.UUID:
     if data.get("purpose") != "whatsapp_optin":
         raise ValueError("not a whatsapp opt-in token")
     return uuid.UUID(data["lead_id"])
+
+
+# --------------------------------------------------------------------------
+# The link a prospect can actually reach (GAP-WA-01)
+# --------------------------------------------------------------------------
+#
+# `make_optin_token` and the hosted page have existed since Milestone 4 and
+# the send adapter's refusal message points at them, but nothing in the
+# product ever minted a token, so no prospect could opt in and the WhatsApp
+# channel could never send. These two helpers are that missing control.
+#
+# Recipient-facing, so the URL follows `recipient_link_base` like the
+# unsubscribe link -- never `public_base_url`, which also builds every OAuth
+# redirect URI (GAP-DELIV-02).
+
+
+def optin_link(lead_id: uuid.UUID) -> str:
+    """The hosted opt-in URL for one lead.
+
+    Put it where the prospect can choose to use it -- a reply, a signature,
+    your website, a QR code. It records nothing by itself: consent is
+    written only when the prospect submits the hosted page.
+    """
+    token = make_optin_token(lead_id)
+    return f"{settings.recipient_link_base}/optin/whatsapp/{token}"
+
+
+# Why an opted-out lead is given no link: the hosted page would refuse this
+# person anyway (the phone is on the suppression list and `record_opt_in`
+# raises), so issuing one only invites the sender to chase a contact who has
+# already said no. Fail closed, and say so.
+_OPTED_OUT_REASON = (
+    "This contact opted out of WhatsApp. The hosted page would refuse them, "
+    "and asking again is not a compliant way to undo an opt-out -- only the "
+    "contact can re-initiate, by messaging you first."
+)
+
+
+def link_offer(session: Session, lead: Lead) -> dict:
+    """What to show a sender about one lead's WhatsApp reachability.
+
+    `can_send_now` is reachability on the CONSENT gate alone. A send still
+    has to pass every other check in the channel adapter (suppression, the
+    24-hour window, an approved template, daily send approval) -- this is
+    not a prediction that a message will go out.
+    """
+    status = current_status(session, lead.id)
+    if status is OptInStatus.OPTED_OUT:
+        return {
+            "lead_id": str(lead.id),
+            "status": status.value,
+            "link": None,
+            "can_send_now": False,
+            "reason": _OPTED_OUT_REASON,
+        }
+    return {
+        "lead_id": str(lead.id),
+        "status": status.value,
+        "link": optin_link(lead.id),
+        "can_send_now": status is OptInStatus.OPTED_IN,
+        "reason": (
+            "Already opted in -- this link is only needed if they ask to "
+            "confirm again."
+            if status is OptInStatus.OPTED_IN
+            else "No consent on record. Share this link and let them opt in "
+                 "themselves; nothing is recorded until they submit it."
+        ),
+    }

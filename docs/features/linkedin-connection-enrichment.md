@@ -100,3 +100,36 @@ touched, and all 64 sealed LinkedIn and privacy-doc tests stay green.
   professional connections is the user's attestation to make, not the product's.
 * **Row cap.** The importer still caps at 30,000 rows per file
   (`linkedin_network.MAX_ROWS`); a larger network uploads in parts.
+
+## 2026-12-17 — the lead now carries its profile URL (GAP-LI-10)
+
+`convert` wrote the connection's profile URL **only** to
+`enrichment_json["linkedin_connection"]["profile_url"]` and never to
+`Lead.linkedin_url`. `personalization_context.linkedin_url_for` looks for the
+key `linkedin_url` (or `person.linkedin_url`), so the backfill could not recover
+it either. Two consequences, both live on `master` until this change:
+
+* `sequence_engine` gates a LinkedIn-first sequence on
+  `Lead.linkedin_url.isnot(None)` — with a comment stating the intent, "a lead
+  Apollo found no email for is still reachable". So every lead this path built
+  was unreachable on the one channel it exists for: a working gate nothing could
+  pass (GAP-UI-01's shape).
+* `linkedin_tasks.create` refuses an empty profile URL with 422, so no assisted
+  task could be made for such a lead either.
+
+Now set from `linkedin_profile.public_profile_url(conn.profile_url)` — the one
+home of the slug rule, so the stored value is canonical
+(`https://www.linkedin.com/in/<slug>/`, tracking query string dropped) and
+matches what suppression normalises against. **A connection whose export row had
+no URL leaves `Lead.linkedin_url` NULL**: it fails closed rather than inventing
+one, and the LinkedIn step then skips that lead instead of 422-ing at send time.
+
+Tests: `tests/test_linkedin_connection_enrich.py::TestConvert`
+— `test_the_lead_carries_the_profile_url_so_linkedin_steps_can_reach_it` (red
+before the fix: `assert None == 'https://www.linkedin.com/in/Dana-Okafor/'`) and
+`test_a_connection_with_no_profile_url_leaves_the_lead_url_null`. No migration,
+no send-path change (R-L1), no sealed file touched.
+
+**Not backfilled:** leads this path created earlier still have a NULL
+`linkedin_url` while holding the URL in `enrichment_json`. A backfill is a
+data-mutating script and needs its own dry run and go-ahead (R-S7).
