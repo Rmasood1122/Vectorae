@@ -72,6 +72,24 @@ def update_icp_criteria(
 
     # Update the criteria
     strategy.icp_criteria_json = criteria
+
+    # GAP-LI-08: `strategies.icp_criteria_json` is read by no filter, scorer or
+    # sourcing path -- only by this CRUD pair and by `strategy_write.create`,
+    # which copies it onto a new strategy as a default. Written alone, a user who
+    # edited "their ICP" here changed who gets sourced by nothing at all. The ICP
+    # the pipeline reads is the override (`pattern_inputs_json['icp_override']`,
+    # the first input to `pipeline_run.known_icp`), so write that too. An ICP
+    # with no filterable key clears the override rather than storing an
+    # all-empty one, which would make `business_dataset.can_filter` False for
+    # ever with nothing saying why (see `icp_extraction.icp_override`).
+    from app.services import icp_extraction  # noqa: PLC0415
+
+    filterable = {key: list(criteria.get(key) or [])
+                  for key in icp_extraction.CRITERIA_KEYS}
+    if any(filterable.values()):
+        icp_extraction.set_icp_override(db, strategy, filterable)
+    else:
+        icp_extraction.clear_icp_override(db, strategy)
     db.commit()
 
     # Generate summary from criteria
