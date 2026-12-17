@@ -77,6 +77,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `lead_target_invalid` | 422 | `detail={error,message}` | no, send a whole number of at least 1 | `message` (a fixed sentence) | none | backend | `app/api/strategies.py` (lead_target_invalid) via `app/services/lead_target.py` (InvalidTarget) |
 | `lead_target_above_plan` | 422 | `detail={error,message,limit}` | no, not above `limit` on this plan | `message` (names the plan and its lead limit for one strategy; nothing was stored) | none | backend | `app/api/strategies.py` (lead_target_above_plan) via `app/services/lead_target.py` (TargetAbovePlan) |
 | `sequence_shape_locked` | 409 | `detail={error,message,sent,pending}` | no, not while mail is at stake | `message` (says whether mail was sent or is still to go out, and that briefs, delays, follow-up settings and appending are still available) | none | backend | `app/api/sequences.py` (sequence_shape_locked) via `app/services/sequence_admin.py` (ShapeLocked) |
+| `message_not_resendable` | 409 / 404 | `detail={error,message}` | no -- a bounce stays a bounce | `message` (says WHY: the recipient's address was rejected, the mail was delivered, it has not been sent yet, or there is no other active mailbox) | none | backend | `app/api/messages_admin.py` (message_not_resendable) via `app/services/bounce_resend.py` (ResendError) |
 | `sequence_step_required` | 422 | `detail={error,message}` | no, delete the sequence instead | `message` (a sequence must keep at least one step) | none | backend | `app/api/sequences.py` (sequence_step_required) via `app/services/sequence_admin.py` (LastStep) |
 | `sequence_step_order_invalid` | 422 | `detail={error,message}` | no, send every step number exactly once | `message` (names the sequence's step numbers and the order that was sent) | none | backend | `app/api/sequences.py` (sequence_step_order_invalid) via `app/services/sequence_admin.py` (StepOrderInvalid) |
 | `sequence_step_review_blocked` | 409 | `detail={error,message,findings}` | no, rewrite the brief | `message` (names each blocked new step and why) | none | compliance | `app/api/sequences.py` (sequence_step_review_blocked) via `app/services/sequence_admin.py` (StepReviewBlocked) |
@@ -180,8 +181,7 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 8. A message that stays `scheduled` and never sends is not an API error: read the prefix of its
    `messages.error`. `no sending account: ` and `daily sending limit: ` are sender deferrals
    (`app/services/send_holds.py` (SENDER_DEFERRAL_PREFIXES)); `copy_claims_attachment: `,
-   `copy_claims_research: `, `copy_signoff_placeholder: ` and
-   `copy_unrendered_placeholder: ` are copy-guard holds
+   `copy_claims_research: `, `copy_signoff_placeholder: ` and `copy_unrendered_placeholder: ` are copy-guard holds
    (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `daily_send_approval: ` waits for the owner
    (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.
 9. "No new leads" with a batch listed as running: read `lead_batches.error` and `updated_at`. An
