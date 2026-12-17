@@ -206,6 +206,37 @@ class TestMatching:
         }
         assert "Ben Ng" in names, "the edited ICP did not reach the matcher"
 
+    def test_the_icp_keys_that_cannot_apply_are_named_not_silently_dropped(
+            self, db_session, test_user, product_with_strategy):
+        """GAP-LI-11: `_profile` reads only titles, industries and keywords.
+        `locations` and `company_size_ranges` were dropped in silence, so the UI
+        implied a location filter applied when none could: a LinkedInConnection
+        has no location, industry or size column and the export carries none.
+        They must be reported as ignored, not quietly honoured."""
+        from app.services import icp_extraction  # noqa: PLC0415
+
+        product, strategy = product_with_strategy(m.FlowType.WITH_CLIENTS)
+        icp_extraction.set_icp_override(db_session, strategy, {
+            "titles": ["Owner"], "industries": ["fire protection"],
+            "keywords": ["fire"], "locations": ["Texas"],
+            "company_size_ranges": ["11,50"]})
+        db_session.commit()
+
+        basis = ln.icp_basis(db_session, product)
+        assert basis["from_strategy"] is True
+        assert set(basis["used"]) == {"titles", "industries", "keywords"}
+        assert set(basis["ignored"]) == {"locations", "company_size_ranges"}
+        assert basis["ignored_reason"]
+
+    def test_with_no_icp_the_basis_says_it_fell_back_to_the_product(
+            self, db_session, test_user):
+        """`_profile` falls back to tokens of the product name + description when
+        the ICP yields nothing, and nothing told the caller which mode it got."""
+        product = _product(db_session, test_user)
+        basis = ln.icp_basis(db_session, product)
+        assert basis["from_strategy"] is False
+        assert basis["used"] == []
+
     def test_analysis_makes_no_model_call(self, db_session, test_user, fake_claude):
         _product(db_session, test_user)
         ln.import_connections(db_session, test_user, ln.parse_connections_csv(CSV))

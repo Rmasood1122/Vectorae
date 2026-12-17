@@ -155,6 +155,12 @@ def recommendations(
         out.append({
             "product_id": str(product.id), "product_name": product.name,
             "total_matches": len(rows),
+            # GAP-LI-11: which ICP keys this ranking is actually keyed on, and
+            # which are set but cannot apply to a connection. `from_strategy`
+            # False means no ICP yielded anything and the ranking fell back to
+            # the product's own words -- not ICP-driven at all, which nothing
+            # used to say.
+            "icp_basis": ln.icp_basis(db, product),
             "segments": [{"segment": s, "count": n} for s, n in segments.most_common()],
             "matches": [{
                 "connection_id": str(c.id), "full_name": c.full_name,
