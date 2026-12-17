@@ -38,7 +38,7 @@ __all__ = [
     "NetworkImportError", "ParsedConnection", "ParseResult",
     "parse_connections_csv", "import_connections", "analyze_user",
     "erase_user_network", "refresh_all", "is_eligible", "seniority", "function_of",
-    "convert_connections_to_leads",
+    "convert_connections_to_leads", "icp_basis", "MATCHABLE_ICP_KEYS",
 ]
 
 MAX_BYTES = 5_000_000
@@ -222,6 +222,11 @@ class _Profile:
     titles: list[set[str]]
     keywords: set[str]
     from_strategy: bool
+    #: ICP keys that fed the score, and keys that are set but cannot apply to a
+    #: connection. Defaulted so the two positional constructions above and
+    #: `email_network`'s use of `icp_profile` keep working unchanged.
+    used_keys: tuple[str, ...] = ()
+    ignored_keys: tuple[str, ...] = ()
 
 
 def _latest_icp(db: Session, product: Product) -> dict | None:
@@ -258,6 +263,20 @@ def _latest_icp(db: Session, product: Product) -> dict | None:
     return None
 
 
+#: The ICP keys `_score` can act on. `locations` and `company_size_ranges` are
+#: NOT here and cannot be: a `LinkedInConnection` carries only full_name,
+#: company, position and profile_url -- no location, industry or headcount --
+#: and LinkedIn's Connections.csv has no such column to read. They are reported
+#: as ignored rather than dropped in silence (GAP-LI-11), so a screen cannot
+#: imply a location filter applied when none could.
+MATCHABLE_ICP_KEYS = ("titles", "industries", "keywords")
+IGNORED_ICP_REASON = (
+    "A LinkedIn connection carries only a name, company, job title and profile "
+    "link, so these cannot be matched against your connections. They still "
+    "apply to lead sourcing."
+)
+
+
 def _profile(db: Session, product: Product) -> _Profile:
     icp = _latest_icp(db, product) or {}
     titles = [t for t in (_tokens(x) for x in icp.get("titles") or []) if t]
@@ -265,9 +284,31 @@ def _profile(db: Session, product: Product) -> _Profile:
     for key in ("industries", "keywords"):
         for item in icp.get(key) or []:
             words |= _tokens(item)
+    used = tuple(k for k in MATCHABLE_ICP_KEYS if icp.get(k))
+    ignored = tuple(k for k in icp if k not in MATCHABLE_ICP_KEYS and icp.get(k))
     if titles or words:
-        return _Profile(titles, words, True)
-    return _Profile([], _tokens(f"{product.name} {product.description}"), False)
+        return _Profile(titles, words, True, used, ignored)
+    # No usable ICP: fall back to the product's own words. Nothing was used, and
+    # `from_strategy=False` is what says so.
+    return _Profile([], _tokens(f"{product.name} {product.description}"), False,
+                    (), ignored)
+
+
+def icp_basis(db: Session, product: Product) -> dict:
+    """What this product's connection matching is actually keyed on.
+
+    `from_strategy` False means no ICP yielded anything and matching fell back
+    to tokens of the product name and description -- which is not ICP-driven at
+    all, and nothing used to say so. `ignored` names ICP keys that are set but
+    cannot apply to a connection (GAP-LI-11). No model call.
+    """
+    profile = _profile(db, product)
+    return {
+        "from_strategy": profile.from_strategy,
+        "used": list(profile.used_keys),
+        "ignored": list(profile.ignored_keys),
+        "ignored_reason": IGNORED_ICP_REASON if profile.ignored_keys else "",
+    }
 
 
 def _score(profile: _Profile, position: str | None, company: str | None):
