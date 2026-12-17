@@ -524,7 +524,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/sequences/{sequence_id}/approve` | user | `app.api.sequences` | `approve_sequence` |
 | GET | `/sequences/{sequence_id}/completion` | user | `app.api.sequences` | `sequence_completion_metrics` |
 | POST | `/sequences/{sequence_id}/enroll` | user | `app.api.sequences` | `enroll` |
+| POST | `/sequences/{sequence_id}/pause` | user | `app.api.sequences` | `pause_sequence` |
 | POST | `/sequences/{sequence_id}/reject` | user | `app.api.sequences` | `reject_sequence` |
+| POST | `/sequences/{sequence_id}/resume` | user | `app.api.sequences` | `resume_sequence` |
 | GET | `/sequences/{sequence_id}/review` | user | `app.api.sequence_reviews` | `get_review` |
 | POST | `/sequences/{sequence_id}/review` | user | `app.api.sequence_reviews` | `run_review` |
 | POST | `/sequences/{sequence_id}/review/override` | user | `app.api.sequence_reviews` | `override_review` |

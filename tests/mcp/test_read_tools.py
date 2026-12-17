@@ -51,6 +51,11 @@ WRITE_TOOLS = {
     # v3 write tools
     "approve_message", "bulk_approve_messages", "reject_message",
     "create_sequence", "enroll_leads_in_sequence", "unenroll_lead", "update_step_brief",
+    # GAP-LV-15: the first MANUAL writer of a stopped Sequence.status. The gate
+    # (STOPPED_SEQUENCE_STATUSES) has existed since GAP-LV-08 with nothing
+    # writing it; these two are the control in front of it. Both write, and
+    # resume RELEASES held mail, so both carry the write scope.
+    "pause_sequence", "resume_sequence",
     # GAP-LV-04: set_lead_status retires a lead for good (dropped stops live
     # enrollments AND makes the send path refuse it), which unenroll_lead
     # cannot do for a lead that was never enrolled. Listed here so the

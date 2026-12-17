@@ -848,6 +848,48 @@ def _notify_decision(sequence: Sequence, approved: bool, actor: User) -> None:
     )
 
 
+def _pause_http_error(exc: sequence_admin.PauseRefused) -> HTTPException:
+    return HTTPException(status_code=409,
+                         detail={"error": exc.code, "message": str(exc)})
+
+
+@router.post("/sequences/{sequence_id}/pause")
+def pause_sequence(
+    sequence_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Stop this one sequence sending and enrolling, reversibly (GAP-LV-15).
+
+    Queued mail stays queued -- `resume` releases it. Refused with 409
+    `cannot_pause` for a COMPLETED or already-paused sequence.
+    """
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    try:
+        return sequence_admin.pause_sequence(db, sequence)
+    except sequence_admin.PauseRefused as exc:
+        raise _pause_http_error(exc) from exc
+
+
+@router.post("/sequences/{sequence_id}/resume")
+def resume_sequence(
+    sequence_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Undo `pause`: put back the status the sequence was paused from.
+
+    Refused with 409 `cannot_resume` when it is not paused, or when the row
+    does not record what it was paused from (resuming would then be a guess
+    about whether it may send).
+    """
+    sequence = _owned_sequence(db, sequence_id, current_user)
+    try:
+        return sequence_admin.resume_sequence(db, sequence)
+    except sequence_admin.PauseRefused as exc:
+        raise _pause_http_error(exc) from exc
+
+
 @router.post("/sequences/{sequence_id}/approve")
 def approve_sequence(
     sequence_id: uuid.UUID,
