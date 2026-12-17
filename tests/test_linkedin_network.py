@@ -177,6 +177,35 @@ class TestMatching:
         }
         assert "Ben Ng" in names
 
+    def test_the_icp_the_user_edited_beats_a_stale_lead_batch(
+            self, db_session, test_user, product_with_strategy):
+        """GAP-LI-07: the matcher read the newest LeadBatch and never the ICP the
+        user edits, so editing the ICP changed nobody until a new batch was
+        sourced. The explicit override is the human's choice and outranks it."""
+        from app.services import icp_extraction  # noqa: PLC0415
+
+        product, strategy = product_with_strategy(m.FlowType.WITH_CLIENTS)
+        # A newer batch still says fire protection ...
+        db_session.add(m.LeadBatch(
+            strategy_id=strategy.id, requested_leads=5,
+            icp_criteria_json={"titles": ["Owner"], "industries": ["fire protection"],
+                               "keywords": ["fire"], "locations": [],
+                               "company_size_ranges": []}))
+        db_session.commit()
+        # ... but the user has since said: dental.
+        icp_extraction.set_icp_override(db_session, strategy, {
+            "titles": ["Dental Hygienist"], "industries": ["dental"],
+            "keywords": ["dental"], "locations": [], "company_size_ranges": []})
+        db_session.commit()
+
+        ln.import_connections(db_session, test_user, ln.parse_connections_csv(CSV))
+        ln.analyze_user(db_session, test_user)
+        names = {
+            db_session.get(m.LinkedInConnection, x.connection_id).full_name
+            for x in db_session.execute(select(m.LinkedInConnectionMatch)).scalars()
+        }
+        assert "Ben Ng" in names, "the edited ICP did not reach the matcher"
+
     def test_analysis_makes_no_model_call(self, db_session, test_user, fake_claude):
         _product(db_session, test_user)
         ln.import_connections(db_session, test_user, ln.parse_connections_csv(CSV))

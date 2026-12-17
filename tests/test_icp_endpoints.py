@@ -120,6 +120,44 @@ class TestPatchIcpCriteria:
         assert data["icp"] == new_criteria
         assert data["has_criteria"] is True
 
+    def test_patch_reaches_the_icp_the_pipeline_actually_reads(
+        self, client, product_with_strategy, db_session
+    ) -> None:
+        """GAP-LI-08: PATCH wrote `strategies.icp_criteria_json` only -- a column
+        no filter, scorer or sourcing path reads -- so a user who edited "their
+        ICP" here changed who gets sourced by nothing at all. It must also write
+        the override the pipeline reads (`pattern_inputs_json['icp_override']`,
+        the input to pipeline_run.known_icp)."""
+        from app.services import icp_extraction, pipeline_run  # noqa: PLC0415
+
+        _, strategy = product_with_strategy(m.FlowType.NO_CLIENTS)
+        criteria = {
+            "titles": ["Owner"],
+            "industries": ["dental"],
+            "keywords": ["dental"],
+            "locations": [],
+            "company_size_ranges": [],
+        }
+
+        response = client.patch(f"/strategies/{strategy.id}/icp", json={"icp": criteria})
+        assert response.status_code == 200
+
+        db_session.expire_all()
+        fresh = db_session.get(m.Strategy, strategy.id)
+        assert icp_extraction.icp_override(fresh) is not None, (
+            "PATCH did not write the override the sourcing path reads"
+        )
+        # The sourcing path: `extract_icp_criteria` returns the override before
+        # any model call (icp_extraction.py, GAP-LV-25), so this is what a lead
+        # search now targets.
+        assert icp_extraction.extract_icp_criteria(db_session, fresh) == criteria
+        # Reported, not fixed here (R-C1): `pipeline_run.known_icp` -- the "is
+        # there an ICP on record" reader used by the daily job -- does NOT look
+        # at the override; it reads the autopilot row, then batches, then
+        # `stored_icp`. `update_icp` works around that by writing the autopilot
+        # row too. Filed as GAP-LI-09.
+        assert pipeline_run.known_icp(db_session, fresh.id) is None
+
     def test_patch_icp_criteria_401_unauthorized(
         self, product_with_strategy
     ) -> None:
