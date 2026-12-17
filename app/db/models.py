@@ -1807,6 +1807,11 @@ class Message(TimestampMixin, Base):
     rfc_references: Mapped[str | None] = mapped_column(Text, nullable=True)
     unsubscribe_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     sender_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)  # gmail account id
+    # GAP-OUT-29: a mailbox a RESEND must not choose. A reputation
+    # rejection arrives after the send succeeded, so no failure is recorded
+    # against that mailbox and pick_account would choose it again. NULL on
+    # every ordinary message; read only by the send path's mailbox choice.
+    avoid_sender_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[MessageStatus] = mapped_column(
         _enum(MessageStatus), default=MessageStatus.SCHEDULED

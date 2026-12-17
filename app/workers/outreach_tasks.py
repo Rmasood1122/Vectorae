@@ -82,7 +82,8 @@ _POOL_DEFERRED = "sending deferred: "   # message.error prefix while the pool ca
 
 
 def _account_for_strategy(
-    session: Session, strategy: Strategy, now: datetime | None = None
+    session: Session, strategy: Strategy, now: datetime | None = None,
+    *, avoid_sender_ref: str | None = None,
 ) -> GmailAccount | CustomSmtpAccount | Microsoft365Account:
     """Return a sending account for this strategy's user.
 
@@ -107,6 +108,14 @@ def _account_for_strategy(
     if pool:
         in_client_pool = [a for a in pool if client_workspaces.domain_allowed(
             session, strategy, a.email_address) is None]
+        # GAP-OUT-29: a resend must not go back out from the mailbox whose
+        # reputation was refused. This NARROWS the pool and removes no
+        # compliance check (R-L1); when it empties the pool the message is
+        # DEFERRED by the SenderPoolUnavailable branch below, as a mailbox at
+        # its cap already is -- never failed, never dropped, never Gmail.
+        if avoid_sender_ref:
+            in_client_pool = [a for a in in_client_pool
+                              if f"smtp:{a.id}" != avoid_sender_ref]
         ids = {a.id for a in in_client_pool}
         smtp_account = custom_smtp_service.pick_account(
             session, product.user_id, now=now, allowed=lambda a: a.id in ids)
@@ -895,7 +904,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return "deferred_cap"
     else:
         try:
-            account = _account_for_strategy(session, strategy, now)
+            account = _account_for_strategy(
+                session, strategy, now,
+                avoid_sender_ref=message.avoid_sender_ref)
         except SenderPoolUnavailable as exc:
             # SMTP mailboxes exist but none can send now: wait for tomorrow's
             # window. Deferred, never dropped, never failed, never Gmail.
