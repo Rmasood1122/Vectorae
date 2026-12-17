@@ -5570,7 +5570,12 @@ class LinkedInNetworkMessage(TimestampMixin, Base):
 
     __tablename__ = "linkedin_network_messages"
     __table_args__ = (
-        UniqueConstraint("user_id", "connection_id", name="uq_linkedin_msg_user_conn"),
+        # GAP-LI-12: product_id belongs in the key. A connection is a PERSON,
+        # not a campaign: messaging someone about one product must not make
+        # every other product this user sells unreachable for ever. Volume is
+        # limited by linkedin_tasks.HARD_CAPS, not by this constraint.
+        UniqueConstraint("user_id", "connection_id", "product_id",
+                         name="uq_linkedin_msg_user_conn_product"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

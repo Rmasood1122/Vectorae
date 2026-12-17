@@ -81,9 +81,13 @@ def own_message(db: Session, user: User, message_id) -> LinkedInNetworkMessage:
 def draft(db: Session, user: User, connection_id, product_id) -> LinkedInNetworkMessage:
     conn = _own_connection(db, user, connection_id)
     product = _own_product(db, user, product_id)
+    # GAP-LI-12: scoped by product. Without it a message SENT about one
+    # product answered 409 for every other product for ever, and before that
+    # a second product's draft silently rewrote the first one's text.
     existing = db.execute(select(LinkedInNetworkMessage).where(
         LinkedInNetworkMessage.user_id == user.id,
-        LinkedInNetworkMessage.connection_id == conn.id)).scalar_one_or_none()
+        LinkedInNetworkMessage.connection_id == conn.id,
+        LinkedInNetworkMessage.product_id == product.id)).scalar_one_or_none()
     if existing is not None and existing.status in ("sent", "queued"):
         raise MessageError(409, "This message was already sent or is queued.")
     if conn.profile_url:

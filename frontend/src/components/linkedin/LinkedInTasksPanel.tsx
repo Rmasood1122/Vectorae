@@ -7,8 +7,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api/client";
 import {
-  approveTask, completeTask, listTasks, openTask, safeTaskProfileUrl, taskStatusLabel,
-  type LinkedInTask, type TaskOutcome,
+  approveTask, completeTask, editTask, listTasks, openTask, safeTaskProfileUrl,
+  taskStatusLabel, type LinkedInTask, type TaskOutcome,
 } from "@/lib/api/linkedinTasks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,14 +25,59 @@ function TaskRow({ task, onChanged }: { task: LinkedInTask; onChanged: () => voi
   });
   const done = (o: TaskOutcome) => run.mutate(() => completeTask(task.id, o));
 
+  // GAP-LI-13: editTask shipped with no caller, so a task whose copy was
+  // wrong could only be SKIPPED. Editing is refused by the service once a
+  // task has been opened, so the control is not offered then either.
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(task.text);
+  const canEdit = task.status === "pending" || task.status === "approved";
+  const save = () => {
+    const next = text.trim();
+    // Unchanged text is not a write: saving would withdraw an approval for
+    // nothing (the service resets an approved task to pending).
+    if (!next || next === task.text) { setEditing(false); return; }
+    run.mutate(async () => { await editTask(task.id, next); setEditing(false); });
+  };
+
   return (
     <li className="space-y-2 py-3">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge>{task.kind === "connection_note" ? "Connection note" : "Message"}</Badge>
         <span>{taskStatusLabel(task)}</span>
       </div>
-      <p className="whitespace-pre-wrap rounded border p-2 text-sm">{task.text}</p>
+      {editing ? (
+        <div className="space-y-2">
+          <textarea
+            aria-label="Task text"
+            className="w-full rounded border p-2 text-sm"
+            rows={4}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          {task.status === "approved" && !task.approval_expired && (
+            <p className="text-xs text-amber-700">
+              Saving will withdraw this approval: what you approved is no longer
+              what would be sent, so you will approve it again.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={run.isPending} onClick={save}>Save</Button>
+            <Button variant="outline" disabled={run.isPending}
+                    onClick={() => { setText(task.text); setEditing(false); }}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p className="whitespace-pre-wrap rounded border p-2 text-sm">{task.text}</p>
+      )}
       <div className="flex flex-wrap gap-2">
+        {canEdit && !editing && (
+          <Button variant="outline" disabled={run.isPending}
+                  onClick={() => { setText(task.text); setEditing(true); }}>
+            Edit
+          </Button>
+        )}
         {(task.status === "pending" || (task.status === "approved" && task.approval_expired)) && (
           <Button disabled={run.isPending} onClick={() => run.mutate(() => approveTask(task.id))}>
             Approve this one
@@ -73,8 +118,21 @@ export function LinkedInTasksPanel() {
   const tasks = useQuery({ queryKey: ["linkedin-tasks"], queryFn: () => listTasks(OPEN) });
   const refresh = () => qc.invalidateQueries({ queryKey: ["linkedin-tasks"] });
   const list = tasks.data?.tasks ?? [];
-  if (tasks.isLoading || list.length === 0) return null;
+  if (tasks.isLoading) return null;
   const limits = tasks.data?.limits;
+  // GAP-LI-13: the panel used to return null on an empty queue, so nothing
+  // told the user the queue existed or that they had cleared it.
+  if (list.length === 0) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Your LinkedIn tasks</CardTitle></CardHeader>
+        <CardContent className="text-sm text-muted-foreground">
+          No LinkedIn tasks waiting. Draft a message to a connection above and
+          turn it into a task; you send it yourself on LinkedIn.
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card>
