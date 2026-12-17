@@ -38,7 +38,7 @@ __all__ = [
     "NetworkImportError", "ParsedConnection", "ParseResult",
     "parse_connections_csv", "import_connections", "analyze_user",
     "erase_user_network", "refresh_all", "is_eligible", "seniority", "function_of",
-    "convert_connections_to_leads",
+    "convert_connections_to_leads", "icp_basis", "MATCHABLE_ICP_KEYS",
 ]
 
 MAX_BYTES = 5_000_000
@@ -222,17 +222,59 @@ class _Profile:
     titles: list[set[str]]
     keywords: set[str]
     from_strategy: bool
+    #: ICP keys that fed the score, and keys that are set but cannot apply to a
+    #: connection. Defaulted so the two positional constructions above and
+    #: `email_network`'s use of `icp_profile` keep working unchanged.
+    used_keys: tuple[str, ...] = ()
+    ignored_keys: tuple[str, ...] = ()
 
 
 def _latest_icp(db: Session, product: Product) -> dict | None:
-    row = db.execute(
-        select(LeadBatch.icp_criteria_json)
-        .join(Strategy, Strategy.id == LeadBatch.strategy_id)
-        .where(Strategy.product_id == product.id,
-               LeadBatch.icp_criteria_json.is_not(None))
-        .order_by(LeadBatch.created_at.desc())
-    ).first()
-    return row[0] if row and row[0] else None
+    """The ICP to match this product's connections against, newest strategy first.
+
+    GAP-LI-07: this read `LeadBatch.icp_criteria_json` of the newest batch of any
+    strategy on the product, and NOTHING else -- so the ICP a user edits
+    (`pattern_inputs_json['icp_override']`, written by `update_icp`) reached the
+    matcher only once a new lead search happened to be run, and until then
+    editing the ICP changed nobody. Per strategy the order is now the human's
+    explicit override first, then `pipeline_run.known_icp` (autopilot's cached
+    criteria, then the newest batch carrying any, then the ICP stored on the
+    strategy row). Still no model call, so the weekly refresh stays free.
+
+    Matches are keyed on the PRODUCT, not the strategy, so two strategies on one
+    product still collapse into one match set -- newest strategy wins rather
+    than newest batch. That is reported, not fixed here (R-C1): splitting it
+    needs `strategy_id` on `linkedin_connection_matches`, i.e. a migration.
+    """
+    from app.services import icp_extraction, pipeline_run  # noqa: PLC0415
+    from app.workers.lead_tasks import has_search_criteria  # noqa: PLC0415
+
+    strategies = db.execute(
+        select(Strategy).where(Strategy.product_id == product.id)
+        .order_by(Strategy.created_at.desc(), Strategy.id)
+    ).scalars().all()
+    for strategy in strategies:
+        override = icp_extraction.icp_override(strategy)
+        if has_search_criteria(override):
+            return dict(override)
+        known = pipeline_run.known_icp(db, strategy.id)
+        if has_search_criteria(known):
+            return dict(known)
+    return None
+
+
+#: The ICP keys `_score` can act on. `locations` and `company_size_ranges` are
+#: NOT here and cannot be: a `LinkedInConnection` carries only full_name,
+#: company, position and profile_url -- no location, industry or headcount --
+#: and LinkedIn's Connections.csv has no such column to read. They are reported
+#: as ignored rather than dropped in silence (GAP-LI-11), so a screen cannot
+#: imply a location filter applied when none could.
+MATCHABLE_ICP_KEYS = ("titles", "industries", "keywords")
+IGNORED_ICP_REASON = (
+    "A LinkedIn connection carries only a name, company, job title and profile "
+    "link, so these cannot be matched against your connections. They still "
+    "apply to lead sourcing."
+)
 
 
 def _profile(db: Session, product: Product) -> _Profile:
@@ -242,9 +284,31 @@ def _profile(db: Session, product: Product) -> _Profile:
     for key in ("industries", "keywords"):
         for item in icp.get(key) or []:
             words |= _tokens(item)
+    used = tuple(k for k in MATCHABLE_ICP_KEYS if icp.get(k))
+    ignored = tuple(k for k in icp if k not in MATCHABLE_ICP_KEYS and icp.get(k))
     if titles or words:
-        return _Profile(titles, words, True)
-    return _Profile([], _tokens(f"{product.name} {product.description}"), False)
+        return _Profile(titles, words, True, used, ignored)
+    # No usable ICP: fall back to the product's own words. Nothing was used, and
+    # `from_strategy=False` is what says so.
+    return _Profile([], _tokens(f"{product.name} {product.description}"), False,
+                    (), ignored)
+
+
+def icp_basis(db: Session, product: Product) -> dict:
+    """What this product's connection matching is actually keyed on.
+
+    `from_strategy` False means no ICP yielded anything and matching fell back
+    to tokens of the product name and description -- which is not ICP-driven at
+    all, and nothing used to say so. `ignored` names ICP keys that are set but
+    cannot apply to a connection (GAP-LI-11). No model call.
+    """
+    profile = _profile(db, product)
+    return {
+        "from_strategy": profile.from_strategy,
+        "used": list(profile.used_keys),
+        "ignored": list(profile.ignored_keys),
+        "ignored_reason": IGNORED_ICP_REASON if profile.ignored_keys else "",
+    }
 
 
 def _score(profile: _Profile, position: str | None, company: str | None):

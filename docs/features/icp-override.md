@@ -95,3 +95,51 @@ is a different refusal with a different remedy and is untouched here.
 decides red; restoring the in-place JSON mutation turns 5 red, including the
 read-back test. 359 passed across the ICP, dataset, autopilot and discovery
 suites.
+
+## 2026-12-17 — two readers that could not see the ICP (GAP-LI-07, GAP-LI-08)
+
+Both are the same shape: a stored ICP that the code which should act on it never
+read.
+
+**GAP-LI-07 — LinkedIn connection matching.**
+`linkedin_network._latest_icp` selected `LeadBatch.icp_criteria_json` of the
+newest batch of *any* strategy on the product, and nothing else. So the ICP a
+person edits reached the connection matcher only once a new lead search happened
+to run, and until then editing the ICP changed nobody. It now walks the product's
+strategies newest-first and takes, per strategy, the explicit
+`icp_override` and then `pipeline_run.known_icp`. Still no model call, so the
+weekly refresh stays free. Matches remain keyed on the **product**, so two
+strategies on one product still collapse into one match set — newest strategy
+wins rather than newest batch. Splitting that needs `strategy_id` on
+`linkedin_connection_matches`, i.e. a migration: reported, not fixed (R-C1).
+
+**GAP-LI-08 — `PATCH /strategies/{id}/icp`.**
+`icp_criteria.update_icp_criteria` wrote `strategies.icp_criteria_json` alone.
+No filter, scorer or sourcing path reads that column; its only non-CRUD reader is
+`strategy_write.create`, which copies it onto a new strategy as a default. So a
+user editing "their ICP" through the documented endpoint changed who gets sourced
+by nothing at all. It now also writes the override, which
+`extract_icp_criteria` returns before any model call. An ICP carrying no
+filterable key **clears** the override instead of storing an all-empty one, which
+would make `business_dataset.can_filter` False for ever with nothing saying why.
+
+Tests: `tests/test_linkedin_network.py::TestMatching::test_the_icp_the_user_edited_beats_a_stale_lead_batch`
+and `tests/test_icp_endpoints.py::TestPatchIcpCriteria::test_patch_reaches_the_icp_the_pipeline_actually_reads`,
+both red before their fix. `tests/test_linkedin_network.py::TestMatching::test_uses_the_icp_the_strategy_already_extracted`
+stays green unchanged — the batch path still works, through `known_icp`'s second
+step — so no assertion was weakened (R-G2).
+
+## Open, reported not fixed (R-C1)
+
+* **GAP-LI-09.** `pipeline_run.known_icp` does not read the override either: it
+  reads the autopilot row, then batches, then `stored_icp`. `update_icp` (the
+  connector tool) works around this by writing the autopilot row too; a `PATCH`
+  to the REST endpoint does not. So the daily sourcing job can still skip a
+  strategy whose ICP was just edited through the API. Pinned by an assertion in
+  `test_patch_reaches_the_icp_the_pipeline_actually_reads` rather than changed,
+  because it gates daily sourcing for every strategy.
+* **`locations` and `company_size_ranges`** are still dropped by
+  `linkedin_network._profile`, and cannot be honoured for connections at all:
+  `LinkedInConnection` has no location, industry or size column, and LinkedIn's
+  Connections.csv carries none. Surfacing which ICP keys were used, rather than
+  implying a location filter applies, is the honest fix and is not in this change.
