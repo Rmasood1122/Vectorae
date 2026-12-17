@@ -180,6 +180,40 @@ class TestConvert:
         batch = db_session.get(m.LeadBatch, lead.batch_id)
         assert batch.stage == m.BatchStage.VERIFYING
 
+    def test_the_lead_carries_the_profile_url_so_linkedin_steps_can_reach_it(
+            self, db_session, setup):
+        """GAP-LI-10: the profile URL was written ONLY to
+        enrichment_json['linkedin_connection']['profile_url'], never to
+        `Lead.linkedin_url` -- and `personalization_context.linkedin_url_for`
+        looks for the key `linkedin_url`, so the backfill could not recover it
+        either. `sequence_engine` gates a LinkedIn-first sequence on
+        `Lead.linkedin_url.isnot(None)`, so every lead this path built was
+        unreachable on the one channel it was built for, and
+        `linkedin_tasks.create` would 422 on an empty profile URL."""
+        conn = _connect(db_session, setup["user"], setup["product"],
+                        "Dana Okafor", "Acme Fire")
+        conn.profile_url = "https://linkedin.com/in/Dana-Okafor?trk=x"
+        db_session.commit()
+        self._run(db_session, setup,
+                  apollo=FakeApollo({"Dana Okafor": {"email": "d@acme.com",
+                                                     "domain": "acme.com"}}),
+                  hunter=FakeHunter())
+        lead = db_session.query(m.Lead).one()
+        # Canonicalised through the one home of the slug rule, not stored raw:
+        # the tracking query string is dropped and the host is normalised.
+        assert lead.linkedin_url == "https://www.linkedin.com/in/Dana-Okafor/"
+
+    def test_a_connection_with_no_profile_url_leaves_the_lead_url_null(
+            self, db_session, setup):
+        """Fails closed: a connection whose export row had no URL must not get a
+        fabricated one. NULL is correct -- the LinkedIn step then skips it."""
+        _connect(db_session, setup["user"], setup["product"], "Dana Okafor", "Acme Fire")
+        self._run(db_session, setup,
+                  apollo=FakeApollo({"Dana Okafor": {"email": "d@acme.com",
+                                                     "domain": "acme.com"}}),
+                  hunter=FakeHunter())
+        assert db_session.query(m.Lead).one().linkedin_url is None
+
     def test_the_connection_row_never_gains_an_email(self, db_session, setup):
         """The privacy boundary the import promised. The address lives on the
         Lead; the stored connection stays exactly as it was imported."""

@@ -225,14 +225,37 @@ class _Profile:
 
 
 def _latest_icp(db: Session, product: Product) -> dict | None:
-    row = db.execute(
-        select(LeadBatch.icp_criteria_json)
-        .join(Strategy, Strategy.id == LeadBatch.strategy_id)
-        .where(Strategy.product_id == product.id,
-               LeadBatch.icp_criteria_json.is_not(None))
-        .order_by(LeadBatch.created_at.desc())
-    ).first()
-    return row[0] if row and row[0] else None
+    """The ICP to match this product's connections against, newest strategy first.
+
+    GAP-LI-07: this read `LeadBatch.icp_criteria_json` of the newest batch of any
+    strategy on the product, and NOTHING else -- so the ICP a user edits
+    (`pattern_inputs_json['icp_override']`, written by `update_icp`) reached the
+    matcher only once a new lead search happened to be run, and until then
+    editing the ICP changed nobody. Per strategy the order is now the human's
+    explicit override first, then `pipeline_run.known_icp` (autopilot's cached
+    criteria, then the newest batch carrying any, then the ICP stored on the
+    strategy row). Still no model call, so the weekly refresh stays free.
+
+    Matches are keyed on the PRODUCT, not the strategy, so two strategies on one
+    product still collapse into one match set -- newest strategy wins rather
+    than newest batch. That is reported, not fixed here (R-C1): splitting it
+    needs `strategy_id` on `linkedin_connection_matches`, i.e. a migration.
+    """
+    from app.services import icp_extraction, pipeline_run  # noqa: PLC0415
+    from app.workers.lead_tasks import has_search_criteria  # noqa: PLC0415
+
+    strategies = db.execute(
+        select(Strategy).where(Strategy.product_id == product.id)
+        .order_by(Strategy.created_at.desc(), Strategy.id)
+    ).scalars().all()
+    for strategy in strategies:
+        override = icp_extraction.icp_override(strategy)
+        if has_search_criteria(override):
+            return dict(override)
+        known = pipeline_run.known_icp(db, strategy.id)
+        if has_search_criteria(known):
+            return dict(known)
+    return None
 
 
 def _profile(db: Session, product: Product) -> _Profile:
