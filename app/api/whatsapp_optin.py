@@ -34,11 +34,11 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.services import local_business
+from app.services import crm_service, local_business
 from app.db.base import get_db
 from app.db.models import Lead, OptInSource, Product, Strategy, User, WhatsAppOptIn
 from app.services import whatsapp_optin as svc
@@ -161,6 +161,69 @@ def get_optin(
     return {
         "current_status": svc.current_status(db, lead.id).value,
         "history": [_row(r) for r in svc.history(db, lead.id)],
+        # GAP-WA-01: the hosted page existed with nothing minting a link for
+        # it, so no prospect could opt in and WhatsApp could never send.
+        "optin": svc.link_offer(db, lead),
+    }
+
+
+@router.get("/strategies/{strategy_id}/whatsapp-optin-links")
+def strategy_optin_links(
+    strategy_id: uuid.UUID,
+    limit: int = 50,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Every lead on this strategy that COULD be made WhatsApp-reachable.
+
+    One opt-in link per lead, so a sender can include them in their own
+    outreach instead of copying them one at a time. Issuing a link records
+    nothing -- consent is written only when the prospect submits the page.
+
+    A lead with no phone number is counted, not listed: no link can make it
+    reachable. A lead that opted out gets no link at all (see link_offer).
+    """
+    strategy = crm_service.owned_strategy(db, strategy_id, current_user)
+    limit = max(1, min(limit, 200))
+    offset = max(0, offset)
+
+    with_phone = select(Lead).where(
+        Lead.strategy_id == strategy.id,
+        Lead.phone.isnot(None),
+        Lead.phone != "",
+    )
+    total = db.execute(
+        select(func.count()).select_from(with_phone.subquery())
+    ).scalar_one()
+    without_phone = db.execute(
+        select(func.count()).select_from(
+            select(Lead).where(
+                Lead.strategy_id == strategy.id,
+                or_(Lead.phone.is_(None), Lead.phone == ""),
+            ).subquery()
+        )
+    ).scalar_one()
+
+    leads = db.execute(
+        with_phone.order_by(Lead.created_at.asc(), Lead.id)
+        .limit(limit).offset(offset)
+    ).scalars().all()
+    offers = [svc.link_offer(db, lead) for lead in leads]
+
+    return {
+        "strategy_id": str(strategy.id),
+        "total": total,
+        "without_phone": without_phone,
+        "reachable_now": sum(1 for o in offers if o["can_send_now"]),
+        "limit": limit,
+        "offset": offset,
+        "offers": offers,
+        "how_to_use": (
+            "Share a lead's link where they can choose to use it -- a reply, "
+            "your signature, your site, a QR code. Do not pre-fill it or "
+            "submit it for them: a consent record you created is not consent."
+        ),
     }
 
 
