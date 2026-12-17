@@ -89,3 +89,34 @@ that the old one was dropped.
   lose those rows on a downgrade; that is stated rather than silently avoided.
 - `tests/test_network_messages_per_product.py` is **not sealed**
   (GAP-GATE-06).
+
+## The test this broke, and why (M-56)
+
+`tests/test_network_messages_migration.py` replayed migration **0070 alone**
+against the live model, so adding `0140` made it compare a partial schema
+against the full one: the replay produced `uq_linkedin_msg_user_conn` while
+the model declared `uq_linkedin_msg_user_conn_product`. That is MEMORY.md
+**M-56** exactly -- the same shape that broke
+`tests/test_business_dataset_migration.py` when `0115` was added.
+
+Fixed the same way the repository already fixes it: a `FOLLOW_UPS` tuple of
+every later migration that touches the table, replayed after `0070`, plus
+`test_no_follow_up_migration_is_missing`, which fails naming the file to add.
+
+Two differences from the reference implementation, both deliberate:
+
+* **The whole migration file is scanned, not the body after `def upgrade`.**
+  `0140` names the table in a module-level `_TABLE` constant, so a body-only
+  scan -- which is what `tests/test_business_dataset_migration.py` does --
+  finds nothing and the guard silently guards nothing. Proven by sabotage:
+  with the body-only scan, emptying `FOLLOW_UPS` left the guard green.
+* **`test_one_message_per_connection` was inverted, not deleted.** It asserted
+  `("connection_id", "user_id")` -- the defect. It now asserts the
+  three-column key AND that the two-column key is gone, with the changed
+  requirement named in its docstring (R-G2, M-62).
+
+The quick gate did not catch this: it capped 331 test files away
+(GAP-GATE-07's residual), and this file was among them. It was found by
+running the full offline suite in a fresh shallow clone, after three full
+runs in the working tree passed -- because the working tree was on PR 464's
+branch, which carries neither the migration nor the model change.
