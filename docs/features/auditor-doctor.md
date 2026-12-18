@@ -188,6 +188,60 @@ within-sweep insertion order leaked into the published order.
    address is rejected (R-S5).
 3. **the gate** — pass, or send named work back to be redone.
 
+## The blind boundary between agents
+
+The owner's requirement is that the agents "cannot see other's work and have
+only access for those which is related to their work". That is enforced,
+not documented: each domain declares `READS`, and `collect.view_for` gives
+it a view that refuses every other tool, at build time and again on each
+call. Declaring a tool does not widen the read-only boundary -- every
+declared name goes through `readonly.guard` too. Each view keeps its own
+call log, so one agent cannot see what another asked.
+
+Two reading rules that are cheap to get wrong:
+
+* **a failed read raises.** An absent answer must never read as "nothing is
+  wrong"; it is recorded as errored, and an errored check closes nothing.
+* **a page is not a list.** `collect.whole` refuses a page that reports
+  `has_more`, or whose `total` disagrees with its items. M-97: the Pipeline
+  page called its list endpoint with no params, got the default 50, treated
+  it as the whole thing, and three screens then reported the same account's
+  counts differently with nothing signalling that any was incomplete.
+
+## A check that ran and found nothing must count as having run
+
+`CHECKS` on each domain is the set of ids it *can* emit. The runner uses
+that, not the ids it *did* emit. The first version of the runner used the
+emitted ids, so a fixed defect never resolved -- the sweep could not tell
+"this check ran and found nothing" from "this check did not run". A domain
+that emits an id absent from `CHECKS` fails the sweep, naming it, rather
+than publishing a finding that could never close.
+
+## Domain 1 of 7: sending
+
+`auditor/domains/sending.py` -- what left, from which mailbox, under whose
+approval. Blind to leads, cadence, copy, spend, jobs and identity. Seven
+checks: `no_active_mailbox`, `mailbox_display_name_missing`,
+`mailbox_cap_above_warmup`, `sender_pool_at_cap`, `messages_stuck_sending`,
+`send_approval_diverged`, `queued_on_unapproved_channel`.
+
+Its fixtures are this account's measured shape (nine mailboxes, eight
+active, every display name null or empty, both strategies paused) with
+synthetic addresses (R-S5).
+
+Two things found while writing it:
+
+* **`is None` is not "has no name".** Two of the nine display names are
+  `null` and the rest are `""`. A check testing only `is None` reports 2 of
+  9 and reads as minor. Sabotaged -- and the sabotage initially passed,
+  because the test asserted `"3" in statement`, which matched the "of 3".
+  That is GAP-OUT-24's shape: an assertion that cannot fail. Anchored to
+  `startswith("3 of 3 active")` and re-sabotaged red.
+* **Read the field, never the sentence.** `get_send_approval_state`'s own
+  summary line reads `queued_counts`, a key the service never returns -- it
+  writes `queued` -- so the summary always prints `Queued: {}`. A model
+  reading only the summary sees nothing queued while mail sits waiting.
+
 ## Not done, and what it needs from a person
 
 - **No production read.** R-S2 forbids an agent connecting to the production
@@ -195,9 +249,11 @@ within-sweep insertion order leaked into the published order.
   connector token, both created by the owner.
 - **No deployment.** `doctor.<domain>` is a Render service and a DNS record;
   R-S2 forbids an agent creating either.
-- **No collectors yet.** The seven domain agents are specified and the 15
-  checks that work against today's read surface are enumerated, but no
-  collector module ships in this change.
+- **Six of seven domains.** `sending` ships with seven checks; `leads`,
+  `cadence`, `copy`, `limits`, `platform` and `identity` are specified and
+  not built.
+- **No live collector.** `FixtureCollector` is offline-only. The connector
+  and database collectors need the credentials below.
 - **The budget shapes the design, not the other way round.** At $20/month,
   continuous model reasoning by seven agents is roughly 14x the cap on the
   cheapest model. What fits: deterministic collectors at $0 with a model
