@@ -408,3 +408,59 @@ class TestAFindingThatKnowsItsReachReportsIt:
         src = inspect.getsource(mod)
         block = src.split(f'check_id="{check_id}"', 1)[1].split("Observation(", 1)[0]
         assert "ALL_FUTURE" in block, check_id
+
+
+class TestSpamPhrases:
+    """The copy domain's spam checks, and the list they rest on."""
+
+    def test_the_word_lists_are_IDENTICAL_to_vectoraes(self):
+        """A copy, because this service is deployed separately and cannot
+        import from app/. A copy that drifts reports a phrase the product
+        allows, or misses one it blocks -- so the drift is what is tested,
+        not the copying."""
+        from app.services import adversarial_review as av
+
+        from auditor.domains import copy
+        assert set(copy.SPAM_BLOCK) == set(av._SPAM_BLOCK)
+        assert set(copy.SPAM_WARN) == set(av._SPAM_WARN)
+
+    def test_a_blocked_phrase_in_a_brief_is_reported(self):
+        from auditor.domains import copy
+        obs = copy.run(_view(copy, **TestCopy()._world(
+            "Promise a guaranteed result and tell them to act now.")),
+            now="2026-12-18T19:00:00+00:00")
+        found = [o for o in obs if o.check_id == "spam_phrase_in_brief"]
+        assert found
+        assert found[0].recipients_affected == rec.ALL_FUTURE
+
+    def test_ordinary_trade_copy_is_not_reported(self):
+        from auditor.domains import copy
+        obs = copy.run(_view(copy, **TestCopy()._world(
+            "Mention their service area and keep it under 90 words.")),
+            now="2026-12-18T19:00:00+00:00")
+        assert "spam_phrase_in_brief" not in {o.check_id for o in obs}
+
+    def test_a_blocked_phrase_in_a_QUEUED_BODY_is_its_own_finding(self):
+        """Different remedy from a brief: approving the message releases that
+        copy as written, because the body is not re-generated on approval."""
+        from auditor.domains import copy
+        world = TestCopy()._world("Keep it short.")
+        world["list_review_queue"] = {"total": 1, "items": [
+            {"id": "rv-1", "message_id": "m-1", "status": "pending",
+             "untrusted_content": {"body": "Act now -- a guaranteed result."}}]}
+        obs = copy.run(_view(copy, **world), now="2026-12-18T19:00:00+00:00")
+        found = [o for o in obs if o.check_id == "spam_phrase_in_queued_body"]
+        assert found and found[0].recipients_affected == 1
+        assert "re-render on the same brief repeats it" in found[0].suggested_fix
+
+    def test_a_warned_phrase_alone_does_not_hold_a_queued_body(self):
+        """The send path refuses a BLOCKED phrase and only warns on the
+        others, so holding a message for a warning would be stricter than
+        the product itself."""
+        from auditor.domains import copy
+        world = TestCopy()._world("Keep it short.")
+        world["list_review_queue"] = {"total": 1, "items": [
+            {"id": "rv-1", "message_id": "m-1", "status": "pending",
+             "untrusted_content": {"body": "A limited time offer, honestly."}}]}
+        obs = copy.run(_view(copy, **world), now="2026-12-18T19:00:00+00:00")
+        assert "spam_phrase_in_queued_body" not in {o.check_id for o in obs}

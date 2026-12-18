@@ -105,17 +105,54 @@ class TestNoWriteVerbInTheModuleGraph:
             assert "doctor_fixes" not in src, path
             assert "doctor_actions" not in src, path
 
-    def test_no_module_in_the_package_names_a_write_verb(self):
+    #: The one module that legitimately writes -- to the AUDITOR's OWN
+    #: tables, never to Vectorae. Scoped out of the scan below, and pinned
+    #: separately by the two tests after it.
+    #:
+    #: The first version of this test scanned every module and so went red
+    #: the moment persistence shipped. The requirement it meant to express
+    #: is "nothing in this package writes to VECTORAE", not "nothing in this
+    #: package writes" -- a store that cannot write cannot persist a
+    #: finding, and without persistence nothing self-resolves across real
+    #: time (R-G2, M-62: the changed requirement, named).
+    OWN_STORE = {"persist.py"}
+
+    def test_no_module_that_touches_vectorae_names_a_write_verb(self):
         """Read as CODE via tokenize, never as text: the comments in this
         package necessarily NAME the things they forbid, and the first
         version of a check like this false-positived on its own comment
         (M-86, the research-claim guard)."""
         import pathlib
         banned = {"post", "put", "patch", "delete", "commit", "add_all"}
+        scanned = 0
         for path in pathlib.Path("auditor").rglob("*.py"):
+            if path.name in self.OWN_STORE:
+                continue
+            scanned += 1
             names = {
                 tok.string.lower()
                 for tok in tokenize.tokenize(io.BytesIO(path.read_bytes()).readline)
                 if tok.type == tokenize.NAME
             }
             assert not (names & banned), (path, sorted(names & banned))
+        assert scanned >= 10, f"only {scanned} modules scanned; the scope is wrong"
+
+    def test_the_store_writes_ONLY_to_its_own_tables(self):
+        """Its scope is its own three tables. A write naming anything else
+        is a write into Vectorae, which is the thing this package may never
+        do."""
+        import pathlib
+        import re
+
+        from auditor import persist
+        src = pathlib.Path("auditor/persist.py").read_text()
+        own = set(persist.METADATA.tables)
+        for table in re.findall(r"\b(auditor_[a-z_]+)\b", src):
+            assert table in own, table
+        assert own == {"auditor_findings", "auditor_sweeps", "auditor_check_runs"}
+
+    def test_the_store_imports_no_vectorae_model(self):
+        import pathlib
+        src = pathlib.Path("auditor/persist.py").read_text()
+        for forbidden in ("from app.", "import app.", "app.db"):
+            assert forbidden not in src, forbidden

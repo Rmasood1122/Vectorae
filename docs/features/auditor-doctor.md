@@ -297,9 +297,17 @@ Two things found while writing it:
   need the credentials below.
 - **No scheduler and no 24/7.** A sweep runs when something calls
   `run.sweep`. Nothing calls it yet.
-- **No persistence.** `Store` is in memory, so nothing survives a restart
-  and no finding can actually self-resolve across real time until it has a
-  table.
+- ~~No persistence.~~ **Done**: `auditor/persist.py`, its own three tables
+  and its own `MetaData`, never joining Vectorae's migration chain. The
+  duplicate is refused by a partial unique index over the open statuses, and
+  a test **drops the index** and asserts the refusal stops working, so the
+  guarantee cannot quietly become application code in a database's clothes.
+  The whole behavioural suite that proves the in-memory store is re-run
+  against the database one, so the two cannot drift — sabotaging the
+  crashed-check guard in `persist.py` turns the shared suite's `[sql]` arm
+  red. The store also refuses to persist anything shaped like a recipient
+  address (R-S5), which is a second place that would otherwise be easy to
+  get wrong.
 - **No model reasoning.** Every check is deterministic. That is what fits
   the budget, and it is also why the statement engine can be trusted; but
   nothing here reads a situation it was not told to look for.
