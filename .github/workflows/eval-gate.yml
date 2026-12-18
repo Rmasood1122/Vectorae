@@ -52,6 +52,18 @@ jobs:
         env:
           PYTEST_ADDOPTS: "-n 2"
         run: python3 evals/run_evals.py
+      # Kept even when the gate blocks: the adapter now NAMES every failing
+      # test in the step log, and this keeps the machine-readable record of
+      # the same run. Before both, a red gate reported only a rate and the
+      # junit file died with the runner (PRs #464/#466/#467, 2026-12-17).
+      - name: Keep the junit record (pass or fail)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-gate-junit-${{ github.sha }}
+          path: out_evals/junit.xml
+          if-no-files-found: warn
+          retention-days: 14
       - name: Gate (candidate vs baseline)
         run: python3 evals/tools/promote.py
       - name: Seen-it-fire — every hard gate proven to BLOCK

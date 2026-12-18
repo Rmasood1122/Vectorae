@@ -19,6 +19,13 @@ and turns the results into fail-closed release metrics that a bare
                               mass test deletion cannot fake green.
   suite_runtime_s             soft ops budget, from junit time attributes.
 
+Every failed or errored test in the honest run is NAMED on stdout as a
+runnable pytest id. A rate alone cannot be acted on: full_suite_pass_rate
+0.999935 is one red test in 15,497 with no name, and pytest's own output is
+captured here on purpose (capture_output=True keeps a gating signal off a
+pipe), so without this the only copy of the detail was the junit file on the
+runner. eval-gate.yml now also uploads that file, pass or fail.
+
 Emits candidate/v2 for the vendored gate (evals/tools/promote.py):
 registry_hash = sha256(evals/registry.yaml) (gate recomputes and verifies);
 dataset_hash over the sealed testset + this adapter.
@@ -106,6 +113,30 @@ def parse_junit(path: Path) -> tuple[list[dict], float]:
             cases.append({"file": (c.get("classname") or "").replace(".", "/"),
                           "name": c.get("name"), "status": status})
     return cases, runtime
+
+
+def pytest_id(case: dict) -> str:
+    """junit classname "tests.test_x.TestY" + name "test_z" -> the runnable id
+    "tests/test_x.py::TestY::test_z". The module boundary is found by asking
+    the filesystem, never guessed from capitalisation."""
+    parts = [p for p in (case.get("file") or "").split("/") if p]
+    for k in range(len(parts), 0, -1):
+        if REPO.joinpath(*parts[:k]).with_suffix(".py").exists():
+            return "::".join(["/".join(parts[:k]) + ".py", *parts[k:], case["name"]])
+    return f'{case.get("file")}::{case["name"]}'          # unresolvable: as-is
+
+
+def failing_ids(cases: list[dict], limit: int = 25) -> list[str]:
+    """Every failed/errored test, named. Without this the adapter reported a
+    RATE and nothing else: full_suite_pass_rate 0.999935 meant one red test in
+    15,497 with no name anywhere, pytest's own output swallowed by
+    capture_output=True and the junit file left on the runner. Diagnosing one
+    such failure took hours (PRs #464/#466/#467, 2026-12-17)."""
+    bad = [c for c in cases if c["status"] in ("failed", "error")]
+    out = [pytest_id(c) for c in bad[:limit]]
+    if len(bad) > limit:
+        out.append(f"... and {len(bad) - limit} more")
+    return out
 
 
 def case_file_matches(case_file: str, sealed: str) -> bool:
@@ -227,6 +258,12 @@ def main() -> int:
         print(f"  {k:28s} {scores[k]:.6f}")
     for n in notes:
         print(f"  NOTE {n}")
+    red = failing_ids(cases)
+    if red:
+        print(f"  {len(red)} failing/errored test(s) in the honest run — "
+              f"re-run any line below verbatim:")
+        for test_id in red:
+            print(f"    FAILED {test_id}")
     return 0
 
 
