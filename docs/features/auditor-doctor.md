@@ -217,6 +217,49 @@ emitted ids, so a fixed defect never resolved -- the sweep could not tell
 that emits an id absent from `CHECKS` fails the sweep, naming it, rather
 than publishing a finding that could never close.
 
+## The seven agents
+
+| Domain | Reads | Checks |
+|---|---|---|
+| `sending` | mailboxes, messages, approval | 7 |
+| `leads` | leads, strategies | 3 |
+| `cadence` | sequences, strategies | 4 |
+| `copy` | sequences, review queue | 3 |
+| `limits` | strategies | 3 |
+| `platform` | the in-product health report | 3 |
+| `identity` | workspaces | 2 |
+
+25 checks. A contract test holds all seven to the same rules — each
+declares `DOMAIN`, `READS` and `CHECKS`; every declared read is allowlisted;
+every `check_id` in its source is declared (read via `tokenize`, so a
+comment naming an id does not count); a read that does not answer raises;
+and each is refused every tool outside its own boundary. One test over
+seven beats seven near-identical suites: what it catches is the *eighth*
+domain, which a later session will add.
+
+`platform` deliberately does almost nothing of its own. Vectorae's existing
+health report is read-only, composed server-side, and carries 26 finding
+codes; re-deriving any of it would give the owner two Doctors disagreeing
+about the same strategy. So it **forwards** those findings and adds the one
+thing the report cannot say about itself — that `checks_failed` is
+non-empty, and the rest must therefore not be read as complete.
+
+`copy` cannot read the mailbox pool at all, so it structurally cannot claim
+a signature contradicts a mailbox. That join is `sending`'s. It does report
+that a brief **commands** a sign-off, and says in the same breath that a
+brief rule is advisory and is not the fix.
+
+## A check that knows its reach must report it
+
+The first full seven-agent sweep rendered **5 of 6 findings as
+`record_only`** — not because they were minor, but because checks that knew
+how many people a defect reached left `recipients_affected` at its default
+of 0 and so graded themselves down. A wall of `record_only` is the failure
+mode the publish cap exists to prevent, inverted. Fixed, and pinned: a
+draft sequence that has sent reports its 142 enrolments; overlapping
+cadences report the people in more than one; a brief or a warm-up cap
+reports `ALL_FUTURE`, which ranks above any finite count.
+
 ## Domain 1 of 7: sending
 
 `auditor/domains/sending.py` -- what left, from which mailbox, under whose
@@ -249,11 +292,17 @@ Two things found while writing it:
   connector token, both created by the owner.
 - **No deployment.** `doctor.<domain>` is a Render service and a DNS record;
   R-S2 forbids an agent creating either.
-- **Six of seven domains.** `sending` ships with seven checks; `leads`,
-  `cadence`, `copy`, `limits`, `platform` and `identity` are specified and
-  not built.
-- **No live collector.** `FixtureCollector` is offline-only. The connector
-  and database collectors need the credentials below.
+- **No live collector.** `FixtureCollector` is offline-only, so no sweep
+  has ever run against real data. The connector and database collectors
+  need the credentials below.
+- **No scheduler and no 24/7.** A sweep runs when something calls
+  `run.sweep`. Nothing calls it yet.
+- **No persistence.** `Store` is in memory, so nothing survives a restart
+  and no finding can actually self-resolve across real time until it has a
+  table.
+- **No model reasoning.** Every check is deterministic. That is what fits
+  the budget, and it is also why the statement engine can be trusted; but
+  nothing here reads a situation it was not told to look for.
 - **The budget shapes the design, not the other way round.** At $20/month,
   continuous model reasoning by seven agents is roughly 14x the cap on the
   cheapest model. What fits: deterministic collectors at $0 with a model

@@ -137,7 +137,8 @@ def run(view: View, *, now: str) -> list[Observation]:
                                    "GET /smtp-accounts -> [].daily_limit, [].created_at",
                                    observed_value=f"{len(young)} above {WARMUP_DAILY_CAP}")],
                 suggested_fix=("Lower each mailbox's daily limit to the ramp "
-                               "until it is older than the window.")))
+                               "until it is older than the window."),
+                recipients_affected=ALL_FUTURE))
 
         if all((a.get("sends_today") or 0) >= (a.get("daily_limit") or 0)
                for a in active):

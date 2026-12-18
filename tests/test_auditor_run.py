@@ -97,3 +97,70 @@ class TestTheDeclaredChecks:
                         break
         assert emitted, "found no check_id= in the source"
         assert emitted <= set(sending.CHECKS), emitted - set(sending.CHECKS)
+
+
+class TestAllSevenAgents:
+    def _world(self):
+        from tests.test_auditor_domains import EMPTY_PAGE
+        strat = {"total": 1, "limit": 50, "offset": 0, "has_more": False,
+                 "items": [{"id": "s1", "product_name": "TopLine",
+                            "status": "verified",
+                            "campaign_state": "paused_manual"}]}
+        return _data(
+            list_strategies=strat,
+            get_strategy={"product_name": "TopLine",
+                          "campaign_pause_reason": "paused by user",
+                          "budget_usd": 10.0, "spent_usd": 12.5},
+            list_sequences={"total": 1, "limit": 50, "offset": 0,
+                            "has_more": False, "items": [
+                                {"id": "q1", "name": "Outreach",
+                                 "channel": "email", "status": "draft",
+                                 "enrollment_count": 142, "steps": [
+                                     {"step_no": 1, "delay_days": 0,
+                                      "untrusted_content": {
+                                          "brief": "SIGN-OFF: always end with "
+                                                   "the owner's name."}}]}]},
+            list_leads=EMPTY_PAGE,
+            list_review_queue={"total": 0, "items": []},
+            get_pipeline_health_report={"findings": [], "actions": [],
+                                        "checks_failed": []},
+            list_workplaces={"items": [{"id": "w1", "is_personal": True,
+                                        "role": "owner"}]},
+            workspace_summary={})
+
+    def test_seven_agents_run_and_the_sweep_is_trusted(self):
+        from auditor.domains import ALL
+        report = rn.sweep(c.FixtureCollector(data=self._world()),
+                          domains=list(ALL), now=NOW)
+        assert report.verdict.passed, report.verdict.reason
+        assert report.errored == {}
+        assert set(report.views_used) == {d.DOMAIN for d in ALL}
+
+    def test_each_agents_view_log_holds_only_its_own_reads(self):
+        from auditor.domains import ALL
+        report = rn.sweep(c.FixtureCollector(data=self._world()),
+                          domains=list(ALL), now=NOW)
+        for domain in ALL:
+            used = set(report.views_used[domain.DOMAIN])
+            assert used <= domain.READS, (domain.DOMAIN, used - domain.READS)
+
+    def test_one_crashed_agent_blocks_the_whole_sweep(self):
+        """Not just its own findings: a silent check makes self-resolution
+        unsound for every finding it owns, and a report that quietly omits a
+        domain reads as a clean bill of health."""
+        from auditor.domains import ALL
+        world = self._world()
+        del world["get_pipeline_health_report"]
+        report = rn.sweep(c.FixtureCollector(data=world), domains=list(ALL),
+                          now=NOW)
+        assert not report.verdict.passed
+        assert "platform" in report.errored
+        assert report.published == []
+
+    def test_the_rendered_report_carries_no_address(self):
+        from auditor.domains import ALL
+        report = rn.sweep(c.FixtureCollector(data=self._world()),
+                          domains=list(ALL), now=NOW)
+        text = rn.render(report)
+        assert "@example.com" not in text
+        assert "example.com" not in text
