@@ -1227,6 +1227,19 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             # keeps that check's more specific remedy. Held; see
             # _hold_unrendered_placeholder.
             generated_copy_guard.check_placeholder(outbound.subject, outbound.body)
+            # A sixth: copy signed with a name the SENDING MAILBOX
+            # contradicts. Every brief on the live account commanded one
+            # name and forbade any other, and renders hours apart on
+            # identical input were signed three different ways -- M-86, a
+            # prohibition in a brief is advisory. check_signoff cannot see
+            # it: a well-formed first name is not a placeholder. `account`
+            # is the mailbox resolved above, so this needs no lookup.
+            # Held; see _hold_sender_mismatch.
+            from app.services import sender_identity as _sender_identity  # noqa: PLC0415
+            generated_copy_guard.check_sender_match(
+                outbound.subject, outbound.body, account,
+                pool=_sender_identity.mailbox_pool(
+                    session, getattr(account, "user_id", None)))
 
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
@@ -1405,6 +1418,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             return held
 
         held = _hold_unrendered_placeholder(session, strategy, lead, message, exc, now)
+        if held is not None:
+            return held
+
+        held = _hold_sender_mismatch(session, strategy, lead, message, exc, now)
         if held is not None:
             return held
 
@@ -3091,6 +3108,41 @@ def _defer_no_sender(session: Session, strategy: Strategy, message: Message,
     logger.warning("message %s deferred: no sending account for strategy %s",
                    message.id, strategy.id)
     return "deferred_no_sender"
+
+
+def _hold_sender_mismatch(session: Session, strategy: Strategy, lead: Lead,
+                          message: Message, exc: Exception,
+                          now: datetime) -> str | None:
+    """HOLD a model-written email whose sign-off the sending mailbox
+    contradicts; None for any other exception.
+
+    Same disposition and the same reasons as the three claim checks above:
+    the cause is fixable -- a display name on the mailbox, or the step
+    brief's own SIGN-OFF line -- so failing it would discard a lead one edit
+    rescues. Status goes back to SCHEDULED, because send_message_impl sets
+    SENDING before rendering and moving only scheduled_at strands the row
+    there for ever (M-85)."""
+    from app.services.generated_copy_guard import (  # noqa: PLC0415
+        SENDER_MATCH_ERROR_PREFIX,
+        SENDER_MATCH_RETRY,
+        GeneratedCopySenderMismatch,
+    )
+
+    if not isinstance(exc, GeneratedCopySenderMismatch):
+        return None
+    message.status = MessageStatus.SCHEDULED
+    message.scheduled_at = now + SENDER_MATCH_RETRY
+    message.error = (
+        f"{SENDER_MATCH_ERROR_PREFIX}the copy is signed {exc.candidate!r} but the "
+        f"mailbox it would leave from asserts {exc.asserted!r} ({exc.basis}). Set the "
+        "sending mailbox's display name to the person who signs its mail, or edit "
+        "the step brief's SIGN-OFF line to name that person."
+    )[:2000]
+    # 25 characters, inside compliance_audit_log.decision's String(30) (M-100).
+    _audit(session, strategy, lead, message, "held_copy_sender_mismatch",
+           extra={"basis": exc.basis})
+    session.commit()
+    return "held_copy_sender_mismatch"
 
 
 def _hold_signoff_placeholder(session: Session, strategy: Strategy, lead: Lead,
