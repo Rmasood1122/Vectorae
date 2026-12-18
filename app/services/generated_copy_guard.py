@@ -89,6 +89,7 @@ it does not fire on genuine copy.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import timedelta
 
 #: Phrases that appear in an operator note or a refusal and effectively never
@@ -706,3 +707,285 @@ def check_placeholder(subject: str | None, body: str | None) -> None:
     placeholders = unrendered_placeholders(subject, body)
     if placeholders:
         raise GeneratedCopyHasPlaceholder(placeholders)
+
+
+# ---------------------------------------------------------------------------
+# SIXTH CHECK: copy signed with a name the sending mailbox contradicts.
+#
+# WHY. Every step brief on the live account ends "SIGN-OFF: always end with
+# Carla Duggan on one line and TopLine Media Agency on the next. Never sign
+# with any other name." On 2026-12-18 three step-3 renders of ONE sequence,
+# on identical input hours apart, were signed "Carla Duggan" (09:34:55Z,
+# correct), "Brooks" (09:34:31Z) and "Ankita" (15:07:41Z). So the right name
+# WAS on record, in the prompt, with an explicit prohibition -- and the model
+# wrote someone else's anyway. That is M-86's documented shape: a prohibition
+# in a brief is advisory. 183 emails went out this way.
+#
+# WHY THE FIVE EARLIER CHECKS DO NOT CATCH IT. `check` asks "is this an
+# email". `check_attachment` and `check_research` look for two specific lies.
+# `check_signoff` is the near miss and says so in its own comment: it cannot
+# tell a WRONG name from a right one, only a PLACEHOLDER from a name.
+# "Ankita" is a well-formed human first name, so `signoff_placeholders`
+# returns [] for it -- measured.
+#
+# WHAT IT COMPARES. The sign-off against the mailbox the message will leave
+# from. Its `display_name` when set; otherwise the address local part, which
+# with no display name IS what the recipient sees in the From header
+# (smtp_channel: formataddr((display, addr)) if display else addr). The
+# address is a NEGATIVE corroborator only -- it never supplies a name, it
+# only reports a contradiction -- because a local part is not a name and
+# `sender_identity._mailbox_name` deliberately refuses to derive one.
+#
+# PRECISION IS THE POINT, NOT DETECTION (M-85). These go to HVAC, plumbing
+# and electrical contractors. A false positive silently stops legitimate
+# mail, so every bound below is a closed list, and a line that is not
+# confidently a person's name yields NO candidate and the copy sends.
+#
+# HELD, NOT FAILED, like the three checks above it: the name comes from the
+# brief and the model, so the next render can differ. The hold must reset
+# status to SCHEDULED -- send_message_impl sets SENDING before rendering, so
+# moving only scheduled_at strands the row in SENDING for ever (M-85).
+
+#: Marks a held row, like ATTACHMENT_ERROR_PREFIX and for the same reason.
+SENDER_MATCH_ERROR_PREFIX = "copy_sender_mismatch: "
+
+#: A day, for the same reason as ATTACHMENT_RETRY.
+SENDER_MATCH_RETRY = timedelta(hours=24)
+
+#: Closings that are not names. A line equal to one of these is skipped and
+#: the line below it is tried; "<closing>, <name>" has <name> tried.
+_CLOSINGS = (
+    "best regards", "kind regards", "warm regards", "best wishes",
+    "all the best", "many thanks", "thanks again", "thank you", "thanks",
+    "cheers", "regards", "sincerely", "best", "talk soon", "speak soon",
+    "appreciate it", "cordially", "respectfully", "warmly",
+)
+
+#: A token in this list means the line is not a person. Roles and company
+#: forms, the trades this product sells to, and -- found by MEASUREMENT, not
+#: by review -- the US state words, because "Best,\nAtlanta Georgia" as a
+#: whole sign-off block is otherwise name-shaped and was held.
+_NOT_A_PERSON = frozenset("""
+owner founder ceo cto coo cfo president manager director partner team agency
+media marketing group llc inc co company corp ltd lp plc services solutions
+systems contracting construction hvac plumbing electric electrical mechanical
+roofing consulting sales support success operations compliance fire protection
+air heating cooling energy solar the and at dept division studio labs
+alabama alaska arizona arkansas california colorado connecticut delaware
+florida georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana
+maine maryland massachusetts michigan minnesota mississippi missouri montana
+nebraska nevada hampshire jersey mexico york carolina dakota ohio oklahoma
+oregon pennsylvania rhode island tennessee texas utah vermont virginia
+washington wisconsin wyoming
+""".split())
+
+#: Particles that may appear after the first token of a name.
+_PARTICLES = frozenset(
+    "van von de der den del da di la le du bin al mac mc".split())
+
+#: A local part equal to one of these names nobody, so it can corroborate
+#: nothing and the copy sends.
+_ROLE_LOCALPARTS = frozenset("""
+info hello hi hey sales contact support team admin office mail email outreach
+marketing noreply no-reply inbox enquiries inquiries help accounts billing
+careers jobs service services me us new leads growth hq founders partners
+press web crew notifications
+""".split())
+
+_TOKEN = re.compile(r"^[A-Z][a-z'\u2019-]{1,19}$")
+_INITIAL = re.compile(r"^[A-Z]\.?$")
+_QUOTE_HEAD = re.compile(
+    r"^(?:On\b.{0,120}\bwrote:|-{2,}\s*Original Message\s*-{2,})\s*$",
+    re.IGNORECASE)
+#: The two region-notice openers (compliance_audit._NOTICES). They sit ABOVE
+#: the "--" footer, so the last paragraph before it can be OURS, not the
+#: model's -- and the CASL one embeds the postal line, which can hold a name.
+_OURS = ("you are receiving this because", "sent by ")
+
+
+class GeneratedCopySenderMismatch(Exception):
+    """The sign-off names someone the sending mailbox contradicts."""
+
+    def __init__(self, candidate: str, asserted: str, basis: str):
+        self.candidate = candidate
+        self.asserted = asserted
+        self.basis = basis
+        super().__init__(
+            f"signed {candidate!r} but the mailbox asserts {asserted!r} "
+            f"({basis})")
+
+
+def _fold(value: str) -> str:
+    """Casefolded, accent-stripped, so Jose matches Jos\u00e9."""
+    stripped = unicodedata.normalize("NFKD", value.replace("\u2019", "'"))
+    return "".join(c for c in stripped if not unicodedata.combining(c)).casefold()
+
+
+def _name_tokens(line: str) -> list[str] | None:
+    """The line's tokens when it is confidently a person's name, else None."""
+    text = " ".join(line.split()).strip(" ,.;:!|*_-\u2014")
+    if not text or len(text) > 40 or "," in text:
+        return None
+    if any(c.isdigit() for c in text) or any(
+            bad in text for bad in ("@", "/", "&", "[", "]", "(", ")", "http")):
+        return None
+    tokens = text.split()
+    if not 1 <= len(tokens) <= 3:
+        return None
+    for i, token in enumerate(tokens):
+        if _fold(token).strip(".") in _NOT_A_PERSON:
+            return None
+        if _TOKEN.match(token) or _INITIAL.match(token):
+            continue
+        if i and _fold(token) in _PARTICLES:
+            continue
+        return None
+    if not (_TOKEN.match(tokens[0]) or _INITIAL.match(tokens[0])):
+        return None
+    return tokens
+
+
+def sender_candidate(body: str | None) -> list[str] | None:
+    """The tokens of the name this copy is signed with, as written, or None.
+
+    None means "no line in the sign-off block is confidently a person's
+    name", which includes a company sign-off, a bare closing and no sign-off
+    at all -- all three must send (tests/test_signoff_guard.py already pins
+    that no sign-off at all is sendable).
+    """
+    lines = (body or "").replace("\r\n", "\n").split("\n")
+    kept: list[str] = []
+    for line in lines:
+        if line.strip() == "--" or _QUOTE_HEAD.match(line.strip()):
+            break
+        kept.append(line)
+
+    paragraphs: list[list[str]] = []
+    current: list[str] = []
+    for line in kept:
+        if line.strip():
+            current.append(line)
+        elif current:
+            paragraphs.append(current)
+            current = []
+    if current:
+        paragraphs.append(current)
+
+    while paragraphs:
+        folded = _fold(" ".join(paragraphs[-1]).strip())
+        if all(ln.lstrip().startswith(">") for ln in paragraphs[-1]):
+            paragraphs.pop()
+            continue
+        if any(folded.startswith(opener) for opener in _OURS):
+            paragraphs.pop()
+            continue
+        break
+    if not paragraphs:
+        return None
+
+    for line in paragraphs[-1][-SIGNOFF_LINES:]:
+        bare = " ".join(line.split()).strip(" ,.;:!\u2014-")
+        if _fold(bare) in _CLOSINGS:
+            continue
+        rest = None
+        for closing in _CLOSINGS:
+            prefix = _fold(bare)[:len(closing)]
+            if prefix == closing and len(bare) > len(closing):
+                rest = bare[len(closing):].lstrip(" ,\u2014-")
+                break
+        tokens = _name_tokens(rest if rest else line)
+        if tokens:
+            return tokens
+    return None
+
+
+def _agrees_with_name(raw: list[str], asserted: str) -> bool:
+    cand = [_fold(t).strip(".") for t in raw]
+    a = [_fold(t).strip(".") for t in asserted.split() if t.strip()]
+    if not a:
+        return True
+    if cand[0] == a[0]:
+        return True
+    if len(cand) == 1 and cand[0] in a:
+        return True
+    return len(cand[0]) == 1 and a[0].startswith(cand[0])
+
+
+def _agrees_with_address(raw: list[str], email_address: str) -> bool | None:
+    """True/False when the local part can speak, None when it cannot."""
+    cand = [_fold(t).strip(".") for t in raw]
+    local = _fold((email_address or "").split("@")[0])
+    if not local or local in _ROLE_LOCALPARTS:
+        return None
+    parts = [p for p in re.split(r"[._\-+]", local) if p]
+    if not 1 <= len(parts) <= 3:
+        return None
+    for part in parts:
+        if not part.isalpha() or len(part) < 2 or part in _ROLE_LOCALPARTS:
+            return None
+    if cand[0] in parts:
+        return True
+    if len(parts) == 1:
+        one = parts[0]
+        if one.startswith(cand[0]) or one.endswith(cand[0]) or cand[0].startswith(one):
+            return True
+    return "".join(parts) == "".join(cand)
+
+
+def _owns_a_sibling_mailbox(cand: list[str], pool) -> str | None:
+    """The OTHER mailbox this signature names, or None.
+
+    This is the confident half of the check and it needs no display name:
+    "Brooks" sent from carla@ is a mismatch because brooks@ is a mailbox on
+    the same account, which is how the live defect was found. A name nobody
+    in the pool owns is not evidence of anything -- it may be a colleague
+    who has no mailbox -- so it is left to the display-name half below.
+    """
+    for display, address in pool:
+        if _agrees_with_name(cand, " ".join((display or "").split())) and display:
+            return display
+        if _agrees_with_address(cand, address or "") is True:
+            return address
+    return None
+
+
+def check_sender_match(subject: str | None, body: str | None, account, *,
+                       pool: list[tuple[str | None, str | None]] | None = None,
+                       ) -> None:
+    """Raise ``GeneratedCopySenderMismatch`` when the sign-off names someone
+    this mailbox contradicts.
+
+    Two holds, both resting on something ON RECORD:
+
+    1. the signature names a DIFFERENT active mailbox on the same account
+       (by its display name or its address), and not this one;
+    2. this mailbox HAS a display name and the signature disagrees with it.
+
+    Everywhere else it fails OPEN, and the important case is the third: a
+    mailbox with NO display name whose signature matches nobody else in the
+    pool SENDS. The address local part is a suggestion for a person to
+    confirm, never evidence to hold mail on -- deriving an owner from
+    "sender@..." and then enforcing it is a guess made authoritative, and it
+    held legitimate copy in tests/test_signoff_guard.py before this rule
+    replaced the earlier one. ``pool`` carries the account's other active
+    mailboxes as (display_name, email_address); omitted, only rule 2 runs.
+    """
+    if account is None:
+        return
+    cand = sender_candidate(body)
+    if not cand:
+        return
+    display = " ".join((getattr(account, "display_name", None) or "").split())
+    mine = getattr(account, "email_address", None) or ""
+    if display and _agrees_with_name(cand, display):
+        return
+    if not display and _agrees_with_address(cand, mine) is True:
+        return
+    sibling = _owns_a_sibling_mailbox(
+        cand, [(d, a) for d, a in (pool or [])
+               if (a or "").casefold() != mine.casefold()])
+    if sibling is not None:
+        raise GeneratedCopySenderMismatch(" ".join(cand), sibling, "sibling_mailbox")
+    if display:
+        raise GeneratedCopySenderMismatch(
+            " ".join(cand), display, "mailbox_display_name")

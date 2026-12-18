@@ -227,3 +227,22 @@ def prompt_block(identity: SenderIdentity) -> str:
              "the sender; name the sender's company only as given above, or not at all "
              "when it is not on record; never write a placeholder such as [Your Name].")
     return "\n".join(lines + [rule])
+
+
+def mailbox_pool(session: Session, user_id) -> list[tuple[str | None, str | None]]:
+    """The account's ACTIVE custom SMTP mailboxes as (display_name, address).
+
+    For generated_copy_guard.check_sender_match: a sign-off naming one of
+    these, sent from another, contradicts the envelope. Read here rather
+    than in the guard so the guard stays a pure function of its inputs and
+    the offline suite can hand it a pool directly.
+    """
+    return [
+        (row.display_name, row.email_address)
+        for row in session.execute(
+            select(CustomSmtpAccount.display_name,
+                   CustomSmtpAccount.email_address).where(
+                CustomSmtpAccount.user_id == user_id,
+                CustomSmtpAccount.is_active == True)  # noqa: E712
+        ).all()
+    ]
