@@ -305,24 +305,68 @@ class TestHeadersOnly:
 # ==========================================================================
 
 
+SPOOL_MARKER = b"SPOOL-MARKER-7731"
+
+
+def _entries_holding_the_payload(entries: set[Path]) -> list[str]:
+    """Of these filesystem entries, the ones whose first MiB carries the
+    payload's marker. A spooled copy of the upload carries it in every
+    kilobyte; a file some unrelated process wrote does not. Unreadable
+    entries (another user's file) are skipped -- a copy of OUR upload would
+    be ours to read."""
+    found = []
+    for entry in sorted(entries):
+        files = [entry] if entry.is_file() else (
+            sorted(f for f in entry.rglob("*") if f.is_file())
+            if entry.is_dir() else [])
+        for f in files:
+            try:
+                with f.open("rb") as fh:
+                    head = fh.read(1024 * 1024)
+            except (OSError, ValueError):
+                continue                    # not ours to read, or gone again
+            if SPOOL_MARKER in head:
+                found.append(str(f))
+    return found
+
+
 class TestNoTempFiles:
     def test_a_large_upload_is_never_spooled_to_disk(self, client, db_session, on,
-                                                     monkeypatch):
+                                                     monkeypatch, tmp_path):
         def refuse(*a, **k):
             raise AssertionError("an upload was written to a temporary file")
 
         for name in ("SpooledTemporaryFile", "NamedTemporaryFile", "TemporaryFile",
                      "mkstemp", "mkdtemp"):
             monkeypatch.setattr(tempfile, name, refuse)
-        tmp = Path(tempfile.gettempdir())
-        before = set(tmp.iterdir())
-        filler = ("x" * 1000 + "\n") * 1500         # ~1.5 MB of body text
+
+        # This used to snapshot the SHARED temp directory and demand it be
+        # byte-identical afterwards, so ANY unrelated process writing there
+        # turned this guard red (reproduced: one concurrent `touch /tmp/x`
+        # fails it). Two checks replace that one, and no other process can
+        # trip either:
+        #   1. a temp directory of this test's own, which must stay empty --
+        #      anything resolving tempfile.gettempdir() or $TMPDIR lands here;
+        #   2. the shared directory, where a NEW entry counts only if it
+        #      carries this payload's marker -- so a hard-coded /tmp path,
+        #      which check 1 cannot see, is still caught.
+        shared = Path(tempfile.gettempdir())
+        shared_before = set(shared.iterdir())
+        private = tmp_path / "tempdir"
+        private.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(private))
+        monkeypatch.setenv("TMPDIR", str(private))
+
+        marker = SPOOL_MARKER.decode()
+        filler = (marker + "x" * 1000 + "\n") * 1500   # ~1.5 MB of body text
         big = mbox_message("Test <test@leadpilot.dev>", "Ana <ana@acme-fire.com>",
                            body=filler) * 2
         assert len(big) > 2 * 1024 * 1024
         r = import_bytes(client, big)
         assert r.status_code == 200, r.text
-        assert set(tmp.iterdir()) - before == set()
+        assert set(private.iterdir()) == set(), "the upload was written to disk"
+        spooled = _entries_holding_the_payload(set(shared.iterdir()) - shared_before)
+        assert spooled == [], f"the upload was written to disk: {spooled}"
 
 
 # ==========================================================================
