@@ -68,8 +68,7 @@ def mailboxes_above_ramp(accounts: list[dict], *,
 
     Published because the FIX has to lower exactly the mailboxes this check
     names, to exactly the number it measures against. A second copy of the
-    rule in whatever acts on these findings would drift from this one
-    silently, and a
+    rule in `fixer/catalogue.py` would drift from this one silently, and a
     fix that lowers to a different ramp 'succeeds' while leaving the
     finding open for ever.
     """
