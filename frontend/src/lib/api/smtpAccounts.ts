@@ -109,3 +109,32 @@ export function groupMailboxes(accounts: SmtpAccount[]): {
       }),
   };
 }
+
+/** Role mailboxes: a name derived from these is a wrong name on real mail,
+ *  which is worse than no name at all. "Info" and "Sales" are not people. */
+const ROLE_LOCAL_PARTS = new Set([
+  "info", "sales", "hello", "support", "team", "admin", "noreply", "no-reply",
+  "contact", "billing", "office", "help", "mail", "enquiries", "inquiries",
+  "accounts", "marketing", "careers", "jobs", "press", "privacy", "security",
+  "postmaster", "webmaster", "abuse",
+]);
+
+/** A SUGGESTED display name for a mailbox, from its local part.
+ *
+ *  Deliberately a suggestion, prefilled where a person can correct it and
+ *  never written on their behalf: "Carla" is right for `carla@` and wrong for
+ *  `info@`. Returns "" when it has nothing honest to offer, which leaves the
+ *  field empty rather than proposing a name nobody owns.
+ */
+export function suggestedDisplayName(emailAddress: string): string {
+  const local = (emailAddress || "").split("@")[0]?.trim().toLowerCase() ?? "";
+  if (!local || !emailAddress.includes("@")) return "";
+  if (ROLE_LOCAL_PARTS.has(local)) return "";
+  const words = local
+    .split(/[._-]+/)
+    .filter((w) => w.length > 1 && /[a-z]/.test(w));
+  if (words.length === 0) return "";
+  return words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}

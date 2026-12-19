@@ -9,6 +9,7 @@ import {
   groupMailboxes,
   listSmtpAccounts,
   patchSmtpAccount,
+  suggestedDisplayName,
   testSmtpAccount,
   type CreateSmtpAccountPayload,
   type InactiveMailbox,
@@ -228,6 +229,27 @@ function AccountRow({ account }: { account: SmtpAccount }) {
     onError: (e) => toast((e as Error).message, "error"),
   });
 
+  // Naming a mailbox. The field opens prefilled with the account's own name
+  // when it has one, otherwise with a SUGGESTION from the address -- never
+  // saved by itself, because "Carla" is right for carla@ and wrong for info@.
+  const [naming, setNaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+
+  function openNaming() {
+    setNameDraft(account.display_name ?? suggestedDisplayName(account.email_address));
+    setNaming(true);
+  }
+
+  const saveName = useMutation({
+    mutationFn: () => patchSmtpAccount(account.id, { display_name: nameDraft.trim() }),
+    onSuccess: () => {
+      setNaming(false);
+      qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
+      toast("Name saved", "success");
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+
   async function test() {
     setTesting(true);
     try {
@@ -257,6 +279,15 @@ function AccountRow({ account }: { account: SmtpAccount }) {
         </div>
       </div>
       <div className="flex items-center gap-2 shrink-0">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={openNaming}
+          aria-label={`${account.display_name ? "Rename" : "Name"} ${account.email_address}`}
+        >
+          <span className="hidden sm:inline">{account.display_name ? "Rename" : "Name"}</span>
+          <span className="sm:hidden">{account.display_name ? "Rename" : "Name"}</span>
+        </Button>
         <Button
           size="sm"
           variant="outline"
@@ -292,6 +323,42 @@ function AccountRow({ account }: { account: SmtpAccount }) {
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
+      {naming && (
+        <div className="flex w-full flex-wrap items-end gap-2 border-t border-border pt-3">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor={`display-name-${account.id}`}
+              className="block text-xs text-muted-foreground"
+            >
+              Display name
+            </label>
+            <Input
+              id={`display-name-${account.id}`}
+              value={nameDraft}
+              maxLength={200}
+              placeholder="The name a recipient sees"
+              onChange={(e) => setNameDraft(e.target.value)}
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Shown beside {account.email_address}, and the name your emails are
+              signed with.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              onClick={() => saveName.mutate()}
+              disabled={saveName.isPending || nameDraft.trim().length === 0}
+            >
+              {saveName.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              <span className={saveName.isPending ? "ml-1" : ""}>Save name</span>
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setNaming(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
