@@ -24,9 +24,19 @@ class TestASweep:
         assert report.published
 
     def test_each_domain_gets_its_own_blind_view(self):
+        """CHANGED ASSERTION: this compared the recorded call list against a
+        sorted SET, which held only while every tool was called exactly once.
+        A check that reads one tool twice -- `list_messages` with
+        `status=sent` and again with `status=bounced` -- made it fail with
+        no boundary having been crossed. The invariant is the boundary, so
+        that is what is asserted; the per-call guard in `View.call` fails
+        the sweep if a domain reaches outside it."""
         source = c.FixtureCollector(data=_data())
         report = rn.sweep(source, domains=[sending], now=NOW)
-        assert report.views_used == {"sending": sorted(sending.READS & set(source.calls))}
+        assert set(report.views_used) == {"sending"}
+        used = set(report.views_used["sending"])
+        assert used <= set(sending.READS), used - set(sending.READS)
+        assert used == sending.READS & set(source.calls)
 
     def test_a_domain_that_raises_is_recorded_as_errored_not_as_clean(self):
         """The whole point. A crashed agent must not read as 'found nothing'."""

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from auditor import statement as st
 from auditor.collect import View, whole
 from auditor.record import ALL_FUTURE, Escalation, Evidence, Observation, Option, Subject
 
@@ -35,12 +36,16 @@ CHECKS = frozenset({
     "messages_stuck_sending",
     "send_approval_diverged",
     "queued_on_unapproved_channel",
+    "reply_silence_cannot_be_explained",
 })
 
 #: GAP-OUT-28 flattened the custom-SMTP ladder to a flat 20/day for days
 #: 1-28. A cap above that inside the window exceeds the ramp.
 WARMUP_DAYS = 28
 WARMUP_DAILY_CAP = 20
+
+#: The window the completed statement is about.
+WINDOW_DAYS = 7
 
 #: A daily approval valid more than this far out is a standing grant, not a
 #: day's decision (GAP-LV-09).
@@ -55,6 +60,24 @@ def _when(value: str | None) -> datetime | None:
 
 def _subject(key: str) -> Subject:
     return Subject("account", "self", key)
+
+
+def mailboxes_above_ramp(accounts: list[dict], *,
+                         at: datetime | None) -> list[dict]:
+    """The mailboxes inside the warm-up window whose cap exceeds the ramp.
+
+    Published because the FIX has to lower exactly the mailboxes this check
+    names, to exactly the number it measures against. A second copy of the
+    rule in `fixer/catalogue.py` would drift from this one silently, and a
+    fix that lowers to a different ramp 'succeeds' while leaving the
+    finding open for ever.
+    """
+    if at is None:
+        return []
+    return [a for a in accounts
+            if (d := _when(a.get("created_at"))) is not None
+            and at - d < timedelta(days=WARMUP_DAYS)
+            and (a.get("daily_limit") or 0) > WARMUP_DAILY_CAP]
 
 
 def run(view: View, *, now: str) -> list[Observation]:
@@ -119,11 +142,7 @@ def run(view: View, *, now: str) -> list[Observation]:
                     ]),
                 ))
 
-        young = [a for a in active
-                 if (d := _when(a.get("created_at"))) is not None
-                 and at is not None
-                 and at - d < timedelta(days=WARMUP_DAYS)
-                 and (a.get("daily_limit") or 0) > WARMUP_DAILY_CAP]
+        young = mailboxes_above_ramp(active, at=at)
         if young:
             out.append(Observation(
                 check_id="mailbox_cap_above_warmup", domain=DOMAIN,
@@ -212,5 +231,41 @@ def run(view: View, *, now: str) -> list[Observation]:
                                observed_value=str(sorted(approved)))],
             suggested_fix=("Approve the channel for today, or decide the queue "
                            "should not go out.")))
+
+    # The completed statement for the owner's own question. Wired HERE
+    # rather than left as a library: an engine with no caller is the defect
+    # this whole service exists to find, and it was true of this one.
+    sent = whole(view.call("list_messages", status="sent"))
+    bounced = whole(view.call("list_messages", status="bounced"))
+    if sent:
+        facts = st.Facts(
+            sent=len(sent) + len(bounced),
+            # The same count, from the same page's own total rather than a
+            # re-count of its items: a disagreement between them IS the
+            # paging defect `whole()` exists to refuse, so this is a real
+            # second derivation and not a copy.
+            sent_verification=(view.call("list_messages", status="sent").get("total", 0)
+                               + view.call("list_messages", status="bounced").get("total", 0)),
+            window_days=WINDOW_DAYS, scope_label="this account",
+            bounced=len(bounced),
+            # No reply count and no poll state are readable here, so the
+            # engine is told so rather than handed a zero it would assert.
+            poll_state_readable=False)
+        done = st.complete(facts)
+        out.append(Observation(
+            check_id="reply_silence_cannot_be_explained", domain=DOMAIN,
+            subject=_subject("reply_silence"),
+            statement=done.statement or done.why,
+            evidence=[Evidence("count", "messages in status=sent",
+                               observed_value=str(len(sent))),
+                      Evidence("count", "messages in status=bounced",
+                               observed_value=str(len(bounced))),
+                      Evidence("api", "GET /smtp-accounts -> (no last_poll_at, "
+                                      "no imap_last_error)",
+                               observed_value="poll state not reported")],
+            suggested_fix=("Expose the mailbox poll state to this surface, or "
+                           "read it from the database; until then neither "
+                           "silence nor a reply can be claimed."),
+            recipients_affected=len(sent)))
 
     return out

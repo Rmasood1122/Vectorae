@@ -30,6 +30,11 @@ UNVERIFIABLE = "unverifiable"
 ESCALATED = "escalated"
 REFUSED = "refused"
 NO_FIX = "no_fix_in_catalogue"
+#: The plan came back empty: the defect is no longer there to repair, so
+#: there was nothing to change. NEVER reported as FIXED -- the Fixer did
+#: nothing, and a record that cannot tell those apart credits it with a
+#: repair a person made by hand.
+NOTHING_TO_DO = "nothing_to_do"
 
 
 @dataclass
@@ -103,13 +108,25 @@ def repair(finding: Finding, *, source: Collector, domain, now: str,
             return Outcome(fp, fix.fix_id, ESCALATED,
                            f"{fix.why}; no authorization is on record for "
                            f"{fix.fix_id} on this finding")
-        # Spent BEFORE the change, deliberately. If the apply then crashes,
-        # the person re-grants rather than the Fixer getting a free second
-        # attempt on a grant nobody renewed.
-        authorizations.consume(fix.fix_id, fp)
+        # Checked here, SPENT below -- after the plan is built and found to
+        # hold at least one step, and still before the first write. Spending
+        # it here burned a single-use grant on a finding somebody had already
+        # fixed by hand, and the person then had to grant again for an action
+        # that was never needed. The original reason for spending early
+        # stands and is preserved: a crash during the APPLY must not hand the
+        # Fixer a free second attempt.
 
     ctx = dict(context or {})
     ctx.setdefault("fix_id", fix.fix_id)
+    # A plan is built from a FRESH read, through the SAME blind boundary the
+    # Doctor's agent for this domain reads through -- so repairing a finding
+    # cannot widen what any agent can see. Supplied here rather than by the
+    # caller because `loop.run` passes one context to every fix, and a plan
+    # needs facts about its own finding: the first version read keys nothing
+    # supplied and refused with a KeyError every time.
+    ctx.setdefault("view", view_for(source, reads=domain.READS))
+    ctx.setdefault("now", now)
+    ctx.setdefault("finding", finding)
     try:
         plan: Plan = fix.plan(ctx)
     except Exception as exc:                            # noqa: BLE001
@@ -120,6 +137,15 @@ def repair(finding: Finding, *, source: Collector, domain, now: str,
         return Outcome(fp, fix.fix_id, REFUSED,
                        f"the fix could not plan a change from what it was given "
                        f"({type(exc).__name__}: {exc}); nothing was attempted")
+
+    if not plan.steps:
+        # Fresh reads mean a plan can legitimately come back empty: between
+        # the sweep and now, a person may have put it right. That is not a
+        # repair, and it is not a failure either.
+        return Outcome(fp, fix.fix_id, NOTHING_TO_DO,
+                       "there was nothing to change: the state this finding "
+                       "describes is no longer there, so no write was "
+                       "attempted and nothing was repaired by this Fixer")
 
     if max_steps is not None and len(plan.steps) > max_steps:
         # Refused, not truncated. A plan is one repair; applying half of it
@@ -133,6 +159,12 @@ def repair(finding: Finding, *, source: Collector, domain, now: str,
         return Outcome(fp, fix.fix_id, REFUSED,
                        "the plan has a step with no reversal; an irreversible "
                        "repair is an escalation, not a fix")
+
+    if fix.disposition == NEEDS_AUTHORIZATION:
+        # Spent BEFORE the first write, deliberately: if the apply then
+        # crashes, the person re-grants rather than the Fixer getting a free
+        # second attempt on a grant nobody renewed.
+        authorizations.consume(fix.fix_id, fp)
 
     done: list[str] = []
     for step in plan.steps:

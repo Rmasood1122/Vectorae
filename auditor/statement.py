@@ -56,6 +56,12 @@ class Facts:
     attributed_replies: int = 0
     mailboxes: list[Mailbox] = field(default_factory=list)
     sends_by_mailbox: dict[str, int] = field(default_factory=dict)
+    #: False when the SOURCE cannot report whether a mailbox is being read
+    #: at all -- which is the read-only connector's situation, because
+    #: list_smtp_accounts returns no last_poll_at and no imap_last_error.
+    #: Deliberately distinct from "no mailbox was being read": conflating
+    #: the two is how a tool asserts something it merely could not see.
+    poll_state_readable: bool = True
 
 
 @dataclass
@@ -85,6 +91,8 @@ def slots_from(observation: dict) -> dict:
 def _observability(facts: Facts) -> tuple[str, int]:
     """Could a reply have been RECORDED at all? Returns the verdict and the
     number of sends that left a mailbox nothing was reading."""
+    if not facts.poll_state_readable:
+        return "unknown", facts.sent
     if not facts.mailboxes:
         return "blind", facts.sent
     blind_sends = 0
@@ -172,6 +180,10 @@ def complete(facts: Facts) -> Completed:
         tail = (f", and nobody replied"
                 if not facts.inbound_replies
                 else f", and {facts.inbound_replies} replied")
+    elif observability == "unknown":
+        tail = (", and we cannot tell whether any reply would have been seen: "
+                "this surface does not report whether a mailbox is being read "
+                "for replies, so neither silence nor a reply can be claimed")
     elif observability == "blind":
         tail = (", and we cannot see replies: no mailbox that carried them was "
                 "being read, so a reply would have left no trace")

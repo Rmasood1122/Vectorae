@@ -176,3 +176,66 @@ class TestAFailedReadIsNotSilence:
         view = c.view_for(c.FixtureCollector(data={}), reads=sending.READS)
         with pytest.raises(c.CollectionFailed):
             sending.run(view, now="2026-12-18T19:00:00+00:00")
+
+
+class TestTheCompletedStatement:
+    """The owner's own question, wired. The engine had NO caller before
+    this -- a working engine nobody could reach, which is the defect family
+    this whole service exists to find, and it was true of my own code.
+    """
+
+    def _with_mail(self, sent=183, bounced=0):
+        def page(n):
+            return {"total": n, "limit": 50, "offset": 0, "has_more": False,
+                    "items": [{"id": f"m-{i}", "status": "sent"} for i in range(n)]}
+        return {"list_smtp_accounts": NINE_MAILBOXES,
+                "list_messages": NO_HOLDS,                     # sending, etc.
+                "list_messages:status=sent": page(sent),
+                "list_messages:status=bounced": page(bounced),
+                "get_send_approval_state": APPROVAL_OK,
+                "get_pre_auth": {"active": False}}
+
+    def _run(self, **over):
+        data = self._with_mail()
+        data.update(over)
+        view = c.view_for(c.FixtureCollector(data=data), reads=sending.READS)
+        return sending.run(view, now="2026-12-18T19:00:00+00:00")
+
+    def test_the_statement_is_produced_when_mail_has_been_sent(self):
+        found = [o for o in self._run()
+                 if o.check_id == "reply_silence_cannot_be_explained"]
+        assert found, "the statement engine still has no caller"
+
+    def test_it_counts_transmitted_mail_not_just_SENT(self):
+        """A bounced message WAS transmitted."""
+        data = self._with_mail(sent=180, bounced=3)
+        found = [o for o in self._run(**data)
+                 if o.check_id == "reply_silence_cannot_be_explained"][0]
+        assert found.statement.startswith("183 emails"), found.statement
+
+    def test_it_refuses_to_say_nobody_replied(self):
+        found = [o for o in self._run()
+                 if o.check_id == "reply_silence_cannot_be_explained"][0]
+        low = found.statement.lower()
+        assert "cannot tell" in low
+        assert "nobody replied" not in low
+
+    def test_it_names_the_missing_field_as_the_remedy(self):
+        found = [o for o in self._run()
+                 if o.check_id == "reply_silence_cannot_be_explained"][0]
+        assert "poll state" in found.suggested_fix.lower()
+        assert any("last_poll_at" in e.ref for e in found.evidence)
+
+    def test_no_mail_means_no_statement(self):
+        """An empty window is a statement about SENDING, not about replies."""
+        quiet = self._with_mail()
+        quiet["list_messages:status=sent"] = NO_HOLDS
+        quiet["list_messages:status=bounced"] = NO_HOLDS
+        assert "reply_silence_cannot_be_explained" not in _codes(self._run(**quiet))
+
+    def test_the_status_filters_are_really_distinguished(self):
+        """Guards the fixture change itself: before it, one page answered
+        every status, so a non-empty sent page also tripped the stuck-sending
+        check and this whole class would have been measuring nothing."""
+        codes = _codes(self._run())
+        assert "messages_stuck_sending" not in codes

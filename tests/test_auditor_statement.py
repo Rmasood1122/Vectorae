@@ -135,3 +135,36 @@ class TestWhyNotEnumeratesOnlyMeasuredCauses:
         out = st.complete(_facts())
         assert "spam_placement" not in {c.code for c in out.causes}
         assert "spam_placement" in out.unmeasured
+
+
+class TestWhenThePollStateItselfCannotBeRead:
+    """A third answer, and this deployment's real one.
+
+    `list_smtp_accounts` returns id, address, display name, host, port, tls,
+    daily limit, is_active, sends_today and created_at -- and NO
+    `last_poll_at` and NO `imap_last_error`. So through the read-only
+    connector the auditor cannot tell whether any mailbox is being read for
+    replies at all.
+
+    That is NOT the same as "no mailbox was being read", and conflating the
+    two is how a tool ends up asserting something it merely could not see.
+    """
+
+    def test_an_unreadable_poll_state_is_its_own_verdict(self):
+        out = st.complete(_facts(poll_state_readable=False))
+        assert out.reply_observability == "unknown"
+
+    def test_it_says_the_poll_state_is_unreadable_not_that_nobody_read_it(self):
+        out = st.complete(_facts(poll_state_readable=False))
+        low = out.statement.lower()
+        assert "cannot tell" in low
+        assert "nobody replied" not in low
+        assert "no mailbox that carried them was being read" not in low
+
+    def test_it_never_claims_zero_replies_from_an_unreadable_surface(self):
+        out = st.complete(_facts(poll_state_readable=False, inbound_replies=0))
+        assert "nobody replied" not in out.statement.lower()
+
+    def test_a_readable_poll_state_is_unaffected(self):
+        out = st.complete(_facts())
+        assert out.reply_observability == "observed"

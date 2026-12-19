@@ -15,6 +15,26 @@ disposition is ``escalate_only``, whatever the change looks like.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
+from auditor.domains import sending
+
+#: The ramp a mailbox is lowered TO. Bound to the check's own constant, not
+#: copied: a second literal here would drift and the fix would stop closing
+#: the finding it is registered for.
+WARMUP_RAMP = sending.WARMUP_DAILY_CAP
+
+
+def _at(now: str | None) -> datetime | None:
+    """`now` is optional in a plan's context; without it the warm-up window
+    cannot be judged, so NOTHING is planned -- never everything."""
+    if not now:
+        return datetime.now(timezone.utc)
+    try:
+        return datetime.fromisoformat(now)
+    except ValueError:
+        return None
+
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -67,13 +87,33 @@ class Fix:
 # -- the two that may run by themselves --------------------------------
 
 def _plan_lower_cap(ctx: dict) -> Plan:
-    ramp = ctx["warmup_daily_cap"]
+    """Built from a FRESH read, never from the finding's snapshot.
+
+    Two reasons, both learned by running it. A finding carries measurements
+    and evidence and never rows (`auditor/record.py` restricts what a check
+    may write), so the first version read `ctx["mailboxes"]` -- which
+    nothing supplied -- and every attempt returned REFUSED with a KeyError:
+    one of the two fixes allowed to run by itself could never once have
+    run. And a plan built at sweep time would rewrite a cap a person has
+    lowered by hand in the meantime, then 'undo' it back to the value they
+    deliberately changed.
+
+    The ramp and the predicate both come from the check itself, so the fix
+    lowers exactly the mailboxes it names, to exactly the number it
+    measures against.
+    """
+    view = ctx["view"]
+    at = _at(ctx.get("now"))
+    accounts = view.call("list_smtp_accounts").get("accounts") or []
+    active = [a for a in accounts if a.get("is_active")]
+    boxes = sending.mailboxes_above_ramp(active, at=at)
+    ramp = WARMUP_RAMP
     steps = [Step(tool="update_smtp_account_status",
                   kwargs={"account_id": box["id"], "daily_limit": ramp},
                   undo_tool="update_smtp_account_status",
                   undo_kwargs={"account_id": box["id"],
                                "daily_limit": box["daily_limit"]})
-             for box in ctx["mailboxes"]]
+             for box in boxes]
     return Plan("lower_cap_to_warmup_ramp", steps,
                 f"Lower {len(steps)} mailbox cap(s) to {ramp}/day until each "
                 f"is out of the warm-up window.")

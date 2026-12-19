@@ -71,16 +71,41 @@ class Collector:
         raise NotImplementedError
 
 
-@dataclass
 class FixtureCollector(Collector):
-    """Offline, for the suite: canned answers, same guard, same failures."""
+    """Offline, for the suite: canned answers, same guard, same failures.
 
-    data: dict[str, dict] = field(default_factory=dict)
+    A fixture may be keyed by the tool alone, or by the tool and its
+    arguments -- ``"list_messages:status=sent"``. Without that, one page
+    answered every status and a domain's own status filters went untested,
+    which is how the first version of the reply-silence check could not be
+    exercised at all.
+
+    NOT a dataclass, deliberately. ``Collector`` declares ``calls`` first,
+    so a generated ``__init__`` would bind the first positional argument --
+    the fixture world -- to the call log, leaving ``data`` empty: every
+    read then fails as "no fixture for ...", which reads like a missing
+    fixture and not like a mis-built collector. The same shape already bit
+    ``SqlStore``; one explicit ``__init__`` ends it for both spellings.
+    """
+
+    def __init__(self, data: dict[str, dict] | None = None,
+                 *, calls: list[str] | None = None) -> None:
+        self.data = dict(data or {})
+        self.calls = list(calls or [])
+
+    @staticmethod
+    def key(tool: str, **kwargs: Any) -> str:
+        if not kwargs:
+            return tool
+        args = "&".join(f"{k}={v}" for k, v in sorted(kwargs.items()))
+        return f"{tool}:{args}"
 
     def _fetch(self, tool: str, **kwargs: Any) -> dict:
-        if tool not in self.data:
-            raise CollectionFailed(f"no fixture for {tool}")
-        return self.data[tool]
+        for candidate in (self.key(tool, **kwargs), tool):
+            if candidate in self.data:
+                return self.data[candidate]
+        raise CollectionFailed(
+            f"no fixture for {self.key(tool, **kwargs)} (or bare {tool})")
 
 
 @dataclass

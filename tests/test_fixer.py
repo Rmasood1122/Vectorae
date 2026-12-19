@@ -15,6 +15,7 @@ from auditor.domains import ALL, sending
 from fixer import catalogue as cat
 from fixer import dispatch as dp
 from fixer import hands as hd
+from tests.doctor_world import breaking, healing
 
 NOW = "2026-12-18T19:00:00+00:00"
 
@@ -92,20 +93,26 @@ class TestTheCatalogueIsClosed:
 class TestNothingWritesByDefault:
     def test_no_hands_means_no_change(self):
         found = _finding()
-        out = dp.repair(found, source=c.FixtureCollector(data=_world(FIXED_CAP)),
-                        domain=sending, now=NOW,
-                        context={"warmup_daily_cap": 20,
-                                 "mailboxes": YOUNG_WITH_HIGH_CAP["accounts"]})
+        out = dp.repair(found,
+                        source=c.FixtureCollector(_world(YOUNG_WITH_HIGH_CAP)),
+                        domain=sending, now=NOW)
         assert out.result == dp.NOT_FIXED
         assert "no hands are attached" in out.detail
 
     def test_a_fix_that_cannot_plan_reports_instead_of_crashing(self):
         """A crashed Fixer leaves every other finding unattempted, so a fix
-        called without the context it needs must report, not raise."""
+        called without the facts it needs must report, not raise.
+
+        CHANGED CASE: the fix used to fail for want of a context key. It
+        now reads its own facts, so the real shape of this failure is a read
+        that fails while the plan is being built -- the provider down at
+        exactly that moment."""
         found = _finding()
-        out = dp.repair(found, source=c.FixtureCollector(data=_world(FIXED_CAP)),
-                        domain=sending, now=NOW, hands=hd.RecordingHands())
-        assert out.result == dp.REFUSED
+        blind = c.view_for(c.FixtureCollector({}), reads=sending.READS)
+        out = dp.repair(found, source=c.FixtureCollector(_world(FIXED_CAP)),
+                        domain=sending, now=NOW, hands=hd.RecordingHands(),
+                        context={"view": blind})
+        assert out.result == dp.REFUSED, out.detail
         assert "could not plan" in out.detail
 
     def test_a_fix_may_not_name_a_write_outside_the_permitted_set(self):
@@ -137,11 +144,9 @@ class TestNothingWritesByDefault:
 class TestTheIndependentVerifier:
     def test_a_fix_whose_finding_is_gone_is_confirmed(self):
         found = _finding()
-        out = dp.repair(found, source=c.FixtureCollector(data=_world(FIXED_CAP)),
-                        domain=sending, now=NOW,
-                        hands=hd.RecordingHands(),
-                        context={"warmup_daily_cap": 20,
-                                 "mailboxes": YOUNG_WITH_HIGH_CAP["accounts"]})
+        world, hands = healing(_world(YOUNG_WITH_HIGH_CAP), _world(FIXED_CAP))
+        out = dp.repair(found, source=world, domain=sending, now=NOW,
+                        hands=hands)
         assert out.result == dp.FIXED, out.detail
         assert out.applied == ["update_smtp_account_status"]
 
@@ -151,10 +156,8 @@ class TestTheIndependentVerifier:
         found = _finding()
         hands = hd.RecordingHands()
         out = dp.repair(found,
-                        source=c.FixtureCollector(data=_world(YOUNG_WITH_HIGH_CAP)),
-                        domain=sending, now=NOW, hands=hands,
-                        context={"warmup_daily_cap": 20,
-                                 "mailboxes": YOUNG_WITH_HIGH_CAP["accounts"]})
+                        source=c.FixtureCollector(_world(YOUNG_WITH_HIGH_CAP)),
+                        domain=sending, now=NOW, hands=hands)
         assert out.result == dp.NOT_FIXED
         assert out.reversed_steps == ["update_smtp_account_status"]
         assert len(hands.performed) == 2        # the change, then the undo
@@ -162,27 +165,23 @@ class TestTheIndependentVerifier:
     def test_the_undo_restores_the_EXACT_prior_value(self):
         found = _finding()
         hands = hd.RecordingHands()
-        dp.repair(found, source=c.FixtureCollector(data=_world(YOUNG_WITH_HIGH_CAP)),
-                  domain=sending, now=NOW, hands=hands,
-                  context={"warmup_daily_cap": 20,
-                           "mailboxes": YOUNG_WITH_HIGH_CAP["accounts"]})
+        dp.repair(found, source=c.FixtureCollector(_world(YOUNG_WITH_HIGH_CAP)),
+                  domain=sending, now=NOW, hands=hands)
         assert hands.performed[-1][1]["daily_limit"] == 25
 
     def test_a_verifier_that_CANNOT_RUN_is_not_a_pass(self):
         found = _finding()
-        out = dp.repair(found, source=c.FixtureCollector(data={}),
-                        domain=sending, now=NOW, hands=hd.RecordingHands(),
-                        context={"warmup_daily_cap": 20,
-                                 "mailboxes": YOUNG_WITH_HIGH_CAP["accounts"]})
-        assert out.result == dp.UNVERIFIABLE
+        world, hands = breaking(_world(YOUNG_WITH_HIGH_CAP))
+        out = dp.repair(found, source=world, domain=sending, now=NOW,
+                        hands=hands)
+        assert out.result == dp.UNVERIFIABLE, out.detail
 
     def test_an_unverifiable_change_is_NOT_reversed_blindly(self):
         """Reversing on a failed read can undo something that did work."""
         found = _finding()
-        hands = hd.RecordingHands()
-        out = dp.repair(found, source=c.FixtureCollector(data={}),
-                        domain=sending, now=NOW, hands=hands,
-                        context={"warmup_daily_cap": 20,
+        world, hands = breaking(_world(YOUNG_WITH_HIGH_CAP))
+        out = dp.repair(found, source=world, domain=sending, now=NOW,
+                        hands=hands, context={"warmup_daily_cap": 20,
                                  "mailboxes": YOUNG_WITH_HIGH_CAP["accounts"]})
         assert out.reversed_steps == []
         assert len(hands.performed) == 1
@@ -346,3 +345,39 @@ class TestTheOwnersExampleEndToEnd:
                   domain=copy, now=NOW, hands=hands, context={"sequence_id": "q1"})
         for tool, _ in hands.performed:
             assert "brief" not in tool and "approve" not in tool
+
+
+class TestNoDeadCodeInTheWriteSurface:
+    """A dead allowlist beside a live one is the next reader's trap: it
+    looks authoritative and governs nothing. `REVERSIBLE_WRITES` was exactly
+    that -- a tool-to-undo map nothing consulted, while the real reversal
+    lives per Step in the plan."""
+
+    def test_the_only_lists_are_the_ones_that_govern(self):
+        import pathlib
+        src = pathlib.Path("fixer/hands.py").read_text()
+        assert "REVERSIBLE_WRITES" not in src
+        assert "PERMITTED_WRITES" in src and "REFUSED_WITH_REASON" in src
+
+    def test_every_permitted_write_is_reachable_from_some_fix(self):
+        """A permitted write no fix can make is a widened surface with no
+        purpose."""
+        planned = set()
+        for fix in cat.CATALOGUE.values():
+            if fix.plan is None:
+                continue
+            probe_view = c.view_for(
+                c.FixtureCollector(_world(YOUNG_WITH_HIGH_CAP)),
+                reads=sending.READS)
+            for ctx in ({"sequence_id": "q1", "fix_id": fix.fix_id},
+                        {"fix_id": fix.fix_id, "view": probe_view,
+                         "now": NOW, "sequence_id": "q1"}):
+                try:
+                    plan = fix.plan(ctx)
+                except Exception:          # noqa: BLE001, S112
+                    continue
+                for step in plan.steps:
+                    planned.add(step.tool)
+                    if step.undo_tool:
+                        planned.add(step.undo_tool)
+        assert hd.PERMITTED_WRITES <= planned, hd.PERMITTED_WRITES - planned

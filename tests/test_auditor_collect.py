@@ -91,3 +91,25 @@ class TestPagingIsNeverAssumed:
                 "items": [{"id": 1}]}
         with pytest.raises(c.PartialPage):
             c.whole(page)
+
+
+class TestTheCollectorCannotBeMisBuilt:
+    """A dataclass's inherited field comes first, so a positional argument
+    lands on the call log and the fixture world is silently dropped. It
+    happened to ``SqlStore`` once already."""
+
+    WORLD = {"list_smtp_accounts": {"accounts": []}}
+
+    def test_positional_data_is_the_fixture_world(self):
+        src = c.FixtureCollector(self.WORLD)
+        assert src.data == self.WORLD
+        assert src.calls == []
+
+    def test_keyword_data_still_works(self):
+        src = c.FixtureCollector(data=self.WORLD)
+        assert src.data == self.WORLD
+
+    def test_both_spellings_read_the_same(self):
+        a = c.FixtureCollector(self.WORLD).call("list_smtp_accounts")
+        b = c.FixtureCollector(data=self.WORLD).call("list_smtp_accounts")
+        assert a == b == {"accounts": []}

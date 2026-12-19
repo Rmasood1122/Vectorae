@@ -25,15 +25,6 @@ class HandsNotAttached(Exception):
     """Something tried to write and no hands are attached. The default."""
 
 
-#: tool -> the tool that undoes it. A write with no reversal is not listed:
-#: an irreversible repair is an escalation, not a fix.
-REVERSIBLE_WRITES = {
-    "update_smtp_account_status": "update_smtp_account_status",
-    "pause_sequence": "resume_sequence",
-    "resume_sequence": "pause_sequence",
-    "reschedule_messages": None,        # listed, and refused: see below
-}
-
 #: Writes this Fixer may make. Deliberately NOT the same as "every write
 #: tool Vectorae has".
 PERMITTED_WRITES = frozenset({

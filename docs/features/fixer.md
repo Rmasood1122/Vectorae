@@ -146,6 +146,54 @@ unbounded changes. The plan is now bounded too, and a plan larger than the
 remaining budget is **refused whole, not truncated**: applying half a repair
 leaves a state nobody designed.
 
+## A plan is built from a fresh read
+
+A plan reads the **current** state through its domain's own view, never the
+finding's snapshot. Two defects forced this, both found by running the CLI
+end to end rather than by reading the code:
+
+1. **`lower_cap_to_warmup_ramp` could never once have run.** It read
+   `ctx["warmup_daily_cap"]` and `ctx["mailboxes"]`, which nothing supplied
+   — `loop.run` passes one context to every fix, and a finding carries
+   measurements and evidence but never rows (`auditor/record.py` restricts
+   what a check may write). Every attempt returned `REFUSED` with a
+   `KeyError`. One of the two fixes permitted to act by itself was dead.
+2. **A snapshot plan acts on stale state.** Between the sweep and the
+   repair a person may have put it right by hand; the plan would rewrite
+   their value and the undo would restore the one they deliberately
+   changed.
+
+The **ramp and the predicate both come from the check** —
+`sending.mailboxes_above_ramp` and `sending.WARMUP_DAILY_CAP`, bound by
+name in `fixer/catalogue.py`, not copied. A second literal would drift and
+the fix would "succeed" while leaving the finding open for ever. That
+binding is asserted by reading the catalogue's **source** through
+`tokenize`: the first version of the test asserted
+`cat.WARMUP_RAMP is sending.WARMUP_DAILY_CAP`, which **cannot fail** —
+CPython interns small integers, so a hard-coded `20` is the same object.
+Sabotage caught it; review did not.
+
+## "Nothing to change" is not a repair
+
+A fresh read means a plan can legitimately come back **empty**. That is now
+its own outcome, `NOTHING_TO_DO`, and never `FIXED`.
+
+Found by running the loop with **no hands attached** against a world that
+was already correct: the plan found nothing to change, wrote nothing — so
+`NoHands` never raised — and the verification then passed because the
+defect really was gone. The Fixer reported `FIXED`. It had done nothing at
+all. That is the exact shape this package exists to catch: a success report
+with no action behind it. Left alone, the Fixer would take credit for
+repairs a person made by hand, and the record could not tell them apart.
+
+The same defect burned authorizations. A single-use grant was spent
+**before** planning, so a finding somebody had already fixed consumed the
+grant and changed nothing — and the person had to grant again for an action
+that was never needed. The grant is now checked before planning and
+**spent after the plan is known non-empty, still before the first write**:
+the original reason for spending early stands and is kept — a crash during
+the *apply* must not hand the Fixer a free second attempt.
+
 ## The live hands
 
 `ConnectorHands` holds **no credential**. `caller` is a function the
@@ -158,6 +206,13 @@ and a silent success there would be the worst failure in the package.
 
 - **No caller is wired.** `ConnectorHands` needs a write-scoped token from
   the owner, which R-S2 forbids an agent creating.
-- **The two `auto` fixes have never run against anything real.**
+- **The two `auto` fixes have never run against anything real.** One of
+  them could not have run at all until this change, and the other has
+  still never reached a live write.
+- **A plan's fresh read and its write are not one transaction.** A mailbox
+  can change between the two, and the verifier is what catches it — not a
+  lock. Production is Neon's pooled endpoint, where a session-level
+  advisory lock is unsafe (M-99), and this service holds no database
+  connection at all.
 - **No scheduler.** Nothing calls the loop on a timer.
 - **No UI for granting.** `grant()` is a method; no screen calls it.

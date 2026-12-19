@@ -320,3 +320,43 @@ Two things found while writing it:
   graph over code, not data); the repository and its release gate; and
   everything outside the database — published text, hosting state,
   provider-side account state, and legal judgement.
+
+## Running it
+
+```bash
+python3 -m auditor --demo sweep        # one sweep against a synthetic world
+python3 -m auditor --demo fix          # and what a Fixer would do about it
+python3 -m auditor --db sqlite:///doctor.db sweep   # persisted
+```
+
+`--demo` uses `auditor/demo.py`: every address synthetic (R-S5), but the
+**shape** of this deployment on 2026-12-18 — nine mailboxes, eight active,
+every display name null or empty, a draft sequence holding enrolments, a
+strategy ready with its campaign stopped. A demo of a clean account proves
+the sweep runs and teaches nothing, so `tests/test_auditor_cli.py` asserts
+the demo world still holds defects, and that the display-name defect is
+among them.
+
+**No flag can attach hands.** The CLI constructs `NoHands` and nothing
+else, asserted by reading its source: an operator who wants the Fixer to
+act wires `ConnectorHands` in their own code. A `--write` flag is how an
+unattended run acquires hands by accident.
+
+## Found in its own code, by running it
+
+- **`auditor/statement.py` had zero callers.** The statement engine — the
+  part that answers "200 mails sent and no replies" by completing and
+  verifying the claim — was written, tested, and reached by nothing. The
+  exact "working mechanism with no control in front of it" family this
+  service exists to find, in the service itself. Now wired into `sending`
+  as `reply_silence_cannot_be_explained`.
+- **`FixtureCollector(world)` silently dropped the world.** `Collector`
+  declares `calls` first, so a dataclass-generated `__init__` bound the
+  first positional argument to the call log and left `data` empty; every
+  read then failed as "no fixture for ...", which reads like a missing
+  fixture, not a mis-built collector. The same shape had already bitten
+  `SqlStore`. Both now have one explicit `__init__`.
+- **`fixer/hands.py` carried a dead write table.** `REVERSIBLE_WRITES` had
+  no consumers. Removed, with a test asserting every entry in
+  `PERMITTED_WRITES` is reachable from some fix's plan — a permitted write
+  no fix can make is a widened surface with no purpose.

@@ -52,9 +52,57 @@ def _report(boxes, engine):
                     now=NOW, store=store)
 
 
-def _context(boxes):
-    return {"warmup_daily_cap": sending.WARMUP_DAILY_CAP,
-            "mailboxes": boxes["accounts"]}
+class Healing(c.FixtureCollector):
+    """A world the Fixer's own write changes.
+
+    CHANGED REQUIREMENT (was: a plan is built from the context the caller
+    passes): a plan is now built from a FRESH read, because a finding
+    carries no rows and a sweep-time snapshot would rewrite a cap a person
+    has since lowered by hand. These tests used to hand the BROKEN state to
+    the plan through `context` and the FIXED state to the verifier through
+    the collector -- a pair of states that cannot both be true of one
+    account at one moment, and only worked while the plan read the stale
+    copy.
+
+    So the world answers broken until the write lands, then answers fixed.
+    That is what makes the verifier's pass mean something: the change is
+    what caused it.
+    """
+
+    def __init__(self, before: dict, after: dict) -> None:
+        super().__init__(_world(before))
+        self._after = _world(after)
+        self.healed = False
+
+    def heal(self) -> None:
+        self.healed = True
+
+    def _fetch(self, tool, **kwargs):
+        if self.healed:
+            for candidate in (self.key(tool, **kwargs), tool):
+                if candidate in self._after:
+                    return self._after[candidate]
+        return super()._fetch(tool, **kwargs)
+
+
+class HealingHands(hd.RecordingHands):
+    """Records the write AND lets the world move, so the re-read sees it."""
+
+    world: Healing | None = None
+
+    def _do(self, tool, **kwargs):
+        out = super()._do(tool, **kwargs)
+        if self.world is not None:
+            self.world.heal()
+        return out
+
+
+def _healing(before=None, after=None):
+    world = Healing(before if before is not None else YOUNG,
+                    after if after is not None else CALMED)
+    hands = HealingHands()
+    hands.world = world
+    return world, hands
 
 
 class TestItActsOnlyOnATrustedSweep:
@@ -76,10 +124,9 @@ class TestItActsOnlyOnATrustedSweep:
 class TestItAttemptsEachFindingOnce:
     def test_a_fix_runs_and_is_recorded(self, engine):
         report = _report(YOUNG, engine)
-        hands = hd.RecordingHands()
-        result = lp.run(report, source=c.FixtureCollector(data=_world(CALMED)),
-                        domains=[sending], now=NOW, hands=hands, engine=engine,
-                        context=_context(YOUNG))
+        world, hands = _healing()
+        result = lp.run(report, source=world, domains=[sending], now=NOW,
+                        hands=hands, engine=engine)
         assert any(o.result == dp.FIXED for o in result.outcomes), result.outcomes
         assert len(hands.performed) == 1
 
@@ -89,13 +136,11 @@ class TestItAttemptsEachFindingOnce:
         hands = hd.RecordingHands()
         # First pass: the change does not take, so it is reversed.
         lp.run(report, source=c.FixtureCollector(data=_world(YOUNG)),
-               domains=[sending], now=NOW, hands=hands, engine=engine,
-               context=_context(YOUNG))
+               domains=[sending], now=NOW, hands=hands, engine=engine)
         before = len(hands.performed)
         again = _report(YOUNG, engine)
         result = lp.run(again, source=c.FixtureCollector(data=_world(YOUNG)),
-                        domains=[sending], now=NOW, hands=hands, engine=engine,
-                        context=_context(YOUNG))
+                        domains=[sending], now=NOW, hands=hands, engine=engine)
         assert len(hands.performed) == before, "it tried again"
         assert all(o.result == lp.ALREADY_ATTEMPTED for o in result.outcomes)
 
@@ -104,26 +149,24 @@ class TestItAttemptsEachFindingOnce:
         report = _report(YOUNG, engine)
         lp.run(report, source=c.FixtureCollector(data=_world(YOUNG)),
                domains=[sending], now=NOW, hands=hd.RecordingHands(),
-               engine=engine, context=_context(YOUNG))
+               engine=engine)
         fresh = hd.RecordingHands()
         again = _report(YOUNG, engine)
         lp.run(again, source=c.FixtureCollector(data=_world(YOUNG)),
-               domains=[sending], now=NOW, hands=fresh, engine=engine,
-               context=_context(YOUNG))
+               domains=[sending], now=NOW, hands=fresh, engine=engine)
         assert fresh.performed == []
 
     def test_a_person_can_clear_an_attempt_to_let_it_retry(self, engine):
         report = _report(YOUNG, engine)
         lp.run(report, source=c.FixtureCollector(data=_world(YOUNG)),
                domains=[sending], now=NOW, hands=hd.RecordingHands(),
-               engine=engine, context=_context(YOUNG))
+               engine=engine)
         fp = report.published[0].fingerprint
         lp.clear_attempts(engine, fp)
-        fresh = hd.RecordingHands()
+        world, fresh = _healing()
         again = _report(YOUNG, engine)
-        lp.run(again, source=c.FixtureCollector(data=_world(CALMED)),
-               domains=[sending], now=NOW, hands=fresh, engine=engine,
-               context=_context(YOUNG))
+        lp.run(again, source=world, domains=[sending], now=NOW, hands=fresh,
+               engine=engine)
         assert fresh.performed
 
 
@@ -137,8 +180,7 @@ class TestTheWriteCap:
         report = _report(many, engine)
         hands = hd.RecordingHands()
         result = lp.run(report, source=c.FixtureCollector(data=_world(many)),
-                        domains=[sending], now=NOW, hands=hands, engine=engine,
-                        context=_context(many), max_writes=5)
+                        domains=[sending], now=NOW, hands=hands, engine=engine, max_writes=5)
         assert len(hands.performed) <= 5
         assert result.stopped_at_cap
 
@@ -149,9 +191,12 @@ class TestTheWriteCap:
 class TestNothingWritesWithoutHands:
     def test_the_default_loop_changes_nothing(self, engine):
         report = _report(YOUNG, engine)
-        result = lp.run(report, source=c.FixtureCollector(data=_world(CALMED)),
-                        domains=[sending], now=NOW, engine=engine,
-                        context=_context(YOUNG))
+        # The world stays BROKEN, so the plan has work to do and the write
+        # is actually reached. Against an already-correct world the plan is
+        # empty and nothing is attempted -- true, but it proves nothing
+        # about hands.
+        result = lp.run(report, source=c.FixtureCollector(_world(YOUNG)),
+                        domains=[sending], now=NOW, engine=engine)
         assert all(o.result != dp.FIXED for o in result.outcomes)
         assert any("no hands" in (o.detail or "") for o in result.outcomes)
 
@@ -195,8 +240,7 @@ class TestThePlanItselfIsBounded:
         report = _report(boxes, engine)
         hands = hd.RecordingHands()
         result = lp.run(report, source=c.FixtureCollector(data=_world(boxes)),
-                        domains=[sending], now=NOW, hands=hands, engine=engine,
-                        context=_context(boxes), max_writes=5)
+                        domains=[sending], now=NOW, hands=hands, engine=engine, max_writes=5)
         assert hands.performed == []
         assert result.stopped_at_cap
         assert any("deferred whole" in (o.detail or "") for o in result.outcomes)
@@ -206,8 +250,7 @@ class TestThePlanItselfIsBounded:
         calmed = {**boxes, "accounts": [{**a, "daily_limit": 20}
                                         for a in boxes["accounts"]]}
         report = _report(boxes, engine)
-        hands = hd.RecordingHands()
-        lp.run(report, source=c.FixtureCollector(data=_world(calmed)),
-               domains=[sending], now=NOW, hands=hands, engine=engine,
-               context=_context(boxes), max_writes=5)
+        world, hands = _healing(boxes, calmed)
+        lp.run(report, source=world, domains=[sending], now=NOW, hands=hands,
+               engine=engine, max_writes=5)
         assert len(hands.performed) == 3
