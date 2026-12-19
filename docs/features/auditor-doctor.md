@@ -323,24 +323,23 @@ Two things found while writing it:
 
 ## Running it
 
-```bash
-python3 -m auditor --demo sweep        # one sweep against a synthetic world
-python3 -m auditor --demo fix          # and what a Fixer would do about it
-python3 -m auditor --db sqlite:///doctor.db sweep   # persisted
+There is **no entrypoint in this change**. `python3 -m auditor` and the
+`--demo` world arrive with the Fixer, because the CLI's `fix` subcommand
+drives both and every write lives there. Until then a sweep is driven from
+code:
+
+```python
+from auditor import collect, run
+from auditor.domains import ALL
+
+report = run.sweep(collect.FixtureCollector(world), domains=list(ALL),
+                   now="2026-12-19T12:00:00+00:00")
+print(run.render(report))
 ```
 
-`--demo` uses `auditor/demo.py`: every address synthetic (R-S5), but the
-**shape** of this deployment on 2026-12-18 — nine mailboxes, eight active,
-every display name null or empty, a draft sequence holding enrolments, a
-strategy ready with its campaign stopped. A demo of a clean account proves
-the sweep runs and teaches nothing, so `tests/test_auditor_cli.py` asserts
-the demo world still holds defects, and that the display-name defect is
-among them.
-
-**No flag can attach hands.** The CLI constructs `NoHands` and nothing
-else, asserted by reading its source: an operator who wants the Fixer to
-act wires `ConnectorHands` in their own code. A `--write` flag is how an
-unattended run acquires hands by accident.
+`ConnectorCollector` is the live reader and takes a `caller` the operator
+supplies; **with no caller it raises** rather than returning an empty
+answer, because an empty answer reads as "nothing is wrong".
 
 ## Found in its own code, by running it
 
