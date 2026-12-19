@@ -149,7 +149,8 @@ class TestNoWriteVerbInTheModuleGraph:
         own = set(persist.METADATA.tables)
         for table in re.findall(r"\b(auditor_[a-z_]+)\b", src):
             assert table in own, table
-        assert own == {"auditor_findings", "auditor_sweeps", "auditor_check_runs"}
+        assert own == {"auditor_findings", "auditor_sweeps", "auditor_check_runs",
+                       "auditor_authorizations", "auditor_fix_attempts"}
 
     def test_the_store_imports_no_vectorae_model(self):
         import pathlib

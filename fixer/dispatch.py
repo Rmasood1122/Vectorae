@@ -44,12 +44,27 @@ class Outcome:
 
 @dataclass
 class Authorizations:
-    """What a person has recorded. Nothing is implied by silence."""
+    """In-memory grants, for the suite. The durable one is
+    ``fixer.authorize.SqlAuthorizations``; both take (fix_id, fingerprint).
 
-    granted: frozenset[str] = frozenset()
+    The pair, not the fix alone (R-G2, M-62 -- the changed requirement): a
+    blanket per-fix grant authorizes pausing EVERY cadence the Doctor ever
+    reports, which is the standing-permission mistake this product already
+    shipped once by accident.
+    """
 
-    def allows(self, fix_id: str) -> bool:
-        return fix_id in self.granted
+    granted: frozenset[tuple[str, str]] = frozenset()
+    spent: set[tuple[str, str]] = field(default_factory=set)
+
+    def allows(self, fix_id: str, fingerprint: str) -> bool:
+        pair = (fix_id, fingerprint)
+        return pair in self.granted and pair not in self.spent
+
+    def consume(self, fix_id: str, fingerprint: str) -> bool:
+        if not self.allows(fix_id, fingerprint):
+            return False
+        self.spent.add((fix_id, fingerprint))
+        return True
 
 
 def _reverify(finding: Finding, source: Collector, domain, *, now: str) -> str:
@@ -66,7 +81,8 @@ def _reverify(finding: Finding, source: Collector, domain, *, now: str) -> str:
 def repair(finding: Finding, *, source: Collector, domain, now: str,
            hands: Hands | None = None,
            authorizations: Authorizations | None = None,
-           context: dict | None = None) -> Outcome:
+           context: dict | None = None,
+           max_steps: int | None = None) -> Outcome:
     """One finding, one decision. Nothing is attempted twice."""
     hands = hands if hands is not None else NoHands()
     authorizations = authorizations or Authorizations()
@@ -82,10 +98,15 @@ def repair(finding: Finding, *, source: Collector, domain, now: str,
     if fix.disposition == ESCALATE_ONLY:
         return Outcome(fp, fix.fix_id, ESCALATED, fix.why)
 
-    if fix.disposition == NEEDS_AUTHORIZATION and not authorizations.allows(fix.fix_id):
-        return Outcome(fp, fix.fix_id, ESCALATED,
-                       f"{fix.why}; no authorization is on record for "
-                       f"{fix.fix_id}")
+    if fix.disposition == NEEDS_AUTHORIZATION:
+        if not authorizations.allows(fix.fix_id, fp):
+            return Outcome(fp, fix.fix_id, ESCALATED,
+                           f"{fix.why}; no authorization is on record for "
+                           f"{fix.fix_id} on this finding")
+        # Spent BEFORE the change, deliberately. If the apply then crashes,
+        # the person re-grants rather than the Fixer getting a free second
+        # attempt on a grant nobody renewed.
+        authorizations.consume(fix.fix_id, fp)
 
     ctx = dict(context or {})
     ctx.setdefault("fix_id", fix.fix_id)
@@ -100,6 +121,14 @@ def repair(finding: Finding, *, source: Collector, domain, now: str,
                        f"the fix could not plan a change from what it was given "
                        f"({type(exc).__name__}: {exc}); nothing was attempted")
 
+    if max_steps is not None and len(plan.steps) > max_steps:
+        # Refused, not truncated. A plan is one repair; applying half of it
+        # leaves a state nobody designed, and the write cap exists to stop
+        # a first bad decision being made many times -- which a 30-step plan
+        # inside a 5-write budget does in one finding.
+        return Outcome(fp, fix.fix_id, REFUSED,
+                       f"the plan needs {len(plan.steps)} write(s) and only "
+                       f"{max_steps} remain in this pass; deferred whole")
     if not plan.reversible:
         return Outcome(fp, fix.fix_id, REFUSED,
                        "the plan has a step with no reversal; an irreversible "

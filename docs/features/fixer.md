@@ -102,11 +102,62 @@ context it needs crashed the Fixer mid-sweep and left every other finding
 unattempted. A plan that cannot be built is now an outcome, not an
 exception.
 
+## Authorizations: per finding, single use, expiring
+
+A grant names the **fix and the exact finding**, is spent when used, and
+dies on its own within `MAX_GRANT_SECONDS` (8 hours — hours, not days).
+
+The shape matters more than the storage, and the requirement changed during
+the build (R-G2, M-62). The first version granted per *fix type*, which is a
+standing permission: authorize pausing one overlapping cadence and you have
+authorized pausing every cadence the Doctor ever reports. This product
+already shipped one standing permission by accident —
+`set_auto_run_schedule` silently creates a 30-day send pre-authorization as
+an undocumented side effect, so one call turns a quiet account into a month
+of unattended mail. A blanket per-fix grant is that mistake in miniature.
+
+One **live** grant per (fix, finding) is enforced by a partial unique index,
+so a double-click cannot buy two attempts. A grant is spent **before** the
+change: if the apply then crashes, the person re-grants rather than the
+Fixer getting a free second attempt on a grant nobody renewed. A grant
+nobody is named on is refused.
+
+## The loop
+
+`fixer/loop.py` walks one trusted sweep's published findings. Four things a
+loop like this gets wrong, each pinned:
+
+- **It acts on an untrusted sweep.** If the Doctor could not stand behind
+  its own findings, the loop does nothing and says why.
+- **It re-attempts for ever**, so one unfixable defect becomes an infinite
+  spend. Every attempt is recorded in `auditor_fix_attempts`, and a finding
+  attempted before is skipped until a person calls `clear_attempts`.
+- **It forgets across a restart.** The record is in the database, so a
+  restart does not re-attempt everything.
+- **It makes unbounded writes.** `MAX_WRITES_PER_PASS` is 10 — small, because
+  a Fixer that can make a hundred changes in one pass is a Fixer whose first
+  bad decision is made a hundred times.
+
+### The hole the cap test found
+
+The cap was checked **between** findings — so one finding whose plan held 30
+steps made 60 writes inside a budget of 5. A single finding could make
+unbounded changes. The plan is now bounded too, and a plan larger than the
+remaining budget is **refused whole, not truncated**: applying half a repair
+leaves a state nobody designed.
+
+## The live hands
+
+`ConnectorHands` holds **no credential**. `caller` is a function the
+operator supplies that performs one connector write; the class only decides
+*which* writes may be attempted, and still obeys `PERMITTED_WRITES`. A
+missing caller **raises** — no caller means no credential means no write,
+and a silent success there would be the worst failure in the package.
+
 ## Open
 
-- **No live hands.** Nothing implements `Hands` against the real connector;
-  `RecordingHands` performs nothing.
-- **No authorization store.** `Authorizations` is a frozenset passed in;
-  nothing records or expires a grant.
-- **No loop.** Nothing walks the published findings calling `repair`.
+- **No caller is wired.** `ConnectorHands` needs a write-scoped token from
+  the owner, which R-S2 forbids an agent creating.
 - **The two `auto` fixes have never run against anything real.**
+- **No scheduler.** Nothing calls the loop on a timer.
+- **No UI for granting.** `grant()` is a method; no screen calls it.

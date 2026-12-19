@@ -69,6 +69,35 @@ auditor_sweeps = Table(
     Column("sweep_no", Integer, primary_key=True),
 )
 
+auditor_authorizations = Table(
+    "auditor_authorizations", METADATA,
+    Column("id", Integer, primary_key=True),
+    Column("fix_id", String(80), nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("granted_by", String(120), nullable=False),
+    Column("granted_at", Integer, nullable=False),
+    Column("expires_at", Integer, nullable=False),
+    Column("consumed_at", Integer),
+)
+
+# One LIVE grant per (fix, finding). A second grant for the same pair while
+# one is unspent is refused by the database, so a double-click cannot buy
+# two attempts.
+Index("uq_auditor_live_grant", auditor_authorizations.c.fix_id,
+      auditor_authorizations.c.fingerprint, unique=True,
+      sqlite_where=auditor_authorizations.c.consumed_at.is_(None),
+      postgresql_where=auditor_authorizations.c.consumed_at.is_(None))
+
+auditor_fix_attempts = Table(
+    "auditor_fix_attempts", METADATA,
+    Column("id", Integer, primary_key=True),
+    Column("fingerprint", String(64), nullable=False),
+    Column("fix_id", String(80)),
+    Column("sweep_no", Integer, nullable=False),
+    Column("result", String(30), nullable=False),
+    Column("detail", Text),
+)
+
 auditor_check_runs = Table(
     "auditor_check_runs", METADATA,
     Column("id", Integer, primary_key=True),

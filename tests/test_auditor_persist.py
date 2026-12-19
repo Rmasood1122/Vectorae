@@ -39,7 +39,8 @@ class TestTheSchema:
         migration chain, which must stay linear and single-headed."""
         assert persist.METADATA is not None
         names = set(persist.METADATA.tables)
-        assert names == {"auditor_findings", "auditor_sweeps", "auditor_check_runs"}
+        assert names == {"auditor_findings", "auditor_sweeps", "auditor_check_runs",
+                         "auditor_authorizations", "auditor_fix_attempts"}
 
     def test_no_table_name_collides_with_a_vectorae_table(self):
         from app.db.models import Base

@@ -104,3 +104,24 @@ class RecordingHands(Hands):
         if tool in self.fail_on:
             raise RuntimeError(f"{tool} failed")
         return {"ok": True}
+
+
+@dataclass
+class ConnectorHands(Hands):
+    """The live write surface.
+
+    No credential lives here. ``caller`` is a function the operator supplies
+    that performs one connector write; this class only decides WHICH writes
+    may be attempted. A missing caller raises rather than quietly
+    succeeding -- no caller means no credential means no write, and a
+    silent success there would be the worst failure in the package.
+    """
+
+    caller: Any = None
+
+    def _do(self, tool: str, **kwargs: Any) -> dict:
+        if self.caller is None:
+            raise HandsNotAttached(
+                f"{tool} would have been called; ConnectorHands has no caller, "
+                f"so nothing was changed")
+        return self.caller(tool, **kwargs)

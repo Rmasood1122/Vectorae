@@ -202,12 +202,28 @@ class TestAuthorization:
         assert fix.disposition == cat.NEEDS_AUTHORIZATION
 
     def test_silence_is_not_authorization(self):
-        assert not dp.Authorizations().allows("pause_overlapping_sequence")
+        assert not dp.Authorizations().allows("pause_overlapping_sequence", "fp")
 
-    def test_an_authorization_is_per_fix_not_blanket(self):
-        granted = dp.Authorizations(granted=frozenset({"pause_draft_that_sends"}))
-        assert granted.allows("pause_draft_that_sends")
-        assert not granted.allows("pause_overlapping_sequence")
+    def test_an_authorization_names_the_FINDING_not_just_the_fix(self):
+        """R-G2, M-62: the requirement changed. A blanket per-fix grant
+        authorizes pausing every cadence the Doctor ever reports."""
+        granted = dp.Authorizations(
+            granted=frozenset({("pause_draft_that_sends", "fp-1")}))
+        assert granted.allows("pause_draft_that_sends", "fp-1")
+        assert not granted.allows("pause_draft_that_sends", "fp-2")
+        assert not granted.allows("pause_overlapping_sequence", "fp-1")
+
+    def test_a_grant_is_spent_when_it_is_used(self):
+        granted = dp.Authorizations(
+            granted=frozenset({("pause_draft_that_sends", "fp-1")}))
+        assert granted.consume("pause_draft_that_sends", "fp-1")
+        assert not granted.allows("pause_draft_that_sends", "fp-1")
+
+    def test_the_durable_store_has_the_same_interface(self):
+        from fixer import authorize as az
+        for name in ("allows", "consume", "granted_by"):
+            assert hasattr(az.NoAuthorizations(), name)
+            assert hasattr(az.SqlAuthorizations, name)
 
 
 class TestAHalfAppliedPlanIsUndone:
