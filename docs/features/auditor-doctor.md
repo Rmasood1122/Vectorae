@@ -323,10 +323,25 @@ Two things found while writing it:
 
 ## Running it
 
-There is **no entrypoint in this change**. `python3 -m auditor` and the
-`--demo` world arrive with the Fixer, because the CLI's `fix` subcommand
-drives both and every write lives there. Until then a sweep is driven from
-code:
+```bash
+python3 -m auditor --demo sweep        # one sweep against a synthetic world
+python3 -m auditor --demo fix          # and what a Fixer would do about it
+python3 -m auditor --db sqlite:///doctor.db sweep   # persisted
+```
+
+`--demo` uses `auditor/demo.py`: every address synthetic (R-S5), but the
+**shape** of this deployment on 2026-12-18 -- nine mailboxes, eight active,
+every display name null or empty. A demo of a clean account proves the
+sweep runs and teaches nothing, so `tests/test_auditor_cli.py` asserts the
+demo world still holds defects, and that the display-name defect is among
+them.
+
+**No flag can attach hands.** The CLI constructs `NoHands` and nothing
+else, asserted by reading its source: an operator who wants the Fixer to
+act wires `ConnectorHands` in their own code. A `--write` flag is how an
+unattended run acquires hands by accident.
+
+A sweep can also be driven from code:
 
 ```python
 from auditor import collect, run
@@ -355,3 +370,7 @@ answer, because an empty answer reads as "nothing is wrong".
   read then failed as "no fixture for ...", which reads like a missing
   fixture, not a mis-built collector. The same shape had already bitten
   `SqlStore`. Both now have one explicit `__init__`.
+- **`fixer/hands.py` carried a dead write table.** `REVERSIBLE_WRITES` had
+  no consumers. Removed, with a test asserting every entry in
+  `PERMITTED_WRITES` is reachable from some fix's plan -- a permitted write
+  no fix can make is a widened surface with no purpose.
