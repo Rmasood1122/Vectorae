@@ -8,11 +8,13 @@ directly from their own infrastructure. These tools let them:
   add_smtp_account           connect a new account (encrypts password at rest)
   test_smtp_account          verify credentials by opening a live connection
   update_smtp_account_status pause/resume an account without deleting it
+  set_smtp_display_name      set the name a recipient sees, after the mailbox
+                             exists
   delete_smtp_account        remove an account: the stored password is erased
                              and it cannot be resumed
 
 Plain `def` handlers (app/mcp/context.py: sync DB work runs in a worker
-thread; test_smtp_account also blocks on a socket). The four writes need
+thread; test_smtp_account also blocks on a socket). The five writes need
 leadpilot:write and each call, done or refused, writes one audit row
 `mcp.<tool>` (CONN-AUDIT) in the same commit as the change it records. The
 password is never returned, logged or audited.
@@ -34,7 +36,15 @@ from app.services import custom_smtp_service as svc
 from app.services.smtp_channel import SmtpChannel
 
 WRITE_TOOLS = frozenset({"add_smtp_account", "test_smtp_account",
-                         "update_smtp_account_status", "delete_smtp_account"})
+                         "update_smtp_account_status", "delete_smtp_account",
+                         "set_smtp_display_name"})
+
+#: Matches the REST schema's own bound (app/api/smtp_accounts.py,
+#: SmtpAccountPatch.display_name), so the two surfaces cannot disagree about
+#: what fits. A display name is not a secret, so a Field constraint that
+#: echoes the rejected value in a 422 is harmless here -- unlike a password,
+#: where it printed the secret (M-101).
+DISPLAY_NAME_MAX_CHARS = 200
 
 
 TARGET = "smtp_account"
@@ -185,6 +195,51 @@ def register(server) -> None:
                   outcome=status)
             out = _out(call.db, account)
         return {"summary": f"SMTP mailbox {aid} {status}.", "status": status, **out}
+
+    @server.tool(
+        name="set_smtp_display_name",
+        title="Set SMTP mailbox display name",
+        description=(
+            "Sets the display name on one of the user's SMTP mailboxes -- the "
+            "name a recipient sees beside the address, and the name the copy "
+            "generator is told to sign as. Give the name explicitly: this tool "
+            "derives nothing from the address, because a name guessed from "
+            "`info@` or a shared mailbox would be wrong and would then be used "
+            "on every email it sends. Surrounding spaces are dropped and a "
+            "blank name is refused. A mailbox removed with delete_smtp_account "
+            "is refused (smtp_account_removed). Changes nothing else and sends "
+            "nothing. Requires leadpilot:write scope."),
+        annotations=destructive("Set SMTP mailbox display name", idempotent=True),
+    )
+    def set_smtp_display_name(
+        account_id: Annotated[str, Field(description="SMTP account id from list_smtp_accounts")],
+        display_name: Annotated[str, Field(
+            min_length=1, max_length=DISPLAY_NAME_MAX_CHARS,
+            description="The name a recipient sees, e.g. 'Carla Duggan'")],
+    ) -> dict[str, Any]:
+        aid = parse_id(account_id, "account_id")
+        name = " ".join(display_name.split())
+        with tool_call(scope=scopes.WRITE) as call:
+            if not name:
+                # Blank is what the defect LOOKS like: every mailbox on the
+                # live account held null or "". Storing it again would be a
+                # no-op that reads as success.
+                raise _refusal(
+                    call, "set_smtp_display_name",
+                    svc.SmtpServiceError("display_name must not be blank"),
+                    aid, 422)
+            try:
+                account = _usable(call, aid)
+            except svc.SmtpServiceError as exc:
+                raise _refusal(call, "set_smtp_display_name", exc, aid, 404) from None
+            account.display_name = name
+            call.db.flush()
+            # The row says WHICH mailbox was renamed, never to what: a
+            # display name is a person's name (R-S5).
+            audit(call, "set_smtp_display_name", target_type=TARGET, target_id=aid,
+                  outcome="renamed")
+            out = _out(call.db, account)
+        return {"summary": f"SMTP mailbox {aid} renamed.", **out}
 
     @server.tool(
         name="delete_smtp_account",
