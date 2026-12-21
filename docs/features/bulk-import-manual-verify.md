@@ -83,3 +83,44 @@ The frontend button (`ApproveLeadButton`) now renders for a lead whose
   caller that reads the table directly (none currently do besides the tests)
   still sees the original shape.
 - No migration: no new column, no new status value.
+
+## Bulk action (2026-12-21, branch `claude/manual-verify-bulk-imports`)
+
+The same rule, applied to every eligible lead of one strategy at once. Same
+eligibility as the per-lead path: `Lead.source == "bulk_import"` and status
+SOURCED, ENRICHED, EMAIL_FOUND or FLAGGED, and not call-only.
+
+**Code** `app/services/bulk_verify_imported.py` (`preview`, `apply`) ·
+`app/api/leads.py` (`verify_imported_leads`,
+`POST /strategies/{strategy_id}/leads/verify/imported`) ·
+`app/mcp/tools/workspace_operations.py` (`verify_imported_leads_in_workspace`,
+write scope, reaches a workspace the owner acts in) ·
+`frontend/src/components/strategy/VerifyImportedLeads.tsx`, shown on the
+Strategy page's Stuck leads card beside Score unscored leads and Resume
+verification.
+
+**Two steps, never one.** `dry_run` defaults to true and only counts:
+`eligible`, `by_status`, `without_clean_verdict` (a verifier verdict other
+than `valid`/`deliverable`, or none). An apply sends `dry_run: false`, a
+non-blank `reason` and the `expected_count` the person was shown. A count
+that has moved is refused (409 `bulk_verify_count_changed`) and nothing
+changes. 422 `bulk_verify_reason_required` for a blank reason;
+422 `bulk_verify_count_required` when an apply omits the count.
+
+**Audit.** One `compliance_audit_log` row per lead that moved, decision
+`lead_bulk_verified`, carrying the reason, the lead's `from_status`, the
+verifier verdict it had (`none` when unchecked) and a `bulk_run_id`. The
+connector also writes one `security_audit_events` row per apply (CONN-AUDIT).
+
+**What it does not claim.** VERIFIED here is the owner's declaration, not a
+deliverability result. The preview states how many leads lack a clean verdict
+so the owner confirms knowingly. Sourced and dataset leads are never selected,
+whatever their status; GAP-LV-16 and GAP-LV-17 are untouched for them.
+
+**Tests** `tests/test_bulk_verify_imported.py` (eligibility, count guard,
+reason, audit, no-op), `tests/mcp/test_verify_imported_tool.py` (connector:
+preview, apply with audit, missing count, read-token refusal, other tenant
+refused), `frontend/src/tests/verifyImportedLeads.test.tsx`.
+
+**Not verified against production (R-S2).** Deployment, and any press of the
+button or call of the tool against the live account, are the owner's call.

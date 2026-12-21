@@ -607,6 +607,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/strategies/{strategy_id}/leads/rescore` | user | `app.api.ai_intelligence` | `rescore_strategy_leads` |
 | POST | `/strategies/{strategy_id}/leads/search/clear-stalled` | user | `app.api.leads` | `clear_stalled_lead_search` |
 | POST | `/strategies/{strategy_id}/leads/source` | user | `app.api.leads` | `source_leads_for_strategy` |
+| POST | `/strategies/{strategy_id}/leads/verify/imported` | user | `app.api.leads` | `verify_imported_leads` |
 | POST | `/strategies/{strategy_id}/leads/verify/resume` | user | `app.api.leads` | `resume_lead_verification` |
 | GET | `/strategies/{strategy_id}/leads/{lead_id}` | user | `app.api.leads` | `get_strategy_lead` |
 | POST | `/strategies/{strategy_id}/leads/{lead_id}/approve` | user | `app.api.leads` | `approve_strategy_lead` |

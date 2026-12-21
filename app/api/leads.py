@@ -215,6 +215,51 @@ def resume_lead_verification(
     return result
 
 
+class BulkVerifyImportedRequest(BaseModel):
+    """Body of POST /strategies/{id}/leads/verify/imported
+    (docs/features/bulk-import-manual-verify.md, "Bulk action").
+
+    `dry_run` defaults to true: the call is a preview. An apply needs the
+    reason and the eligible count the person saw in the preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = True
+    reason: str | None = None
+    expected_count: int | None = None
+
+
+# Declared above every `{lead_id}` route (M-58).
+@router.post("/strategies/{strategy_id}/leads/verify/imported")
+def verify_imported_leads(
+    strategy_id: uuid.UUID,
+    body: BulkVerifyImportedRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Declare this strategy's own bulk-imported leads VERIFIED, after a preview.
+
+    Eligibility is `lead_status.bulk_import_manual_verify_allowed` applied to
+    every lead of the strategy (see app/services/bulk_verify_imported.py).
+    422 `bulk_verify_count_required` when an apply omits `expected_count`,
+    422 `bulk_verify_reason_required` for a blank reason, and 409
+    `bulk_verify_count_changed` when the eligible count moved since the preview.
+    """
+    from app.services import bulk_verify_imported  # noqa: PLC0415
+
+    strategy = _owned_strategy(db, strategy_id, current_user)
+    if body.dry_run:
+        return {"dry_run": True, **bulk_verify_imported.preview(db, strategy.id).as_dict()}
+    if body.expected_count is None:
+        raise HTTPException(status_code=422, detail={
+            "error": "bulk_verify_count_required",
+            "message": "preview first, then confirm the eligible count you were shown"})
+    result = bulk_verify_imported.apply(
+        db, strategy, reason=body.reason or "", expected_count=body.expected_count,
+        owner_id=bulk_verify_imported.owner_of(db, strategy) or current_user.id)
+    return {"dry_run": False, **result}
+
+
 class ClearStalledSearchRequest(BaseModel):
     """Body of POST /strategies/{id}/leads/search/clear-stalled. Optional:
     with no body the call is a preview."""

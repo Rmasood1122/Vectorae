@@ -32,7 +32,8 @@ SEQUENCE_RBAC_PATH = "/sequences"
 
 WRITE_TOOLS = frozenset({"enroll_leads_in_sequence_cross_workspace",
                           "activate_sequence_in_workspace",
-                          "run_outbound_in_workspace"})
+                          "run_outbound_in_workspace",
+                          "verify_imported_leads_in_workspace"})
 
 
 def _as_status(enum_cls, raw: str, field: str):
@@ -325,6 +326,57 @@ def register(server) -> None:
                 "total": sent + scheduled + awaiting_review,
             },
         }
+
+    @server.tool(
+        name="verify_imported_leads_in_workspace",
+        title="Verify imported leads in workspace",
+        description=(
+            "Declares a strategy's own bulk-imported (CSV-uploaded) leads VERIFIED, in any "
+            "workspace you can act in. dry_run defaults to true and only counts what would "
+            "change. To apply, pass dry_run=false with the reason and the expected_count from "
+            "the preview; it is refused if the eligible count has changed since. The result "
+            "counts leads with no clean verifier verdict (without_clean_verdict): confirm "
+            "those knowingly. Sourced and dataset leads are never affected. "
+            "Requires leadpilot:write scope."),
+        annotations=ToolAnnotations(title="Verify imported leads in workspace",
+                                    read_only_hint=False, destructive_hint=True,
+                                    idempotent_hint=False, open_world_hint=False),
+    )
+    def verify_imported_leads_in_workspace(
+        strategy_id: str,
+        workspace_id: Annotated[str, Field(description="Workspace id from list_workplaces")],
+        dry_run: bool = True,
+        reason: str | None = None,
+        expected_count: Annotated[int | None, Field(ge=0)] = None,
+    ) -> dict[str, Any]:
+        from app.services import bulk_verify_imported  # noqa: PLC0415
+
+        strategy_uuid = parse_id(strategy_id, "strategy_id")
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            try:
+                strategy = crm_service.owned_strategy(call.db, strategy_uuid, call.user)
+                if dry_run:
+                    report = bulk_verify_imported.preview(call.db, strategy.id).as_dict()
+                    return {"dry_run": True, "workspace_id": workspace_id, **report,
+                            "summary": (f"{report['eligible']} imported lead(s) would be "
+                                        "verified. Nothing changed.")}
+                if expected_count is None:
+                    raise ToolError(
+                        "expected_count is required to apply: preview with dry_run=true "
+                        "and pass the eligible count you were shown.")
+                result = bulk_verify_imported.apply(
+                    call.db, strategy, reason=reason or "", expected_count=expected_count,
+                    owner_id=bulk_verify_imported.owner_of(call.db, strategy) or call.user.id)
+            except HTTPException as exc:
+                raise refused(call, "verify_imported_leads_in_workspace", exc,
+                              target_type="strategy", target_id=strategy_uuid) from None
+
+            audit(call, "verify_imported_leads_in_workspace", target_type="strategy",
+                  target_id=strategy_uuid, outcome="verified",
+                  detail=f"count={result['verified']}, workspace={workspace_id}")
+
+        return {"dry_run": False, "workspace_id": workspace_id, **result,
+                "summary": f"Verified {result['verified']} imported lead(s)."}
 
     # ===== WRITE TOOLS: Cross-workspace enrollment and activation =====
 

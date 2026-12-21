@@ -123,6 +123,9 @@ WRITE_TOOLS = {
     # (docs/features/run-pipeline.md). It was listed above as a read tool
     # while it raised for every caller; tests/mcp/test_run_outbound_tools.py.
     "run_outbound_in_workspace",
+    # Declares a strategy's own imported leads VERIFIED, in a workspace
+    # (docs/features/bulk-import-manual-verify.md, "Bulk action").
+    "verify_imported_leads_in_workspace",
 }
 
 
