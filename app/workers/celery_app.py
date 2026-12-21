@@ -533,11 +533,14 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(hour=15, minute=10),
     },
     # Billing holds: close the free window once it has passed
-    # (docs/features/billing-hold.md). Hourly -- the window is days wide, so
-    # the hour it is noticed does not matter, and a missed run catches up.
+    # (docs/features/billing-hold.md). Hourly, IN THE BURST -- the window is
+    # days wide, so the hour it is noticed does not matter, and a missed run
+    # catches up. It must use _hourly(), not a minute of its own: a sweep
+    # outside the burst keeps the database awake between bursts, which is what
+    # exhausted Neon's free compute quota (see the comment above _sweep).
     "expire-billing-holds": {
         "task": "app.workers.billing_tasks.expire_billing_holds",
-        "schedule": crontab(minute=20),
+        "schedule": _hourly(),
     },
     # Feature A2: chain newly recorded audit events, every burst.
     "seal-audit-trails": {

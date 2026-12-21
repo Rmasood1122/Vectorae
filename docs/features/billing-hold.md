@@ -85,8 +85,12 @@ charge it. Pinned by `test_releasing_the_hold_lets_the_deferred_meeting_charge`.
 
 ## Expiry
 
-`expire_billing_holds` runs hourly (`crontab(minute=20)`); the window is days
-wide, so the hour it is noticed does not matter and a missed run catches up.
+`expire_billing_holds` runs hourly via `_hourly()`, i.e. **inside the beat
+burst**; the window is days wide, so the hour it is noticed does not matter and a
+missed run catches up. It must not take a minute of its own: a sweep outside the
+burst keeps the database awake between bursts, which is what exhausted Neon's
+free compute quota (`tests/test_celery_routing.py` enforces this, and caught a
+first attempt at `minute=20`).
 `expired_at` is the once-only key, so the sweep is idempotent.
 
 It does **not** release the hold or resume charging. Collecting from an account
