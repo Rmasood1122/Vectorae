@@ -174,9 +174,12 @@ class TestSpreadAndCap:
             self, db_session, fake_claude, wired, email_sequence, verified_leads,
             verified_strategy):
         boxes = [_smtp(db_session, verified_strategy, n) for n in ("one", "two", "three")]
-        # Flat warmup cap since 2026-12-15 (was a 5/day week-1 step); this test
-        # only needs the cap to be above the 2 messages each mailbox takes.
-        assert all(svc.warmup_limit(box) == svc.WARMUP_DAILY_CAP for box in boxes)
+        # The effective cap is min(flat cap, this mailbox's own daily_limit), so
+        # it is the mailbox's limit when that is lower (2026-12-21: flat cap 50).
+        # This test only needs it to be above the 2 messages each mailbox takes.
+        assert all(svc.warmup_limit(box) == min(svc.WARMUP_DAILY_CAP, box.daily_limit)
+                   for box in boxes)
+        assert all(svc.warmup_limit(box) > 2 for box in boxes)
         messages = self._six_due(db_session, email_sequence, verified_strategy)
         assert len(messages) == 6
         for msg in messages:

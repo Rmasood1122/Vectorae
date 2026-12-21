@@ -44,7 +44,7 @@ AUDIT_TARGET = "smtp_account"
 #: and a mailbox connected today may send 20 on its first day. A new domain
 #: with no sending history is exactly what receivers treat as suspicious, so
 #: this number trades deliverability for volume; it is not a safety limit.
-WARMUP_DAILY_CAP = 20
+WARMUP_DAILY_CAP = 50  # 2026-12-21: 50/day from day one (was a flat 20, 2026-12-15)
 #: Days a mailbox counts as warming up. Day 1 is the day it was added.
 WARMUP_DAYS = 28
 
