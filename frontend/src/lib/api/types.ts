@@ -354,6 +354,10 @@ export interface LeadOut {
   email: string | null;
   phone: string | null;
   status: LeadStatus;
+  /** "bulk_import" for a CSV-uploaded lead (ApproveLeadButton reads this).
+   *  Optional here only because several existing test fixtures build a
+   *  LeadOut literal without it; the API always returns it. */
+  source?: string;
   enrichment_json: Record<string, unknown> | null;
   whatsapp_opted_in?: boolean;
   /** Feature Group 1 — 0-100, null when never scored. */

@@ -367,6 +367,45 @@ def test_setting_the_same_status_is_a_no_op_not_an_error(world, db_session):
         "unchanged"
 
 
+def test_a_bulk_imported_lead_can_be_manually_verified_through_the_connector(
+        world, db_session):
+    """docs/features/bulk-import-manual-verify.md: the one new move
+    set_lead_status gains, through the same lead_status.set_status every
+    other caller shares -- EMAIL_FOUND -> DROPPED was the only option before
+    this (see the disallowed-move test below, same shape with "verified")."""
+    lead = m.Lead(strategy_id=world.mine.strategy.id, source="bulk_import",
+                  email="imported@example.com", status=m.LeadStatus.EMAIL_FOUND)
+    db_session.add(lead)
+    db_session.commit()
+
+    out = data(call_tool(world.me, "set_lead_status",
+                         {"lead_id": str(lead.id), "status": "verified"}, scope=WRITE))
+
+    assert out["moved"] is True
+    assert (out["previous_status"], out["status"]) == ("email_found", "verified")
+    db_session.expire_all()
+    assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.VERIFIED
+
+
+def test_a_sourced_leads_email_found_cannot_be_force_verified_the_same_way(
+        world, db_session):
+    """The allowance is keyed on Lead.source, not status: an identical
+    EMAIL_FOUND lead from the strategy's own sourcing pipeline gets none of
+    it -- GAP-LV-16/17's title and geography gates stand for that lead."""
+    lead = m.Lead(strategy_id=world.mine.strategy.id, source="apollo",
+                  email="sourced@example.com", status=m.LeadStatus.EMAIL_FOUND)
+    db_session.add(lead)
+    db_session.commit()
+
+    text = error_text(call_tool(world.me, "set_lead_status",
+                                {"lead_id": str(lead.id), "status": "verified"},
+                                scope=WRITE))
+
+    assert "cannot move a lead from email_found to verified" in text
+    db_session.expire_all()
+    assert db_session.get(m.Lead, lead.id).status is m.LeadStatus.EMAIL_FOUND
+
+
 def test_a_disallowed_move_is_refused_audited_and_changes_nothing(world, db_session):
     lead = world.mine.leads[0]
     text = error_text(call_tool(world.me, "set_lead_status",

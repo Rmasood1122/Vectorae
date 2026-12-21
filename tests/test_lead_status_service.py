@@ -77,6 +77,45 @@ class TestTransitionTable:
                 assert isinstance(target, LeadStatus), (current, target)
 
 
+class TestBulkImportManualVerify:
+    """docs/features/bulk-import-manual-verify.md. `can_move`/
+    ALLOWED_TRANSITIONS is untouched by this feature -- only `set_status`
+    consults the extra rule -- so these assert on `set_status` and on the
+    predicate itself, not on `can_move`."""
+
+    @pytest.mark.parametrize("status", [LeadStatus.SOURCED, LeadStatus.ENRICHED,
+                                        LeadStatus.EMAIL_FOUND, LeadStatus.FLAGGED])
+    def test_a_bulk_imported_lead_may_be_declared_verified_from_any_pre_verified_status(
+            self, status) -> None:
+        lead = _FakeLead(status, source="bulk_import")
+        assert lead_status.bulk_import_manual_verify_allowed(lead, LeadStatus.VERIFIED)
+
+    @pytest.mark.parametrize("status", [LeadStatus.SOURCED, LeadStatus.ENRICHED,
+                                        LeadStatus.EMAIL_FOUND, LeadStatus.FLAGGED])
+    def test_a_non_bulk_imported_lead_gets_no_extra_allowance(self, status) -> None:
+        for source in ("apollo", "manual", "dataset", None):
+            lead = _FakeLead(status, source=source)
+            assert not lead_status.bulk_import_manual_verify_allowed(lead, LeadStatus.VERIFIED)
+
+    @pytest.mark.parametrize("status", [LeadStatus.DROPPED, LeadStatus.VERIFIED,
+                                        LeadStatus.CONTACTED])
+    def test_a_bulk_imported_lead_outside_the_eligible_statuses_is_not_covered(
+            self, status) -> None:
+        lead = _FakeLead(status, source="bulk_import")
+        assert not lead_status.bulk_import_manual_verify_allowed(lead, LeadStatus.VERIFIED)
+
+    def test_the_predicate_only_ever_targets_verified(self) -> None:
+        lead = _FakeLead(LeadStatus.EMAIL_FOUND, source="bulk_import")
+        assert not lead_status.bulk_import_manual_verify_allowed(lead, LeadStatus.DROPPED)
+
+    def test_a_status_only_double_with_no_source_attribute_is_never_eligible(self) -> None:
+        """Existing TestSetStatus doubles never set .source; this must not
+        raise AttributeError for them (getattr default)."""
+        lead = _FakeLead(LeadStatus.EMAIL_FOUND)
+        assert not hasattr(lead, "source")
+        assert not lead_status.bulk_import_manual_verify_allowed(lead, LeadStatus.VERIFIED)
+
+
 class TestSetStatus:
     def test_a_disallowed_move_raises_and_changes_nothing(self) -> None:
         lead = _FakeLead(LeadStatus.DROPPED)
@@ -120,6 +159,26 @@ class TestSetStatus:
         lead_status.set_status(session, lead, LeadStatus.DROPPED, commit=True)
         assert session.commits == 1
 
+    def test_a_bulk_imported_lead_can_be_manually_verified_from_email_found(
+            self, monkeypatch) -> None:
+        """The gap this feature closes: EMAIL_FOUND -> DROPPED was the only
+        move before this (TestTransitionTable above), so this would have
+        raised InvalidTransition without bulk_import_manual_verify_allowed."""
+        lead = _FakeLead(LeadStatus.EMAIL_FOUND, source="bulk_import")
+        _spy_on_stop_for_status(monkeypatch)
+        moved = lead_status.set_status(_NoopSession(), lead, LeadStatus.VERIFIED, commit=False)
+        assert moved is True
+        assert lead.status is LeadStatus.VERIFIED
+
+    @pytest.mark.parametrize("status", [LeadStatus.SOURCED, LeadStatus.ENRICHED,
+                                        LeadStatus.EMAIL_FOUND])
+    def test_a_non_bulk_imported_lead_still_cannot_be_manually_verified(
+            self, status) -> None:
+        lead = _FakeLead(status, source="apollo")
+        with pytest.raises(lead_status.InvalidTransition):
+            lead_status.set_status(_NoopSession(), lead, LeadStatus.VERIFIED)
+        assert lead.status is status
+
 
 # --------------------------------------------------------------------------
 # Doubles. The rules under test are pure except for the stop_for_status call,
@@ -127,10 +186,18 @@ class TestSetStatus:
 # that matters (that stop_for_status is called, once, with commit=False).
 # --------------------------------------------------------------------------
 
+#: Means "no .source attribute at all", distinct from source=None, so a
+#: double built with no source kwarg behaves exactly like a real ORM Lead
+#: object that was never given one -- not like one explicitly set to None.
+_NO_SOURCE = object()
+
+
 class _FakeLead:
-    def __init__(self, status: LeadStatus) -> None:
+    def __init__(self, status: LeadStatus, *, source: object = _NO_SOURCE) -> None:
         self.status = status
         self.id = "11111111-1111-1111-1111-111111111111"
+        if source is not _NO_SOURCE:
+            self.source = source
 
 
 class _NoopSession:
