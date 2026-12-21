@@ -47,3 +47,15 @@ Paste the Cloudflare API token into **Password**. Other presets set STARTTLS.
 
 Tests: `frontend/src/tests/smtpTlsSelector.test.tsx`. Not verified against a
 live Cloudflare account (R-S2).
+
+## Reply inbox (IMAP), 2026-12-21, branch `claude/smtp-imap-fields`
+
+Replies and bounces are read over IMAP from a mailbox the user names. Cloudflare
+Email Service has no IMAP access, so the Cloudflare preset leaves the reply
+inbox blank. The form has **Reply inbox host (IMAP, optional)** and **Reply
+inbox port** (default 993). A blank host is sent as absent. Gmail, Yahoo and
+Zoho presets fill their IMAP host. Test: `frontend/src/tests/smtpImapFields.test.tsx`.
+
+Not verified against a live mailbox (R-S2). Routing replies from
+`market.toplinesmedia.com` to a readable inbox depends on DNS and Cloudflare
+Email Routing settings that have not been checked from here.
