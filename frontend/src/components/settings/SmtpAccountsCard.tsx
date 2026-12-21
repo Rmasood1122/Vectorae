@@ -27,11 +27,14 @@ const MAX = 50;
  *  Cloudflare Email Service needs implicit TLS on 465 and the username
  *  `api_token`, with the Cloudflare API token as the password
  *  (app/services/cloudflare_smtp.py). Other providers keep STARTTLS on 587. */
-const SMTP_PRESETS: Record<string, { host: string; port: number; use_tls?: boolean; username?: string }> = {
-  "Gmail (App Password)": { host: "smtp.gmail.com", port: 587 },
+const SMTP_PRESETS: Record<
+  string,
+  { host: string; port: number; use_tls?: boolean; username?: string; imap_host?: string }
+> = {
+  "Gmail (App Password)": { host: "smtp.gmail.com", port: 587, imap_host: "imap.gmail.com" },
   "Outlook / Office 365": { host: "smtp.office365.com", port: 587 },
-  "Yahoo Mail": { host: "smtp.mail.yahoo.com", port: 587 },
-  "Zoho Mail": { host: "smtp.zoho.com", port: 587 },
+  "Yahoo Mail": { host: "smtp.mail.yahoo.com", port: 587, imap_host: "imap.mail.yahoo.com" },
+  "Zoho Mail": { host: "smtp.zoho.com", port: 587, imap_host: "imap.zoho.com" },
   "Cloudflare Email (API token)": {
     host: "smtp.mx.cloudflare.net", port: 465, use_tls: false, username: "api_token",
   },
@@ -47,6 +50,7 @@ const BLANK: CreateSmtpAccountPayload = {
   smtp_password: "",
   use_tls: true,
   daily_limit: 25,
+  imap_port: 993,
 };
 
 function AddAccountForm({ onDone }: { onDone: () => void }) {
@@ -75,6 +79,7 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
         smtp_port: p.port,
         use_tls: p.use_tls ?? true,
         ...(p.username ? { smtp_username: p.username } : {}),
+        imap_host: p.imap_host ?? "",
       }));
     }
   }
@@ -89,7 +94,9 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
       toast("Fill in all required fields", "error");
       return;
     }
-    create.mutate(form);
+    // A blank reply-inbox host is sent as absent, not as an empty string.
+    const imap = (form.imap_host ?? "").trim();
+    create.mutate({ ...form, imap_host: imap || undefined });
   }
 
   return (
@@ -156,6 +163,24 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
             type="number"
             value={form.smtp_port}
             onChange={(e) => field("smtp_port", parseInt(e.target.value, 10) || 587)}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="imap_host">Reply inbox host (IMAP, optional)</Label>
+          <Input
+            id="imap_host"
+            placeholder="imap.zoho.com"
+            value={form.imap_host ?? ""}
+            onChange={(e) => field("imap_host", e.target.value)}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="imap_port">Reply inbox port</Label>
+          <Input
+            id="imap_port"
+            type="number"
+            value={form.imap_port ?? 993}
+            onChange={(e) => field("imap_port", parseInt(e.target.value, 10) || 993)}
           />
         </div>
         <div className="space-y-1">

@@ -24,6 +24,9 @@ export interface CreateSmtpAccountPayload {
   smtp_password: string;
   use_tls?: boolean;
   daily_limit?: number;
+  /** Where replies and bounces are read (IMAP). Optional; blank = not read. */
+  imap_host?: string;
+  imap_port?: number;
 }
 
 /** Active mailboxes only by default, which is what the send path picks from.
