@@ -1034,6 +1034,15 @@ def _get_monthly_charged_amount(db: Session, user_id: uuid.UUID, now: datetime) 
 
 
 def _charge_one(db: Session, meeting: BillableMeeting, now: datetime) -> str:
+    from app.services import billing_hold  # noqa: PLC0415 -- avoids an import cycle
+
+    # An administrator stopped charging this account (docs/features/billing-hold.md).
+    # The row is LEFT `pending`, never waived: the charge is deferred until the
+    # hold is released, and waiving would lose it for good because this sweep
+    # only ever selects `pending` rows.
+    if billing_hold.is_on_hold(db, meeting.user_id, now=now):
+        return "held_by_admin"
+
     lead = db.get(Lead, meeting.lead_id) if meeting.lead_id else None
     if lead is None or lead.status not in _BOOKED_OR_LATER:
         meeting.status = "waived"

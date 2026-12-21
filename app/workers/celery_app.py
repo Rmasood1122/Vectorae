@@ -532,6 +532,13 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.billing_tasks.send_renewal_notices",
         "schedule": crontab(hour=15, minute=10),
     },
+    # Billing holds: close the free window once it has passed
+    # (docs/features/billing-hold.md). Hourly -- the window is days wide, so
+    # the hour it is noticed does not matter, and a missed run catches up.
+    "expire-billing-holds": {
+        "task": "app.workers.billing_tasks.expire_billing_holds",
+        "schedule": crontab(minute=20),
+    },
     # Feature A2: chain newly recorded audit events, every burst.
     "seal-audit-trails": {
         "task": "app.workers.audit_tasks.seal_audit_trails",

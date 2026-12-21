@@ -137,6 +137,12 @@ DELETED: frozenset[str] = frozenset({
     # Automatic dialler claims (docs/features/auto-dialler.md): ids and a
     # status, no phone or address.
     "auto_dial_claims",
+    # Billing holds (docs/features/billing-hold.md). DELETED, not KEEP_BILLING:
+    # this is an administrative decision about the money, not the money. What
+    # must outlive the account -- that charging was stopped, by whom and when --
+    # is the append-only security_audit_events row, which is KEEP_SCRUBBED, and
+    # the invoices themselves are kept by billing_subscriptions / billable_meetings.
+    "billing_holds",
     # Connector consent records (docs/features/mcp-connector.md); the
     # sessions they started are auth_sessions rows, deleted above.
     "oauth_authorization_codes",

@@ -165,6 +165,127 @@ async def unsuspend_user(
 
 
 # ---------------------------------------------------------------------------
+# Billing holds: stop charging one account, keep it working
+# (docs/features/billing-hold.md)
+# ---------------------------------------------------------------------------
+
+
+class BillingHoldRequest(BaseModel):
+    """Placing a hold. `days` defaults to the founder's month."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+    days: int = Field(default=30, ge=1, le=365)
+    on_expiry: str = Field(default="notify", pattern="^(notify|suspend)$")
+
+
+class BillingHoldReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="", max_length=500)
+
+
+def _hold_refusal(exc: Exception, status: int) -> HTTPException:
+    """A plain sentence, like the suspend routes beside this one.
+
+    Deliberately NOT a machine-readable `{"error": ...}` code: ERRORS.md is at
+    its hard 200-line budget, and R-C7 requires a new code to be registered in
+    the same PR, which cannot be done without the prune PR that file needs.
+    The status carries the distinction the caller branches on (409 already
+    held, 404 not held, 422 a bad body). Reported in the spec's open list.
+    """
+    return HTTPException(status_code=status,
+                         detail=getattr(exc, "message", str(exc)))
+
+
+@router.post("/users/{user_id}/billing-hold")
+def place_billing_hold(
+    user_id: str,
+    body: BillingHoldRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Stop charging this account while it keeps working for `days`.
+
+    This is NOT a suspension: sign-in and every feature stay as they are. For a
+    Stripe-backed plan it pauses collection (`behavior=void`), so no invoice is
+    raised and the subscription stays active. If Stripe refuses, the hold is
+    still placed -- access is already free -- but the answer carries
+    `still_charging: true` and the card is STILL being debited.
+    """
+    from app.services import billing_hold  # noqa: PLC0415
+
+    try:
+        return billing_hold.place(
+            db, user_id, admin, reason=body.reason, days=body.days,
+            on_expiry=body.on_expiry, request=request)
+    except billing_hold.UnknownAccount:
+        raise HTTPException(status_code=404, detail="User not found") from None
+    except billing_hold.AlreadyHeld as exc:
+        raise _hold_refusal(exc, 409) from None
+    except (billing_hold.InvalidExpiryAction, billing_hold.InvalidWindow,
+            billing_hold.ReasonRequired) as exc:
+        raise _hold_refusal(exc, 422) from None
+
+
+@router.delete("/users/{user_id}/billing-hold")
+def release_billing_hold(
+    user_id: str,
+    request: Request,
+    body: BillingHoldReleaseRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """Lift the hold and let Stripe collect again. Any pay-per-meeting charge
+    deferred while it stood is still pending, so the next sweep charges it."""
+    from app.services import billing_hold  # noqa: PLC0415
+
+    try:
+        return billing_hold.release(
+            db, user_id, admin, reason=(body.reason if body else ""), request=request)
+    except billing_hold.UnknownAccount:
+        raise HTTPException(status_code=404, detail="User not found") from None
+    except billing_hold.NoHold as exc:
+        raise _hold_refusal(exc, 404) from None
+
+
+@router.get("/users/{user_id}/billing-hold")
+def get_billing_hold(
+    user_id: str,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """The account's live hold, or `{"on_hold": false}`. An EXPIRED hold is
+    still returned: the window closing does not release it."""
+    from app.services import billing_hold  # noqa: PLC0415
+
+    try:
+        hold = billing_hold.active_hold(db, billing_hold._account(db, user_id).id)
+    except billing_hold.UnknownAccount:
+        raise HTTPException(status_code=404, detail="User not found") from None
+    if hold is None:
+        return {"on_hold": False, "user_id": user_id}
+    return {
+        "on_hold": True,
+        "charging_stopped": billing_hold.is_on_hold(db, hold.user_id),
+        "user_id": str(hold.user_id),
+        "hold_id": str(hold.id),
+        "reason": hold.reason,
+        "access_until": billing_hold._aware(hold.access_until).isoformat(),
+        "on_expiry": hold.on_expiry,
+        "expired_at": (billing_hold._aware(hold.expired_at).isoformat()
+                       if hold.expired_at else None),
+        "stripe_paused": bool(hold.stripe_paused),
+        "still_charging": bool(hold.stripe_error) and not hold.stripe_paused,
+        "stripe_error": hold.stripe_error,
+        "placed_by_user_id": (str(hold.placed_by_user_id)
+                              if hold.placed_by_user_id else None),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Cold-calling access for one named Growth account
 # (docs/features/cold-calling-access.md)
 # ---------------------------------------------------------------------------
