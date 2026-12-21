@@ -23,11 +23,18 @@ import { useToast } from "@/components/ui/toast";
 
 const MAX = 50;
 
-const SMTP_PRESETS: Record<string, { host: string; port: number }> = {
+/** `use_tls: false` = implicit TLS (SMTP_SSL, usually port 465); true = STARTTLS.
+ *  Cloudflare Email Service needs implicit TLS on 465 and the username
+ *  `api_token`, with the Cloudflare API token as the password
+ *  (app/services/cloudflare_smtp.py). Other providers keep STARTTLS on 587. */
+const SMTP_PRESETS: Record<string, { host: string; port: number; use_tls?: boolean; username?: string }> = {
   "Gmail (App Password)": { host: "smtp.gmail.com", port: 587 },
   "Outlook / Office 365": { host: "smtp.office365.com", port: 587 },
   "Yahoo Mail": { host: "smtp.mail.yahoo.com", port: 587 },
   "Zoho Mail": { host: "smtp.zoho.com", port: 587 },
+  "Cloudflare Email (API token)": {
+    host: "smtp.mx.cloudflare.net", port: 465, use_tls: false, username: "api_token",
+  },
   "Custom": { host: "", port: 587 },
 };
 
@@ -61,7 +68,15 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
   function applyPreset(name: string) {
     setPreset(name);
     const p = SMTP_PRESETS[name];
-    if (p) setForm((f) => ({ ...f, smtp_host: p.host, smtp_port: p.port }));
+    if (p) {
+      setForm((f) => ({
+        ...f,
+        smtp_host: p.host,
+        smtp_port: p.port,
+        use_tls: p.use_tls ?? true,
+        ...(p.username ? { smtp_username: p.username } : {}),
+      }));
+    }
   }
 
   function field(key: keyof CreateSmtpAccountPayload, value: string | number | boolean) {
@@ -142,6 +157,18 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
             value={form.smtp_port}
             onChange={(e) => field("smtp_port", parseInt(e.target.value, 10) || 587)}
           />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="smtp_tls">Encryption</Label>
+          <select
+            id="smtp_tls"
+            className="h-9 w-full rounded border border-border bg-background px-2 text-sm"
+            value={form.use_tls ? "starttls" : "implicit"}
+            onChange={(e) => field("use_tls", e.target.value === "starttls")}
+          >
+            <option value="starttls">STARTTLS (usually port 587)</option>
+            <option value="implicit">Implicit TLS / SSL (usually port 465)</option>
+          </select>
         </div>
         <div className="space-y-1">
           <Label htmlFor="smtp_username">SMTP username *</Label>
