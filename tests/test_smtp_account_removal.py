@@ -218,7 +218,10 @@ class TestARemovedMailboxCannotComeBack:
         assert _row(db_session, removed.id).smtp_password_ciphertext is None
 
     def test_no_other_field_can_be_patched_either(self, client, db_session, removed):
-        self._refused(client.patch(f"/smtp-accounts/{removed.id}", json={"daily_limit": 99}))
+        # 40, not 99: the per-mailbox limit is bounded at 50 (2026-12-21), so 99
+        # is now refused as a validation error before the removal check runs.
+        # 40 is still a different value from the stored 25, which is what matters.
+        self._refused(client.patch(f"/smtp-accounts/{removed.id}", json={"daily_limit": 40}))
         assert _row(db_session, removed.id).daily_limit == 25
 
     def test_it_cannot_be_tested_and_is_never_dialled(self, client, removed, no_socket):

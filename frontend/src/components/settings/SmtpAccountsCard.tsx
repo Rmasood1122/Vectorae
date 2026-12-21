@@ -197,14 +197,14 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
           )}
         </div>
         <div className="space-y-1">
-          <Label htmlFor="daily_limit">Sends per day (max 25)</Label>
+          <Label htmlFor="daily_limit">Sends per day (max 50)</Label>
           <Input
             id="daily_limit"
             type="number"
             min={1}
-            max={25}
+            max={50}
             value={form.daily_limit}
-            onChange={(e) => field("daily_limit", Math.min(25, parseInt(e.target.value, 10) || 25))}
+            onChange={(e) => field("daily_limit", Math.min(50, parseInt(e.target.value, 10) || 25))}
           />
         </div>
       </div>
