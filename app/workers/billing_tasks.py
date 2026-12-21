@@ -51,3 +51,24 @@ def send_renewal_notices() -> dict:
         return result
     finally:
         session.close()
+
+
+@celery_app.task(name="app.workers.billing_tasks.expire_billing_holds")
+def expire_billing_holds() -> dict:
+    """Close billing holds whose free window has passed
+    (docs/features/billing-hold.md).
+
+    Hourly, not per burst: the window is measured in days, so the hour it is
+    noticed does not matter. It does NOT resume charging -- a hold stays paused
+    in Stripe until a person releases it, because collecting from an account
+    that has not paid is a decision, not a sweep's.
+    """
+    from app.services import billing_hold  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        result = billing_hold.expire_due(session)
+        logger.info("billing hold expiry sweep: %s", result)
+        return result
+    finally:
+        session.close()

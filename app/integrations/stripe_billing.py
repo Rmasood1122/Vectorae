@@ -255,6 +255,32 @@ def cancel_subscription_now(subscription_id: str) -> dict:
     return _request("DELETE", f"/v1/subscriptions/{subscription_id}")
 
 
+def pause_collection(subscription_id: str) -> dict:
+    """Stop invoicing a subscription WITHOUT cancelling it
+    (docs/features/billing-hold.md).
+
+    `behavior=void` is the one that fits a billing hold: Stripe raises no
+    invoice for the paused periods and voids any it would have raised, while
+    the subscription stays `active` -- so the account keeps its plan and keeps
+    working. `keep_as_draft` or `mark_uncollectible` would leave invoices to
+    settle later, which is a debt, not a hold; cancelling would take the plan
+    away, which is a suspension.
+    """
+    return _request("POST", f"/v1/subscriptions/{subscription_id}",
+                    {"pause_collection": {"behavior": "void"}})
+
+
+def resume_collection(subscription_id: str) -> dict:
+    """Undo pause_collection and let Stripe invoice this subscription again.
+
+    Stripe clears the pause when the field is sent EMPTY, which `_form`
+    renders as `pause_collection=` -- not as an omitted key, which would mean
+    "leave it as it is".
+    """
+    return _request("POST", f"/v1/subscriptions/{subscription_id}",
+                    {"pause_collection": ""})
+
+
 def charge_meeting(*, customer_id: str, amount_cents: int, currency: str,
                    description: str, meeting_id: str) -> dict:
     """One invoice for one meeting: invoice item -> invoice -> finalize.

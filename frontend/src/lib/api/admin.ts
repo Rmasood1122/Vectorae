@@ -40,6 +40,9 @@ export interface AdminUser {
   declared_country: string | null;
   company_name: string | null;
   company_country: string | null;
+  /** The account's live billing hold, or null (docs/features/billing-hold.md).
+   *  Returned on the row so the Billing column needs no query per user. */
+  billing_hold?: BillingHoldSummary | null;
   /** Whether the address is verified, and when the one-time onboarding email
    *  went out (null: never). docs/features/onboarding-email.md */
   email_verified?: boolean;
@@ -54,6 +57,46 @@ export interface AdminUser {
 /** The answer to Allow calling / Revoke calling. `changed` is false when the
  *  account was already in that state. A plan that is not Growth is refused
  *  with 409 `cold_calling_plan_not_eligible` and the server's own sentence. */
+/** An account's live billing hold, as Admin > Users returns it on each row
+ *  (docs/features/billing-hold.md). A hold stops the CHARGING; it never
+ *  suspends the account, which is why `is_suspended` is a separate column. */
+export interface BillingHoldSummary {
+  hold_id: string;
+  reason: string;
+  /** ISO. While now <= this, the account works and is not charged. */
+  access_until: string;
+  on_expiry: "notify" | "suspend";
+  charging_stopped: boolean;
+  expired: boolean;
+  stripe_paused: boolean;
+  /** TRUE = Stripe refused the pause, so the card is STILL being debited.
+   *  This must be shown; a hold that failed to pause is not a stopped payment. */
+  still_charging: boolean;
+  stripe_error: string | null;
+}
+
+/** The answer to placing a hold. `still_charging` carries the same warning. */
+export interface BillingHoldResult {
+  status: "held";
+  user_id: string;
+  hold_id: string;
+  access_until: string;
+  on_expiry: "notify" | "suspend";
+  stripe_paused: boolean;
+  still_charging: boolean;
+  stripe_error: string | null;
+}
+
+export interface BillingHoldReleaseResult {
+  status: "released";
+  user_id: string;
+  hold_id: string;
+  stripe_resumed: boolean;
+  stripe_error: string | null;
+  /** TRUE = Stripe refused to resume, so the customer is NOT being charged yet. */
+  still_paused: boolean;
+}
+
 export interface ColdCallingResult {
   status: "allowed" | "revoked";
   user_id: string;
@@ -316,6 +359,24 @@ export const adminApi = {
 
   unsuspendUser: async (userId: string) =>
     apiClient.post(`/admin/users/${userId}/unsuspend`),
+
+  /** Stops charging one account while it KEEPS WORKING for `days`
+   *  (docs/features/billing-hold.md). Not a suspension: sign-in and every
+   *  feature stay as they are. Refused with 409 when a live hold already
+   *  exists; the server's own sentence is the error message. */
+  placeBillingHold: async (
+    userId: string,
+    body: { reason: string; days?: number; on_expiry?: "notify" | "suspend" },
+  ) => apiClient.post<BillingHoldResult>(`/admin/users/${userId}/billing-hold`, body),
+
+  /** Lifts the hold so Stripe collects again. Any pay-per-meeting charge
+   *  deferred while it stood is still pending and charges on the next sweep. */
+  releaseBillingHold: async (userId: string, reason = "") =>
+    apiClient.delete<BillingHoldReleaseResult>(
+      `/admin/users/${userId}/billing-hold`, { body: { reason } }),
+
+  getBillingHold: async (userId: string) =>
+    apiClient.get(`/admin/users/${userId}/billing-hold`),
 
   /** Allows the phone channel for one Growth account. An entitlement only:
    *  it places no call and switches nothing on. */

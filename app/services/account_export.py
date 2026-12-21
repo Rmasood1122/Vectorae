@@ -68,6 +68,11 @@ OWNERSHIP: dict[str, list[str]] = {
     "oauth_authorization_codes": ["user_id"],
     "billable_meetings": ["user_id"],
     "billing_renewal_notices": ["user_id"],        # auto-renewal notices sent
+    # When an administrator stopped charging this account and why
+    # (docs/features/billing-hold.md). Exported: it is this customer's own
+    # billing history. `placed_by_user_id` / `released_by_user_id` name a
+    # member of staff, not the customer, so they are not an owner column.
+    "billing_holds": ["user_id"],
     "billing_subscriptions": ["user_id"],
     "calendar_availability": ["user_id"],
     "calendar_booking_pages": ["user_id"],

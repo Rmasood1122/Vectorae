@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { adminApi, type AdminEmailResult, type ColdCallingResult } from "@/lib/api/admin";
+import { BillingHoldCell, type PlaceArgs } from "@/components/admin/BillingHoldCell";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -70,6 +71,32 @@ export default function AdminUsersPage() {
     },
   });
 
+  // docs/features/billing-hold.md: stops the CHARGING, never the account.
+  // A 409 (already held) or 404 (not held) arrives as the server's sentence.
+  const holdMutation = useMutation({
+    mutationFn: ({ id, args }: { id: string; args: PlaceArgs | null }) =>
+      args ? adminApi.placeBillingHold(id, args) : adminApi.releaseBillingHold(id),
+    onSuccess: (result: any) => {
+      qc.invalidateQueries({ queryKey: ["admin", "users"] });
+      if (result?.still_charging) {
+        // Never a success toast here: the card is still being debited.
+        toast.error(
+          "Hold placed, but Stripe did not accept the pause - this card is "
+          + "still being charged.");
+      } else if (result?.still_paused) {
+        toast.error(
+          "Hold released, but Stripe did not resume collection - this account "
+          + "is not being charged yet.");
+      } else {
+        toast.success(result?.status === "released"
+          ? "Payment resumed" : "Payment stopped; the account keeps working");
+      }
+    },
+    onError: (err: unknown) =>
+      toast.error((err instanceof Error && err.message)
+        || "The request failed. Nothing was changed."),
+  });
+
   const filtered = users.filter((u: any) =>
     !search || u.email.toLowerCase().includes(search.toLowerCase())
   );
@@ -97,6 +124,7 @@ export default function AdminUsersPage() {
               <TableHead>Email verified</TableHead>
               <TableHead>Onboarding email</TableHead>
               <TableHead>Calling</TableHead>
+              <TableHead>Billing</TableHead>
               <TableHead className="text-right">Strategies</TableHead>
               <TableHead className="text-right">Active Campaigns</TableHead>
               <TableHead>Signed up from</TableHead>
@@ -180,6 +208,14 @@ export default function AdminUsersPage() {
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
+                </TableCell>
+                <TableCell>
+                  <BillingHoldCell
+                    hold={user.billing_hold}
+                    busy={holdMutation.isPending}
+                    onPlace={(args) => holdMutation.mutate({ id: user.id, args })}
+                    onRelease={() => holdMutation.mutate({ id: user.id, args: null })}
+                  />
                 </TableCell>
                 <TableCell className="text-right">{user.strategy_count}</TableCell>
                 <TableCell className="text-right">{user.active_campaign_count}</TableCell>

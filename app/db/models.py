@@ -4667,6 +4667,69 @@ class BillingRenewalNotice(TimestampMixin, Base):
     )
 
 
+class BillingHold(TimestampMixin, Base):
+    """One administrator's decision to stop charging an account for a while
+    while it keeps working (migration 0142, docs/features/billing-hold.md).
+
+    NOT `users.is_suspended`, which blocks sign-in (`app/api/deps.py`
+    require_admin): a hold deliberately leaves access alone, so the customer
+    keeps working unpaid until `access_until`.
+
+    One LIVE hold per account is enforced by the partial unique index
+    `uq_billing_hold_live` (released_at IS NULL); released holds stay, because
+    this is a money record. `stripe_paused` says whether Stripe accepted
+    `pause_collection` -- when it is False and `stripe_error` is set, the card
+    is STILL being charged and a person has to act.
+
+    LIFECYCLE
+      live       released_at and expired_at both NULL, access_until in the future
+      expired    the sweep saw access_until pass (expired_at); `on_expiry`
+                 decided whether the account was also suspended
+      released   an administrator lifted it (released_at), charging resumes
+    """
+
+    __tablename__ = "billing_holds"
+    __table_args__ = (
+        Index("ix_billing_holds_user_id", "user_id"),
+        Index("uq_billing_hold_live", "user_id", unique=True,
+              sqlite_where=text("released_at IS NULL"),
+              postgresql_where=text("released_at IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    # CASCADE, not the RESTRICT of BillingSubscription/BillableMeeting: those
+    # hold the money that must survive an erasure (decision E1), while a hold
+    # is a decision ABOUT it whose durable record is the append-only
+    # security_audit_events row, which outlives the account by design.
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # SET NULL: a member of staff may be erased; the row must survive them.
+    placed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reason: Mapped[str] = mapped_column(String(500))
+    access_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # notify | suspend -- what happens when access_until passes.
+    on_expiry: Mapped[str] = mapped_column(
+        String(20), default="notify", server_default=text("'notify'"), nullable=False
+    )
+    stripe_paused: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    stripe_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    expired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    released_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    released_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    release_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
 class BillableMeeting(TimestampMixin, Base):
     """One booked meeting a pay-per-meeting account owes for (migration 0040).
 

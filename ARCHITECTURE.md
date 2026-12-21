@@ -125,7 +125,7 @@ flowchart TD
 | Call sheet | `call_sheet_runs`, `call_sheet_items` | Migration `0126_call_sheet`; both `owner_id → users.id ON DELETE CASCADE`. Unique `(owner_id, run_date)` on runs is the daily job's only lock; unique `(owner_id, lead_id)` on items is "each lead once". Neither stores a phone, an address or a name (`docs/features/daily-call-sheet.md`). |
 | Compliance | `suppression_list`, `consent_events`, `whatsapp_optins`, `linkedin_consents`, `compliance_rules`, `compliance_audit_log` | Guard tests sealed in `evals/compliance_testset.yaml`. |
 | Learning | `outcomes`, `playbook_scores`, `attribution_entries`, `subject_line_patterns` | F-DB-01: `playbook_scores` owner column history in FINDINGS_REGISTER. |
-| Money | `billing_subscriptions`, `campaign_costs`, `api_usage`, `spend_caps`, `credit_transaction_log` | Per-plan daily AI cap (DECISIONS P0-5-CAPS). |
+| Money | `billing_subscriptions`, `billing_holds`, `campaign_costs`, `api_usage`, `spend_caps`, `credit_transaction_log` | Per-plan daily AI cap (DECISIONS P0-5-CAPS). `billing_holds`: an administrator stopped charging one account while it keeps working (docs/features/billing-hold.md); one live row per account, owner FK CASCADE because the durable record is the audit event. |
 | Audit | `security_audit_events`, `activity_audit_events`, `account_security_events`, `processed_webhooks` | MCP writes audited as `action="mcp.<tool>"`. |
 | Help AI | `help_chunks` (pgvector halfvec + HNSW), `chat_sessions`, `support_tickets` | Migration 0094. |
 

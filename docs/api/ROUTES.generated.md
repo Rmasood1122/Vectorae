@@ -82,6 +82,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/admin/tutorials/{slug}/unpublish` | admin | `app.api.admin` | `admin_unpublish_tutorial` |
 | GET | `/admin/users` | admin | `app.api.admin` | `list_users` |
 | GET | `/admin/users/{user_id}` | admin | `app.api.admin` | `get_user_detail` |
+| DELETE | `/admin/users/{user_id}/billing-hold` | admin | `app.api.admin` | `release_billing_hold` |
+| GET | `/admin/users/{user_id}/billing-hold` | admin | `app.api.admin` | `get_billing_hold` |
+| POST | `/admin/users/{user_id}/billing-hold` | admin | `app.api.admin` | `place_billing_hold` |
 | POST | `/admin/users/{user_id}/cold-calling/allow` | admin | `app.api.admin` | `allow_cold_calling` |
 | POST | `/admin/users/{user_id}/cold-calling/revoke` | admin | `app.api.admin` | `revoke_cold_calling` |
 | POST | `/admin/users/{user_id}/onboarding-email` | admin | `app.api.admin` | `send_onboarding_email` |
