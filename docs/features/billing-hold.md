@@ -2,8 +2,8 @@
 
 Status: built 2026-12-21. **Not merged, not deployed.** Backend on
 `claude/billing-hold-admin`; the Admin > Users screen on
-`claude/billing-hold-ui`, stacked on it. The connector tools are the third
-branch and are **not built yet**.
+`claude/billing-hold-ui`, stacked on it. There is **no connector tool and will
+not be one** without a scope decision first — see the open list.
 
 Migration `0142_billing_hold`. Spec and code ship together (R-C6).
 
@@ -154,8 +154,19 @@ lint warning.
 
 ## Open, reported not fixed (R-C1)
 
-- **No connector tool yet** — the third branch. Adding one touches five guarded
-  places (M-59), including both copies of the skill reference.
+- **There is deliberately NO connector tool, by founder decision 2026-12-21.**
+  Not pending, not a missing third branch — **do not build one.** A billing hold
+  is an administrator acting on ANOTHER account, and the connector has no admin
+  surface at all: `app/mcp/scopes.py` grants `leadpilot:read` and
+  `leadpilot:write` only, both owner-scoped (DECISIONS CONN-WORKSPACE, M-5), and
+  a grep of `app/mcp/` for `is_admin` / `require_admin` returns nothing. A
+  hold tool on `leadpilot:write` would therefore be the connector's first
+  admin-privileged tool, reachable by any token a customer has issued to an MCP
+  client — which is exactly what `app/api/deps.py` (require_admin) refuses API
+  keys for in its own words ("a key pasted into a Zap must not be able to
+  suspend users or read secrets"). Doing it safely needs a new `leadpilot:admin`
+  scope, which is a DECISIONS change under CONN-AS, and the founder declined it.
+  Reopening this needs that decision first, not a feature task.
 - **The screen has no confirmation step.** Stop payment applies on submit; there
   is no second "are you sure", unlike `ConfirmDialog` elsewhere. Releasing has
   none either. Both are reversible, which is why it was left, but a misclick on
