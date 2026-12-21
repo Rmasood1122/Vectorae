@@ -9,6 +9,7 @@ import { ApiError } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ClearStalledSearch } from "@/components/pipeline/ClearStalledSearch";
+import { VerifyImportedLeads } from "@/components/strategy/VerifyImportedLeads";
 
 /** GAP-UI-01. Both recovery routes existed with NO button and no connector
  *  tool, so a pipeline that stalled could not be restarted from the product.
@@ -108,6 +109,9 @@ export function LeadRecoveryCard({ strategyId }: { strategyId: string }) {
               <RefreshCw size={14} aria-hidden="true" />
               {resume.isPending ? "Restarting..." : "Resume verification"}
             </Button>
+            {/* docs/features/bulk-import-manual-verify.md: the owner's own
+                bulk-imported leads, declared verified after a preview. */}
+            <VerifyImportedLeads strategyId={strategyId} />
           </div>
           {/* A lead search that stopped and never finished blocks every new
               one, and Resume verification only helps when it left leads with

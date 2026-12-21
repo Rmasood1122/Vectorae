@@ -128,3 +128,29 @@ export const ALLOWED_TRANSITIONS: Record<LeadStatus, LeadStatus[]> = {
 export function canTransition(from: LeadStatus, to: LeadStatus): boolean {
   return from === to || (ALLOWED_TRANSITIONS[from] ?? []).includes(to);
 }
+/** docs/features/bulk-import-manual-verify.md ("Bulk action"). `dryRun`
+ *  (default true) only counts what would be declared VERIFIED. An apply needs
+ *  the reason and the eligible count the person saw in the preview; a count
+ *  that has moved since is refused (409 `bulk_verify_count_changed`). */
+export type BulkVerifyPreview = {
+  dry_run: true;
+  eligible: number;
+  by_status: Record<string, number>;
+  without_clean_verdict: number;
+};
+export type BulkVerifyApplied = {
+  dry_run: false;
+  verified: number;
+  run_id: string;
+  without_clean_verdict: number;
+};
+export function verifyImportedLeads(
+  strategyId: string,
+  body: { dry_run: true } | { dry_run: false; reason: string; expected_count: number },
+): Promise<BulkVerifyPreview | BulkVerifyApplied> {
+  // api() stringifies `body` itself (client.ts): pass the object, not JSON.
+  return api(`/strategies/${strategyId}/leads/verify/imported`, {
+    method: "POST",
+    body,
+  });
+}
