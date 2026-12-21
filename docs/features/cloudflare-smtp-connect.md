@@ -33,3 +33,17 @@ on them in production.
 
 No HTTP route or UI button yet; the payload is what a caller posts to the
 existing route. Live sending to Cloudflare has not been tested (R-S6).
+
+## Settings form (2026-12-21, branch `claude/smtp-tls-selector`)
+
+The Add email account form in Settings now has an **Encryption** selector:
+STARTTLS (usually 587, the previous and default behaviour) or implicit TLS /
+SSL (usually 465). Before this, the form always sent `use_tls: true`, so a
+Cloudflare host on port 465 could not be connected from the UI.
+
+The provider preset **Cloudflare Email (API token)** fills host
+`smtp.mx.cloudflare.net`, port 465, implicit TLS and username `api_token`.
+Paste the Cloudflare API token into **Password**. Other presets set STARTTLS.
+
+Tests: `frontend/src/tests/smtpTlsSelector.test.tsx`. Not verified against a
+live Cloudflare account (R-S2).
