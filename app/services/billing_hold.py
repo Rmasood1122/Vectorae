@@ -150,6 +150,43 @@ def is_on_hold(db: Session, user_id, now: dt.datetime | None = None) -> bool:
     return (now or _now()) <= _aware(hold.access_until)
 
 
+def live_for(db: Session, user_ids, now: dt.datetime | None = None) -> dict[str, dict]:
+    """One query for a page of accounts, keyed by `str(user_id)`.
+
+    Exists so Admin > Users can show the column without a query per row
+    (M-97's neighbourhood: a list screen must not fan out per row).
+    """
+    ids = [u for u in user_ids if u is not None]
+    if not ids:
+        return {}
+    moment = now or _now()
+    rows = db.execute(
+        select(BillingHold)
+        .where(BillingHold.user_id.in_(ids), BillingHold.released_at.is_(None))
+        .order_by(BillingHold.created_at.desc())
+    ).scalars().all()
+    out: dict[str, dict] = {}
+    for hold in rows:
+        key = str(hold.user_id)
+        if key in out:        # newest wins; the index allows only one anyway
+            continue
+        until = _aware(hold.access_until)
+        out[key] = {
+            "hold_id": str(hold.id),
+            "reason": hold.reason,
+            "access_until": until.isoformat(),
+            "on_expiry": hold.on_expiry,
+            "charging_stopped": moment <= until,
+            "expired": hold.expired_at is not None,
+            "stripe_paused": bool(hold.stripe_paused),
+            # True = Stripe refused the pause, so the card is STILL being
+            # charged. The screen must say so (see the spec).
+            "still_charging": bool(hold.stripe_error) and not hold.stripe_paused,
+            "stripe_error": hold.stripe_error,
+        }
+    return out
+
+
 def _subscription(db: Session, user_id) -> BillingSubscription | None:
     return db.execute(
         select(BillingSubscription).where(BillingSubscription.user_id == user_id)

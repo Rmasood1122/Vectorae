@@ -69,6 +69,10 @@ class UserSummary(BaseModel):
     email_verified: bool = False
     email_verified_at: Optional[datetime] = None
     onboarding_email_sent_at: Optional[datetime] = None
+    # The account's live billing hold, or None (docs/features/billing-hold.md).
+    # `still_charging` true means Stripe refused the pause and the card is
+    # still being debited -- the screen must say so.
+    billing_hold: Optional[dict] = None
     model_config = ConfigDict(from_attributes=True)
 
 

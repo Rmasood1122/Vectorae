@@ -114,7 +114,12 @@ class AdminService:
 
         from app.services import signup_watch  # noqa: PLC0415
 
+        from app.services import billing_hold as _hold  # noqa: PLC0415
+
         origins = signup_watch.signup_origin(db, [u.id for u in users])
+        # One query for the whole page (docs/features/billing-hold.md), never
+        # one per row.
+        holds = _hold.live_for(db, [u.id for u in users])
         result = []
         for user in users:
             strategy_count = _strategy_count(db, user.id)
@@ -135,6 +140,7 @@ class AdminService:
                 "last_active_at": getattr(user, "last_active_at", None),
                 **_origin_fields(user, origins.get(str(user.id))),
                 **_email_fields(user),
+                "billing_hold": holds.get(str(user.id)),
             })
         return result
 

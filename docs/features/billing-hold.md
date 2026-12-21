@@ -1,8 +1,9 @@
 # Billing hold — stop charging one account, keep it working
 
-Status: built 2026-12-21 on branch `claude/billing-hold-admin`. **Not merged, not
-deployed.** Backend only — the admin screen and the connector tools are the two
-branches stacked on this one.
+Status: built 2026-12-21. **Not merged, not deployed.** Backend on
+`claude/billing-hold-admin`; the Admin > Users screen on
+`claude/billing-hold-ui`, stacked on it. The connector tools are the third
+branch and are **not built yet**.
 
 Migration `0142_billing_hold`. Spec and code ship together (R-C6).
 
@@ -125,10 +126,43 @@ exactly the right test and on nothing else:
 | the Stripe failure is swallowed and reported as paused | `test_a_failed_stripe_pause_is_recorded_and_never_reads_as_paused` |
 | the held charge is waived instead of deferred | `test_a_held_account_is_not_charged_for_a_due_meeting` + the release test |
 
+## The screen (branch `claude/billing-hold-ui`)
+
+Admin > Users gains a **Billing** column, beside — and deliberately separate
+from — the Suspend button in the last column.
+
+- No hold: a `Charging` badge and a **Stop payment** button, which opens a dialog
+  asking for the reason, the number of days (default 30) and what happens when
+  the window ends. The dialog says in plain words that the account keeps working
+  and keeps its plan, that this is not a suspension, and that a pay-per-meeting
+  charge is deferred rather than cancelled.
+- A hold: `Payment stopped` (or `Hold expired`), the date it runs to, the reason,
+  a note when it is set to suspend at the end, and a **Resume payment** button.
+- **`still_charging` is shown as a destructive alert carrying Stripe's own
+  reason**, and placing a hold that failed to pause raises an error toast rather
+  than a success one. An operator who reads "held" and walks away must not
+  believe the money stopped when it did not. Both halves are sabotage-tested.
+
+`GET /admin/users` carries `billing_hold` on each row (`billing_hold.live_for`,
+**one** query for the whole page, pinned by a test that counts the statements —
+a column that fanned out per row would be an N+1 on every page load).
+
+Evidence: `frontend/src/tests/billingHoldCell.test.tsx`, 11 tests; two sabotages
+(hiding the warning; congratulating anyway) each red on exactly the right test.
+Full frontend suite 176 files / 1941 tests green, `tsc --noEmit` clean, no new
+lint warning.
+
 ## Open, reported not fixed (R-C1)
 
-- **No UI and no connector tool yet** — the two stacked branches. Until the UI
-  lands an operator uses `curl`, which is GAP-SEC-10's shape.
+- **No connector tool yet** — the third branch. Adding one touches five guarded
+  places (M-59), including both copies of the skill reference.
+- **The screen has no confirmation step.** Stop payment applies on submit; there
+  is no second "are you sure", unlike `ConfirmDialog` elsewhere. Releasing has
+  none either. Both are reversible, which is why it was left, but a misclick on
+  the wrong row stops a paying customer's billing.
+- **The column shows only a live hold**, so an account's hold history is not
+  visible anywhere in the product; the rows are in the database and the audit
+  log.
 - **Nothing is sent to the customer.** A hold, its expiry and a suspension at
   expiry are silent to the account owner. Whether a customer must be told that
   charging stopped, and that access ends on a date, is a product and arguably a

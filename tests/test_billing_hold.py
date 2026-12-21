@@ -520,3 +520,82 @@ class TestRoutes:
         assert client.request("DELETE", f"/admin/users/{customer.id}/billing-hold",
                               json={"reason": "r"},
                               headers=head).status_code == 403
+
+
+# --------------------------------------------------------------------------
+# Admin > Users carries the hold on the row (docs/features/billing-hold.md)
+# --------------------------------------------------------------------------
+
+class TestUsersListCarriesTheHold:
+    """The Billing column reads `billing_hold` off each row, so the list must
+    supply it -- and must not fan out a query per row (M-97's neighbourhood)."""
+
+    def test_the_row_carries_the_live_hold_and_none_when_there_is_not_one(
+            self, client, db_session):
+        from tests.conftest import auth_headers
+
+        admin = m.User(email="list-admin@example.com", is_admin=True,
+                       email_verified=True)
+        held = m.User(email="held-row@example.com", password_hash="x",
+                      plan=m.PlanTier.GROWTH)
+        free = m.User(email="free-row@example.com", password_hash="x",
+                      plan=m.PlanTier.GROWTH)
+        db_session.add_all([admin, held, free])
+        db_session.commit()
+        billing_hold.place(db_session, held.id, admin, reason="founder asked")
+
+        rows = client.get("/admin/users", headers=auth_headers(admin)).json()
+        by_email = {r["email"]: r for r in rows}
+
+        hold = by_email["held-row@example.com"]["billing_hold"]
+        assert hold is not None
+        assert hold["reason"] == "founder asked"
+        assert hold["charging_stopped"] is True
+        assert hold["still_charging"] is False
+        assert by_email["free-row@example.com"]["billing_hold"] is None
+
+    def test_a_released_hold_leaves_the_row_clear(self, client, db_session):
+        from tests.conftest import auth_headers
+
+        admin = m.User(email="list-admin2@example.com", is_admin=True,
+                       email_verified=True)
+        user = m.User(email="was-held@example.com", password_hash="x")
+        db_session.add_all([admin, user])
+        db_session.commit()
+        billing_hold.place(db_session, user.id, admin, reason="r")
+        billing_hold.release(db_session, user.id, admin, reason="paid up")
+
+        rows = client.get("/admin/users", headers=auth_headers(admin)).json()
+        row = next(r for r in rows if r["email"] == "was-held@example.com")
+        assert row["billing_hold"] is None
+
+    def test_live_for_is_one_query_for_the_whole_page(self, db_session):
+        """Not a query per row: the column would be an N+1 on every page load."""
+        admin = m.User(email="list-admin3@example.com", is_admin=True)
+        db_session.add(admin)
+        db_session.commit()
+        users = []
+        for i in range(5):
+            u = m.User(email=f"page{i}@example.com", password_hash="x")
+            db_session.add(u)
+            db_session.commit()
+            billing_hold.place(db_session, u.id, admin, reason=f"r{i}")
+            users.append(u)
+
+        seen: list[str] = []
+        from sqlalchemy import event
+        engine = db_session.get_bind()
+
+        def record(_conn, _cur, statement, *_a):
+            if "billing_holds" in statement.lower() and statement.strip().lower().startswith(
+                    "select"):
+                seen.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            out = billing_hold.live_for(db_session, [u.id for u in users])
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+
+        assert len(out) == 5
+        assert len(seen) == 1, f"expected one SELECT on billing_holds, got {len(seen)}"
