@@ -30,18 +30,18 @@ import type { LeadOut } from "@/lib/api/types";
 
 const mockedApprove = vi.mocked(approveFlaggedLead);
 
-function lead(status: string): LeadOut {
-  return { id: "l-1", strategy_id: "s-1", status } as unknown as LeadOut;
+function lead(status: string, source?: string): LeadOut {
+  return { id: "l-1", strategy_id: "s-1", status, source } as unknown as LeadOut;
 }
 
 let client: QueryClient;
-function renderButton(status: string) {
+function renderButton(status: string, source?: string) {
   client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={client}>
-      <ApproveLeadButton lead={lead(status)} />
+      <ApproveLeadButton lead={lead(status, source)} />
     </QueryClientProvider>,
   );
 }
@@ -83,6 +83,28 @@ describe("ApproveLeadButton", () => {
       expect(screen.queryByRole("button", { name: OPEN })).toBeNull();
     },
   );
+
+  // docs/features/bulk-import-manual-verify.md
+  it.each(["sourced", "enriched", "email_found"])(
+    "renders for a bulk-imported lead that is %s",
+    (status) => {
+      renderButton(status, "bulk_import");
+      expect(screen.getByRole("button", { name: OPEN })).toBeTruthy();
+    },
+  );
+
+  it.each(["sourced", "enriched", "email_found"])(
+    "stays hidden for a non-bulk-imported lead that is %s",
+    (status) => {
+      renderButton(status, "apollo");
+      expect(screen.queryByRole("button", { name: OPEN })).toBeNull();
+    },
+  );
+
+  it("stays hidden for a dropped bulk-imported lead", () => {
+    renderButton("dropped", "bulk_import");
+    expect(screen.queryByRole("button", { name: OPEN })).toBeNull();
+  });
 
   it("is hidden when the lead has no strategy id, which the route needs", () => {
     client = new QueryClient();

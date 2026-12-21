@@ -122,6 +122,43 @@ def with_hold(enrichment: dict | None, raw: LeadStatus,
     return data
 
 
+#: `Lead.source` stamped by `app/workers/bulk_import_worker.py`
+#: (`process_bulk_import`) on every lead created from a CSV upload. Distinct
+#: from `app/workers/lead_tasks.IMPORT_SOURCE`, which is the SAME string on a
+#: different column (`LeadBatch.source_provider`) -- never interchange them
+#: (M-54's shape: two things happening to share a value).
+BULK_IMPORT_SOURCE = "bulk_import"
+
+#: Pre-VERIFIED statuses a bulk import's own email-check chain can leave a
+#: lead stuck in: FLAGGED already had the manual escape hatch below
+#: documents (`gate_automatic_verification`'s docstring); EMAIL_FOUND is
+#: what a lead sits at while the chain is queued or has not reached a
+#: verdict at all (a Hunter quota or a provider fault, GAP-LV-01/LV-18's
+#: shape); SOURCED/ENRICHED cover the moment right after creation, before
+#: `prepare_import_verification` has run.
+BULK_IMPORT_MANUAL_VERIFY_FROM: frozenset[LeadStatus] = frozenset({
+    LeadStatus.SOURCED, LeadStatus.ENRICHED, LeadStatus.EMAIL_FOUND, LeadStatus.FLAGGED,
+})
+
+
+def bulk_import_manual_verify_allowed(lead: Lead, target: LeadStatus) -> bool:
+    """Whether a person may declare `lead` VERIFIED by hand outside
+    ALLOWED_TRANSITIONS (docs/features/bulk-import-manual-verify.md).
+
+    Restricted to `lead.source == BULK_IMPORT_SOURCE`: the account owner
+    supplied this contact themselves by uploading it, which is the one case
+    where a missing title or an unfinished email check is not evidence of a
+    stranger's inbox the way GAP-LV-16/17 found it to be for a sourced or
+    dataset lead -- those keep needing the automatic gate or the existing
+    flagged escape hatch and are NOT affected by this function. `getattr` for
+    `source` because callers across the test suite build bare status-only
+    lead doubles that never meant to opt into this check.
+    """
+    return (target is LeadStatus.VERIFIED
+            and getattr(lead, "source", None) == BULK_IMPORT_SOURCE
+            and lead.status in BULK_IMPORT_MANUAL_VERIFY_FROM)
+
+
 def gate_automatic_verification(status: LeadStatus, lead: Lead) -> LeadStatus:
     """Hold an automatic VERIFIED at FLAGGED when the lead has no named role.
 
@@ -197,8 +234,15 @@ def set_status(db: Session, lead: Lead, target: LeadStatus, *,
     On a real move this also runs stop_for_status in the SAME transaction, so
     a lead that has just become `dropped` cannot have a pending message left
     behind it.
+
+    `target is VERIFIED` has one extra way in, beside ALLOWED_TRANSITIONS:
+    bulk_import_manual_verify_allowed, checked here so every caller (the
+    kanban/CRM PATCH route, the connector's set_lead_status, and
+    lead_approval.approve_lead) gets it from the one place -- never from an
+    automatic promotion, which writes gate_automatic_verification's result
+    directly and does not call this function.
     """
-    if not can_move(lead.status, target):
+    if not can_move(lead.status, target) and not bulk_import_manual_verify_allowed(lead, target):
         raise InvalidTransition(lead.status, target)
     if target is lead.status:
         return False

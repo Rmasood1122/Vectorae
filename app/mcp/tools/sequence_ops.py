@@ -682,10 +682,14 @@ def register(server) -> None:
             "wrong or non-compliant lead for good rather than only unenrolling it. "
             "Allowed moves depend on the current status (sourced/enriched/"
             "email_found -> dropped; verified <-> flagged -> dropped; and the "
-            "post-meeting stages). Setting the status the lead already has is a "
-            "no-op, not an error. A disallowed move is refused and changes "
-            "nothing. A connected CRM is updated by the next 15-minute sync, "
-            "not immediately. Requires leadpilot:write scope."),
+            "post-meeting stages). One of YOUR OWN bulk-imported leads "
+            "(uploaded by CSV) may also move straight to 'verified' from "
+            "'sourced', 'enriched' or 'email_found', not only 'flagged' -- a "
+            "sourced or dataset lead in those statuses still cannot. Setting "
+            "the status the lead already has is a no-op, not an error. A "
+            "disallowed move is refused and changes nothing. A connected CRM "
+            "is updated by the next 15-minute sync, not immediately. Requires "
+            "leadpilot:write scope."),
         annotations=destructive("Set lead status", idempotent=True),
     )
     def set_lead_status(

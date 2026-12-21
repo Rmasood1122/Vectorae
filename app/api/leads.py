@@ -417,7 +417,8 @@ def approve_strategy_lead(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """A person approves a FLAGGED lead, making it mailable (VERIFIED).
+    """A person approves a FLAGGED lead -- or one of their own bulk-imported
+    leads still awaiting verification -- making it mailable (VERIFIED).
 
     Ownership is checked on the strategy first (404 for another account's,
     R-C4); the service then looks the lead up by id AND strategy, so a lead

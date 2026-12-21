@@ -1,8 +1,11 @@
 "use client";
 
-/** "Approve & Verify": moves a FLAGGED lead to VERIFIED so it can be mailed.
- *  Shown only for a flagged lead, and only when the lead carries its strategy
- *  id (the route is strategy-scoped; GET /leads/{id} supplies it).
+/** "Approve & Verify": moves a lead to VERIFIED so it can be mailed.
+ *  Shown for any flagged lead, and for one of the account's own
+ *  bulk-imported leads still at sourced/enriched/email_found
+ *  (docs/features/bulk-import-manual-verify.md) -- never for a sourced or
+ *  dataset lead in those statuses. Also only when the lead carries its
+ *  strategy id (the route is strategy-scoped; GET /leads/{id} supplies it).
  *
  *  The route requires a non-blank reason (it is recorded with the approval),
  *  so the button opens a dialog that asks for one. */
@@ -20,11 +23,18 @@ import { Input } from "@/components/ui/input";
 
 const REASON_REQUIRED = "Please provide a reason";
 
+/** Pre-VERIFIED statuses eligible ONLY for the account's own bulk-imported
+ *  (source === "bulk_import") leads -- mirrors
+ *  app/services/lead_status.BULK_IMPORT_MANUAL_VERIFY_FROM minus "flagged",
+ *  which every lead already gets below. */
+const BULK_IMPORT_SOURCE = "bulk_import";
+const BULK_IMPORT_PENDING_STATUSES = new Set(["sourced", "enriched", "email_found"]);
+
 /** What each refusal means, in the server's own words when it gave any. */
 export function approveErrorMessage(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === "approval_reason_required") return REASON_REQUIRED;
-    if (e.status === 409) return e.detail || "This lead is no longer flagged, so there is nothing to approve.";
+    if (e.status === 409) return e.detail || "This lead can no longer be approved.";
     if (e.status === 404) return "This lead could not be found.";
     if (e.status === 403) return "You are not allowed to approve this lead.";
     return e.detail || e.message;
@@ -65,7 +75,9 @@ export function ApproveLeadButton({ lead }: { lead: LeadOut }) {
     },
   });
 
-  if (lead.status !== "flagged" || !strategyId) return null;
+  const approvable = lead.status === "flagged"
+    || (lead.source === BULK_IMPORT_SOURCE && BULK_IMPORT_PENDING_STATUSES.has(lead.status));
+  if (!approvable || !strategyId) return null;
   const blank = approveReason.trim() === "";
 
   return (
