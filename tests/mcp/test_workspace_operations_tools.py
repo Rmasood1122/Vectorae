@@ -333,7 +333,8 @@ def test_the_scope_challenge_covers_this_module():
     assert workspace_operations.WRITE_TOOLS == {
         "enroll_leads_in_sequence_cross_workspace",
         "activate_sequence_in_workspace",
-        "run_outbound_in_workspace"}
+        "run_outbound_in_workspace",
+        "verify_imported_leads_in_workspace"}
 
     source = inspect.getsource(mcp_server.running.__wrapped__)
     union = source.split("all_write_tools")[1].split(")")[0]

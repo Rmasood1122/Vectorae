@@ -1,7 +1,6 @@
 # ERRORS.md — Vectorae error taxonomy
 
-Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`. The `two_step_*`, `lead_search_*`, `smtp_account_removed`, account-security and admin-email rows of §3 and §6 items 9-11 were verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`).
-The seven `standing_*` rows in §3 and §6 step 8 were verified 2026-12-03 against branch commit `54df2bba`.
+Owner: co-founders (DECISIONS FOUNDERS). Last verified: 2026-11-30 against `5219350e`. The `two_step_*`, `lead_search_*`, `smtp_account_removed`, account-security and admin-email rows of §3 and §6 items 9-11 were verified 2026-12-04 against branch commit `5c4b637` (not yet on `master`); the seven `standing_*` rows in §3 and §6 step 8 were verified 2026-12-03 against `54df2bba`; the three `bulk_verify_*` rows were added 2026-12-21 on branch `claude/manual-verify-bulk-imports`.
 Enforced by `scripts/agent/check_agent_config.py` (run by `tests/test_agent_config.py`):
 every machine-readable `"error"` code and every `ComplianceError` code in `app/` must
 have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist here.
@@ -17,10 +16,8 @@ have a row in §3 or §4, and every code `API_CONTRACTS.md` names must exist her
 | Unknown route | 404 | `{"detail": "Not Found"}` | none | — |
 
 Defects in the error layer (reported, not fixed here):
-- **ERR-D1** `app/core/errors.py` (validation_exception_handler) `validation_exception_handler` is defined but never
-  registered in `app/main.py`; its docstring's `validation_error` shape is never sent.
-- **ERR-D2** The `StarletteHTTPException` branch of `global_exception_handler`
-  (`app/core/errors.py` (StarletteHTTPException)) is dead: FastAPI's default handler answers first.
+- **ERR-D1** `app/core/errors.py` (validation_exception_handler) is defined but never registered in `app/main.py`; its docstring's `validation_error` shape is never sent.
+- **ERR-D2** The `StarletteHTTPException` branch of `global_exception_handler` (`app/core/errors.py` (StarletteHTTPException)) is dead: FastAPI's default handler answers first.
 - **ERR-D3** ~96% of client errors carry no stable code (559 of 584 `HTTPException` raise sites are free text, 2026-11-30); clients must not parse `detail` text.
 - **ERR-D4** Compliance codes mix `UPPER_CASE` and `snake_case`; two raises send `unspecified`.
 - **ERR-D5** The rate limiter fails **open** when Redis errors (`app/core/rate_limiting.py:166`).
@@ -56,6 +53,9 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `validation_error` | 422 | top-level (only if ERR-D1 fixed) | no | field list | `validation_error` | backend | `app/core/errors.py` (validation_error) |
 | `rate_limit_exceeded` | 429 | `detail` + `Retry-After` | yes, after header | "Too many requests, try again in N s" | `rate_limit.exceeded` | backend | `app/core/rate_limiting.py:156,288` |
 | `lead_recovery_reason_not_recoverable` | 422 | `detail` (`error`, `message`) | no | `message` names the reason(s) | none | backend | `app/api/leads.py` (recover_dropped_leads) via `app/services/lead_recovery.py` |
+| `bulk_verify_reason_required` | 422 | `detail` (`error`, `message`) | no | `message` | none | backend | `app/services/bulk_verify_imported.py` (apply) |
+| `bulk_verify_count_required` | 422 | `detail` (`error`, `message`) | no | `message` | none | backend | `app/api/leads.py` (verify_imported_leads) |
+| `bulk_verify_count_changed` | 409 | `detail` (`error`, `message`) | no | `message` names the new and confirmed counts | none | backend | `app/services/bulk_verify_imported.py` (apply) |
 | `plan_limit_exceeded` | 402 | `detail` (`limit`, `current_plan`, `upgrade_to`, `message`) | no | `message` | none | billing | `app/core/plans.py` (plan_limit_response) |
 | `monthly_spend_cap_reached` | 429 | `detail` (`forecast_usd`, `remaining_usd`, `cap_usd`, `message`) | no | `message` | spend guard | billing | `app/services/spend_guard.py:458` via `app/api/spend_guard.py:73`; `app/api/bounce_shield.py:118` |
 | `nothing_to_resume` | 409 | `detail` (`message`) | no | `message` | none | backend | `app/api/leads.py` (nothing_to_resume) (`POST /strategies/{id}/leads/verify/resume`) |
