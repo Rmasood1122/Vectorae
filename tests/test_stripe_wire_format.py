@@ -29,6 +29,8 @@ def stripe_server(monkeypatch):
             return httpx.Response(200, json={"id": "cus_test_1"})
         if request.url.path == "/v1/checkout/sessions":
             return httpx.Response(200, json={"id": "cs_test_1", "url": "https://checkout.example/x"})
+        if request.url.path.startswith("/v1/subscriptions/"):
+            return httpx.Response(200, json={"id": "sub_test_1", "status": "active"})
         return httpx.Response(404, json={"error": {"message": "no such route"}})
 
     monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_fake_for_wire_test")
@@ -70,3 +72,48 @@ def test_a_bodyless_call_sends_no_body(stripe_server):
     stripe_billing._request("POST", "/v1/customers")
     assert stripe_server[0].content == b""
     assert "content-type" not in stripe_server[0].headers
+
+
+# --------------------------------------------------------------------------
+# Billing hold: pausing and resuming collection
+# (docs/features/billing-hold.md)
+#
+# These two carry the whole "stop the payment" half of the feature, and
+# tests/test_billing_hold.py monkeypatches BOTH of them -- so without the
+# bytes asserted here, nothing proves Stripe would accept either request.
+# That is the exact gap this file was created for (see the module docstring).
+# --------------------------------------------------------------------------
+
+def test_pause_collection_sends_behavior_void_and_cancels_nothing(stripe_server):
+    """`void` is what leaves the subscription ACTIVE while raising no invoice,
+    so the account keeps its plan and keeps working."""
+    stripe_billing.pause_collection("sub_test_1")
+
+    request = stripe_server[0]
+    assert request.method == "POST"
+    assert request.url.path == "/v1/subscriptions/sub_test_1"
+    body = dict(parse_qsl(request.content.decode(), keep_blank_values=True))
+    assert body["pause_collection[behavior]"] == "void"
+    # A hold must not cancel: cancelling takes the plan away, which is the
+    # suspension this feature exists NOT to be.
+    assert "cancel_at_period_end" not in body
+    assert body.get("status") != "canceled"
+
+
+def test_resume_collection_sends_pause_collection_EMPTY_not_an_omitted_key(stripe_server):
+    """Stripe clears the pause when the field arrives empty. An OMITTED key
+    means "leave it as it is", so a dropped empty value would leave the
+    customer paused for ever after the hold was released -- silently, because
+    the call still answers 200."""
+    stripe_billing.resume_collection("sub_test_1")
+
+    request = stripe_server[0]
+    assert request.method == "POST"
+    body_text = request.content.decode()
+    # keep_blank_values: parse_qsl DROPS "k=" by default, which would hide
+    # exactly the bug this test is here to catch.
+    body = dict(parse_qsl(body_text, keep_blank_values=True))
+    assert "pause_collection" in body, f"the key must be on the wire: {body_text!r}"
+    assert body["pause_collection"] == ""
+    # And it is sent as the bare key, not as a nested object.
+    assert "pause_collection[" not in body_text

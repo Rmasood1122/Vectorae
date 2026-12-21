@@ -182,9 +182,16 @@ lint warning.
 - **Nothing reads `stripe_error` on a screen**, so a hold that failed to pause in
   Stripe — the case where the card is still being debited — is visible only in
   the API answer, the log and the row. The UI branch must surface it.
-- **`pause_collection` is not verified against live Stripe** (R-S2 blocks an
-  agent). The behaviour is taken from Stripe's documented `pause_collection`
-  field, not observed.
+- **No live Stripe call has ever been made** (R-S2 blocks an agent). What IS
+  proven, in `tests/test_stripe_wire_format.py`, is the request itself: the real
+  `_request` runs through httpx against a mock transport, so the bytes are
+  asserted to be `POST /v1/subscriptions/{id}` with `pause_collection[behavior]=void`
+  and, for a resume, a bare empty `pause_collection=`. Both are sabotage-tested,
+  including the silent killer — `parse_qsl` drops `k=` by default, so an omitted
+  empty value would leave a released customer paused for ever while the call
+  still answered 200. What remains unproven is Stripe's RESPONSE: that it accepts
+  this and that a voided pause behaves as documented on a real subscription.
+  **Exercise it once on a Stripe test account before the first real customer.**
 - **A hold does not stop usage cost.** It stops what the customer is charged, not
   what the account spends on models and lead data, which `spend_guard` and the
   plan's daily AI cap still govern. An account held for a month keeps costing us
