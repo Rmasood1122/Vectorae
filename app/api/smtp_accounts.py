@@ -57,14 +57,14 @@ class SmtpAccountIn(BaseModel):
     smtp_username: str = Field(max_length=320)
     smtp_password: str = Field(min_length=1)
     use_tls: bool = True
-    daily_limit: int = Field(default=25, ge=1, le=500)
+    daily_limit: int = Field(default=25, ge=1, le=50)
     imap_host: str | None = Field(default=None, max_length=255)
     imap_port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class SmtpAccountPatch(BaseModel):
     display_name: str | None = Field(default=None, max_length=200)
-    daily_limit: int | None = Field(default=None, ge=1, le=500)
+    daily_limit: int | None = Field(default=None, ge=1, le=50)
     is_active: bool | None = None
     smtp_password: str | None = None
     imap_host: str | None = Field(default=None, max_length=255)

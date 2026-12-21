@@ -220,10 +220,12 @@ class TestWarmupLimit:
             acct = self._account_aged(db_session, test_user, days_old)
             assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP, days_old
 
-    def test_the_flat_cap_is_twenty(self, db_session, test_user):
-        """The founder asked for 20 per mailbox; pinned so a later edit to the
-        constant is a deliberate decision and not a drive-by."""
-        assert svc.WARMUP_DAILY_CAP == 20
+    # REQUIREMENT CHANGED 2026-12-21 (founder instruction): 50 per mailbox from
+    # day one. The 2026-12-15 flat 20 is replaced; inverted with the change named.
+    def test_the_flat_cap_is_fifty(self, db_session, test_user):
+        """The founder asked for 50 per mailbox from day one; pinned so a later
+        edit to the constant is a deliberate decision and not a drive-by."""
+        assert svc.WARMUP_DAILY_CAP == 50
 
     def test_day_29_fully_warmed_uses_daily_limit(self, db_session, test_user):
         acct = self._account_aged(db_session, test_user, 28)
@@ -445,3 +447,22 @@ class TestSmtpAccountsAPI:
         ):
             resp = client.post(f"/smtp-accounts/{acct.id}/test")
         assert resp.status_code == 422
+
+
+class TestDailyLimitBound:
+    """A mailbox's sends per day are bounded at 50 at the API (2026-12-21)."""
+
+    def test_fifty_is_accepted(self):
+        from app.api.smtp_accounts import SmtpAccountIn
+
+        body = SmtpAccountIn(email_address="a@example.com", smtp_host="h", smtp_username="u",
+                             smtp_password="p", daily_limit=50)
+        assert body.daily_limit == 50
+
+    def test_fifty_one_is_refused(self):
+        from pydantic import ValidationError
+        from app.api.smtp_accounts import SmtpAccountIn
+
+        with pytest.raises(ValidationError):
+            SmtpAccountIn(email_address="a@example.com", smtp_host="h", smtp_username="u",
+                          smtp_password="p", daily_limit=51)

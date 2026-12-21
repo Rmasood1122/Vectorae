@@ -83,3 +83,19 @@ these volumes damage the domain.
   product decision (R-C1) rather than something to invent here.
 - Not verified against a live tenant: no mailbox has yet sent anything near
   either figure.
+
+## 2026-12-21: 50 per mailbox from day one (branch `claude/smtp-limit-50`)
+
+Founder instruction. The flat warm-up cap is now 50 (`WARMUP_DAILY_CAP`,
+`app/services/custom_smtp_service.py`), replacing 20 from 2026-12-15. The
+account's `daily_limit` is bounded at **50** by the API (`SmtpAccountIn` and
+the patch model, `le=50`; was 500) and by the form (`max 50`). A mailbox sends
+at most `min(50, daily_limit)` per day.
+
+This is a deliverability decision: cold volume on a new mailbox at 50 a day
+can damage its reputation. Stop at the first bounce spike; the bounce-rate
+pause is unchanged.
+
+Tests: `tests/test_custom_smtp_accounts.py` (`test_the_flat_cap_is_fifty`,
+`TestDailyLimitBound`), `frontend/src/tests/` SMTP card tests. The Gmail
+warm-up ramp (sealed `tests/test_compliance.py`) is untouched.
