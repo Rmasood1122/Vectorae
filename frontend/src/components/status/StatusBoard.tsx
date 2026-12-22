@@ -140,7 +140,11 @@ export function StatusBoard({
     };
   }, [endpoint, fetchImpl]);
 
-  const sorted = useMemo(() => sortIncidents(incidents), [incidents]);
+  const recorded = view?.incidents;
+  const sorted = useMemo(
+    () => sortIncidents([...incidents, ...(recorded ?? [])]),
+    [incidents, recorded],
+  );
   const active = sorted.filter((i) => !isResolved(i));
   const past = sorted.filter((i) => isResolved(i));
 

@@ -11,7 +11,8 @@ setup steps: docs/program/STATUS_PAGE.md.
 WHAT IT MAY SAY
 Per component: a stable id, a customer-facing name, one of
 operational | degraded | partial_outage | major_outage | maintenance, and
-when it was checked. Nothing else: no error strings, hostnames, queue names,
+when it was checked; and past incidents (component id, status, start and end
+time: app/services/status_history.py). Nothing else: no error strings, hostnames, queue names,
 counts, timings or tenant data. The internal check results
 (app/services/health_checks.py, the same checks GET /health runs) carry
 exception text and ages; this module maps them to the vocabulary above and
@@ -28,6 +29,8 @@ WHAT IT MEASURES (only what something actually checks)
                          beat-scheduled task, so it needs beat AND a worker)
                            fresh (<= 120 s) -> operational
                            stale (120-300 s; the key's TTL is 300 s) -> degraded
+                           missing, but the worker's own key is fresh (busy
+                             with a long job) -> degraded
                            missing, unreadable, or Redis down -> major_outage
                              (nothing proves work is being processed, and the
                              broker shares that Redis in production)
@@ -69,7 +72,7 @@ from sqlalchemy.orm import Session
 from app.core.rate_limiting import client_ip, enforce_rate_limit
 from app.core.redis_client import get_redis
 from app.db.base import get_db
-from app.services import health_checks
+from app.services import health_checks, status_history
 
 router = APIRouter(prefix="/status", tags=["status"])
 
@@ -119,7 +122,7 @@ def background_status(redis: dict, celery: dict) -> str:
         return MAJOR_OUTAGE
     if celery.get("status") == "ok":
         return OPERATIONAL
-    if "last_beat_seconds_ago" in celery:  # stale but present
+    if "last_beat_seconds_ago" in celery or celery.get("worker_alive"):  # late, not dead
         return DEGRADED
     return MAJOR_OUTAGE  # missing or unreadable
 
@@ -153,11 +156,13 @@ async def build_public_status(db, redis) -> dict[str, Any]:
         "ai-features": ai_status(ai),
         "booking-pages": booking_status(database, booking),
     }
+    await status_history.observe(redis, statuses)
     return {
         "components": [
             {"id": cid, "name": name, "status": statuses[cid], "checked_at": checked_at}
             for cid, name in COMPONENTS
-        ]
+        ],
+        "incidents": await status_history.past(redis),
     }
 
 

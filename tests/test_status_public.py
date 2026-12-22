@@ -257,7 +257,10 @@ def _statuses(body) -> dict[str, str]:
 def _assert_public_shape(resp):
     """The whole contract: nothing but these keys, ids, names and values."""
     body = resp.json()
-    assert set(body) == {"components"}
+    # Contract extended 2026-12-22: recorded past incidents (status-history.md).
+    assert set(body) == {"components", "incidents"}
+    for row in body["incidents"]:
+        assert set(row) == {"component", "status", "started_at", "resolved_at"}
     assert [c["id"] for c in body["components"]] == EXPECTED_IDS
     for comp in body["components"]:
         assert set(comp) == {"id", "name", "status", "checked_at"}

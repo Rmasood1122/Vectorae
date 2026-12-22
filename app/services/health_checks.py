@@ -31,6 +31,8 @@ logger = get_logger("api.health")
 
 # Celery heartbeat key written by app/workers/beat_heartbeat.py every 60 seconds
 CELERY_HEARTBEAT_KEY = "celery:heartbeat"
+# Written every minute by the worker's main process, busy or not (same file).
+CELERY_WORKER_KEY = "celery:worker"
 CELERY_HEARTBEAT_TTL_SECONDS = 120  # if key is older than 2 minutes, workers are stale
 # Public text for a heartbeat read that raised (see check_celery_heartbeat).
 CELERY_CHECK_FAILED = "heartbeat check failed"
@@ -84,6 +86,8 @@ async def check_celery_heartbeat(redis) -> dict[str, Any]:
       fresh   {"status": "ok", "last_beat_seconds_ago": N}
       stale   {"status": "degraded", "reason": "heartbeat stale (Ns ago)", "last_beat_seconds_ago": N}
       missing {"status": "degraded", "reason": "no heartbeat key found"}
+      busy    {"status": "degraded", "reason": "worker busy, jobs are waiting",
+               "worker_alive": true}   no heartbeat, but the worker is running
       error   {"status": "degraded", "error": "heartbeat check failed"}
     The error shape is a FIXED string: /health is public, and exception text
     can carry hostnames, ports or parser internals. The detail goes to the log
@@ -95,6 +99,9 @@ async def check_celery_heartbeat(redis) -> dict[str, Any]:
     try:
         heartbeat_raw = await redis.get(CELERY_HEARTBEAT_KEY)
         if heartbeat_raw is None:
+            if await redis.get(CELERY_WORKER_KEY) is not None:
+                return {"status": "degraded", "reason": "worker busy, jobs are waiting",
+                        "worker_alive": True}
             # No heartbeat key — either workers never started or key expired
             return {"status": "degraded", "reason": "no heartbeat key found"}
         last_beat = float(heartbeat_raw)
