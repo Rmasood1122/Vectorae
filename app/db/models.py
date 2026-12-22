@@ -2049,6 +2049,9 @@ class CustomSmtpAccount(TimestampMixin, Base):
     # The FROM address for this account (e.g. "john@company.com").
     email_address: Mapped[str] = mapped_column(String(320))
     display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # What every email from this mailbox ends with (mailbox_signature.py).
+    # NULL = the display name over the company name.
+    signature: Mapped[str | None] = mapped_column(Text, nullable=True)
     smtp_host: Mapped[str] = mapped_column(String(255))
     smtp_port: Mapped[int] = mapped_column(Integer, default=587, server_default=text("587"))
     smtp_username: Mapped[str] = mapped_column(String(320))

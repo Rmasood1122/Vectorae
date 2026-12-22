@@ -1300,6 +1300,22 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 message.body = decision["body"]
                 session.commit()
 
+        # ---- The sending mailbox's signature, on EVERY email. A model-written
+        # one already has it; an approved one may have been written for
+        # another mailbox, and an owner's own words carry none.
+        if account is not None:
+            from app.services import mailbox_signature  # noqa: PLC0415
+
+            rendered = outbound.metadata.get("html_body")
+            outbound.body = mailbox_signature.sign(session, strategy, account, outbound.body)
+            if outbound.body != message.body:
+                message.body = outbound.body
+                session.commit()
+            if rendered:
+                # The twin was built from the fresh render; an approved or
+                # re-signed email must not carry other words in its HTML part.
+                outbound.metadata.update(_html_twin(session, lead, message, outbound.body))
+
         # ---- F05: forbidden phrases, over the words that will ACTUALLY go
         # out -- after any reviewer edit, so an approved edit cannot bring a
         # banned phrase back. Raised, so the handler below releases whatever
@@ -1586,6 +1602,23 @@ def _audit(session: Session, strategy: Strategy, lead: Lead, message: Message,
         logger.exception("compliance audit for message %s failed", message.id)
 
 
+def _html_twin(session: Session, lead: Lead, message: Message, body: str) -> dict:
+    """Feature Group 3: an HTML twin of `body` carrying the open pixel, as
+    OutboundMessage metadata -- empty when tracking is off or the lead is in
+    the EU/EEA/UK. Built from the words that SEND: called again when they
+    change after the render."""
+    from app.services import open_tracking  # noqa: PLC0415
+
+    if not open_tracking.tracking_enabled(session, lead):
+        return {}
+    # Feature A2: links in the HTML twin go through the click redirect when
+    # click tracking is on (off by default -- link rewriting is a spam signal).
+    click = ((lambda url: open_tracking.click_url(message.id, url))
+             if open_tracking.click_tracking_enabled(session, lead) else None)
+    return {"html_body": open_tracking.html_body(
+        body, open_tracking.pixel_url(message.id), click_url=click)}
+
+
 def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
                            sequence: Sequence, message: Message,
                            now: datetime | None = None,
@@ -1639,24 +1672,18 @@ def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
     citation = signal_radar.resolve_citation(pick, decisions)
     if citation is not None:
         used["signal_radar"] = citation
+    # Signed by code, as the mailbox it leaves from, BEFORE the guards and the
+    # review snapshot, so both see the signature the recipient gets.
+    from app.services import mailbox_signature  # noqa: PLC0415
+
+    body = mailbox_signature.sign(session, strategy, sender_account, body)
     with account_profile.footer_address(session, strategy):
         subject, body, headers, token = engine.build_compliant_email(lead, subject, body)
     message.subject = subject
     message.body = body
     message.unsubscribe_token = token
     message.personalization_json = used or None
-    # Feature Group 3: an HTML twin of the same text carrying the open pixel,
-    # unless tracking is off or the lead is in the EU/EEA/UK.
-    from app.services import open_tracking  # noqa: PLC0415
-
-    metadata = {}
-    if open_tracking.tracking_enabled(session, lead):
-        # Feature A2: links in the HTML twin go through the click redirect when
-        # click tracking is on (off by default -- link rewriting is a spam signal).
-        click = ((lambda url: open_tracking.click_url(message.id, url))
-                 if open_tracking.click_tracking_enabled(session, lead) else None)
-        metadata["html_body"] = open_tracking.html_body(
-            body, open_tracking.pixel_url(message.id), click_url=click)
+    metadata = _html_twin(session, lead, message, body)
     return OutboundMessage(
         message_id=str(message.id),
         lead_id=str(lead.id),

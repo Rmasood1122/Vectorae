@@ -28,12 +28,15 @@ import {
   decisionLabel,
   hasEdits,
   isStale,
+  mailboxLabel,
   rejectNoteError,
   rejectToast,
   reviewHeadline,
+  senderNote,
   sortTriggers,
   triggerTone,
   waitingFor,
+  type ReviewMailbox,
   type SendReviewItem,
 } from "@/lib/sendReview";
 import { Badge } from "@/components/ui/badge";
@@ -80,7 +83,9 @@ export function ReviewQueuePanel() {
                     ? "Nothing is waiting for approval."
                     : `No ${status} reviews.`}>
         <ul className="space-y-3">
-          {data?.items.map((item) => <ReviewRow key={item.id} item={item} />)}
+          {data?.items.map((item) => (
+            <ReviewRow key={item.id} item={item} mailboxes={data.mailboxes ?? []} />
+          ))}
         </ul>
       </AsyncState>
     </div>
@@ -145,12 +150,14 @@ function BulkApproveBar({ items }: { items: SendReviewItem[] }) {
 }
 
 
-function ReviewRow({ item }: { item: SendReviewItem }) {
+function ReviewRow({ item, mailboxes }: { item: SendReviewItem; mailboxes: ReviewMailbox[] }) {
   const toast = useToast();
   const qc = useQueryClient();
   const [subject, setSubject] = useState(item.subject ?? "");
   const [body, setBody] = useState(item.body ?? "");
   const [note, setNote] = useState("");
+  const current = item.sender?.state === "ready" ? item.sender.id : "";
+  const [mailbox, setMailbox] = useState(current);
   const [rejecting, setRejecting] = useState(false);
 
   const done = () => {
@@ -161,6 +168,7 @@ function ReviewRow({ item }: { item: SendReviewItem }) {
     mutationFn: () => approveSendReview(item.id, {
       note: note || undefined,
       ...(hasEdits(item, subject, body) ? { subject, body } : {}),
+      ...(mailbox && mailbox !== current ? { sender_account_id: mailbox } : {}),
     }),
     onSuccess: () => { done(); toast("Approved — it will send on the next tick", "success"); },
     onError: (e) => toast((e as Error).message, "error"),
@@ -201,6 +209,29 @@ function ReviewRow({ item }: { item: SendReviewItem }) {
               </li>
             ))}
           </ul>
+
+          {item.channel === "email" && (editable && mailboxes.length > 0 ? (
+            <div>
+              <Label htmlFor={`mailbox-${item.id}`}>Send from</Label>
+              <select id={`mailbox-${item.id}`} value={mailbox}
+                      onChange={(e) => setMailbox(e.target.value)}
+                      aria-describedby={`mailbox-note-${item.id}`}
+                      className="h-9 w-full rounded border border-border bg-background px-2 text-sm">
+                {!current && <option value="">Choose a mailbox</option>}
+                {mailboxes.map((box) => (
+                  <option key={box.id} value={box.id}>{mailboxLabel(box)}</option>
+                ))}
+              </select>
+              <p id={`mailbox-note-${item.id}`} className="mt-1 text-xs text-muted-foreground">
+                {senderNote(item, mailbox)}
+              </p>
+            </div>
+          ) : item.sender && (
+            <p className="text-xs text-muted-foreground">
+              From {mailboxLabel(item.sender)}
+              {item.sender.state === "off" && " (switched off)"}
+            </p>
+          ))}
 
           {editable ? (
             <div className="space-y-2">

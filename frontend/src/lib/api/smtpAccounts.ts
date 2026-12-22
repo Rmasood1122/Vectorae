@@ -4,6 +4,9 @@ export interface SmtpAccount {
   id: string;
   email_address: string;
   display_name: string | null;
+  /** What every email from this mailbox ends with. Null = the display name
+   *  over the company name. */
+  signature?: string | null;
   smtp_host: string;
   smtp_port: number;
   smtp_username: string;
@@ -57,6 +60,8 @@ export interface SmtpAccountPatch {
   daily_limit?: number;
   is_active?: boolean;
   display_name?: string;
+  /** "" goes back to the default signature. */
+  signature?: string;
   smtp_password?: string;
 }
 

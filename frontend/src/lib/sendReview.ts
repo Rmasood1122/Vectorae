@@ -10,6 +10,31 @@ export interface ReviewTrigger {
   detail: string;
 }
 
+export interface ReviewMailbox {
+  id: string;
+  email_address: string;
+  display_name: string | null;
+}
+
+export function mailboxLabel(box: ReviewMailbox): string {
+  return box.display_name ? `${box.display_name} <${box.email_address}>` : box.email_address;
+}
+
+/** What the reviewer is told under "Send from". `chosen` is the mailbox id
+ *  selected on the card, "" when none is. */
+export function senderNote(item: Pick<SendReviewItem, "sender">, chosen: string): string {
+  if (chosen && chosen !== item.sender?.id) {
+    return "The signature changes to this mailbox's when the email is sent.";
+  }
+  if (item.sender?.state === "off") {
+    return `Written for ${item.sender.email_address}, which is switched off. Pick a mailbox, `
+      + "or another active one sends it with its own signature.";
+  }
+  return item.sender
+    ? "The email is signed as this mailbox."
+    : "No mailbox is recorded for this email yet.";
+}
+
 export interface SendReviewItem {
   id: string;
   message_id: string;
@@ -23,6 +48,10 @@ export interface SendReviewItem {
   message_status: string | null;
   lead: { id: string; full_name: string | null; title: string | null;
           company: string | null; email: string | null } | null;
+  /** The custom mailbox this email leaves from; `off` = switched off, so
+   *  another active mailbox sends it unless the reviewer picks one. Null when
+   *  no custom mailbox is on record. */
+  sender?: (ReviewMailbox & { state: "ready" | "off" }) | null;
   decision_note: string | null;
   decided_at: string | null;
   decided_by_user_id: string | null;
