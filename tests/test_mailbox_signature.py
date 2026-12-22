@@ -72,6 +72,19 @@ class TestApply:
     def test_a_mailbox_with_no_name_on_record_signs_nothing(self):
         assert signed("Hi Al,\n\nJust reply yes.", box(None)) == "Hi Al,\n\nJust reply yes."
 
+    @pytest.mark.parametrize("said, sent", [
+        ("Hi Al, I'm Kim from Acme.", "Hi Al, I'm Dana from Acme."),
+        ("I am Kim Lee and I run audits.", "I am Dana and I run audits."),
+        ("My name is Kim.", "My name is Dana."),
+        ("This is Kim from Acme.", "This is Dana from Acme."),
+        ("I\u2019m Kim, in Austin.", "I\u2019m Dana, in Austin."),
+        ("I'm Dana from Acme.", "I'm Dana from Acme."),
+        ("I am happy to help. I'm based in Austin.", "I am happy to help. I'm based in Austin."),
+        ("Could you ask Kim? This is Kim's idea.", "Could you ask Kim? This is Kim's idea.")])
+    def test_an_introduction_names_the_sending_mailbox(self, said, sent):
+        """Founder question 2026-12-22: "I am Carla" must leave from Carla."""
+        assert signed(f"{said}\n\nKim") == f"{sent}\n\nDana\nAcme Media Agency"
+
     @pytest.mark.parametrize("text", ["Dana\n--\nAcme", "x" * 501, "a\n" * 9 + "b", "[Your Name]"])
     def test_a_signature_that_would_break_the_email_is_refused(self, text):
         assert sig.problem(text)

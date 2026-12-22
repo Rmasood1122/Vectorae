@@ -19,6 +19,7 @@ check_sender_match exists to hold.
 from __future__ import annotations
 
 import logging
+import re
 
 from sqlalchemy.orm import Session
 
@@ -103,6 +104,35 @@ def _known_name(line: str, pool) -> bool:
     return False
 
 
+_INTRO = re.compile(
+    r"\b(I am|I'm|I\u2019m|my name is|this is(?=\s+\S+(?:\s+\S+)?\s+(?:from|at|with)\b))"
+    r"(\s+)([A-Z][a-z]+(?:[ ][A-Z][a-z]+)?)(?!['\u2019]s\b)", re.IGNORECASE)
+
+
+def _introduce(text: str, account, boxes) -> str:
+    """"I'm Carla from ..." in the copy, sent from Akash's mailbox, becomes
+    "I'm Akash from ...". Only a name another mailbox of the account owns is
+    changed; anything else after "I am" is an ordinary sentence."""
+    name = " ".join((account.display_name or "").split())
+    if not name:
+        return text
+
+    def swap(match):
+        words = match.group(3).split()
+        for count in range(len(words), 0, -1):
+            said = " ".join(words[:count])
+            if not said[0].isupper():
+                continue
+            if guard._agrees_with_name(said.split(), name):
+                return match.group(0)
+            if _known_name(said, boxes):
+                rest = " ".join(words[count:])
+                return f"{match.group(1)}{match.group(2)}{name}{' ' + rest if rest else ''}"
+        return match.group(0)
+
+    return _INTRO.sub(swap, text)
+
+
 def apply(body: str | None, account, *, company: str | None, pool=()) -> str | None:
     """`body` signed as `account`. Idempotent. `pool` is every mailbox the
     account has had, so a signature of any of them is recognised."""
@@ -111,7 +141,7 @@ def apply(body: str | None, account, *, company: str | None, pool=()) -> str | N
         return body
     boxes = [account, *(b for b in pool if b is not account)]
     copy, footer = _split_footer(body.replace("\r\n", "\n").split("\n"))
-    text = "\n".join(copy).rstrip()
+    text = _introduce("\n".join(copy).rstrip(), account, boxes)
 
     for old in filter(None, (text_for(b, company) for b in boxes)):
         if text == old or text.endswith("\n" + old):
