@@ -111,7 +111,8 @@ describe("signedInAppLink: the web header never redirects", () => {
 
   it("a signed-in visitor -> where their session belongs, restoring only once", async () => {
     const d = deps();
-    expect(await signedInAppLink(d)).toBe("/pipeline");
+    // A ready account lands on the app home hub (HUB_PATH), not one page.
+    expect(await signedInAppLink(d)).toBe("/hub");
     expect(d.restoreSession).toHaveBeenCalledTimes(1);
   });
 });

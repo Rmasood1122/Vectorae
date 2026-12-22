@@ -16,7 +16,7 @@
  *
  *  Pure, so every rule is unit-tested in src/tests/homeEntry.test.ts. */
 
-import { DASHBOARD_PATH, postLoginDestination } from "./post-login";
+import { DASHBOARD_PATH, HUB_PATH, postLoginDestination } from "./post-login";
 import type { UserOut } from "./api/types";
 
 export type HomeMode = "marketing" | "app";
@@ -67,7 +67,10 @@ export async function signedInAppLink(deps: EntryDeps): Promise<string | null> {
     return null;
   }
   if (!signedIn) return null;
-  return appEntryDestination({ ...deps, restoreSession: async () => true });
+  const destination = await appEntryDestination({ ...deps, restoreSession: async () => true });
+  // A ready account lands on the app's home hub, not on one screen. Anything
+  // else (verify, pricing, check-email) keeps the route the account needs.
+  return destination === DASHBOARD_PATH ? HUB_PATH : destination;
 }
 
 /** Runs before hydration, inline in the exported HTML of "/": marks <html>

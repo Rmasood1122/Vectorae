@@ -13,6 +13,8 @@ import type { UserOut } from "./api/types";
 import { needsVerification } from "./identity";
 
 export const DASHBOARD_PATH = "/pipeline";
+/** The app home hub a signed-in visitor opens from the web "Open app" button. */
+export const HUB_PATH = "/hub";
 export const PRICING_PATH = "/pricing";
 
 type RoutingUser = Pick<UserOut,
