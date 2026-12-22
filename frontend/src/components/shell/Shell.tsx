@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut, Menu } from "lucide-react";
+import { LogOut, Menu, X } from "lucide-react";
 import { NAV } from "./nav";
 import { NAV_VISIBILITY_EVENT, visibleNav } from "@/lib/navPreferences";
+import { NAV_LAYOUT_EVENT, navLayout, type NavLayout } from "@/lib/navLayout";
 import { cn } from "@/lib/utils";
 import { restoreSession } from "@/lib/api/client";
 import { isUnverifiedError, logout, me } from "@/lib/api/auth";
@@ -52,12 +53,47 @@ function useVisibleNav() {
   return nav;
 }
 
+/**
+ * The layout this browser chose in Settings > Appearance (lib/navLayout.ts).
+ * Starts on the default for the same hydration reason as useVisibleNav, then
+ * follows the setting at once and across tabs.
+ */
+function useNavLayout(): NavLayout {
+  const [layout, setLayout] = useState<NavLayout>("sidebar");
+  useEffect(() => {
+    const apply = () => { setLayout(navLayout()); };
+    apply();
+    window.addEventListener(NAV_LAYOUT_EVENT, apply);
+    window.addEventListener("storage", apply);
+    return () => {
+      window.removeEventListener(NAV_LAYOUT_EVENT, apply);
+      window.removeEventListener("storage", apply);
+    };
+  }, []);
+  return layout;
+}
+
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const nav = useVisibleNav();
+  const layout = useNavLayout();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [ready, setReady] = useState(false);
+  // The sidebar exists in two layouts. "rail" is always icons only; "sidebar"
+  // follows the existing collapse toggle.
+  const hasSidebar = layout === "sidebar" || layout === "rail";
+  const iconsOnly = layout === "rail" || (layout === "sidebar" && collapsed);
+  const currentHref = nav.find((n) => pathname.startsWith(n.href))?.href ?? "";
+
+  // The hidden menu closes on Escape (and when a page in it is chosen).
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
   // Feature Group 8: a white-labelled host shows its own name and logo.
   const brand = useBranding();
   const mark = brand.white_label && brand.logo_url
@@ -160,32 +196,36 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-dvh">
-      {/* Sidebar (tablet/desktop) */}
+      {/* Sidebar (tablet/desktop). Only in the sidebar and icons-only layouts. */}
+      {hasSidebar && (
       <aside
         className={cn(
           "no-print sticky top-0 hidden h-dvh flex-col border-r border-border bg-card md:flex",
-          collapsed ? "w-16" : "w-56",
+          iconsOnly ? "w-16" : "w-56",
         )}
         aria-label="Main navigation"
       >
         <div className="flex items-center gap-2 p-4">
-          <button
-            onClick={() => setCollapsed((c) => !c)}
-            aria-label="Toggle sidebar"
-            className="rounded p-1 hover:bg-muted"
-          >
-            <Menu size={18} />
-          </button>
+          {layout === "sidebar" && (
+            <button
+              onClick={() => setCollapsed((c) => !c)}
+              aria-label="Toggle sidebar"
+              className="rounded p-1 hover:bg-muted"
+            >
+              <Menu size={18} />
+            </button>
+          )}
           {/* Mark stays visible when collapsed (w-16) — the rail keeps its
               brand anchor; only the wordmark text is dropped. */}
           {mark}
-          {!collapsed && <span className="font-semibold">{brand.brand_name}</span>}
+          {!iconsOnly && <span className="font-semibold">{brand.brand_name}</span>}
         </div>
         <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2">
           {nav.map(({ href, label, icon: Icon }) => (
             <Link
               key={href}
               href={href}
+              title={iconsOnly ? label : undefined}
               aria-current={pathname.startsWith(href) ? "page" : undefined}
               className={cn(
                 "flex items-center gap-3 rounded px-3 py-2 text-sm",
@@ -195,8 +235,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
               )}
             >
               <Icon size={18} aria-hidden="true" />
-              {!collapsed && label}
-              {!collapsed && href === "/inbox" && <InboxBadge />}
+              {iconsOnly ? <span className="sr-only">{label}</span> : label}
+              {!iconsOnly && href === "/inbox" && <InboxBadge />}
             </Link>
           ))}
         </nav>
@@ -211,18 +251,100 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </Button>
         </div>
       </aside>
+      )}
+
+      {/* Hidden menu: a panel of every page, opened from the top bar. */}
+      {layout === "hidden" && menuOpen && (
+        <div className="no-print fixed inset-0 z-30 flex">
+          {/* Click target only: the X button is the named control, so the
+              backdrop is hidden from assistive technology rather than read
+              as a second "Close menu". */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-black/50"
+            onClick={() => { setMenuOpen(false); }}
+          />
+          <nav
+            aria-label="All pages"
+            className="relative flex h-dvh w-64 flex-col space-y-1 overflow-y-auto border-r border-border bg-card p-3"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-semibold">{brand.brand_name}</span>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => { setMenuOpen(false); }}
+                className="rounded p-1 hover:bg-muted"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            {nav.map(({ href, label, icon: Icon }) => (
+              <Link
+                key={href}
+                href={href}
+                onClick={() => { setMenuOpen(false); }}
+                aria-current={pathname.startsWith(href) ? "page" : undefined}
+                className={cn(
+                  "flex items-center gap-3 rounded px-3 py-2 text-sm",
+                  pathname.startsWith(href)
+                    ? "bg-primary text-primary-foreground"
+                    : "hover:bg-muted",
+                )}
+              >
+                <Icon size={18} aria-hidden="true" />
+                {label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top bar */}
         <header className="no-print sticky top-0 z-10 flex h-14 items-center justify-between border-b border-border bg-card px-4">
-          <span className="flex items-center gap-2 font-semibold md:hidden">
-            {mark}
-            {brand.brand_name}
-          </span>
+          <div className="flex items-center gap-2">
+            {layout === "hidden" && (
+              <Button
+                variant="ghost"
+                className="h-11 w-11 p-0"
+                aria-label="Open menu"
+                aria-expanded={menuOpen}
+                onClick={() => { setMenuOpen(true); }}
+              >
+                <Menu size={20} aria-hidden="true" />
+              </Button>
+            )}
+            <span
+              className={cn(
+                "flex items-center gap-2 font-semibold",
+                hasSidebar && "md:hidden",
+              )}
+            >
+              {mark}
+              {brand.brand_name}
+            </span>
+          </div>
           <span className="hidden text-sm text-muted-foreground md:block">
             {NAV.find((n) => pathname.startsWith(n.href))?.label ?? ""}
           </span>
           <div className="flex items-center gap-1">
+            {layout === "dropdown" && (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="hidden sm:inline">Page</span>
+                <select
+                  aria-label="Go to page"
+                  className="max-w-[12rem] rounded border border-border bg-card px-2 py-1 text-sm text-foreground"
+                  value={currentHref}
+                  onChange={(e) => { if (e.target.value) router.push(e.target.value); }}
+                >
+                  {!currentHref && <option value="">Choose a page</option>}
+                  {nav.map(({ href, label }) => (
+                    <option key={href} value={href}>{label}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <WorkspaceSwitcher />
             {/* The sidebar is hidden below md and the bottom bar is all
                 destinations, so without this a phone -- and the Capacitor

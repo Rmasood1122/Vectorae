@@ -30,6 +30,7 @@ import { CrmCards } from "@/components/settings/CrmCards";
 import { ApiKeysCard, WebhooksCard } from "@/components/settings/WebhooksCard";
 import { oauthResultMessage } from "@/lib/api/ecosystem";
 import { ComplianceAuditCard, DeliverabilityCard } from "@/components/settings/DeliverabilityCard";
+import { NavLayoutCard } from "@/components/settings/NavLayoutCard";
 import { PagesCard } from "@/components/settings/PagesCard";
 import { SmtpAccountsCard } from "@/components/settings/SmtpAccountsCard";
 import { BulkSmtpConnect } from "@/components/settings/BulkSmtpConnect";
@@ -270,6 +271,7 @@ function AppearanceSettings() {
 
       {/* Choose which pages appear in the sidebar. Stored in this browser
           (lib/navPreferences), so it needs no save button and no server. */}
+      <NavLayoutCard />
       <PagesCard />
     </div>
   );
