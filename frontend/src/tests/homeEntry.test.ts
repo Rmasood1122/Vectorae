@@ -76,7 +76,7 @@ describe("appEntryDestination: the app routes as the old page did", () => {
   });
 
   it("a restored session with a plan -> the dashboard", async () => {
-    expect(await appEntryDestination(deps({ me: vi.fn().mockResolvedValue(ready as UserOut) }))).toBe("/pipeline");
+    expect(await appEntryDestination(deps({ me: vi.fn().mockResolvedValue(ready as UserOut) }))).toBe("/hub");
   });
 
   it("an unverified email -> /check-email?email=...", async () => {
@@ -89,14 +89,14 @@ describe("appEntryDestination: the app routes as the old page did", () => {
     const u = { ...ready, identity_required: true, phone_verified: false } as UserOut;
     expect(await appEntryDestination(deps({ me: vi.fn().mockResolvedValue(u) }))).toBe("/onboarding/verify");
     expect(await appEntryDestination(deps({ me: vi.fn().mockResolvedValue(u), phoneDeferred: () => true })))
-      .toBe("/pipeline");
+      .toBe("/hub");
   });
 
   it("/auth/me refusing as unverified -> /check-email; any other failure -> the dashboard", async () => {
     const refused = new ApiError(403, "EMAIL_NOT_VERIFIED");
     expect(await appEntryDestination(deps({ me: vi.fn().mockRejectedValue(refused) }))).toBe("/check-email");
     expect(await appEntryDestination(deps({ me: vi.fn().mockRejectedValue(new Error("network")) })))
-      .toBe("/pipeline");
+      .toBe("/hub");
   });
 });
 

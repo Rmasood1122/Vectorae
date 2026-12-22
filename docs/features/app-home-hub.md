@@ -11,12 +11,12 @@ animated landing with the product video and a menu that lists every app page.
 ## What changes
 
 1. **Routing** (`src/lib/post-login.ts`, `src/lib/homeEntry.ts`). `HUB_PATH`
-   is `/hub`. `signedInAppLink` (used only by the web "Open app" button) now
-   returns `/hub` when the account is ready (the old destination was
-   `/pipeline`). Accounts that still need verification, a plan or a confirmed
-   email keep their existing route. Sign-in itself is unchanged: after login
-   users still land on `/pipeline`. Changing that is a one-line follow-up if
-   wanted.
+   is `/hub`. A ready account now lands on the hub after sign-in
+   (`postLoginDestination`) and from the web "Open app" button
+   (`signedInAppLink`). Accounts that still need verification, a plan or a
+   confirmed email keep their existing route. A page the person was sent from
+   (`returnTo`) and a pending connector consent (`oauthConsent`) still win over
+   the default, which is why both compare against `HUB_PATH`.
 2. **Page** (`src/app/(app)/hub/page.tsx`, `src/components/hub/HubPage.tsx`):
    - A gradient hero whose colours move (CSS keyframes, no library).
    - The existing product walkthrough video (`HomeVideo`).
@@ -45,5 +45,4 @@ relative.
 
 ## Not done (reported, not fixed)
 
-- Sign-in still lands on `/pipeline` (see above).
 - The menu lists pages without grouping or search.

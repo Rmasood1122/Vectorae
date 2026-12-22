@@ -65,7 +65,7 @@ describe("HomeGate", () => {
     native.mockReturnValue(true);
     restoreSession.mockResolvedValue(true);
     render(<HomeGate><p>marketing</p></HomeGate>);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/pipeline"));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/hub"));
     expect(screen.queryByText("marketing")).toBeNull();
   });
 
