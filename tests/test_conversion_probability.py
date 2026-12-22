@@ -225,6 +225,19 @@ class TestSweepAndOverride:
         db_session.refresh(lead)
         assert (lead.engagement_state, lead.kill_signal) == ("archived", "unsubscribed")
 
+    def test_a_run_stops_at_its_budget_and_the_next_one_continues(
+            self, db_session, enrolled, verified_leads, monkeypatch):
+        """It used its whole 300 s limit every hour while sends waited."""
+        clock = iter(range(100))
+        monkeypatch.setattr(cp, "_clock", lambda: next(clock))
+        seen = []
+        real = cp.compute
+        monkeypatch.setattr(cp, "compute", lambda s, lead, now: seen.append(lead.id)
+                            or real(s, lead, now))
+        assert cp.rescore_active_leads(db_session, now=NOW, budget_seconds=2)["scored"] == 1
+        cp.rescore_active_leads(db_session, now=NOW, budget_seconds=3)
+        assert len(seen) == len(set(seen)) == 3
+
     def test_hysteresis_keeps_a_cooling_lead_cooling_on_a_small_rise(self, db_session,
                                                                     verified_strategy):
         lead = _lead(db_session, verified_strategy, 20)

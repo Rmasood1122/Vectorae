@@ -18,7 +18,7 @@ import {
 import { AsyncState } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Label } from "@/components/ui/input";
+import { Input, Label, Textarea } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 
 const MAX = 50;
@@ -286,18 +286,24 @@ function AccountRow({ account }: { account: SmtpAccount }) {
   // saved by itself, because "Carla" is right for carla@ and wrong for info@.
   const [naming, setNaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
+  const [signatureDraft, setSignatureDraft] = useState("");
 
   function openNaming() {
     setNameDraft(account.display_name ?? suggestedDisplayName(account.email_address));
+    setSignatureDraft(account.signature ?? "");
     setNaming(true);
   }
 
   const saveName = useMutation({
-    mutationFn: () => patchSmtpAccount(account.id, { display_name: nameDraft.trim() }),
+    mutationFn: () => patchSmtpAccount(account.id, {
+      display_name: nameDraft.trim(),
+      ...(signatureDraft.trim() !== (account.signature ?? "")
+        ? { signature: signatureDraft.trim() } : {}),
+    }),
     onSuccess: () => {
       setNaming(false);
       qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
-      toast("Name saved", "success");
+      toast("Name and signature saved", "success");
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -337,7 +343,7 @@ function AccountRow({ account }: { account: SmtpAccount }) {
           onClick={openNaming}
           aria-label={`${account.display_name ? "Rename" : "Name"} ${account.email_address}`}
         >
-          <span className="hidden sm:inline">{account.display_name ? "Rename" : "Name"}</span>
+          <span className="hidden sm:inline">{account.display_name ? "Name & signature" : "Name"}</span>
           <span className="sm:hidden">{account.display_name ? "Rename" : "Name"}</span>
         </Button>
         <Button
@@ -394,6 +400,24 @@ function AccountRow({ account }: { account: SmtpAccount }) {
             <p className="mt-1 text-xs text-muted-foreground">
               Shown beside {account.email_address}, and the name your emails are
               signed with.
+            </p>
+            <label
+              htmlFor={`signature-${account.id}`}
+              className="mt-3 block text-xs text-muted-foreground"
+            >
+              Signature
+            </label>
+            <Textarea
+              id={`signature-${account.id}`}
+              rows={3}
+              value={signatureDraft}
+              maxLength={500}
+              placeholder={`${nameDraft.trim() || "Display name"}\nYour company name`}
+              onChange={(e) => setSignatureDraft(e.target.value)}
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              Added to every email from this mailbox. Leave it blank to use the
+              display name and your company name.
             </p>
           </div>
           <div className="flex items-center gap-2">

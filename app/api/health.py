@@ -90,6 +90,15 @@ async def health_check(
     if components["celery"]["status"] != "ok" and overall == "ok":
         overall = "degraded"
 
+    from app.api import status_public  # noqa: PLC0415
+    from app.services import status_history  # noqa: PLC0415
+
+    if status_history.due():
+        await status_history.observe(redis, {
+            "api": status_public.api_status(components["database"], components["redis"]),
+            "background-processing": status_public.background_status(
+                components["redis"], components["celery"])})
+
     response_body: dict[str, Any] = {"status": overall, "components": components}
     status_code = 503 if overall == "down" else 200
 

@@ -190,3 +190,18 @@ anyone. `_live_sequence()` in `app/workers/outreach_tasks.py` now leaves them
 out of the query. They stay SCHEDULED, resuming the sequence makes them due
 again, and the send gate itself is unchanged (R-L1). DRAFT sequences still
 dispatch, because Autopilot enrols into one before marking it active (M-47).
+
+## The hourly rescore must not hold the worker
+
+`conversion_probability.rescore_active_leads` ran over every live lead, hit its 300 s
+limit every hour and started at :04, the minute the send sweep starts. With one worker
+slot every email waited behind it (seen in production 2026-12-22). A run now stops after
+`RESCORE_BUDGET_SECONDS` (60) and takes the longest-unscored leads first, so the next run
+carries on. The send path still scores each lead itself before sending.
+
+## Dispatch reads columns, not rows (GAP-OUT-32)
+
+The sweep selected the whole `Strategy` with every due message. A strategy holds its
+research documents, so each due email brought another copy over the wire: with about 500
+due, the 512 MB worker was killed within seconds of starting the sweep and nothing was
+enqueued. It now selects the message id, step number, campaign state and owner only.

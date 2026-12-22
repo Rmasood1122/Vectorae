@@ -105,7 +105,7 @@ export interface StatusComponent {
 }
 
 export type StatusResult =
-  | { kind: "ok"; components: StatusComponent[] }
+  | { kind: "ok"; components: StatusComponent[]; incidents?: Incident[] }
   | { kind: "unreachable"; reason: UnreachableReason }
   | { kind: "rate_limited" }
   | { kind: "unconfigured" };
@@ -113,6 +113,8 @@ export type StatusResult =
 export interface StatusView {
   overall: OverallState;
   components: StatusComponent[];
+  /** Recorded by the API when a problem ended; the last known list is kept. */
+  incidents: Incident[];
   /** When the browser last tried. */
   checkedAt: Date;
   /** When the components shown were actually fetched (differs only when rate limited). */
@@ -175,7 +177,40 @@ export function parseStatusBody(json: unknown): StatusResult {
     (k) => found.get(k.id) ?? { id: k.id, name: k.name, status: "unknown" as const },
   );
   for (const [id, c] of found) if (!KNOWN_NAME.has(id)) components.push(c);
-  return { kind: "ok", components };
+  return { kind: "ok", components, incidents: parseIncidents((json as { incidents?: unknown }).incidents) };
+}
+
+const INCIDENT_WORDS: Record<string, { impact: IncidentImpact; title: string; text: string }> = {
+  degraded: { impact: "minor", title: "slower than normal", text: "was slower than normal" },
+  partial_outage: { impact: "major", title: "partial outage", text: "was partly unavailable" },
+  major_outage: { impact: "critical", title: "outage", text: "was unavailable" },
+};
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** The API's recorded incidents -> the page's format. Bad rows are skipped. */
+export function parseIncidents(list: unknown): Incident[] {
+  if (!Array.isArray(list)) return [];
+  const out: Incident[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const { component, status, started_at: from, resolved_at: to } = item as Record<string, unknown>;
+    const name = typeof component === "string" ? KNOWN_NAME.get(component) : undefined;
+    const words = typeof status === "string" ? INCIDENT_WORDS[status] : undefined;
+    if (!name || !words || typeof from !== "string" || typeof to !== "string") continue;
+    if (!ISO_RE.test(from) || !ISO_RE.test(to)) continue;
+    const minutes = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 60_000));
+    out.push({
+      id: `${from.slice(0, 10)}-${component as string}-${from.slice(11, 19).replace(/:/g, "")}`,
+      title: `${name}: ${words.title}`,
+      impact: words.impact,
+      components: [component as string],
+      updates: [
+        { status: "investigating", at: from, text: `${name} ${words.text}.` },
+        { status: "resolved", at: to, text: `Back to normal after about ${minutes} minute${minutes === 1 ? "" : "s"}.` },
+      ],
+    });
+  }
+  return out;
 }
 
 /** HTTP status + raw body text -> result. */
@@ -291,6 +326,7 @@ export function reduceStatus(prev: StatusView | null, result: StatusResult, now:
       return {
         overall: deriveOverall(result.components),
         components: result.components,
+        incidents: result.incidents ?? [],
         checkedAt: now,
         dataFrom: now,
         reason: null,
@@ -301,6 +337,7 @@ export function reduceStatus(prev: StatusView | null, result: StatusResult, now:
         overall: "unreachable",
         // From the visitor's side the API is down; nothing else could be checked.
         components: placeholderComponents("major_outage"),
+        incidents: prev?.incidents ?? [],
         checkedAt: now,
         dataFrom: null,
         reason: result.reason,
@@ -313,6 +350,7 @@ export function reduceStatus(prev: StatusView | null, result: StatusResult, now:
       return {
         overall: "unknown",
         components: placeholderComponents("unknown"),
+        incidents: prev?.incidents ?? [],
         checkedAt: now,
         dataFrom: null,
         reason: null,
@@ -322,6 +360,7 @@ export function reduceStatus(prev: StatusView | null, result: StatusResult, now:
       return {
         overall: "unconfigured",
         components: placeholderComponents("unknown"),
+        incidents: prev?.incidents ?? [],
         checkedAt: now,
         dataFrom: null,
         reason: null,

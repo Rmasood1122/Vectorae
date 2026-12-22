@@ -90,6 +90,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `standing_duration_invalid` | 422 | `detail={error,message}` | no, send 1 to 365 days together with `auto_enroll: true` | `message` (`auto_enroll_days` must be between 1 and 365, or it was sent while automatic enrolment is off) | none | backend | `app/api/sequences.py` (standing_duration_invalid) via `app/services/standing_enrollment.py` (DurationInvalid) |
 | `smtp_account_removed` | 409 | `detail={error,message}` | no, add the mailbox again as a new one | `message` (the mailbox was removed and its stored password erased; it cannot be tested, given a password or switched back on) | none | backend | `app/services/custom_smtp_service.py` (smtp_account_removed) via `app/api/smtp_accounts.py` (removed_detail) |
 | `review_already_decided` | 409 | `detail={error,message}` | no | `message` (says whether it was approved or rejected) | none | backend | `app/services/send_review.py` (review_already_decided) |
+| `sender_mailbox_unavailable` | 422 | `detail={error,message}` | no | `message` (choose an active mailbox) | none | backend | `app/services/send_review.py` (sender_mailbox_unavailable) |
 | `call_sheet_not_configured` | 409 | `detail={error,message}` | no, set `CALL_SHEET_OWNER_EMAIL` to an existing, not suspended account on the API first | `message` (names the variable and which of the three is wrong: not set, no such account, suspended; the configured address is not echoed) | none | backend | `app/services/call_sheet.py` (call_sheet_not_configured) via `app/api/admin.py` (call_sheet_preview) |
 | `lead_has_no_phone` | 422 | `detail={error,message}` | no | `message` (the lead has no usable phone number on record, so nothing was recorded) | none | backend | `app/services/do_not_call.py` (lead_has_no_phone) |
 | `lead_not_flagged` | 409 | `detail={error,message}` | no | `message` (only a flagged lead, or one of the account's own bulk-imported leads still awaiting verification, can be approved; names the lead's current status) | none | backend | `app/services/lead_approval.py` (lead_not_flagged) |
@@ -164,8 +165,7 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
    (`user_safe=False` subclasses: `StripeError`, `EmailSendError`, `SmsSendError`).
 3. A code is a contract: renaming or removing one is a breaking change (`API_CONTRACTS.md` §7).
 4. Return 404, not 403, for another tenant's resource id.
-5. Compliance errors carry `compliance_code` and `remediation`; the guard test goes in the
-   sealed list in the same commit (CLAUDE.md, sealed files).
+5. Compliance errors carry `compliance_code` and `remediation`; the guard test goes in the sealed list in the same commit (CLAUDE.md, sealed files).
 
 ## 6. Triage runbook
 

@@ -35,6 +35,8 @@ class ApproveIn(BaseModel):
     #: a human gate is that the human can improve the message, not only veto it.
     subject: str | None = Field(default=None, max_length=500)
     body: str | None = None
+    #: Send it from this mailbox instead of the one it was written for.
+    sender_account_id: uuid.UUID | None = None
 
 
 class BulkApproveIn(BaseModel):
@@ -122,7 +124,8 @@ def approve_send_review(review_id: uuid.UUID, body: ApproveIn,
     enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
     review = _owned(db, review_id, current_user)   # the service answers 409 if decided
     send_review.approve(db, review, actor_user_id=current_user.id, note=body.note,
-                        subject=body.subject, body=body.body)
+                        subject=body.subject, body=body.body,
+                        sender_account_id=body.sender_account_id)
     return send_review.review_out(db, review)
 
 

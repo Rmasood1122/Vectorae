@@ -9,7 +9,7 @@ DELETE /smtp-accounts/{id}      remove an account: its stored password is ERASED
                                 kept for history (admin view: GET
                                 /admin/users/{user_id}/smtp-accounts)
 PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active,
-                                imap_host, imap_port, smtp_password
+                                signature, imap_host, imap_port, smtp_password
                                 (re-encrypted, never returned)
 POST   /smtp-accounts/{id}/test verify SMTP credentials by opening a connection
 
@@ -35,6 +35,7 @@ from app.db.base import get_db
 from app.db.models import CustomSmtpAccount, User
 from app.services.smtp_channel import SmtpChannel
 from app.services import custom_smtp_service as svc
+from app.services import mailbox_signature
 from app.services.custom_smtp_service import SmtpAccountRemoved, SmtpServiceError
 
 router = APIRouter(tags=["smtp-accounts"])
@@ -64,6 +65,8 @@ class SmtpAccountIn(BaseModel):
 
 class SmtpAccountPatch(BaseModel):
     display_name: str | None = Field(default=None, max_length=200)
+    #: Blank or null goes back to the display name over the company name.
+    signature: str | None = None
     daily_limit: int | None = Field(default=None, ge=1, le=50)
     is_active: bool | None = None
     smtp_password: str | None = None
@@ -75,6 +78,7 @@ class SmtpAccountOut(BaseModel):
     id: uuid.UUID
     email_address: str
     display_name: str | None
+    signature: str | None = None
     smtp_host: str
     smtp_port: int
     smtp_username: str
@@ -195,6 +199,12 @@ def update_smtp_account(
         )
     if sent.get("display_name") is not None:
         account.display_name = sent["display_name"]
+    if "signature" in sent:
+        signature = (sent["signature"] or "").strip() or None
+        problem = mailbox_signature.problem(signature) if signature else None
+        if problem:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
+        account.signature = signature
     if sent.get("daily_limit") is not None:
         account.daily_limit = sent["daily_limit"]
     if sent.get("is_active") is not None:

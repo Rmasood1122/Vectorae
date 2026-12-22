@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { SendReviewItem } from "../sendReview";
+import type { ReviewMailbox, SendReviewItem } from "../sendReview";
 
 /** Part 1 Feature 5 — the human review queue for high-risk sends. */
 
@@ -8,6 +8,8 @@ export interface SendReviewQueue {
   limit: number;
   offset: number;
   status: string;
+  /** The active custom mailboxes a reviewer may choose from. */
+  mailboxes?: ReviewMailbox[];
   items: SendReviewItem[];
 }
 
@@ -24,7 +26,7 @@ export const getSendReview = (id: string) =>
  *  JSON.stringify here would send a JSON *string* and FastAPI would answer
  *  422. See the fixed-bug note at the bottom of ./client.ts. */
 export const approveSendReview = (
-  id: string, payload: { note?: string; subject?: string; body?: string } = {},
+  id: string, payload: { note?: string; subject?: string; body?: string; sender_account_id?: string } = {},
 ) => api<SendReviewItem>(`/send-reviews/${id}/approve`, {
   method: "POST", body: payload,
 });

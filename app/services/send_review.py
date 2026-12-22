@@ -52,6 +52,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    ChannelType,
+    CustomSmtpAccount,
     Deal,
     DealStage,
     InboundReply,
@@ -60,6 +62,7 @@ from app.db.models import (
     MessageStatus,
     Product,
     SendReview,
+    Sequence,
     Strategy,
 )
 
@@ -374,9 +377,32 @@ def _require_pending(review: SendReview) -> None:
 BULK_APPROVE_MAX = 200
 
 
+def _strategy_of(db: Session, message: Message) -> Strategy | None:
+    sequence = db.get(Sequence, message.sequence_id)
+    return db.get(Strategy, sequence.strategy_id) if sequence is not None else None
+
+
+def _chosen_mailbox(db: Session, review: SendReview, message: Message, account_id):
+    """The mailbox a reviewer chose, or 422: it must be this user's, switched
+    on, and allowed to mail for the campaign's client. One answer for every
+    reason, so another account's mailbox cannot be probed (R-C4)."""
+    from app.services import client_workspaces, custom_smtp_service  # noqa: PLC0415
+
+    strategy = _strategy_of(db, message)
+    for box in custom_smtp_service.list_accounts(db, review.user_id):
+        if (box.id == account_id and message.channel is ChannelType.EMAIL
+                and strategy is not None and client_workspaces.domain_allowed(
+                    db, strategy, box.email_address) is None):
+            return box
+    raise HTTPException(status_code=422, detail={
+        "error": "sender_mailbox_unavailable",
+        "message": "that mailbox cannot send this email; choose an active one"})
+
+
 def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
                     note: str | None = None, subject: str | None = None,
-                    body: str | None = None, now: datetime | None = None) -> None:
+                    body: str | None = None, sender_account_id=None,
+                    now: datetime | None = None) -> None:
     """The ONE writer of the approved transition. Does NOT commit.
 
     Both `approve` (one review) and `approve_many` (the queue) go through
@@ -387,6 +413,11 @@ def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
     """
     _require_pending(review)
     now = now or _now()
+    message = db.get(Message, review.message_id)
+    if sender_account_id is not None and message is not None:
+        # Before anything is written, so a refusal changes nothing. The send
+        # path honours it: approved_sender_ref.
+        message.sender_ref = f"smtp:{_chosen_mailbox(db, review, message, sender_account_id).id}"
     review.status = APPROVED
     review.decided_at = now
     review.decided_by_user_id = (actor_user_id
@@ -399,7 +430,6 @@ def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
         review.edited_body = body if body is not None else review.body_snapshot
         review.content_hash = content_hash(review.subject_snapshot, review.body_snapshot)
 
-    message = db.get(Message, review.message_id)
     if message is not None and message.status is MessageStatus.AWAITING_REVIEW:
         # Back into the ordinary queue. The next dispatch tick sends it, and
         # the gate above will let it through because the hash matches.
@@ -410,15 +440,16 @@ def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
 
 def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
             subject: str | None = None, body: str | None = None,
-            now: datetime | None = None) -> SendReview:
+            sender_account_id=None, now: datetime | None = None) -> SendReview:
     """Approve one review, optionally with an edit, and return its message to
     the queue.
 
     Editing re-hashes: what the reviewer read and changed is what the send
     path will check against before transmitting. 409 unless pending.
+    `sender_account_id` moves the email to another of the user's mailboxes.
     """
-    _apply_approval(db, review, actor_user_id=actor_user_id, note=note,
-                    subject=subject, body=body, now=now)
+    _apply_approval(db, review, actor_user_id=actor_user_id, note=note, subject=subject,
+                    body=body, sender_account_id=sender_account_id, now=now)
     db.commit()
     return review
 
@@ -665,18 +696,48 @@ OUTCOME_TEXT = {
 # --------------------------------------------------------------------------
 
 
-def review_out(db: Session, review: SendReview, *, reject_outcome: str | None = None) -> dict:
+def _sender_and_body(db: Session, review: SendReview, message: Message | None,
+                     body: str | None, pool=None) -> tuple[dict | None, str | None]:
+    """(the mailbox this email leaves from, the body as it will be sent).
+
+    `state`: ready | off (switched off or removed: another active mailbox
+    sends it unless the reviewer picks one). None when no custom mailbox is on
+    record. An unsent body is shown with that mailbox's signature, exactly as
+    the send path writes it (mailbox_signature.sign)."""
+    from app.services import mailbox_signature  # noqa: PLC0415
+
+    ref = (message.sender_ref or "") if message is not None else ""
+    if not ref.startswith("smtp:"):
+        return None, body
+    try:
+        box = db.get(CustomSmtpAccount, uuid_module.UUID(ref[len("smtp:"):]))
+    except ValueError:
+        box = None
+    if box is None or box.user_id != review.user_id:
+        return None, body
+    ready = box.is_active and box.removed_at is None
+    if ready and message.status in (MessageStatus.AWAITING_REVIEW, MessageStatus.SCHEDULED):
+        body = mailbox_signature.sign(db, _strategy_of(db, message), box, body, pool=pool)
+    return {"id": str(box.id), "email_address": box.email_address,
+            "display_name": box.display_name, "state": "ready" if ready else "off"}, body
+
+
+def review_out(db: Session, review: SendReview, *, reject_outcome: str | None = None,
+               pool=None) -> dict:
     """`reject_outcome` is what reject() just returned; a GET or a listing has
     none, and nothing is queried to guess one."""
     lead = db.get(Lead, review.lead_id) if review.lead_id else None
     message = db.get(Message, review.message_id)
+    sender, body = _sender_and_body(db, review, message,
+                                    review.edited_body or review.body_snapshot, pool)
     return {
         "id": str(review.id),
         "message_id": str(review.message_id),
         "status": review.status,
         "triggers": review.triggers_json or [],
         "subject": review.edited_subject or review.subject_snapshot,
-        "body": review.edited_body or review.body_snapshot,
+        "body": body,
+        "sender": sender,
         "edited": bool(review.edited_body or review.edited_subject),
         "channel": message.channel.value if message else None,
         "step_no": message.step_no if message else None,
@@ -712,8 +773,24 @@ def queue(db: Session, user_id, *, status: str = PENDING, limit: int = 50,
         select(SendReview.id).where(SendReview.user_id == user_id)
         .where(SendReview.status == status) if status != "all"
         else select(SendReview.id).where(SendReview.user_id == user_id)).all())
+    from app.services import custom_smtp_service  # noqa: PLC0415
+
+    # Read once for the page, not once per row (held in names on purpose: the
+    # session's identity map keeps only what something still refers to).
+    boxes = custom_smtp_service.list_accounts(db, user_id, include_inactive=True,
+                                              include_removed=True)
+    messages = db.execute(select(Message).where(
+        Message.id.in_([row.message_id for row in rows]))).scalars().all()
+    leads = db.execute(select(Lead).where(
+        Lead.id.in_([row.lead_id for row in rows if row.lead_id]))).scalars().all()
+    logger.debug("review page: %d messages, %d leads", len(messages), len(leads))
+
     return {"total": total, "limit": limit, "offset": offset, "status": status,
-            "items": [review_out(db, row) for row in rows]}
+            # The mailboxes a reviewer may choose from.
+            "mailboxes": [{"id": str(box.id), "email_address": box.email_address,
+                           "display_name": box.display_name}
+                          for box in boxes if box.is_active and box.removed_at is None],
+            "items": [review_out(db, row, pool=boxes) for row in rows]}
 
 
 def pending_count(db: Session, user_id) -> int:
