@@ -291,6 +291,75 @@ def _reply_outcomes(db: Session, uid, strategy_id, start: datetime, end: datetim
     }
 
 
+def _rate(part: int, whole: int) -> float | None:
+    """part / whole, or None when there is nothing sent to divide by."""
+    return round(part / whole, 4) if whole else None
+
+
+def _metrics(db: Session, uid: uuid.UUID, strategy_id: uuid.UUID | None, *,
+             start: datetime, end: datetime, now: datetime, sent: int,
+             dropped: int) -> tuple[int, dict]:
+    """Unsubscribes and the nine delivery and engagement metrics beside them.
+
+    Every count is owner-scoped through the same joins as the rest of this
+    module (R-C4). Window counts use the row's own timestamp (`outcomes.ts`,
+    `messages.sent_at`); the three stock counts (`overdue_scheduled`,
+    `awaiting_review`, `dropped_leads`) are the state right now, as the
+    lead-status counts are. Rates are over `sent` in the window and are None
+    when nothing was sent, never zero.
+    """
+    scope = _owned(uid, strategy_id)
+    # Two statements, whatever the data: one over outcomes and one over
+    # messages, each a set of conditional sums. The statement-count ceiling
+    # (OVERVIEW_STATEMENT_CEILING) is shared with the rest of this report.
+    outcome_counts = db.execute(
+        select(
+            func.coalesce(func.sum(case((Outcome.event == OutcomeEvent.UNSUBSCRIBED, 1),
+                                        else_=0)), 0),
+            func.coalesce(func.sum(case((Outcome.event == OutcomeEvent.CLICKED, 1),
+                                        else_=0)), 0),
+        )
+        .join(Lead, Lead.id == Outcome.lead_id)
+        .join(Strategy, Strategy.id == Lead.strategy_id)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(*scope, Outcome.event.in_((OutcomeEvent.UNSUBSCRIBED, OutcomeEvent.CLICKED)),
+               Outcome.ts >= start, Outcome.ts < end)
+    ).one()
+    in_window = and_(Message.sent_at >= start, Message.sent_at < end)
+    message_counts = db.execute(
+        select(
+            func.coalesce(func.sum(case((and_(Message.status == MessageStatus.BOUNCED,
+                                              in_window), 1), else_=0)), 0),
+            func.coalesce(func.sum(case((and_(
+                Message.status == MessageStatus.REJECTED_DOWNSTREAM, in_window), 1),
+                else_=0)), 0),
+            func.coalesce(func.sum(case((and_(Message.status == MessageStatus.SCHEDULED,
+                                              Message.scheduled_at < now), 1),
+                                        else_=0)), 0),
+            func.coalesce(func.sum(case((Message.status == MessageStatus.AWAITING_REVIEW,
+                                         1), else_=0)), 0),
+        )
+        .join(Lead, Lead.id == Message.lead_id)
+        .join(Strategy, Strategy.id == Lead.strategy_id)
+        .join(Product, Product.id == Strategy.product_id)
+        .where(*scope)
+    ).one()
+    unsubscribed, clicked = int(outcome_counts[0]), int(outcome_counts[1])
+    bounced, rejected, overdue, awaiting = (int(value) for value in message_counts)
+    metrics = {
+        "unsubscribe_rate": _rate(unsubscribed, sent),
+        "bounced": bounced,
+        "bounce_rate": _rate(bounced, sent),
+        "delivery_rejected": rejected,
+        "clicked": clicked,
+        "click_rate": _rate(clicked, sent),
+        "overdue_scheduled": overdue,
+        "awaiting_review": awaiting,
+        "dropped_leads": dropped,
+    }
+    return unsubscribed, metrics
+
+
 def overview(db: Session, user, *, days: int = DEFAULT_DAYS,
              strategy_id: uuid.UUID | None = None, now: datetime | None = None) -> dict:
     """The Analytics page's numbers for one account, or one of its strategies.
@@ -408,6 +477,10 @@ def overview(db: Session, user, *, days: int = DEFAULT_DAYS,
         "leads_added": sum(row["leads_added"] for row in per.values()),
         "enrolled": sum(row["enrolled"] for row in per.values()),
     }
+    unsubscribed, metrics = _metrics(
+        db, uid, strategy_id, start=start, end=end, now=now, sent=totals["sent"],
+        dropped=status_counts.get(LeadStatus.DROPPED, 0))
+    totals["unsubscribed"] = unsubscribed
 
     blank = {"leads_total": 0, "leads_added": 0, "enrolled": 0, "sent": 0, "replied": 0,
              "booked": 0}
@@ -441,6 +514,7 @@ def overview(db: Session, user, *, days: int = DEFAULT_DAYS,
         "message_states": _message_states(db, uid, strategy_id),
         "campaigns": {"total": strategies_total, "limit": CAMPAIGN_LIMIT, "items": campaigns},
         "reply_outcomes": _reply_outcomes(db, uid, strategy_id, start, end),
+        "metrics": metrics,
     }
 
 

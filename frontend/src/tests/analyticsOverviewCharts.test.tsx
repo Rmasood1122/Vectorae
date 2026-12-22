@@ -219,7 +219,7 @@ describe("ReplyOutcomePie", () => {
 describe("KpiTiles", () => {
   it("shows the window totals and a reply rate", () => {
     render(<KpiTiles totals={{ sent: 200, emails_sent: 180, replied: 10, booked: 3,
-                               leads_added: 60, enrolled: 45 }} days={30} />);
+                               leads_added: 60, enrolled: 45, unsubscribed: 4 }} days={30} />);
     expect(screen.getByText("180")).toBeInTheDocument();
     expect(screen.getByText(/200 messages on every channel/)).toBeInTheDocument();
     expect(screen.getByText("5.0%")).toBeInTheDocument();          // 10 / 200
@@ -228,7 +228,7 @@ describe("KpiTiles", () => {
 
   it("shows a dash, not 0%, for a rate with nothing sent", () => {
     render(<KpiTiles totals={{ sent: 0, emails_sent: 0, replied: 0, booked: 0,
-                               leads_added: 0, enrolled: 0 }} days={7} />);
+                               leads_added: 0, enrolled: 0, unsubscribed: 0 }} days={7} />);
     expect(screen.getByText("—")).toBeInTheDocument();
     expect(screen.queryByText("0.0%")).not.toBeInTheDocument();
   });

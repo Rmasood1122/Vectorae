@@ -66,7 +66,10 @@ STOP_NO_ADDRESS = "no_address_for_channel"  # nothing to send this step to
 #: from the CRM grid kept receiving its sequence.
 CLOSED_STATUSES: frozenset[LeadStatus] = frozenset({
     LeadStatus.CLOSED_WON, LeadStatus.CLOSED_LOST, LeadStatus.DISQUALIFIED})
-STOPPING_STATUSES: frozenset[LeadStatus] = CLOSED_STATUSES | {LeadStatus.DROPPED}
+#: UNSUBSCRIBED is a stop, not a close: the recipient asked not to be emailed,
+#: so every sequence the lead is in ends, exactly as for a removed lead.
+STOPPING_STATUSES: frozenset[LeadStatus] = CLOSED_STATUSES | {
+    LeadStatus.DROPPED, LeadStatus.UNSUBSCRIBED}
 
 
 def status_stop_reason(status: LeadStatus) -> str:
@@ -75,6 +78,10 @@ def status_stop_reason(status: LeadStatus) -> str:
     categorised by sequence_completion: lead_removed / crm_closed)."""
     if status is LeadStatus.DROPPED:
         return STOP_LEAD_REMOVED
+    if status is LeadStatus.UNSUBSCRIBED:
+        # "unsubscribed..." is a sequence_completion._PREFIXES entry, so this
+        # stop is categorised as UNSUBSCRIBED, not as an unrecognised reason.
+        return "unsubscribed_status"
     return f"crm_{status.value}"
 
 #: The lead statuses a sequence may enroll. VERIFIED only: the address passed

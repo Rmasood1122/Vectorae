@@ -12,7 +12,7 @@ export function replyRate(totals: Pick<OverviewTotals, "sent" | "replied">): str
 export function KpiTiles({ totals, days }: { totals: OverviewTotals; days: number }) {
   const period = `last ${days} day${days === 1 ? "" : "s"}`;
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7">
       <StatTile label="Emails sent" value={formatCount(totals.emails_sent)}
                 sub={totals.sent !== totals.emails_sent
                   ? `${formatCount(totals.sent)} messages on every channel` : period} />
@@ -24,6 +24,7 @@ export function KpiTiles({ totals, days }: { totals: OverviewTotals; days: numbe
       <StatTile label="Leads added" value={formatCount(totals.leads_added)} sub={period} />
       <StatTile label="Enrolled" value={formatCount(totals.enrolled)}
                 sub="leads put into a sequence" />
+      <StatTile label="Unsubscribed" value={formatCount(totals.unsubscribed)} sub={period} />
     </div>
   );
 }
