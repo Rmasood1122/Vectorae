@@ -74,7 +74,7 @@ This is an honest list of what Vectorae does not do, does not do yet, or has not
 
 - The web app has no screen for disputing a pay-per-meeting charge. Disputes exist in the Vectorae API only; otherwise contact support. (Cancelling a plan is in **Profile → Plan**.)
 - A paid annual plan cannot be changed to another plan online before its year ends, because there is no partial refund yet. Contact support.
-- The payment connection to Stripe is still marked in the code as waiting for live keys, so it has not been proven against the live payment service. A production deployment without Stripe set up cannot change plans.
+- A production deployment without Stripe set up cannot change plans. Online checkout through Stripe is live.
 - The analytics history length per plan limits only the day-by-day chart on the Analytics page; totals and the A/B variant table are not limited (see the plans article).
 - The daily AI limit amounts per plan may still change.
 

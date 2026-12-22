@@ -7,6 +7,8 @@
  *  Only a well-formed id is ever stored or returned, so the "return to" path
  *  can never be pointed anywhere else. */
 
+import { HUB_PATH } from "./post-login";
+
 const KEY = "lp_oauth_consent_request";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,7 +47,7 @@ export function takeConsentReturn(): string | null {
  *  consent page replaces the dashboard or pricing destination. */
 export function withConsentReturn(destination: string, consentReturn: string | null): string {
   if (!consentReturn) return destination;
-  if (destination === "/pipeline" || destination === "/pricing") return consentReturn;
+  if (destination === HUB_PATH || destination === "/pricing") return consentReturn;
   return destination;
 }
 

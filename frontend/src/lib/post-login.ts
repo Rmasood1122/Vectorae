@@ -13,6 +13,8 @@ import type { UserOut } from "./api/types";
 import { needsVerification } from "./identity";
 
 export const DASHBOARD_PATH = "/pipeline";
+/** The app home hub a signed-in visitor opens from the web "Open app" button. */
+export const HUB_PATH = "/hub";
 export const PRICING_PATH = "/pricing";
 
 type RoutingUser = Pick<UserOut,
@@ -31,7 +33,8 @@ export function postLoginDestination(
   // backend that predates it, and must not send anyone to pricing.
   // `afterLogin` is accepted for callers but no longer changes the answer.
   if (user.has_active_plan === false) return PRICING_PATH;
-  return DASHBOARD_PATH;
+  // A ready account lands on the app home hub (src/app/(app)/hub).
+  return HUB_PATH;
 }
 
 /** App pages an account WITHOUT a plan may still open: its profile (plan

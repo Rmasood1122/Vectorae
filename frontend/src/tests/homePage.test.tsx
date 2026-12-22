@@ -65,7 +65,7 @@ describe("HomeGate", () => {
     native.mockReturnValue(true);
     restoreSession.mockResolvedValue(true);
     render(<HomeGate><p>marketing</p></HomeGate>);
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/pipeline"));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/hub"));
     expect(screen.queryByText("marketing")).toBeNull();
   });
 
@@ -88,7 +88,7 @@ describe("HomeHeader", () => {
   it("signed in: Open app goes where the session belongs, and nothing redirects", async () => {
     restoreSession.mockResolvedValue(true);
     render(<HomeHeader />);
-    await waitFor(() => expect(screen.getByTestId("open-app").getAttribute("href")).toBe("/pipeline"));
+    await waitFor(() => expect(screen.getByTestId("open-app").getAttribute("href")).toBe("/hub"));
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
     expect(replace).not.toHaveBeenCalled();
   });

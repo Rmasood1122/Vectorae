@@ -1,3 +1,4 @@
+import { HUB_PATH } from "./post-login";
 /** "Take me back where I was going" after sign-in. Pure helpers, unit-tested
  *  in src/tests/returnTo.test.ts.
  *
@@ -50,7 +51,7 @@ export function takeReturnTo(): string | null {
  *  dashboard destination is replaced. */
 export function withReturnTo(destination: string, returnTo: string | null): string {
   if (!returnTo) return destination;
-  return destination === "/pipeline" ? returnTo : destination;
+  return destination === HUB_PATH ? returnTo : destination;
 }
 
 /** The current page as a path (+ query), for a guard about to send to /login. */

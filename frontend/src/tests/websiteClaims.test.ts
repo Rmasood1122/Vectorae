@@ -64,7 +64,7 @@ describe("website copy matches the code (D1)", () => {
   }
 
   it("the brand is Vectorae in titles and the footer names the operator", () => {
-    expect(readFileSync("src/components/Footer.tsx", "utf8")).toContain("Vectorae is operated by Rehan Masood.");
+    expect(readFileSync("src/components/Footer.tsx", "utf8")).toContain("Vectorae is operated by Rehan Masood and Ahmad Shahid, its founders.");
     for (const page of PUBLIC_PAGES.filter((p) => p.endsWith("page.tsx"))) {
       const src = readFileSync(page, "utf8");
       expect(src).toMatch(/title: "[^"]*Vectorae[^"]*"/);

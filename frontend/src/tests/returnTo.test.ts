@@ -43,7 +43,7 @@ describe("remember / take", () => {
 
 describe("withReturnTo", () => {
   it("replaces the default dashboard destination", () => {
-    expect(withReturnTo("/pipeline", "/admin/growth")).toBe("/admin/growth");
+    expect(withReturnTo("/hub", "/admin/growth")).toBe("/admin/growth");
   });
 
   it.each(["/check-email?email=a%40b.c", "/onboarding/verify", "/pricing"])(
@@ -51,6 +51,6 @@ describe("withReturnTo", () => {
       expect(withReturnTo(dest, "/admin/growth")).toBe(dest));
 
   it("does nothing without a remembered page", () => {
-    expect(withReturnTo("/pipeline", null)).toBe("/pipeline");
+    expect(withReturnTo("/hub", null)).toBe("/hub");
   });
 });
