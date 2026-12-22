@@ -330,6 +330,7 @@ def reactivate(session: Session, lead: Lead, now: datetime | None = None) -> dic
 #: What one rescore run may spend. Sends share the worker, and a run over every
 #: lead used its whole 300 s limit each hour, at the minute sends start.
 RESCORE_BUDGET_SECONDS = 60.0
+_clock = time.monotonic
 
 
 def rescore_active_leads(session: Session, now: datetime | None = None, limit: int = 5000,
@@ -338,7 +339,7 @@ def rescore_active_leads(session: Session, now: datetime | None = None, limit: i
     spent; the next run carries on from there. The send path scores a lead
     itself before every send, so nothing is sent on a stale estimate."""
     now = now or _now()
-    stop_at = time.monotonic() + budget_seconds
+    stop_at = _clock() + budget_seconds
     if not _setting(session, "conversion_gate_enabled"):
         return {"scored": 0, "changed": 0}
     lead_ids = session.execute(
@@ -349,7 +350,7 @@ def rescore_active_leads(session: Session, now: datetime | None = None, limit: i
     ).scalars().all()
     scored = changed = 0
     for lead_id in lead_ids:
-        if time.monotonic() >= stop_at:
+        if _clock() >= stop_at:
             break
         lead = session.get(Lead, lead_id)
         if lead is None:

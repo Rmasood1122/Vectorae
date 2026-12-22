@@ -229,7 +229,7 @@ class TestSweepAndOverride:
             self, db_session, enrolled, verified_leads, monkeypatch):
         """It used its whole 300 s limit every hour while sends waited."""
         clock = iter(range(100))
-        monkeypatch.setattr(cp.time, "monotonic", lambda: next(clock))
+        monkeypatch.setattr(cp, "_clock", lambda: next(clock))
         seen = []
         real = cp.compute
         monkeypatch.setattr(cp, "compute", lambda s, lead, now: seen.append(lead.id)
