@@ -57,6 +57,9 @@ EMAIL_NETWORK_SCAN_STARTED = "email_network.gmail_scan_started"
 EMAIL_NETWORK_ERASED = "email_network.erased"
 EMAIL_NETWORK_ADDED_TO_CAMPAIGN = "email_network.added_to_campaign"
 LINKEDIN_CONNECTIONS_TO_LEADS = "linkedin_network.connections_to_leads"
+# Executive hold pause (docs/features/executive-hold-pause.md).
+SEND_REVIEW_VIP_PAUSED = "send_review.vip_hold_paused"
+SEND_REVIEW_VIP_RESUMED = "send_review.vip_hold_resumed"
 AUTH_LOGOUT = "auth.logout"
 AUTH_PASSWORD_CHANGED = "auth.password_changed"
 AUTH_PASSWORD_RESET_REQUESTED = "auth.password_reset_requested"
@@ -163,6 +166,8 @@ ACTION_LABELS: dict[str, str] = {
     EMAIL_NETWORK_ERASED: "Imported email contacts were erased",
     EMAIL_NETWORK_ADDED_TO_CAMPAIGN: "Email contacts were added to a campaign",
     LINKEDIN_CONNECTIONS_TO_LEADS: "LinkedIn connections were turned into leads",
+    SEND_REVIEW_VIP_PAUSED: "Approval of emails to executives was paused",
+    SEND_REVIEW_VIP_RESUMED: "Approval of emails to executives was switched back on",
     AUTH_LOGOUT: "Signed out",
     AUTH_PASSWORD_CHANGED: "Password changed; every device was signed out",
     AUTH_PASSWORD_RESET_REQUESTED: "A password reset link was requested",

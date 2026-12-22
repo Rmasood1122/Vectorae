@@ -45,7 +45,7 @@ import hashlib
 import logging
 import re
 import uuid as uuid_module
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -64,6 +64,7 @@ from app.db.models import (
     SendReview,
     Sequence,
     Strategy,
+    User,
 )
 
 logger = logging.getLogger(__name__)
@@ -215,6 +216,51 @@ def enabled(db: Session, code: str | None = None) -> bool:
         return True
 
 
+#: The longest an account may switch its executive hold off in one go.
+VIP_PAUSE_MAX_DAYS = 7
+
+
+def vip_paused_until(db: Session, user_id, now: datetime | None = None) -> datetime | None:
+    """When this account's executive hold comes back on, or None when it is on.
+
+    The end is a stored time that is compared on every read, so nothing has to
+    run for the hold to come back: a job that never fires cannot leave it off.
+    """
+    until = db.execute(select(User.vip_review_paused_until)
+                       .where(User.id == user_id)).scalar_one_or_none() if user_id else None
+    if until is None:
+        return None
+    if until.tzinfo is None:            # SQLite returns it naive
+        until = until.replace(tzinfo=timezone.utc)
+    return until if until > (now or _now()) else None
+
+
+def pause_vip_hold(db: Session, user: User, days: int,
+                   now: datetime | None = None) -> datetime | None:
+    """Switch the executive hold off for `days` days, or back on now with 0.
+
+    The caller commits. Messages already in the queue stay there: a person
+    still decides those."""
+    if not 0 <= days <= VIP_PAUSE_MAX_DAYS:
+        raise ValueError(f"days must be between 0 and {VIP_PAUSE_MAX_DAYS}")
+    user.vip_review_paused_until = (now or _now()) + timedelta(days=days) if days else None
+    return user.vip_review_paused_until
+
+
+def _vip_hold(db: Session, lead: Lead, now: datetime) -> dict | None:
+    """`vip_title`, unless the account paused it. A pause that cannot be read
+    is no pause: the safe direction for a review rule is to review."""
+    found = vip_title(lead)
+    if not found:
+        return None
+    try:
+        if vip_paused_until(db, _owner_id(db, lead), now):
+            return None
+    except Exception:  # noqa: BLE001 -- see the docstring
+        logger.exception("could not read the executive-hold pause for lead %s", lead.id)
+    return found
+
+
 def evaluate(db: Session, lead: Lead, subject: str | None, body: str | None,
              channel: str, now: datetime | None = None) -> list[dict]:
     """Every reason this message needs a person, in the order they are shown.
@@ -231,7 +277,7 @@ def evaluate(db: Session, lead: Lead, subject: str | None, body: str | None,
     for code, check in (
         (PRIOR_OBJECTION, lambda: prior_objection(db, lead)),
         (DEAL_STALLED, lambda: deal_stalled(db, lead, now)),
-        (VIP_TITLE, lambda: vip_title(lead)),
+        (VIP_TITLE, lambda: _vip_hold(db, lead, now)),
         (TONE_FLAG, lambda: tone_flags(subject, body, channel)),
     ):
         if not enabled(db, code):
@@ -785,7 +831,9 @@ def queue(db: Session, user_id, *, status: str = PENDING, limit: int = 50,
         Lead.id.in_([row.lead_id for row in rows if row.lead_id]))).scalars().all()
     logger.debug("review page: %d messages, %d leads", len(messages), len(leads))
 
+    paused = vip_paused_until(db, user_id)
     return {"total": total, "limit": limit, "offset": offset, "status": status,
+            "vip_hold_paused_until": paused.isoformat() if paused else None,
             # The mailboxes a reviewer may choose from.
             "mailboxes": [{"id": str(box.id), "email_address": box.email_address,
                            "display_name": box.display_name}

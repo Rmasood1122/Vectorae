@@ -6,6 +6,7 @@ GET  /send-reviews/{id}            one held message, with its triggers
 POST /send-reviews/{id}/approve    send it — optionally with an edit
 POST /send-reviews/{id}/reject     never send it; a reason is required
 POST /send-reviews/bulk-approve    approve many at once, as-is (no edit)
+POST /send-reviews/vip-pause       switch the executive hold off for 1-7 days, or back on (0)
 
 These are new paths. `/sequences/{id}/review*` (Feature A7) reviews a
 sequence's CONTENT before launch and is untouched; this reviews one MESSAGE at
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -24,7 +25,7 @@ from app.api.deps import get_current_user
 from app.core.rate_limiting import enforce_rate_limit
 from app.db.base import get_db
 from app.db.models import SendReview, User
-from app.services import send_review
+from app.services import security_audit, send_review
 
 router = APIRouter(tags=["send-reviews"])
 
@@ -45,6 +46,11 @@ class BulkApproveIn(BaseModel):
     #: approve, repeat. Capped because one call must not do unbounded work.
     review_ids: list[uuid.UUID] = Field(min_length=1,
                                         max_length=send_review.BULK_APPROVE_MAX)
+
+
+class VipPauseIn(BaseModel):
+    #: 0 switches the hold back on now.
+    days: int = Field(ge=0, le=send_review.VIP_PAUSE_MAX_DAYS)
 
 
 class RejectIn(BaseModel):
@@ -105,6 +111,25 @@ def bulk_approve_send_reviews(body: BulkApproveIn,
     enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
     return send_review.approve_many(db, current_user.id, body.review_ids,
                                     actor_user_id=current_user.id)
+
+
+@router.post("/send-reviews/vip-pause")
+def pause_vip_hold(body: VipPauseIn, request: Request, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)) -> dict:
+    """Stop holding emails to executives for this account for `days` days.
+
+    It comes back on by itself. The other review reasons, and every check in
+    the send path, are unaffected (R-L1)."""
+    enforce_rate_limit(str(current_user.id), "send_review_decision", "RATE_LIMIT_CRM_WRITE")
+    until = send_review.pause_vip_hold(db, current_user, body.days)
+    actor = getattr(request.state, "actor", None) or current_user
+    security_audit.record(
+        db, request=request, user_id=actor.id, owner_user_id=current_user.id,
+        action=(security_audit.SEND_REVIEW_VIP_PAUSED if until
+                else security_audit.SEND_REVIEW_VIP_RESUMED),
+        target_type="user", target_id=current_user.id, details={"days": body.days})
+    db.commit()
+    return {"vip_hold_paused_until": until.isoformat() if until else None}
 
 
 @router.get("/send-reviews/{review_id}")
