@@ -48,7 +48,7 @@ export function statusTone(status: string): keyof typeof tones {
        "ready"].includes(status))
     return "success";
   if (["rejected", "failed", "dropped", "bounced", "closed_lost",
-       "disqualified"].includes(status))
+       "disqualified", "unsubscribed"].includes(status))
     return "destructive";
   if (["opportunity"].includes(status)) return "primary";
   if (["submitted", "needs_human_review", "flagged", "paused_bounce_rate",

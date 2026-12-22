@@ -32,11 +32,16 @@ vi.mock("@/components/analytics/AttributionPanel", () => ({ AttributionPanel: ()
 vi.mock("@/components/strategies/MultiVariateResults", () => ({ MultiVariateResults: () => null }));
 
 import {
-  getAnalyticsOverview, getSendingNow, type AnalyticsOverview,
+  getAnalyticsOverview, getSendingNow, type AnalyticsOverview, type OverviewMetrics,
 } from "@/lib/api/analyticsOverview";
 import { listStrategies } from "@/lib/api/strategies";
 import { SESSION_ENDED_EVENT } from "@/lib/sessionEvents";
 import AnalyticsPage from "@/app/(app)/analytics/page";
+
+const ZERO_METRICS: OverviewMetrics = {
+  unsubscribe_rate: null, bounced: 0, bounce_rate: null, delivery_rejected: 0,
+  clicked: 0, click_rate: null, overdue_scheduled: 0, awaiting_review: 0, dropped_leads: 0,
+};
 
 function overview(over: Partial<AnalyticsOverview> = {}): AnalyticsOverview {
   return {
@@ -47,7 +52,9 @@ function overview(over: Partial<AnalyticsOverview> = {}): AnalyticsOverview {
       start: "2026-11-03T06:00:00+00:00", end: "2026-12-03T06:00:00+00:00",
       as_of: "2026-12-02T18:00:00+00:00",
     },
-    totals: { sent: 23, emails_sent: 21, replied: 5, booked: 1, leads_added: 40, enrolled: 30 },
+    totals: { sent: 23, emails_sent: 21, replied: 5, booked: 1, leads_added: 40, enrolled: 30,
+      unsubscribed: 0 },
+    metrics: ZERO_METRICS,
     daily: [
       { date: "2026-12-01", sent: 12, emails_sent: 10, replied: 3, booked: 1 },
       { date: "2026-12-02", sent: 11, emails_sent: 11, replied: 2, booked: 0 },
@@ -67,7 +74,9 @@ function overview(over: Partial<AnalyticsOverview> = {}): AnalyticsOverview {
 }
 
 const EMPTY = overview({
-  totals: { sent: 0, emails_sent: 0, replied: 0, booked: 0, leads_added: 0, enrolled: 0 },
+  totals: { sent: 0, emails_sent: 0, replied: 0, booked: 0, leads_added: 0, enrolled: 0,
+    unsubscribed: 0 },
+  metrics: ZERO_METRICS,
   daily: [{ date: "2026-12-02", sent: 0, emails_sent: 0, replied: 0, booked: 0 }],
   lead_statuses: { total: 0, items: [] },
   message_states: { total: 0, items: [] },

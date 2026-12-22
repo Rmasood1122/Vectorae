@@ -121,6 +121,10 @@ class LeadStatus(str, enum.Enum):
     CLOSED_WON = "closed_won"
     CLOSED_LOST = "closed_lost"
     DISQUALIFIED = "disqualified"  # met; not a fit
+    # Unsubscribed: the recipient asked not to be emailed again (a reply or a
+    # link). Terminal and stops every sequence the lead is in. VARCHAR-backed
+    # like every enum here, so adding it touches no column (no migration).
+    UNSUBSCRIBED = "unsubscribed"
 
 
 class BatchStage(str, enum.Enum):

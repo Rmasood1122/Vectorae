@@ -35,14 +35,14 @@ from app.db.models import Lead, LeadStatus
 # refused here. Moved verbatim from app/api/ui_support.py -- do not "tidy" an
 # entry without a requirement, the kanban and the CRM grid both read it.
 ALLOWED_TRANSITIONS: dict[LeadStatus, set[LeadStatus]] = {
-    LeadStatus.SOURCED: {LeadStatus.DROPPED},
-    LeadStatus.ENRICHED: {LeadStatus.DROPPED},
-    LeadStatus.EMAIL_FOUND: {LeadStatus.DROPPED},
-    LeadStatus.VERIFIED: {LeadStatus.FLAGGED, LeadStatus.DROPPED},
-    LeadStatus.FLAGGED: {LeadStatus.VERIFIED, LeadStatus.DROPPED},
+    LeadStatus.SOURCED: {LeadStatus.DROPPED, LeadStatus.UNSUBSCRIBED},
+    LeadStatus.ENRICHED: {LeadStatus.DROPPED, LeadStatus.UNSUBSCRIBED},
+    LeadStatus.EMAIL_FOUND: {LeadStatus.DROPPED, LeadStatus.UNSUBSCRIBED},
+    LeadStatus.VERIFIED: {LeadStatus.FLAGGED, LeadStatus.DROPPED, LeadStatus.UNSUBSCRIBED},
+    LeadStatus.FLAGGED: {LeadStatus.VERIFIED, LeadStatus.DROPPED, LeadStatus.UNSUBSCRIBED},
     LeadStatus.DROPPED: set(),
-    LeadStatus.CONTACTED: {LeadStatus.REPLIED},
-    LeadStatus.REPLIED: {LeadStatus.MEETING_BOOKED},
+    LeadStatus.CONTACTED: {LeadStatus.REPLIED, LeadStatus.UNSUBSCRIBED},
+    LeadStatus.REPLIED: {LeadStatus.MEETING_BOOKED, LeadStatus.UNSUBSCRIBED},
     # Feature Group 7. The post-meeting stages are normally written by "Log
     # Meeting Outcome", which also drafts the follow-up and creates the deal;
     # dragging a card only moves the status, so the kanban offers the moves
@@ -53,6 +53,8 @@ ALLOWED_TRANSITIONS: dict[LeadStatus, set[LeadStatus]] = {
     LeadStatus.CLOSED_WON: set(),
     LeadStatus.CLOSED_LOST: {LeadStatus.OPPORTUNITY},
     LeadStatus.DISQUALIFIED: set(),
+    # Unsubscribed is final: a recipient's opt-out is not reversed by a move.
+    LeadStatus.UNSUBSCRIBED: set(),
 }
 
 

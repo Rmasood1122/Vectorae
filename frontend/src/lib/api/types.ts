@@ -341,7 +341,9 @@ export type LeadStatus =
   | "opportunity"
   | "closed_won"
   | "closed_lost"
-  | "disqualified";
+  | "disqualified"
+  // Unsubscribed: the recipient asked not to be emailed again. Terminal.
+  | "unsubscribed";
 
 export interface LeadOut {
   id: string;

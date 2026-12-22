@@ -42,6 +42,7 @@ const STAGE_ROLE: Record<LeadStatus, "rung" | "exit"> = {
   dropped: "exit",
   closed_lost: "exit",
   disqualified: "exit",
+  unsubscribed: "exit",
 };
 
 /** The rungs, in the order people pass through them. */

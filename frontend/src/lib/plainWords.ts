@@ -43,6 +43,7 @@ export const STAGE_LABEL: Record<LeadStatus, string> = {
   closed_won: "Won",
   closed_lost: "Lost",
   disqualified: "Not a fit",
+  unsubscribed: "Unsubscribed",
 };
 
 /**
@@ -72,6 +73,7 @@ export const STAGE_HELP: Record<LeadStatus, string> = {
   closed_won: "They became a customer.",
   closed_lost: "They said no, or it went quiet.",
   disqualified: "Not the right fit. We will not contact them again.",
+  unsubscribed: "They asked not to be contacted. We will not contact them again.",
 };
 
 /**
