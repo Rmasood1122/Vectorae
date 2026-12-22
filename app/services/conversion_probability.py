@@ -42,6 +42,7 @@ hourly over every lead with a live enrollment (app/workers/conversion_tasks.py).
 from __future__ import annotations
 
 import logging
+import time
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -326,17 +327,30 @@ def reactivate(session: Session, lead: Lead, now: datetime | None = None) -> dic
     return {"engagement_state": "active", "resumed_enrollments": resumed}
 
 
-def rescore_active_leads(session: Session, now: datetime | None = None, limit: int = 5000) -> dict:
+#: What one rescore run may spend. Sends share the worker, and a run over every
+#: lead used its whole 300 s limit each hour, at the minute sends start.
+RESCORE_BUDGET_SECONDS = 60.0
+
+
+def rescore_active_leads(session: Session, now: datetime | None = None, limit: int = 5000,
+                         *, budget_seconds: float = RESCORE_BUDGET_SECONDS) -> dict:
+    """Rescore live leads, the longest-unscored first, until the budget is
+    spent; the next run carries on from there. The send path scores a lead
+    itself before every send, so nothing is sent on a stale estimate."""
     now = now or _now()
+    stop_at = time.monotonic() + budget_seconds
     if not _setting(session, "conversion_gate_enabled"):
         return {"scored": 0, "changed": 0}
     lead_ids = session.execute(
-        select(SequenceEnrollment.lead_id)
-        .where(SequenceEnrollment.status.in_([EnrollmentStatus.ACTIVE, EnrollmentStatus.PAUSED]))
-        .distinct().limit(limit)
+        select(Lead.id)
+        .where(Lead.id.in_(select(SequenceEnrollment.lead_id).where(
+            SequenceEnrollment.status.in_([EnrollmentStatus.ACTIVE, EnrollmentStatus.PAUSED]))))
+        .order_by(Lead.conversion_probability_at.asc().nulls_first(), Lead.id).limit(limit)
     ).scalars().all()
     scored = changed = 0
     for lead_id in lead_ids:
+        if time.monotonic() >= stop_at:
+            break
         lead = session.get(Lead, lead_id)
         if lead is None:
             continue
