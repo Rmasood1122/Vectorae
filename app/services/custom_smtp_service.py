@@ -303,6 +303,16 @@ def open_failures(session: Session, account_id: uuid.UUID) -> int:
     ).scalar_one()
 
 
+def awaiting_review(session: Session, account_id: uuid.UUID) -> int:
+    """Emails already written and signed as this mailbox, waiting for a person."""
+    return session.execute(
+        select(func.count()).select_from(Message).where(
+            Message.sender_ref == f"smtp:{account_id}",
+            Message.status == MessageStatus.AWAITING_REVIEW,
+        )
+    ).scalar_one()
+
+
 def pick_account(
     session: Session, user_id: uuid.UUID, *, now: datetime | None = None,
     allowed: Callable[[CustomSmtpAccount], bool] | None = None,
@@ -313,6 +323,10 @@ def pick_account(
     sends today): otherwise a mailbox that is down, never accumulating sends,
     stays the first pick and blocks the queue. It is not excluded -- when every
     mailbox is failing, one must still be tried.
+
+    Emails held for review count toward the RANK (never the cap): they are not
+    sends, so without this one mailbox stayed at zero and wrote every held
+    email of the day, all of which it must later send itself.
 
     Capacity is the lower of warmup_limit(account) and account.daily_limit.
     Returns None if the user has no active SMTP accounts or all accounts are
@@ -332,7 +346,8 @@ def pick_account(
                  else sends_today(session, account.id, now))
         if count >= warmup_limit(account):
             continue
-        rank = (open_failures(session, account.id), count)
+        rank = (open_failures(session, account.id),
+                count + awaiting_review(session, account.id))
         if best is None or rank < best_rank:
             best = account
             best_rank = rank

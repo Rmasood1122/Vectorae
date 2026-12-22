@@ -122,3 +122,17 @@ from `update_step_brief` alike. It covers the five guards whose remedy is a
 brief edit. A follow-up waiting for its own date is never moved, and a released
 message is rendered again and passes every send-time check again.
 Tests: `tests/test_release_copy_holds.py`.
+
+## An approved email leaves from the mailbox it is signed as (2026-12-22)
+
+The guard reads the words just rendered. For an approved review the send path
+then swaps in the APPROVED words, which were signed for the mailbox picked when
+the message was held. A different mailbox could be picked at send time, so
+"Rehan" could go out from Akash's address with every check green. The send path
+now restricts an approved email to the mailbox on its `sender_ref`; at its cap
+the message waits for the next day. If that mailbox has been removed, the
+ordinary choice stands (open: that one case can still mismatch).
+
+Held emails also count in `pick_account`'s ranking. They are not sends, so one
+mailbox stayed at zero and wrote every held email. Rank only, never the cap.
+Tests: `tests/test_approved_mail_sender.py`.
