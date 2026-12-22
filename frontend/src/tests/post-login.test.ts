@@ -13,7 +13,7 @@ const afterLogin = { afterLogin: true };
 
 describe("postLoginDestination — right after sign-in", () => {
   it("sends an account with a plan to the dashboard", () => {
-    expect(postLoginDestination(ready, afterLogin)).toBe("/pipeline");
+    expect(postLoginDestination(ready, afterLogin)).toBe("/hub");
   });
 
   it("sends an account that never bought a plan to pricing", () => {
@@ -21,7 +21,7 @@ describe("postLoginDestination — right after sign-in", () => {
   });
 
   it("does not gate on a response that predates has_active_plan", () => {
-    expect(postLoginDestination({ ...ready, has_active_plan: undefined }, afterLogin)).toBe("/pipeline");
+    expect(postLoginDestination({ ...ready, has_active_plan: undefined }, afterLogin)).toBe("/hub");
   });
 
   it("asks for email verification before anything else", () => {
@@ -49,7 +49,7 @@ describe("postLoginDestination — silent session restore", () => {
   });
 
   it("sends a paying user to the dashboard", () => {
-    expect(postLoginDestination(ready)).toBe("/pipeline");
+    expect(postLoginDestination(ready)).toBe("/hub");
   });
 
   it("still enforces email and identity verification", () => {

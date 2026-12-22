@@ -87,7 +87,7 @@ describe("sign-in", () => {
   it("goes to the dashboard when nothing was remembered", async () => {
     login.mockResolvedValue(VERIFIED_ADMIN);
     await signIn();
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/pipeline"));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/hub"));
   });
 
   it("an unverified account still goes to check-email first", async () => {

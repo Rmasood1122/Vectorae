@@ -35,11 +35,11 @@ describe("connector consent return", () => {
 
   it("replaces only the dashboard and pricing destinations", () => {
     const back = consentPath(ID);
-    expect(withConsentReturn("/pipeline", back)).toBe(back);
+    expect(withConsentReturn("/hub", back)).toBe(back);
     expect(withConsentReturn("/pricing", back)).toBe(back);
     expect(withConsentReturn("/check-email?email=a%40b.c", back)).toBe("/check-email?email=a%40b.c");
     expect(withConsentReturn("/onboarding/verify", back)).toBe("/onboarding/verify");
-    expect(withConsentReturn("/pipeline", null)).toBe("/pipeline");
+    expect(withConsentReturn("/hub", null)).toBe("/hub");
   });
 });
 
