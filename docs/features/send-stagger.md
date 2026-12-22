@@ -205,3 +205,7 @@ The sweep selected the whole `Strategy` with every due message. A strategy holds
 research documents, so each due email brought another copy over the wire: with about 500
 due, the 512 MB worker was killed within seconds of starting the sweep and nothing was
 enqueued. It now selects the message id, step number, campaign state and owner only.
+
+`channel_orchestrator.detect_stagnation` had the same fault at the same minute: it checked
+every active lead. It now reads only leads with enough sent touches to be stagnant, and
+stops after `STAGNATION_BUDGET_SECONDS` (60).

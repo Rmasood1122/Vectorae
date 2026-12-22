@@ -33,9 +33,10 @@ choice a person makes.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -174,6 +175,11 @@ def apply_switch(session: Session, suggestion: ChannelSuggestion,
     return message
 
 
+#: What one run may spend: sends share the worker (docs/features/send-stagger.md).
+STAGNATION_BUDGET_SECONDS = 60.0
+_clock = time.monotonic
+
+
 def detect_stagnation(session: Session, now: datetime | None = None, *, user_id=None,
                       ranking_for=None) -> dict:
     """Run the step. `user_id` limits it to one account (the "check now"
@@ -187,13 +193,24 @@ def detect_stagnation(session: Session, now: datetime | None = None, *, user_id=
     min_age = timedelta(hours=int(_setting(session, "stagnation_min_hours")))
     auto = bool(_setting(session, "stagnation_auto_switch_enabled"))
 
+    # Only a lead with enough SENT touches can be stagnant. Checking every
+    # active lead, several queries each, used the whole 300 s task limit every
+    # hour while due emails waited for the same worker (2026-12-22).
+    fewest = min(_threshold(session, "email"), _threshold(session, "other"))
+    enough = (select(Message.lead_id).where(Message.status == MessageStatus.SENT)
+              .group_by(Message.lead_id).having(func.count(Message.id) >= fewest))
     enrollments = session.execute(
-        select(SequenceEnrollment).where(SequenceEnrollment.status == EnrollmentStatus.ACTIVE)
+        select(SequenceEnrollment).where(SequenceEnrollment.status == EnrollmentStatus.ACTIVE,
+                                         SequenceEnrollment.lead_id.in_(enough))
     ).scalars().all()
+    stop_at = _clock() + STAGNATION_BUDGET_SECONDS
     seen_leads: set = set()
     for enrollment in enrollments:
         if enrollment.lead_id in seen_leads:
             continue
+        if _clock() >= stop_at:
+            logger.warning("channel stagnation step stopped at its time budget")
+            break
         seen_leads.add(enrollment.lead_id)
         lead = session.get(Lead, enrollment.lead_id)
         if lead is None:

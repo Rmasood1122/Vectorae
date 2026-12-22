@@ -108,6 +108,18 @@ class TestStagnation:
         db_session.refresh(pending)
         assert pending.channel is m.ChannelType.EMAIL, "suggest-only by default"
 
+    def test_leads_with_too_few_sends_are_not_even_read(self, db_session, quiet_lead,
+                                                       monkeypatch):
+        """2026-12-22: every active lead was checked, the step used its whole
+        300 s limit each hour, and due emails waited behind it."""
+        monkeypatch.setattr(orch, "_threshold", lambda session, channel: 4)
+        assert orch.detect_stagnation(db_session)["checked"] == 0
+
+    def test_a_run_stops_at_its_time_budget(self, db_session, quiet_lead, monkeypatch):
+        ticks = iter([0.0, orch.STAGNATION_BUDGET_SECONDS])
+        monkeypatch.setattr(orch, "_clock", lambda: next(ticks))
+        assert orch.detect_stagnation(db_session)["checked"] == 0
+
     def test_auto_switch_moves_the_scheduled_message(self, db_session, quiet_lead):
         lead, pending = quiet_lead
         system_settings.set(db_session, "stagnation_auto_switch_enabled", True)

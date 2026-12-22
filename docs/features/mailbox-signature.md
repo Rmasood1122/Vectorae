@@ -15,6 +15,8 @@ email that leaves from a custom SMTP mailbox. The copy model no longer decides i
   just before the send, because an approved email can leave from another mailbox.
 - The unsubscribe footer and the region notice are never touched. A signature may not
   contain a line that is only `--`, which is where the footer starts.
+- An introduction ("I'm Kim from ...", "my name is Kim") that names another mailbox of the
+  account is changed to the sending mailbox's name. A name nobody on the account owns is not.
 - Copy signed by a name no mailbox owns is left as it is: `check_sender_match` holds it.
 
 No send-path check is added, removed or reordered (R-L1). The HTML part is now rebuilt
@@ -32,6 +34,5 @@ off, or is outside the client's domains is 422 `sender_mailbox_unavailable`.
 
 - An email whose mailbox is switched off names no replacement until one is picked: the
   ordinary rotation chooses at send time.
-- A name in the opening line ("I'm Kim from ...") is copy, not a signature; it is not changed.
 - Gmail and Microsoft 365 mailboxes have no name on record and are not signed.
 - The connector's `approve_message` cannot choose a mailbox.
