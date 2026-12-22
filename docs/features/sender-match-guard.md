@@ -106,3 +106,19 @@ can only hold a message, never release one.
   pool-dependent cases red with every negative control still green.
 - `app/services/sender_identity.py` (mailbox_pool) reads the pool, so the
   guard stays a pure function of its inputs.
+
+## Editing the brief releases what it held (2026-12-22)
+
+Production had one mailbox per person (eight) and briefs that ended "always
+sign <one name>. Never sign with any other name". The picker rotates mailboxes,
+so about seven renders in eight were held, for a day, every day. The guard was
+right; the brief was wrong. The brief should name the sender by reference:
+"end with the sender's own name, exactly as given in the SENDER facts".
+
+The hold's remedy is "edit the brief", but the edit had no effect until the
+24 hours had passed. `sequence_admin.release_copy_holds` now makes that step's
+copy-held messages due as soon as its brief is saved, from the web route and
+from `update_step_brief` alike. It covers the five guards whose remedy is a
+brief edit. A follow-up waiting for its own date is never moved, and a released
+message is rendered again and passes every send-time check again.
+Tests: `tests/test_release_copy_holds.py`.

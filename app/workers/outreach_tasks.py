@@ -238,7 +238,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
         .where(Message.status == MessageStatus.SCHEDULED,
-               Message.scheduled_at <= now, *_strategy_scope(strategy_id))
+               Message.scheduled_at <= now, *_strategy_scope(strategy_id), _live_sequence())
         .order_by(Message.scheduled_at)
     ).all()
 
@@ -3073,6 +3073,20 @@ def _strategy_scope(strategy_id) -> tuple:
     return (Lead.strategy_id == strategy_id,
             Message.sequence_id.in_(
                 select(Sequence.id).where(Sequence.strategy_id == strategy_id)))
+
+
+def _live_sequence():
+    """WHERE clause: the message's sequence is not paused or completed.
+
+    `send_message_impl` already refuses such a message and leaves it queued
+    with its old time, so pausing stays reversible. But dispatch did not know:
+    the row was due again on every sweep, sorted FIRST as the oldest, and took
+    a first-touch slot to send nothing. On 2026-12-22 about 54 of them filled
+    all 29 slots of every sweep and no live sequence of that account could
+    open. Not a gate (R-L1): it only skips rows the send gate would refuse, and
+    that gate still runs. See docs/features/send-stagger.md."""
+    return Message.sequence_id.not_in(
+        select(Sequence.id).where(Sequence.status.in_(engine.STOPPED_SEQUENCE_STATUSES)))
 
 
 # --------------------------------------------------------------------------

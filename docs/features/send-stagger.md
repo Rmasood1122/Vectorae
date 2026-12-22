@@ -178,3 +178,15 @@ exists to stop. Worth knowing before anyone attributes a database bill to it.
 - **It does not cap the deployment.** See "One counter per account owner".
 - **It did not help the 2026-11-24 batch.** Those fourteen had already been
   placed and went out in the 17:34 burst before this shipped.
+
+## A paused or completed sequence takes no slot (2026-12-22)
+
+The send gate refuses a message of a paused sequence and leaves it queued with
+its old time, so that resuming lets it go. Dispatch did not know that: those
+rows were due on every sweep, sorted first as the oldest, and each took a
+first-touch slot to send nothing. In production about 54 of them filled all 29
+slots of every half-hour sweep, so the account's live sequence never opened
+anyone. `_live_sequence()` in `app/workers/outreach_tasks.py` now leaves them
+out of the query. They stay SCHEDULED, resuming the sequence makes them due
+again, and the send gate itself is unchanged (R-L1). DRAFT sequences still
+dispatch, because Autopilot enrols into one before marking it active (M-47).

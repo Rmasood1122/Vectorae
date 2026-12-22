@@ -56,7 +56,7 @@ from typing import ClassVar, Literal
 
 from pydantic import ConfigDict, Field
 from pydantic.dataclasses import dataclass
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -67,6 +67,7 @@ from app.db.models import (
     ChannelType,
     EnrollmentStatus,
     Message,
+    MessageStatus,
     Sequence,
     SequenceEnrollment,
     SequenceReview,
@@ -931,3 +932,38 @@ def end_expired_campaigns(db: Session, *, now: datetime | None = None) -> dict:
                          "strategyId": str(sequence.strategy_id)},
                 )
     return {"ended": len(ended), "sequence_ids": [str(s.id) for s in ended]}
+
+
+def release_copy_holds(session: Session, sequence_id: uuid.UUID, step_no: int,
+                       *, now: datetime | None = None) -> int:
+    """Make due NOW the queued messages of one step that a COPY guard parked;
+    returns how many. Called when that step's brief is edited.
+
+    A copy hold (generated_copy_guard) moves the message a day out and says
+    "edit the step brief". Without this the edit fixed nothing until the day
+    had passed. Only a message still SCHEDULED and carrying one of those
+    prefixes moves: a follow-up waiting for its own date carries none, so
+    nobody is written to early.
+
+    Not a send and not a bypass (R-L1): the body is rendered again from the new
+    brief and every send-time check runs again, the same copy guards included,
+    so a brief that is still wrong is simply held again. The caller owns the
+    sequence check (R-C4) and the commit."""
+    from app.services import generated_copy_guard as guard  # noqa: PLC0415
+
+    prefixes = (guard.ATTACHMENT_ERROR_PREFIX, guard.RESEARCH_ERROR_PREFIX,
+                guard.SIGNOFF_ERROR_PREFIX, guard.PLACEHOLDER_ERROR_PREFIX,
+                guard.SENDER_MATCH_ERROR_PREFIX)
+    now = now or datetime.now(timezone.utc)
+    released = session.execute(
+        update(Message)
+        .where(Message.sequence_id == sequence_id, Message.step_no == step_no,
+               Message.status == MessageStatus.SCHEDULED, Message.scheduled_at > now,
+               or_(*(Message.error.startswith(p, autoescape=True) for p in prefixes)))
+        .values(scheduled_at=now, error=None)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if released:
+        logger.info("copy holds released sequence=%s step=%s count=%s",
+                    sequence_id, step_no, released)
+    return released

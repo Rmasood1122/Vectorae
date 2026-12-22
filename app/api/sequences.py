@@ -1419,6 +1419,8 @@ def update_step(
     # assigning the whole model is what made this a PUT wearing PATCH's name.
     for field, value in provided.items():
         setattr(step, _step_attr(field), value)
+    if "template" in provided:
+        sequence_admin.release_copy_holds(db, sequence.id, step_no)
 
     db.commit()
     db.refresh(step)
