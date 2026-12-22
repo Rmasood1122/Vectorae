@@ -310,3 +310,27 @@ class TestNoQueryPerAccount:
         assert many == one, (
             f"{one} statement(s) for one account but {many} for six: the owner must "
             "come from the dispatch query itself")
+
+
+class TestDispatchReadsNoStrategyDocuments:
+    def test_the_sweep_never_fetches_them_with_the_due_messages(self, db_session, recorder):
+        """2026-12-22: the whole strategy, research included, came back with
+        every due message and the worker was killed for memory each sweep."""
+        account = Account(db_session, "a")
+        due = account.due(3, minutes_ago=5) + account.due(2, minutes_ago=5, step_no=2)
+        db_session.commit()
+        db_session.expunge_all()
+        seen: list[str] = []
+        bind = db_session.get_bind()
+
+        def record(conn, cursor, statement, *_):
+            seen.append(statement)
+
+        event.listen(bind, "before_cursor_execute", record)
+        try:
+            sent = dispatch_due_messages_impl(db_session, now=NOW, enqueue=recorder)
+        finally:
+            event.remove(bind, "before_cursor_execute", record)
+        assert sorted(sent) == sorted(due)
+        assert not [s for s in seen if "strategy_document" in s or "gtm_document" in s
+                    or "verified_passes_json" in s]

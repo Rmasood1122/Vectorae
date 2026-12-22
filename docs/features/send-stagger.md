@@ -198,3 +198,10 @@ limit every hour and started at :04, the minute the send sweep starts. With one 
 slot every email waited behind it (seen in production 2026-12-22). A run now stops after
 `RESCORE_BUDGET_SECONDS` (60) and takes the longest-unscored leads first, so the next run
 carries on. The send path still scores each lead itself before sending.
+
+## Dispatch reads columns, not rows (GAP-OUT-32)
+
+The sweep selected the whole `Strategy` with every due message. A strategy holds its
+research documents, so each due email brought another copy over the wire: with about 500
+due, the 512 MB worker was killed within seconds of starting the sweep and nothing was
+enqueued. It now selects the message id, step number, campaign state and owner only.

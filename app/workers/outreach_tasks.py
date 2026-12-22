@@ -238,9 +238,12 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         engine.resume_due_enrollments(session, now)
 
     # The account owner comes back with each row (Strategy -> Product), so
-    # counting per owner costs no query per account.
+    # counting per owner costs no query per account. COLUMNS, never the
+    # entities: a strategy carries its research documents, the driver returned
+    # a copy with every due message, and 500 due emails ran the worker out of
+    # memory before one was enqueued (2026-12-22, GAP-OUT-32).
     rows = session.execute(
-        select(Message, Strategy, Product.user_id)
+        select(Message.id, Message.step_no, Strategy.campaign_state, Product.user_id)
         .join(Lead, Lead.id == Message.lead_id)
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
@@ -275,12 +278,12 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     staggered: dict[uuid.UUID, int] = {}
     held = 0               # first-touch messages deferred to the next burst
     held_owners: set[uuid.UUID] = set()
-    for message, strategy, owner_id in rows:
-        if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
+    for message_id, step_no, campaign_state, owner_id in rows:
+        if campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
-        if message.step_no != 1:
-            enqueue(str(message.id), 0)   # follow-up: unchanged ordering
-            enqueued.append(str(message.id))
+        if step_no != 1:
+            enqueue(str(message_id), 0)   # follow-up: unchanged ordering
+            enqueued.append(str(message_id))
             continue
         countdown = staggered.get(owner_id, 0) * stagger
         if stagger and countdown > window:
@@ -289,8 +292,8 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
             continue      # paused-campaign skip. A follow-up later in the
                           # queue still goes out, and so does another
                           # account's first touch.
-        enqueue(str(message.id), countdown)
-        enqueued.append(str(message.id))
+        enqueue(str(message_id), countdown)
+        enqueued.append(str(message_id))
         staggered[owner_id] = staggered.get(owner_id, 0) + 1
     if held:
         # The only backlog signal there is (docs/features/send-stagger.md).
