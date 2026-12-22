@@ -267,6 +267,7 @@ def register(server) -> None:
                 old_brief = step.template or ""
                 step.template = brief
                 call.db.flush()
+                released = sequence_admin.release_copy_holds(call.db, seq.id, step_no)
             except HTTPException as exc:
                 raise refused(call, "update_step_brief", exc, target_type="sequence_step",
                               target_id=sequence_uuid) from None
@@ -280,6 +281,7 @@ def register(server) -> None:
             "step_id": str(step.id),
             "brief_length": len(brief),
             "previous_length": len(old_brief),
+            "released_holds": released,
         }
 
     @server.tool(

@@ -97,14 +97,38 @@ def _link_allowed(url: str, booking_url: str | None, own: set[str]) -> bool:
     return host in own or (host.startswith("www.") and host[4:] in own)
 
 
-def strip_foreign_links(body: str, booking_url: str | None, own_domains: set[str]) -> str:
+def _link_key(link: str) -> tuple[str, str]:
+    host, path = _host_and_path(link)
+    return host.removeprefix("www."), path.rstrip("/")
+
+
+def _kept_links(step: SequenceStep, lead: Lead) -> set[tuple[str, str]]:
+    """Links that stay although their host is not on the allowlist.
+
+    1. A link the account owner typed into the step brief, that exact page only
+       (linkedin_outreach already keeps these). Removing it left "here's a
+       30-minute call with me" with nothing after it.
+    2. The lead's own company name when it looks like a site ("Sample.ai"),
+       bare host only. Removing it left "Which part of 's marketing".
+
+    The brief is ours; the company name is the prospect's, so it never admits
+    a path."""
+    kept = {_link_key(u) for u in links_in(step.template)}
+    kept |= {key for key in map(_link_key, links_in(lead.company)) if not key[1]}
+    return {key for key in kept if key[0]}
+
+
+def strip_foreign_links(body: str, booking_url: str | None, own_domains: set[str],
+                        kept: set[tuple[str, str]] = frozenset()) -> str:
     """Remove every URL outside the allowlist from a model-written body.
+    `kept` (see _kept_links) names exact pages that stay as well.
     A line that offered an opt-out through such a link is dropped whole (the
     compliant footer carries the real one). Deterministic; no model call."""
     out: list[str] = []
     removed: list[str] = []
     for line in body.split("\n"):
-        bad = [u for u in links_in(line) if not _link_allowed(u, booking_url, own_domains)]
+        bad = [u for u in links_in(line)
+               if not _link_allowed(u, booking_url, own_domains) and _link_key(u) not in kept]
         if not bad:
             out.append(line)
             continue
@@ -353,7 +377,8 @@ def render_message(
     subject = str(data.get("subject") or "").strip() or "Quick question"
     body = str(data.get("body") or "").strip()
     if body:
-        body = strip_foreign_links(body, booking_url, _own_domains(session, strategy))
+        body = strip_foreign_links(body, booking_url, _own_domains(session, strategy),
+                                   _kept_links(step, lead))
     if not body:
         raise ValueError("personalization returned an empty body")
     words = len(body.split())

@@ -273,9 +273,10 @@ services:
       - key: LOG_LEVEL
         value: INFO
       # Free instances are 512 MB. Each Celery child is a full Python process
-      # with the app imported; 2 is what fits with headroom.
+      # with the app imported. 1, not 2: with 2 the container was OOM-killed
+      # 14 times in 38 h (2026-12-21/22), each kill losing a dispatch sweep.
       - key: CELERY_CONCURRENCY
-        value: "2"
+        value: "1"
       # --- must match the api service exactly ------------------------------
       # app/core/production_guard.py refuses to boot when any of SECRET_KEY,
       # ENCRYPTION_KEY, CORS_ORIGINS, PUBLIC_BASE_URL or SENDER_IDENTITY is

@@ -206,10 +206,8 @@ export function CreateSequenceModal({
             placeholder="https://"
           />
           <p id={`${id}-booking-help`} className="text-xs text-muted-foreground">
-            The link these emails may use to book a meeting. Links typed into a
-            step below are removed before an email is sent, unless they are this
-            link or point to your own business domain. It can only be set here,
-            when the sequence is created.
+            The link these emails may use to book a meeting. A link typed into a
+            step below is kept for that step. Any other link is removed before an email is sent, unless it points to your own business domain.
           </p>
           {bookingInvalid && (
             <p role="alert" className="text-xs text-destructive">

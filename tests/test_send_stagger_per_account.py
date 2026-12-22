@@ -206,6 +206,38 @@ class TestOneAccountAloneIsUnchanged:
         assert _countdowns(recorder, b_ids) == [0, 60]
         assert out == b_ids
 
+    @pytest.mark.parametrize("status", [m.SequenceStatus.PAUSED, m.SequenceStatus.COMPLETED])
+    def test_a_stopped_sequence_takes_no_slot_from_its_own_account(
+            self, db_session, recorder, status):
+        """Its rows are the OLDEST and never move, so they took every slot of
+        every sweep and the account's live sequence never opened."""
+        a = Account(db_session, "a")
+        stopped_ids = a.due(SLOTS + 2, minutes_ago=59)
+        a.sequence.status = status
+        live = m.Sequence(strategy_id=a.strategy.id, channel=m.ChannelType.EMAIL,
+                          name="Live", status=m.SequenceStatus.ACTIVE)
+        db_session.add(live)
+        db_session.commit()
+        stopped, a.sequence = a.sequence, live
+        live_ids = a.due(2, minutes_ago=10)
+
+        out = dispatch_due_messages_impl(db_session, now=NOW, enqueue=recorder)
+
+        assert out == live_ids
+        assert _countdowns(recorder, live_ids) == [0, 60]
+        assert _countdowns(recorder, stopped_ids) == []
+        # Reversible: still queued, and due again once the sequence resumes.
+        stopped.status = m.SequenceStatus.ACTIVE
+        db_session.commit()
+        assert set(stopped_ids[:2]) <= set(
+            dispatch_due_messages_impl(db_session, now=NOW, enqueue=lambda *_: None))
+
+    def test_a_draft_sequence_still_dispatches(self, db_session, recorder):
+        a = Account(db_session, "a")
+        a.sequence.status = m.SequenceStatus.DRAFT      # Autopilot enrols into one (M-47)
+        ids = a.due(1, minutes_ago=5)
+        assert dispatch_due_messages_impl(db_session, now=NOW, enqueue=recorder) == ids
+
     def test_zero_stagger_still_sends_everything_at_once(self, db_session, recorder,
                                                          monkeypatch):
         monkeypatch.setattr(settings, "send_stagger_seconds", 0)

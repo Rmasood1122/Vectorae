@@ -259,6 +259,17 @@ def review_for(db: Session, message_id) -> SendReview | None:
         select(SendReview).where(SendReview.message_id == message_id)).scalar_one_or_none()
 
 
+def approved_sender_ref(db: Session, message: Message) -> str | None:
+    """The mailbox an APPROVED email was written and signed as, else None.
+
+    The approved words send as they stand, signature included, so they must
+    leave from the mailbox they name (docs/features/sender-match-guard.md)."""
+    review = review_for(db, message.id)
+    if review is None or review.status != APPROVED:
+        return None
+    return message.sender_ref
+
+
 def gate(db: Session, lead: Lead, message: Message, subject: str | None,
          body: str | None, now: datetime | None = None) -> dict:
     """The decision the send path acts on, called AFTER the copy is rendered.

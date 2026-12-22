@@ -106,3 +106,43 @@ can only hold a message, never release one.
   pool-dependent cases red with every negative control still green.
 - `app/services/sender_identity.py` (mailbox_pool) reads the pool, so the
   guard stays a pure function of its inputs.
+
+## Editing the brief releases what it held (2026-12-22)
+
+Production had one mailbox per person (eight) and briefs that ended "always
+sign <one name>. Never sign with any other name". The picker rotates mailboxes,
+so about seven renders in eight were held, for a day, every day. The guard was
+right; the brief was wrong. The brief should name the sender by reference:
+"end with the sender's own name, exactly as given in the SENDER facts".
+
+The hold's remedy is "edit the brief", but the edit had no effect until the
+24 hours had passed. `sequence_admin.release_copy_holds` now makes that step's
+copy-held messages due as soon as its brief is saved, from the web route and
+from `update_step_brief` alike. It covers the five guards whose remedy is a
+brief edit. A follow-up waiting for its own date is never moved, and a released
+message is rendered again and passes every send-time check again.
+Tests: `tests/test_release_copy_holds.py`.
+
+## An approved email leaves from the mailbox it is signed as (2026-12-22)
+
+The guard reads the words just rendered. For an approved review the send path
+then swaps in the APPROVED words, which were signed for the mailbox picked when
+the message was held. A different mailbox could be picked at send time, so
+"Rehan" could go out from Akash's address with every check green. The send path
+now restricts an approved email to the mailbox on its `sender_ref`; at its cap
+the message waits for the next day. If that mailbox has been removed, the
+ordinary choice stands (open: that one case can still mismatch).
+
+Held emails also count in `pick_account`'s ranking. They are not sends, so one
+mailbox stayed at zero and wrote every held email. Rank only, never the cap.
+Tests: `tests/test_approved_mail_sender.py`.
+
+## Links the copy must not lose (2026-12-22)
+
+Found by reading the 35 emails waiting for approval. The cleaner that removes
+links a model invents also removed the booking link typed in the step brief
+("here's a 30-minute call with me", then nothing) and the name of a company
+called like a site ("Which part of 's marketing"). `_kept_links` in
+`app/services/message_personalization.py` keeps the exact page typed in the brief, and the
+lead's company name as a bare host. Every other foreign link is still removed.
+Tests: `tests/test_personalization_guards.py`.

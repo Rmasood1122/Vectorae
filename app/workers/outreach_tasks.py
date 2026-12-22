@@ -83,7 +83,7 @@ _POOL_DEFERRED = "sending deferred: "   # message.error prefix while the pool ca
 
 def _account_for_strategy(
     session: Session, strategy: Strategy, now: datetime | None = None,
-    *, avoid_sender_ref: str | None = None,
+    *, avoid_sender_ref: str | None = None, only_sender_ref: str | None = None,
 ) -> GmailAccount | CustomSmtpAccount | Microsoft365Account:
     """Return a sending account for this strategy's user.
 
@@ -116,6 +116,13 @@ def _account_for_strategy(
         if avoid_sender_ref:
             in_client_pool = [a for a in in_client_pool
                               if f"smtp:{a.id}" != avoid_sender_ref]
+        # An approved email leaves from the mailbox it is signed as. Narrows
+        # the pool, like the rule above: at its cap, the message waits for
+        # tomorrow. A mailbox no longer in the pool cannot send at all, so
+        # then the ordinary choice stands rather than holding it for ever.
+        signed_as = [a for a in in_client_pool if f"smtp:{a.id}" == only_sender_ref]
+        if signed_as:
+            in_client_pool = signed_as
         ids = {a.id for a in in_client_pool}
         smtp_account = custom_smtp_service.pick_account(
             session, product.user_id, now=now, allowed=lambda a: a.id in ids)
@@ -238,7 +245,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
         .where(Message.status == MessageStatus.SCHEDULED,
-               Message.scheduled_at <= now, *_strategy_scope(strategy_id))
+               Message.scheduled_at <= now, *_strategy_scope(strategy_id), _live_sequence())
         .order_by(Message.scheduled_at)
     ).all()
 
@@ -903,10 +910,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             session.commit()
             return "deferred_cap"
     else:
+        from app.services import send_review  # noqa: PLC0415
+
         try:
             account = _account_for_strategy(
                 session, strategy, now,
-                avoid_sender_ref=message.avoid_sender_ref)
+                avoid_sender_ref=message.avoid_sender_ref,
+                only_sender_ref=send_review.approved_sender_ref(session, message))
         except SenderPoolUnavailable as exc:
             # SMTP mailboxes exist but none can send now: wait for tomorrow's
             # window. Deferred, never dropped, never failed, never Gmail.
@@ -3073,6 +3083,20 @@ def _strategy_scope(strategy_id) -> tuple:
     return (Lead.strategy_id == strategy_id,
             Message.sequence_id.in_(
                 select(Sequence.id).where(Sequence.strategy_id == strategy_id)))
+
+
+def _live_sequence():
+    """WHERE clause: the message's sequence is not paused or completed.
+
+    `send_message_impl` already refuses such a message and leaves it queued
+    with its old time, so pausing stays reversible. But dispatch did not know:
+    the row was due again on every sweep, sorted FIRST as the oldest, and took
+    a first-touch slot to send nothing. On 2026-12-22 about 54 of them filled
+    all 29 slots of every sweep and no live sequence of that account could
+    open. Not a gate (R-L1): it only skips rows the send gate would refuse, and
+    that gate still runs. See docs/features/send-stagger.md."""
+    return Message.sequence_id.not_in(
+        select(Sequence.id).where(Sequence.status.in_(engine.STOPPED_SEQUENCE_STATUSES)))
 
 
 # --------------------------------------------------------------------------
