@@ -108,14 +108,14 @@ export function getOptin(
 /** Allowed drag transitions on the kanban. The backend re-validates -
  *  this map only decides what the UI OFFERS (disallowed moves snap back). */
 export const ALLOWED_TRANSITIONS: Record<LeadStatus, LeadStatus[]> = {
-  sourced: ["dropped"],
-  enriched: ["dropped"],
-  email_found: ["dropped"],
-  verified: ["flagged", "dropped"],
-  flagged: ["verified", "dropped"],
+  sourced: ["dropped", "unsubscribed"],
+  enriched: ["dropped", "unsubscribed"],
+  email_found: ["dropped", "unsubscribed"],
+  verified: ["flagged", "dropped", "unsubscribed"],
+  flagged: ["verified", "dropped", "unsubscribed"],
   dropped: [],
-  contacted: ["replied"],
-  replied: ["meeting_booked"],
+  contacted: ["replied", "unsubscribed"],
+  replied: ["meeting_booked", "unsubscribed"],
   // Feature Group 7 — mirrors app/api/ui_support.py. "Log Meeting Outcome"
   // is the normal way into these; a drag only moves the status.
   meeting_booked: ["opportunity", "disqualified"],
@@ -123,6 +123,8 @@ export const ALLOWED_TRANSITIONS: Record<LeadStatus, LeadStatus[]> = {
   closed_won: [],
   closed_lost: ["opportunity"],
   disqualified: [],
+  // Terminal: a recipient's opt-out is not reversed by a move (lead_status.py).
+  unsubscribed: [],
 };
 
 export function canTransition(from: LeadStatus, to: LeadStatus): boolean {

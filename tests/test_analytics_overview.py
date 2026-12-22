@@ -295,8 +295,10 @@ class TestDailySeries:
     def test_the_strategy_filter_narrows_every_series(self, db_session, chicago, seeded):
         body = _overview(db_session, chicago, strategy_id=seeded["b"].id)
         assert body["strategy_id"] == str(seeded["b"].id)
+        # "unsubscribed" joined the totals with the unsubscribed-status change
+        # (tests/test_analytics_unsubscribed_metrics.py); the rest is unchanged.
         assert body["totals"] == {"sent": 1, "emails_sent": 1, "replied": 0, "booked": 0,
-                                  "leads_added": 1, "enrolled": 1}
+                                  "leads_added": 1, "enrolled": 1, "unsubscribed": 0}
         assert [c["strategy_id"] for c in body["campaigns"]["items"]] == [str(seeded["b"].id)]
 
 
@@ -483,8 +485,10 @@ class TestEmptyAccount:
     def test_an_account_with_nothing_returns_zeros_and_empties(self, db_session):
         user = _account(db_session, "empty@leadpilot.dev")
         body = _overview(db_session, user)
+        # "unsubscribed" joined the totals with the unsubscribed-status change
+        # (tests/test_analytics_unsubscribed_metrics.py); the rest is unchanged.
         assert body["totals"] == {"sent": 0, "emails_sent": 0, "replied": 0, "booked": 0,
-                                  "leads_added": 0, "enrolled": 0}
+                                  "leads_added": 0, "enrolled": 0, "unsubscribed": 0}
         assert len(body["daily"]) == 30
         assert all(row["sent"] == row["replied"] == row["booked"] == 0
                    for row in body["daily"])

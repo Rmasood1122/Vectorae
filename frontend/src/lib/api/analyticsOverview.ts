@@ -29,6 +29,24 @@ export interface OverviewTotals {
   booked: number;
   leads_added: number;
   enrolled: number;
+  /** Recipients who asked not to be emailed again, in the window. */
+  unsubscribed: number;
+}
+
+/**
+ * Nine delivery and engagement numbers beside the totals. A rate is null when
+ * nothing was sent in the window: show a dash, never 0%.
+ */
+export interface OverviewMetrics {
+  unsubscribe_rate: number | null;
+  bounced: number;
+  bounce_rate: number | null;
+  delivery_rejected: number;
+  clicked: number;
+  click_rate: number | null;
+  overdue_scheduled: number;
+  awaiting_review: number;
+  dropped_leads: number;
 }
 
 export interface OverviewCampaign {
@@ -67,6 +85,7 @@ export interface AnalyticsOverview {
     as_of: string;
   };
   totals: OverviewTotals;
+  metrics: OverviewMetrics;
   daily: OverviewDay[];
   lead_statuses: { total: number; items: { status: string; count: number }[] };
   message_states: { total: number; items: MessageStateRow[] };

@@ -406,8 +406,13 @@ describe("status editing", () => {
   it("offers only legal transitions, plus the current value", () => {
     // The backend re-validates against the same map; offering a move it will
     // reject is a 422 the user can do nothing about.
-    expect(statusOptionsFor("verified")).toEqual(["verified", "flagged", "dropped"]);
-    expect(statusOptionsFor("replied")).toEqual(["replied", "meeting_booked"]);
+    // "unsubscribed" joined the live statuses' legal moves with the
+    // unsubscribed-status change (app/services/lead_status.py); the
+    // expectation names that change rather than pinning the old list.
+    expect(statusOptionsFor("verified")).toEqual(
+      ["verified", "flagged", "dropped", "unsubscribed"]);
+    expect(statusOptionsFor("replied")).toEqual(
+      ["replied", "meeting_booked", "unsubscribed"]);
   });
 
   it("offers nothing but the current value from a terminal stage", () => {

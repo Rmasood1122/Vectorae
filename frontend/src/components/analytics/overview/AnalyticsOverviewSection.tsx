@@ -13,6 +13,7 @@ import { AsyncState } from "@/components/ui/skeleton";
 import { CampaignComparisonChart } from "./CampaignComparisonChart";
 import { NoData, formatDay } from "./chartKit";
 import { DailyActivityChart } from "./DailyActivityChart";
+import { DeliveryMetrics } from "./DeliveryMetrics";
 import { KpiTiles } from "./KpiTiles";
 import { LeadStatusDonut, MessageStatePie, ReplyOutcomePie } from "./ShareCharts";
 
@@ -51,6 +52,7 @@ export function AnalyticsOverviewSection({
           ) : (
             <>
               <KpiTiles totals={data.totals} days={data.window.days} />
+              <DeliveryMetrics metrics={data.metrics} days={data.window.days} />
               <DailyActivityChart days={data.daily} timezone={data.window.timezone} />
               <CampaignComparisonChart campaigns={data.campaigns.items}
                                        total={data.campaigns.total} />
