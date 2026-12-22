@@ -285,11 +285,6 @@ export const FEATURES: Feature[] = [
     body: "Add LinkedIn steps to a sequence, on the plans that include LinkedIn (Growth and up).",
     status: "not_live",
   },
-  {
-    name: "Stripe checkout",
-    body: "Choosing and paying for a plan online.",
-    status: "not_live",
-  },
 ];
 
 export const NOT_LIVE_TITLE = statusLabel("simulated_only");

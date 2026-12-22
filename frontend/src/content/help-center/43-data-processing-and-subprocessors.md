@@ -93,11 +93,11 @@ These receive data only when the feature is used or the account is connected.
 - **Hunter**: a prospect's name and company domain to find an email address, and email addresses to verify.
 - **Google (Gmail)**: messages are sent from, and replies read in, the mailbox you connect.
 - **Meta (WhatsApp Business)**: the prospect's phone number and the message.
+- **Stripe**: your email address and account id when you take a paid plan; card details are entered on Stripe's own checkout page.
 
 **Built, not live yet:**
 
 - **Recall.ai**: the meeting link; its bot joins and records the call and returns the transcript. Never called live.
-- **Stripe**: your email address and account id when you take a paid plan; card details are entered on Stripe's own checkout page. Online checkout is tested only against simulated services.
 - **Twilio**: your mobile number, to send phone verification codes. Not configured in production.
 
 **Used only when a key or connection is set up, usually by an administrator:**

@@ -109,7 +109,7 @@ export function Footer({
           ))}
         </div>
         <p className={`mt-10 border-t ${t.border} pt-6 text-sm ${t.text}`}>
-          &copy; 2026 Rehan Masood. Vectorae is operated by Rehan Masood.
+          &copy; 2026 Rehan Masood and Ahmad Shahid. Vectorae is operated by Rehan Masood and Ahmad Shahid, its founders.
         </p>
       </div>
     </footer>
