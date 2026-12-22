@@ -464,6 +464,12 @@ class User(TimestampMixin, Base):
     last_active_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Migration 0144 (docs/features/executive-hold-pause.md): until this time
+    # the review queue's executive hold is off for THIS account. NULL or a past
+    # time = the hold is on. Every other review reason still holds.
+    vip_review_paused_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # M8-C5 (migration 0011_m8c5): 7-step onboarding state
     onboarding_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Feature 1 (migration 0015_email_verification): signup email verification.

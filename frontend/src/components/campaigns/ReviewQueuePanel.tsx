@@ -20,6 +20,7 @@ import {
   approveSendReview,
   bulkApproveSendReviews,
   listSendReviews,
+  pauseVipHold,
   rejectSendReview,
 } from "@/lib/api/sendReview";
 import {
@@ -73,6 +74,8 @@ export function ReviewQueuePanel() {
         </div>
       </div>
 
+      {data && <VipHoldBar until={data.vip_hold_paused_until ?? null} />}
+
       {status === "pending" && !!data?.items.length && (
         <BulkApproveBar items={data.items} />
       )}
@@ -88,6 +91,64 @@ export function ReviewQueuePanel() {
           ))}
         </ul>
       </AsyncState>
+    </div>
+  );
+}
+
+const VIP_PAUSE_DAYS = 2;
+
+/** The executive hold: on, or paused until a stated time. Two-step, because
+ *  pausing it lets emails to executives go out that nobody has read. */
+function VipHoldBar({ until }: { until: string | null }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const run = useMutation({
+    mutationFn: (days: number) => pauseVipHold(days),
+    onSuccess: (result) => {
+      setConfirming(false);
+      qc.invalidateQueries({ queryKey: ["send-reviews"] });
+      toast(result.vip_hold_paused_until
+        ? "Executive approval is paused" : "Executive approval is on", "success");
+    },
+    onError: (e) => { setConfirming(false); toast((e as Error).message, "error"); },
+  });
+  const box = "flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2";
+
+  if (until) {
+    return (
+      <div className={box}>
+        <p className="text-sm">
+          Emails to executives send without approval until{" "}
+          {new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}.
+          Approval then switches back on by itself.
+        </p>
+        <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate(0)}>
+          Switch on now
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className={box}>
+      <p className="text-sm text-muted-foreground">
+        {confirming
+          ? `Send new emails to executives unread for ${VIP_PAUSE_DAYS} days? Emails already waiting here still need approval.`
+          : "Emails to executives wait here for approval."}
+      </p>
+      {confirming ? (
+        <div className="flex gap-2">
+          <Button size="sm" disabled={run.isPending} onClick={() => run.mutate(VIP_PAUSE_DAYS)}>
+            {`Yes, pause for ${VIP_PAUSE_DAYS} days`}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={run.isPending}
+                  onClick={() => setConfirming(false)}>Cancel</Button>
+        </div>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setConfirming(true)}>
+          {`Pause for ${VIP_PAUSE_DAYS} days`}
+        </Button>
+      )}
     </div>
   );
 }

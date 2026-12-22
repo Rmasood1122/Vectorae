@@ -10,6 +10,8 @@ export interface SendReviewQueue {
   status: string;
   /** The active custom mailboxes a reviewer may choose from. */
   mailboxes?: ReviewMailbox[];
+  /** The executive hold is off until then; null = it is on. */
+  vip_hold_paused_until?: string | null;
   items: SendReviewItem[];
 }
 
@@ -49,4 +51,11 @@ export interface BulkApproveResult {
 export const bulkApproveSendReviews = (reviewIds: string[]) =>
   api<BulkApproveResult>("/send-reviews/bulk-approve", {
     method: "POST", body: { review_ids: reviewIds },
+  });
+
+/** Switch the executive hold off for `days` days (it returns by itself), or
+ *  back on now with 0. */
+export const pauseVipHold = (days: number) =>
+  api<{ vip_hold_paused_until: string | null }>("/send-reviews/vip-pause", {
+    method: "POST", body: { days },
   });
