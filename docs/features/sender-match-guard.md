@@ -136,3 +136,13 @@ ordinary choice stands (open: that one case can still mismatch).
 Held emails also count in `pick_account`'s ranking. They are not sends, so one
 mailbox stayed at zero and wrote every held email. Rank only, never the cap.
 Tests: `tests/test_approved_mail_sender.py`.
+
+## Links the copy must not lose (2026-12-22)
+
+Found by reading the 35 emails waiting for approval. The cleaner that removes
+links a model invents also removed the booking link typed in the step brief
+("here's a 30-minute call with me", then nothing) and the name of a company
+called like a site ("Which part of 's marketing"). `_kept_links` in
+`app/services/message_personalization.py` keeps the exact page typed in the brief, and the
+lead's company name as a bare host. Every other foreign link is still removed.
+Tests: `tests/test_personalization_guards.py`.

@@ -432,9 +432,10 @@ export function SequenceEditor({
               placeholder="https://"
             />
             <p id={`${id}-booking-help`} className="text-xs text-muted-foreground">
-              The link these emails may use to book a meeting. Links typed into a
-              step are removed before sending unless they are this link or point
-              to your own business domain. Clearing this field removes it.
+              The link these emails may use to book a meeting. A link you type
+              into a step can also be used by that step. Any other link is removed
+              before sending, unless it points to your own business domain.
+              Clearing this field removes it.
             </p>
             {bookingInvalid && (
               <p role="alert" className="text-xs text-destructive">

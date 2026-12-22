@@ -135,6 +135,40 @@ class TestForeignLinksStripped:
         assert body == "Hi Sara, pricing is on brightline.com/pricing and www.brightline.com."
 
 
+    def test_the_link_the_owner_typed_in_the_brief_is_kept(
+            self, monkeypatch, db_session, lead, verified_strategy, email_sequence, fake_claude):
+        """Real copy went out as "here's a 30-minute call with me" and nothing."""
+        step = email_sequence.steps[0]
+        step.template = "Offer a call: https://www.site.example.com/book/intro-call."
+        db_session.commit()
+        body = self._render(
+            monkeypatch, db_session, verified_strategy, lead, step,
+            "Hi Sara, here's a call with me: https://www.site.example.com/book/intro-call\n"
+            "or https://www.site.example.com/other and https://evil.example.test/x")
+        assert "https://www.site.example.com/book/intro-call" in body
+        assert "/other" not in body and "evil" not in body
+
+    def test_a_company_named_like_a_site_keeps_its_name(
+            self, monkeypatch, db_session, lead, verified_strategy, email_sequence, fake_claude):
+        lead.company = "Samplelens.ai"
+        db_session.commit()
+        body = self._render(
+            monkeypatch, db_session, verified_strategy, lead, email_sequence.steps[0],
+            "Which part of Samplelens.ai's marketing is the headache?\n"
+            "See samplelens.ai/login")
+        assert "Which part of Samplelens.ai's marketing is the headache?" in body
+        assert "/login" not in body
+
+    def test_a_company_name_cannot_smuggle_a_page(
+            self, monkeypatch, db_session, lead, verified_strategy, email_sequence, fake_claude):
+        lead.company = "bait.example.com/claim"
+        db_session.commit()
+        body = self._render(
+            monkeypatch, db_session, verified_strategy, lead, email_sequence.steps[0],
+            "Hi Sara, worth a chat? bait.example.com/claim")
+        assert body == "Hi Sara, worth a chat?"
+
+
 class TestBodyLengthCeiling:
     """T03: the prompt's 'under 140 words' is not a control. A runaway body is
     refused, not sent, and not cut (a cut body loses its ask)."""
