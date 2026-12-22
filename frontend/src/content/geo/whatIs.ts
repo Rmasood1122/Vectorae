@@ -73,7 +73,7 @@ export const WHAT_IS_SECTIONS: Section[] = [
   {
     heading: "Who makes Vectorae?",
     blocks: [
-      { kind: "p", text: `Vectorae is built by Rehan Masood and Ahmad Shahid and operated by Rehan Masood, an individual based in New York. No company has been registered yet. Vectorae is bootstrapped. Read more on the [about page](/about).` },
+      { kind: "p", text: `Vectorae is built and operated by Rehan Masood and Ahmad Shahid, individuals based in New York. No company has been registered yet. Vectorae is bootstrapped. Read more on the [about page](/about).` },
       { kind: "note", text: DISAMBIGUATION },
     ],
   },
