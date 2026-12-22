@@ -148,9 +148,11 @@ describe("booking link", () => {
     expect(mockedCreate.mock.calls[0][1].bookingUrl).toBe("https://cal.example.com/owner/intro");
   });
 
-  it("says links typed into a step are removed", async () => {
+  // Requirement changed 2026-12-22 (GAP-OUT-30): the page typed in a step's
+  // brief now stays in the email; every other foreign link is still removed.
+  it("says a link typed into a step is kept and any other is removed", async () => {
     await openModal();
-    expect(bookingInput()).toHaveAccessibleDescription(/typed into a step.*removed/i);
+    expect(bookingInput()).toHaveAccessibleDescription(/typed into a step below is kept.*any other link is removed/i);
   });
 
   it.each([
