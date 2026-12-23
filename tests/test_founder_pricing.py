@@ -10,7 +10,7 @@ rate with its source, and the arithmetic per tier are in
 docs/features/cost-based-pricing.md.
 
 What must hold:
-  * every monthly price is the founders' price: Starter $479, Growth $749,
+  * every monthly price is the founders' price: Starter $609, Growth $749,
     Scale $1,799, Leads Only $459 (the 2026-11-18 cost-based prices plus the
     founders' +$200/month of 2026-11-26); annual is 10x that;
   * pay per meeting costs $109 per booked meeting and is OPEN to new accounts;
@@ -43,7 +43,7 @@ CONSENT = {"accept_renewal_terms": True, "disclosure_version": catalog.DISCLOSUR
 
 class TestPrices:
     @pytest.mark.parametrize("tier_id, price", [
-        ("starter", 47_900),
+        ("starter", 60_900),
         ("growth", 74_900),
         ("scale", 179_900),
         ("leads_only", 45_900),
@@ -96,7 +96,7 @@ class TestPrices:
     def test_catalog_lists_the_four_sold_tiers(self, anon_client):
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [(t["name"], t["price_cents"]) for t in tiers] == [
-            ("Starter", 47_900), ("Growth", 74_900), ("Scale", 179_900),
+            ("Starter", 60_900), ("Growth", 74_900), ("Scale", 179_900),
             ("Leads Only", 45_900)]
 
 
@@ -203,10 +203,12 @@ class TestPayPerMeetingIsOpen:
 
         REQUIREMENT CHANGE (2026-11-26, founders): every tier +$200/month while
         the per-meeting price stays $109, so the crossover moved from three
-        meetings a month to five ($479 vs 4 x $109 = $436 and 5 x $109 = $545)."""
+        meetings a month to five ($479 vs 4 x $109 = $436 and 5 x $109 = $545).
+        REQUIREMENT CHANGE (2026-12-23, founder): Starter $609, so the crossover
+        moves from five meetings to six ($609 vs 5 x $109 = $545 and 6 x $109 = $654)."""
         per_meeting = catalog.meeting_price_cents()
         starter = catalog.TIER_PRICE_CENTS["starter"]
-        assert 4 * per_meeting < starter <= 5 * per_meeting
+        assert 5 * per_meeting < starter <= 6 * per_meeting
 
 
 class TestCapsFitThePrices:

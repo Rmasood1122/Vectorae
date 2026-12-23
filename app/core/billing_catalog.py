@@ -104,7 +104,7 @@ DISCLOSURE_VERSION = "2026-11-10.1"
 # (leads_only +$309, starter +$349, growth +$415, scale +$759). The cap rule
 # (cap x 30 <= price) still holds with more room; the caps are unchanged.
 TIER_PRICE_CENTS: dict[str, int] = {
-    "starter": 47_900,         # $479 (was $279)
+    "starter": 60_900,         # $609 (founder, 2026-12-23; was $479)
     "growth": 74_900,          # $749 (was $549)
     "scale": 179_900,          # $1,799 (was $1,599)
     "leads_only": 45_900,      # $459 (was $259)
