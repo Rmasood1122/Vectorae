@@ -95,7 +95,10 @@ LATER_COLUMNS = {"billing_subscriptions": {
         "price_unit_amount_cents", "price_interval", "price_currency", "support_note")},
     **{name: "0099_ppm_credits_limit" for name in (
         "ppm_credits_limit_cents", "ppm_credits_expires_at",
-        "ppm_credits_carryover_cents", "ppm_credits_reset_day")}
+        "ppm_credits_carryover_cents", "ppm_credits_reset_day")},
+    # Growth's caller count (migration 0145, 2026-12-23). Declared here, the one
+    # list, so a later column is not missed by the model-vs-migration check.
+    "cold_callers": "0145_growth_cold_callers",
 }}
 
 

@@ -79,6 +79,9 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
     staleTime: 10 * 60 * 1000,
   });
   const [tierId, setTierId] = useState("growth");
+  // How many cold callers the client needs on Growth (1 or 2). Starts unchosen:
+  // the client must pick one, so no price is pre-selected for them.
+  const [coldCallers, setColdCallers] = useState<number | null>(null);
   const [meetings, setMeetings] = useState(4);
   const [interval, setBillingInterval] = useState<BillingInterval>("monthly");
   const [agreed, setAgreed] = useState(false);
@@ -104,8 +107,9 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
   });
 
   const checkout = useMutation({
-    mutationFn: (args: { model: CheckoutModel; tier?: string; agreed?: boolean }) =>
-      billingApi.checkout(args.model, args.tier, args.agreed ?? false),
+    mutationFn: (args: { model: CheckoutModel; tier?: string; agreed?: boolean;
+      coldCallers?: number }) =>
+      billingApi.checkout(args.model, args.tier, args.agreed ?? false, args.coldCallers),
     onSuccess: (res) => {
       const next = checkoutNextStep(res);
       if (next.kind === "redirect") {
@@ -126,12 +130,12 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
     },
   });
 
-  function choose(model: CheckoutModel, tier?: string) {
+  function choose(model: CheckoutModel, tier?: string, coldCallers?: number) {
     if (!signedIn) {
       router.push("/signup");
       return;
     }
-    checkout.mutate({ model, tier, agreed });
+    checkout.mutate({ model, tier, agreed, coldCallers });
   }
 
   const tier: MonthlyTier | undefined = useMemo(
@@ -147,12 +151,18 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
     : (catalog ? newAccountTerms(catalog.trial_days, new Date()) : undefined);
   const ppmOffered = payPerMeetingOffered(catalog?.pay_per_meeting);
   const chosenInterval: BillingInterval = showAnnual && annualTier ? "annual" : "monthly";
-  const disclosure = catalog && tier && terms
+  // A tier priced by caller count (Growth) needs the client to pick 1 or 2 first;
+  // until then there is no price to show or to charge.
+  const callerOptions = tier?.cold_caller_options ?? [];
+  const callerChoice = callerOptions.find((o) => o.cold_callers === coldCallers);
+  const needsCallers = callerOptions.length > 0;
+  const shownPriceCents = needsCallers ? callerChoice?.price_cents : tier?.price_cents;
+  const disclosure = catalog && tier && terms && (!needsCallers || callerChoice)
     ? renewalDisclosure({
       interval: chosenInterval,
-      tierName: tier.name,
+      tierName: needsCallers ? `${tier.name} (${coldCallers} cold caller${coldCallers === 1 ? "" : "s"})` : tier.name,
       amountCents: chosenInterval === "annual" && annualTier
-        ? annualTier.annual_price_cents : tier.price_cents,
+        ? annualTier.annual_price_cents : (shownPriceCents ?? 0),
       currency: catalog.currency,
       terms,
     })
@@ -242,7 +252,7 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                         type="button"
                         role="radio"
                         aria-checked={t.id === tier.id}
-                        onClick={() => { setTierId(t.id); setAgreed(false); }}
+                        onClick={() => { setTierId(t.id); setAgreed(false); setColdCallers(null); }}
                         className={cn(
                           "rounded-lg border p-4 text-left transition-colors",
                           t.id === tier.id
@@ -285,11 +295,41 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                   ))}
                 </ul>
 
+                {checkoutLive && needsCallers ? (
+                  <fieldset className="mt-6">
+                    <legend className="text-sm font-semibold">How many cold callers do you need?</legend>
+                    <div role="radiogroup" aria-label="Cold callers" className="mt-2 grid gap-2 sm:grid-cols-2">
+                      {callerOptions.map((o) => (
+                        <button
+                          key={o.cold_callers}
+                          type="button"
+                          role="radio"
+                          aria-checked={coldCallers === o.cold_callers}
+                          onClick={() => { setColdCallers(o.cold_callers); setAgreed(false); }}
+                          className={cn(
+                            "rounded-lg border p-3 text-left text-sm transition-colors",
+                            coldCallers === o.cold_callers
+                              ? "border-[rgb(var(--primary))] bg-muted"
+                              : "border-border hover:bg-muted/50",
+                          )}
+                        >
+                          <span className="font-semibold">
+                            {o.cold_callers} cold caller{o.cold_callers === 1 ? "" : "s"}
+                          </span>
+                          <span className="ml-2 font-bold">{formatPrice(o.price_cents, catalog?.currency)}/mo</span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                ) : null}
+
                 {checkoutLive ? (
                   <>
                     <p data-testid="renewal-disclosure"
                        className="mt-6 rounded-lg border border-border bg-muted/40 p-3 text-xs leading-relaxed">
-                      {disclosure ?? (termsLoading ? "Loading your terms…" : "Your terms could not be loaded. Refresh to try again.")}
+                      {disclosure ?? (needsCallers && !callerChoice
+                        ? "Choose how many cold callers you need to see your price."
+                        : termsLoading ? "Loading your terms…" : "Your terms could not be loaded. Refresh to try again.")}
                     </p>
                     {/* Every auto-renewing plan, monthly and annual, needs the tick. */}
                     <label className="mt-3 flex items-start gap-2 text-sm">
@@ -300,7 +340,8 @@ export function PricingClient({ footer, staticPlans, intro, checkoutLive }: {
                     <Button
                       className="mt-4 w-full"
                       disabled={checkout.isPending || !terms || !disclosure || (signedIn && !agreed)}
-                      onClick={() => choose(chosenInterval, tier.id)}
+                      onClick={() => choose(chosenInterval, tier.id,
+                        needsCallers ? coldCallers ?? undefined : undefined)}
                     >
                       {terms ? checkoutButtonLabel(terms, tier.name, chosenInterval) : "Loading…"}
                     </Button>

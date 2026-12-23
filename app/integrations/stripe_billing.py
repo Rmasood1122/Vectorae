@@ -126,6 +126,7 @@ def create_subscription_checkout(*, customer_id: str, user_id: str, tier: dict,
                                  billing_model: str = "monthly",
                                  interval: str = "month",
                                  unit_amount_cents: int | None = None,
+                                 cold_callers: int | None = None,
                                  trial_end: int | None = None,
                                  session_metadata: dict | None = None) -> dict:
     """Checkout Session in subscription mode for one monthly or annual tier.
@@ -145,12 +146,18 @@ def create_subscription_checkout(*, customer_id: str, user_id: str, tier: dict,
         line_item: dict[str, Any] = {"price": price_id, "quantity": 1}
     else:
         suffix = " (annual)" if interval == "year" else ""
+        if cold_callers is not None:
+            suffix += f" ({cold_callers} cold caller{'s' if cold_callers > 1 else ''})"
         line_item = {"quantity": 1, "price_data": {
             "currency": "usd", "unit_amount": amount,
             "recurring": {"interval": interval},
             "product_data": {"name": f"Vectorae {tier['name']}{suffix}"},
         }}
     metadata = {"user_id": user_id, "billing_model": billing_model, "tier": tier["id"]}
+    if cold_callers is not None:
+        # Growth's caller count: the webhook stores it, so a renewal charges the
+        # price the client chose (billing_catalog.COLD_CALLER_PRICE_CENTS).
+        metadata["cold_callers"] = str(cold_callers)
     subscription_data: dict[str, Any] = {"metadata": metadata}
     if trial_end is not None:
         subscription_data["trial_end"] = int(trial_end)

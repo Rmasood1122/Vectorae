@@ -38,7 +38,7 @@
         {
           "id": "growth",
           "name": "Growth",
-          "price_cents": 74900,
+          "price_cents": 142000,
           "tagline": "For a small team adding LinkedIn to email.",
           "plan": "growth",
           "trial_days": 0,

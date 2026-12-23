@@ -55,6 +55,9 @@ class CheckoutIn(BaseModel):
     # (docs/features/annual-billing.md). Not needed for pay per meeting.
     accept_renewal_terms: bool = False
     disclosure_version: str | None = Field(default=None, max_length=40)
+    # Growth only: how many cold callers the client needs, 1 or 2
+    # (billing_catalog.COLD_CALLER_PRICE_CENTS). Any other tier must omit it.
+    cold_callers: int | None = Field(default=None, ge=1, le=2)
 
 
 class DisputeIn(BaseModel):
@@ -137,7 +140,8 @@ def checkout(body: CheckoutIn, db: Session = Depends(get_db),
         return billing.start_checkout(db, current_user, billing_model=body.billing_model,
                                       tier=body.tier,
                                       accept_renewal_terms=body.accept_renewal_terms,
-                                      disclosure_version=body.disclosure_version)
+                                      disclosure_version=body.disclosure_version,
+                                      cold_callers=body.cold_callers)
     except billing.BillingError as exc:
         raise _raise(exc)
 

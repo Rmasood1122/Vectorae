@@ -10,7 +10,7 @@ rate with its source, and the arithmetic per tier are in
 docs/features/cost-based-pricing.md.
 
 What must hold:
-  * every monthly price is the founders' price: Starter $609, Growth $749,
+  * every monthly price is the founders' price: Starter $609, Growth $1,420 (1 cold caller; 2 = $6,260),
     Scale $1,799, Leads Only $459 (the 2026-11-18 cost-based prices plus the
     founders' +$200/month of 2026-11-26); annual is 10x that;
   * pay per meeting costs $109 per booked meeting and is OPEN to new accounts;
@@ -44,14 +44,17 @@ CONSENT = {"accept_renewal_terms": True, "disclosure_version": catalog.DISCLOSUR
 class TestPrices:
     @pytest.mark.parametrize("tier_id, price", [
         ("starter", 60_900),
-        ("growth", 74_900),
+        ("growth", 142_000),  # REQUIREMENT CHANGE 2026-12-23: 1-caller price
         ("scale", 179_900),
         ("leads_only", 45_900),
     ])
     def test_price_is_the_founders_fixed_price(self, tier_id, price):
         assert catalog.TIER_PRICE_CENTS[tier_id] == price
-        assert catalog.price_cents("monthly", tier_id) == price
-        assert catalog.price_cents("annual", tier_id) == price * catalog.ANNUAL_MONTHS_CHARGED
+        # Growth is priced by its cold-caller count (2026-12-23): its 1-caller price.
+        callers = 1 if tier_id == "growth" else None
+        assert catalog.price_cents("monthly", tier_id, callers) == price
+        if tier_id != "growth":   # Growth is not offered on annual billing yet (2026-12-23)
+            assert catalog.price_cents("annual", tier_id) == price * catalog.ANNUAL_MONTHS_CHARGED
 
     def test_the_reprice_changed_prices_and_caps_only(self):
         # 2026-11-18: prices and max_ai_spend_usd_per_day (the last element)
@@ -96,7 +99,7 @@ class TestPrices:
     def test_catalog_lists_the_four_sold_tiers(self, anon_client):
         tiers = anon_client.get("/billing/catalog").json()["monthly"]["tiers"]
         assert [(t["name"], t["price_cents"]) for t in tiers] == [
-            ("Starter", 60_900), ("Growth", 74_900), ("Scale", 179_900),
+            ("Starter", 60_900), ("Growth", 142_000), ("Scale", 179_900),
             ("Leads Only", 45_900)]
 
 

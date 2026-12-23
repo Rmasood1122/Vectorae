@@ -4605,6 +4605,9 @@ class BillingSubscription(TimestampMixin, Base):
     )
     consent_disclosure_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     consent_price_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Growth only: how many cold callers the client chose (1 or 2), which sets
+    # the price (billing_catalog.COLD_CALLER_PRICE_CENTS). NULL for every other tier.
+    cold_callers: Mapped[int | None] = mapped_column(Integer, nullable=True)
     consent_interval: Mapped[str | None] = mapped_column(String(10), nullable=True)
     consent_checkout_session_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True

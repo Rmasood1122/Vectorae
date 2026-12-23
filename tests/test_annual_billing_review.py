@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parents[1]
 YEARLY = {"data": [{"price": {"recurring": {"interval": "year"}}}]}
 
 
-def _meta(user, model="annual", tier="growth"):
+def _meta(user, model="annual", tier="starter"):
     return {"user_id": str(user.id), "billing_model": model, "tier": tier}
 
 
@@ -274,9 +274,9 @@ class TestF5StripePrice:
                                                                monkeypatch):
         sub = _sub(db_session, test_user,
                    current_period_end=datetime.now(UTC) + timedelta(days=20))
-        billed = catalog.annual_price_cents("growth")   # what Stripe bills, stored
+        billed = catalog.annual_price_cents("starter")   # what Stripe bills, stored
         monkeypatch.setattr(catalog, "ANNUAL_MONTHS_CHARGED", 11)
-        assert catalog.annual_price_cents("growth") != billed
+        assert catalog.annual_price_cents("starter") != billed
         (ren,) = [n for n in billing.due_notices(sub, datetime.now(UTC))
                   if n["kind"] == "renewal"]
         assert ren["amount_cents"] == billed
@@ -400,7 +400,7 @@ class TestF8Consent:
         assert sub.renewal_consent_at is not None
         assert sub.consent_disclosure_version == catalog.DISCLOSURE_VERSION
         assert (sub.consent_price_cents, sub.consent_interval) == (
-            catalog.annual_price_cents("growth"), "year")
+            catalog.annual_price_cents("starter"), "year")
         assert sub.consent_checkout_session_id == "cs_sub"
 
     def test_a_stub_checkout_records_consent_without_a_session(self, client, db_session,
@@ -409,7 +409,7 @@ class TestF8Consent:
         sub = billing.get_subscription(db_session, test_user.id)
         assert sub.consent_disclosure_version == catalog.DISCLOSURE_VERSION
         assert (sub.consent_price_cents, sub.consent_interval) == (
-            catalog.price_cents("monthly", "growth"), "month")
+            catalog.price_cents("monthly", "starter"), "month")
         assert sub.consent_checkout_session_id is None
 
 
@@ -446,7 +446,7 @@ class TestReturningCustomers:
         monkeypatch.setattr(stripe_billing, "_request",
                             lambda method, path, data=None, **kw: sent.append(data) or {})
         stripe_billing.create_subscription_checkout(
-            customer_id="c", user_id="u", tier=catalog.monthly_tier("growth"), trial_days=0,
+            customer_id="c", user_id="u", tier=catalog.monthly_tier("starter"), trial_days=0,
             success_url="s", cancel_url="c")
         data = sent[0]["subscription_data"]
         assert "trial_period_days" not in data and "trial_end" not in data
@@ -502,7 +502,7 @@ class TestCancelWithoutKey:
 
 class TestMonthlyConsent:
     def test_monthly_needs_consent_and_the_current_disclosure(self, client):
-        body = {"billing_model": "monthly", "tier": "growth"}
+        body = {"billing_model": "monthly", "tier": "starter"}
         assert client.post("/billing/checkout", json=body).status_code == 422
         stale = {**body, "accept_renewal_terms": True, "disclosure_version": "1999-01-01"}
         resp = client.post("/billing/checkout", json=stale)
