@@ -70,7 +70,7 @@ Prices are in US dollars. Each plan has a fixed monthly price.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $479 per month
+- Starter: $609 per month
 - Growth: $749 per month
 - Scale: $1,799 per month
 - Leads Only: $459 per month
