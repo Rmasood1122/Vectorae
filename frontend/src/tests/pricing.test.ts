@@ -253,3 +253,16 @@ describe("plan switch notice (gaps-sweep-2 #15)", () => {
     expect(planSwitchNotice(sub({ is_stub: true }))).toBeNull();
   });
 });
+
+describe("checkoutPayload cold callers (Growth, 2026-12-23)", () => {
+  it("sends the chosen caller count and nothing else changes", () => {
+    const body = checkoutPayload("monthly", "growth", true, 2);
+    expect(body.cold_callers).toBe(2);
+    expect(body.tier).toBe("growth");
+    expect(body.accept_renewal_terms).toBe(true);
+  });
+
+  it("omits cold_callers when no count is given", () => {
+    expect("cold_callers" in checkoutPayload("monthly", "starter", true)).toBe(false);
+  });
+});

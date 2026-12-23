@@ -16,6 +16,12 @@ export interface PlanLimits {
   analytics_history_days: number;
 }
 
+/** One cold-caller choice on a tier that is priced by its caller count (Growth). */
+export interface ColdCallerOption {
+  cold_callers: number;
+  price_cents: number;
+}
+
 export interface MonthlyTier {
   id: string;
   name: string;
@@ -24,6 +30,8 @@ export interface MonthlyTier {
   plan: string;
   trial_days: number;
   limits: PlanLimits;
+  /** Present only on a tier priced by caller count; the client must pick one. */
+  cold_caller_options?: ColdCallerOption[];
 }
 
 export interface PayPerMeetingPlan {
@@ -249,13 +257,14 @@ export function checkoutButtonLabel(terms: CheckoutTerms, tierName: string,
  *  (monthly and annual) carries the consent and the disclosure version the
  *  backend requires (422 / 409 without them). */
 export function checkoutPayload(model: CheckoutModel, tier: string | undefined,
-  acceptRenewalTerms: boolean): {
+  acceptRenewalTerms: boolean, coldCallers?: number): {
     billing_model: CheckoutModel; tier?: string; accept_renewal_terms?: boolean;
-    disclosure_version?: string;
+    disclosure_version?: string; cold_callers?: number;
   } {
   if (model === "pay_per_meeting") return { billing_model: model };
   return { billing_model: model, tier, accept_renewal_terms: acceptRenewalTerms,
-           disclosure_version: RENEWAL_DISCLOSURE_VERSION };
+           disclosure_version: RENEWAL_DISCLOSURE_VERSION,
+           ...(coldCallers !== undefined ? { cold_callers: coldCallers } : {}) };
 }
 
 /** The subscription fields the Plan card needs (a subset of /billing). */

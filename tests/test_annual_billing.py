@@ -44,8 +44,8 @@ UTC = timezone.utc
 WHSEC = "whsec_test_secret"
 REPO = Path(__file__).resolve().parents[1]
 CONSENT = {"accept_renewal_terms": True, "disclosure_version": catalog.DISCLOSURE_VERSION}
-ANNUAL = {"billing_model": "annual", "tier": "growth", **CONSENT}
-MONTHLY = {"billing_model": "monthly", "tier": "growth", **CONSENT}
+ANNUAL = {"billing_model": "annual", "tier": "starter", **CONSENT}
+MONTHLY = {"billing_model": "monthly", "tier": "starter", **CONSENT}
 
 
 # --------------------------------------------------------------------------
@@ -102,12 +102,12 @@ def _event(kind: str, obj: dict) -> dict:
 
 
 def _sub(db, user, **kw) -> m.BillingSubscription:
-    values = {"billing_model": "annual", "tier": "growth", "status": "active",
+    values = {"billing_model": "annual", "tier": "starter", "status": "active",
               "is_stub": False, "stripe_customer_id": "cus_1",
               "stripe_subscription_id": f"sub_{uuid.uuid4().hex[:8]}"}
     if kw.get("billing_model", "annual") in ("annual", "monthly"):
         # What Stripe bills, as the subscription webhook stores it.
-        model, tier = kw.get("billing_model", "annual"), kw.get("tier", "growth")
+        model, tier = kw.get("billing_model", "annual"), kw.get("tier", "starter")
         values["price_unit_amount_cents"] = catalog.price_cents(model, tier)
         values["price_interval"] = catalog.interval_for(model)
     values.update(kw)
@@ -153,7 +153,10 @@ class TestCatalog:
         # Every tier sold monthly is offered annually, in the catalog's order.
         # (Prices and tier ids come from the catalog, not literals: a founder
         # price change is a catalog change, not a change to this guard.)
-        assert list(annual) == list(monthly) == [t["id"] for t in catalog.MONTHLY_TIERS]
+        # REQUIREMENT CHANGE 2026-12-23: Growth is priced by its cold-caller count and
+        # is not offered on annual billing yet, so the annual list omits it.
+        assert list(monthly) == [t["id"] for t in catalog.MONTHLY_TIERS]
+        assert list(annual) == [t["id"] for t in catalog.MONTHLY_TIERS if t["id"] != "growth"]
         for tier_id, tier in annual.items():
             m_price = monthly[tier_id]["price_cents"]
             assert tier["annual_price_cents"] == m_price * catalog.ANNUAL_MONTHS_CHARGED
@@ -163,7 +166,7 @@ class TestCatalog:
             # Display only: annual / 12, rounded half up to the cent.
             assert tier["monthly_equivalent_cents"] == int(
                 (Decimal(tier["annual_price_cents"]) / 12).quantize(Decimal(1), ROUND_HALF_UP))
-        assert annual["growth"]["annual_price_cents"] == catalog.annual_price_cents("growth")
+        assert annual["starter"]["annual_price_cents"] == catalog.annual_price_cents("starter")
         assert body["annual"]["months_charged"] == 10 == catalog.ANNUAL_MONTHS_CHARGED
 
     def test_annual_grants_the_same_plan_as_monthly(self):
@@ -218,10 +221,10 @@ class TestCheckout:
         assert body["mode"] == "stub"
         assert body["subscription"]["billing_model"] == "annual"
         assert body["subscription"]["status"] == "active"
-        assert body["subscription"]["price_cents"] == catalog.annual_price_cents("growth")
+        assert body["subscription"]["price_cents"] == catalog.annual_price_cents("starter")
         assert body["subscription"]["interval"] == "year"
         db_session.refresh(test_user)
-        assert test_user.plan is m.PlanTier.GROWTH
+        assert test_user.plan is m.PlanTier.STARTER
         sub = billing.get_subscription(db_session, test_user.id)
         assert sub.trial_ends_at is None and sub.trial_started_at is None
         left = _aware(sub.current_period_end) - datetime.now(UTC)
@@ -245,7 +248,7 @@ class TestCheckout:
         assert resp.status_code == 200, resp.text
         (call,) = live_stripe["create_subscription_checkout"]
         assert call["interval"] == "year" and call["billing_model"] == "annual"
-        assert call["unit_amount_cents"] == catalog.annual_price_cents("growth")
+        assert call["unit_amount_cents"] == catalog.annual_price_cents("starter")
         assert call["trial_days"] == 0 and call["trial_end"] is None   # no free trial
         assert call["price_id"] is None
         db_session.refresh(test_user)
@@ -253,10 +256,10 @@ class TestCheckout:
 
     def test_a_configured_annual_price_id_is_used(self, client, annual_on, live_stripe,
                                                   monkeypatch):
-        monkeypatch.setattr(settings, "stripe_price_growth_annual", "price_growth_year")
-        monkeypatch.setattr(settings, "stripe_price_growth", "price_growth_month")
+        monkeypatch.setattr(settings, "stripe_price_starter_annual", "price_starter_year")
+        monkeypatch.setattr(settings, "stripe_price_starter", "price_starter_month")
         client.post("/billing/checkout", json=ANNUAL)
-        assert live_stripe["create_subscription_checkout"][0]["price_id"] == "price_growth_year"
+        assert live_stripe["create_subscription_checkout"][0]["price_id"] == "price_starter_year"
 
     def test_the_adapter_sends_a_year_interval_and_annual_metadata(self, monkeypatch):
         sent = []
@@ -296,7 +299,7 @@ class TestCheckout:
         _sub(db_session, test_user, status="active", is_stub=True, cancel_at_period_end=True,
              current_period_end=datetime.now(UTC) + timedelta(days=100))
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
-                                                      "tier": "growth", **CONSENT})
+                                                      "tier": "starter", **CONSENT})
         assert resp.status_code == 409 and "paid until" in resp.json()["detail"]
 
     def test_a_trialing_annual_plan_can_switch(self, client, db_session, test_user, annual_on,
@@ -307,7 +310,7 @@ class TestCheckout:
         client.post("/billing/checkout", json=ANNUAL)
         assert billing.get_subscription(db_session, test_user.id).status == "trialing"
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
-                                                      "tier": "growth", **CONSENT})
+                                                      "tier": "starter", **CONSENT})
         assert resp.status_code == 200
         assert resp.json()["subscription"]["billing_model"] == "monthly"
 
@@ -316,14 +319,14 @@ class TestCheckout:
         end = datetime.now(UTC) + timedelta(days=300)
         sub = _sub(db_session, test_user, stripe_subscription_id="sub_y",
                    current_period_end=end)
-        test_user.plan = m.PlanTier.GROWTH
+        test_user.plan = m.PlanTier.STARTER
         db_session.commit()
         resp = client.post("/billing/cancel")
         assert resp.status_code == 200 and resp.json()["cancel_at_period_end"] is True
         assert live_stripe["cancel_subscription_at_period_end"] == [("sub_y",)]
         db_session.refresh(test_user)
         db_session.refresh(sub)
-        assert test_user.plan is m.PlanTier.GROWTH and sub.status == "active"
+        assert test_user.plan is m.PlanTier.STARTER and sub.status == "active"
 
     def test_cancel_stub_annual_ends_now(self, client, db_session, test_user, annual_on):
         client.post("/billing/checkout", json=ANNUAL)
@@ -338,7 +341,7 @@ class TestCheckout:
         system_settings.set(db_session, billing.ANNUAL_FLAG, False)
         body = client.get("/billing").json()
         assert body["subscription"]["billing_model"] == "annual"
-        assert body["plan"] == "growth"
+        assert body["plan"] == "starter"
         assert client.post("/billing/cancel").status_code == 200
 
 
@@ -348,7 +351,7 @@ class TestCheckout:
 
 
 class TestPilotTrial:
-    @pytest.mark.parametrize("body", [{"billing_model": "monthly", "tier": "growth", **CONSENT}, ANNUAL])
+    @pytest.mark.parametrize("body", [{"billing_model": "monthly", "tier": "starter", **CONSENT}, ANNUAL])
     def test_stub_trial_runs_to_the_pilot_verdict(self, client, db_session, test_user,
                                                   annual_on, body):
         pilot = _active_pilot(db_session, test_user)
@@ -360,7 +363,7 @@ class TestPilotTrial:
         assert _aware(sub.trial_ends_at) == verdict
         assert _aware(sub.trial_ends_at) > datetime.now(UTC) + timedelta(days=14)
 
-    @pytest.mark.parametrize("body", [{"billing_model": "monthly", "tier": "growth", **CONSENT}, ANNUAL])
+    @pytest.mark.parametrize("body", [{"billing_model": "monthly", "tier": "starter", **CONSENT}, ANNUAL])
     def test_live_trial_end_is_the_pilot_verdict(self, client, db_session, test_user,
                                                  annual_on, live_stripe, body):
         pilot = _active_pilot(db_session, test_user)
@@ -375,7 +378,7 @@ class TestPilotTrial:
              trial_ends_at=datetime.now(UTC) - timedelta(days=60))
         pilot = _active_pilot(db_session, test_user)
         verdict = pilot_mode.verdict_final_at(pilot, pilot_mode.grace(db_session))
-        client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "growth", **CONSENT})
+        client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "starter", **CONSENT})
         (call,) = live_stripe["create_subscription_checkout"]
         assert call["trial_days"] == 0
         assert call["trial_end"] == int(verdict.timestamp()), "trial pushed past the verdict"
@@ -444,7 +447,7 @@ class TestNeverAutoConvert:
     def test_monthly_renewal_events_keep_monthly(self, client, db_session, test_user,
                                                  webhook_secret, annual_on):
         sub = _sub(db_session, test_user, billing_model="monthly", stripe_subscription_id="sub_m")
-        meta = {"user_id": str(test_user.id), "billing_model": "monthly", "tier": "growth"}
+        meta = {"user_id": str(test_user.id), "billing_model": "monthly", "tier": "starter"}
         for days in (30, 60, 90):
             end = int((datetime.now(UTC) + timedelta(days=days)).timestamp())
             _post_webhook(client, _event("customer.subscription.updated", {
@@ -459,7 +462,7 @@ class TestNeverAutoConvert:
             self, client, db_session, test_user, webhook_secret):
         sub = _sub(db_session, test_user, billing_model="monthly", stripe_subscription_id="sub_o")
         _post_webhook(client, _event("customer.subscription.updated", {
-            "id": "sub_o", "status": "active", "metadata": {"tier": "growth"}}))
+            "id": "sub_o", "status": "active", "metadata": {"tier": "starter"}}))
         db_session.refresh(sub)
         assert sub.billing_model == "monthly"
 
@@ -495,7 +498,7 @@ class TestAnnualWebhooks:
         # through a pilot), exercised with the trial machinery on.
         monkeypatch.setattr(catalog, "TRIAL_DAYS", 14)
         client.post("/billing/checkout", json=ANNUAL)
-        meta = {"user_id": str(test_user.id), "billing_model": "annual", "tier": "growth"}
+        meta = {"user_id": str(test_user.id), "billing_model": "annual", "tier": "starter"}
         # The session echoes the metadata the checkout wrote (consent + trial).
         session_meta = live_stripe["create_subscription_checkout"][0]["session_metadata"]
         resp = _post_webhook(client, _event("checkout.session.completed", {
@@ -519,7 +522,7 @@ class TestAnnualWebhooks:
         assert sub.billing_model == "annual" and sub.status == "active"
         assert abs((_aware(sub.trial_started_at) - trial_start).total_seconds()) < 2
         db_session.refresh(test_user)
-        assert test_user.plan is m.PlanTier.GROWTH
+        assert test_user.plan is m.PlanTier.STARTER
 
         # Renewal: a new period end -> next year's notice keys on it.
         next_end = year_end + timedelta(days=365)
@@ -569,12 +572,12 @@ class TestNotices:
         renewal = [n for n in _notices(db_session) if n.kind == "renewal"]
         assert len(renewal) == 1 and renewal[0].status == "sent"
         assert renewal[0].days_before == 29
-        assert renewal[0].amount_cents == catalog.annual_price_cents("growth")
+        assert renewal[0].amount_cents == catalog.annual_price_cents("starter")
         mails = [msg for msg in mailbox if "renews on" in msg["subject"]]
         assert len(mails) == 1
         mail = mails[0]
         assert mail["to"] == test_user.email
-        assert billing._money(catalog.annual_price_cents("growth")) in mail["subject"]
+        assert billing._money(catalog.annual_price_cents("starter")) in mail["subject"]
         assert end.strftime("%B") in mail["subject"]
         assert "/profile" in mail["text"] and "Cancel plan" in mail["text"]
         assert "renews automatically" in mail["text"]
@@ -606,10 +609,10 @@ class TestNotices:
                           cancel_at_period_end=True)
         assert [n["kind"] for n in billing.due_notices(cancelling, now)] == ["acknowledgment"]
         for row in (
-            m.BillingSubscription(user_id=test_user.id, billing_model="annual", tier="growth",
+            m.BillingSubscription(user_id=test_user.id, billing_model="annual", tier="starter",
                                   status="active", is_stub=True, current_period_end=end),
             m.BillingSubscription(user_id=test_user.id, billing_model="monthly",
-                                  tier="growth", status="active", current_period_end=end),
+                                  tier="starter", status="active", current_period_end=end),
             m.BillingSubscription(user_id=test_user.id, billing_model="pay_per_meeting",
                                   tier="pay_per_meeting", status="active"),
         ):
@@ -617,26 +620,26 @@ class TestNotices:
 
     def test_trial_end_notice_for_annual_and_long_trials_only(self, db_session, test_user):
         now = datetime.now(UTC)
-        priced = {"annual": {"price_unit_amount_cents": catalog.annual_price_cents("growth"),
+        priced = {"annual": {"price_unit_amount_cents": catalog.annual_price_cents("starter"),
                              "price_interval": "year"},
-                  "monthly": {"price_unit_amount_cents": catalog.price_cents("monthly", "growth"),
+                  "monthly": {"price_unit_amount_cents": catalog.price_cents("monthly", "starter"),
                               "price_interval": "month"}}
         annual = m.BillingSubscription(
-            user_id=test_user.id, billing_model="annual", tier="growth", status="trialing",
+            user_id=test_user.id, billing_model="annual", tier="starter", status="trialing",
             **priced["annual"], trial_started_at=now - timedelta(days=8), trial_ends_at=now + timedelta(days=6))
         assert "trial_end" in {n["kind"] for n in billing.due_notices(annual, now)}
         normal = m.BillingSubscription(
-            user_id=test_user.id, billing_model="monthly", tier="growth", status="trialing",
+            user_id=test_user.id, billing_model="monthly", tier="starter", status="trialing",
             **priced["monthly"], trial_started_at=now - timedelta(days=8), trial_ends_at=now + timedelta(days=6))
         assert billing.due_notices(normal, now) == [], "a 14-day monthly trial is unchanged"
         long = m.BillingSubscription(
-            user_id=test_user.id, billing_model="monthly", tier="growth", status="trialing",
+            user_id=test_user.id, billing_model="monthly", tier="starter", status="trialing",
             **priced["monthly"], trial_started_at=now - timedelta(days=30), trial_ends_at=now + timedelta(days=6))
         notices = billing.due_notices(long, now)
         assert [n["kind"] for n in notices] == ["trial_end"]
-        assert notices[0]["amount_cents"] == catalog.price_cents("monthly", "growth")
+        assert notices[0]["amount_cents"] == catalog.price_cents("monthly", "starter")
         early = m.BillingSubscription(
-            user_id=test_user.id, billing_model="annual", tier="growth", status="trialing",
+            user_id=test_user.id, billing_model="annual", tier="starter", status="trialing",
             **priced["annual"], trial_started_at=now, trial_ends_at=now + timedelta(days=8))
         assert "trial_end" not in {n["kind"] for n in billing.due_notices(early, now)}
 
@@ -648,7 +651,7 @@ class TestNotices:
         setting, max 168h) makes the trial clearly longer than 31 days."""
         system_settings.set(db_session, pilot_mode.GRACE_SETTING, 72)
         pilot = _active_pilot(db_session, test_user)
-        client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "growth", **CONSENT})
+        client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "starter", **CONSENT})
         sub = billing.get_subscription(db_session, test_user.id)
         sub.is_stub = False          # as if Stripe had created it
         db_session.commit()
@@ -659,7 +662,7 @@ class TestNotices:
             "sent"] == 1
         mail = mailbox[-1]
         assert "trial ends" in mail["subject"]
-        assert billing._money(catalog.price_cents("monthly", "growth")) in mail["subject"]
+        assert billing._money(catalog.price_cents("monthly", "starter")) in mail["subject"]
         assert "every month" in mail["text"]
 
     def test_a_failed_notice_is_retried_and_capped(self, db_session, test_user, monkeypatch):

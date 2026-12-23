@@ -167,23 +167,48 @@ def _sync_plan(db: Session, sub: BillingSubscription) -> None:
 # --------------------------------------------------------------------------
 
 
-def _validate(billing_model: str, tier: str | None) -> tuple[str, str]:
+def callers_of(value) -> int | None:
+    """A cold-caller count from a request or from Stripe metadata (a string
+    there). None when absent or not a whole number."""
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _validate(billing_model: str, tier: str | None,
+              cold_callers: int | None = None) -> tuple[str, str, int | None]:
     model = (billing_model or "").strip().lower()
     if model == catalog.PAY_PER_MEETING:
-        return model, catalog.PAY_PER_MEETING
+        return model, catalog.PAY_PER_MEETING, None
     if model == catalog.MONTHLY:
         chosen = catalog.sellable_tier(tier)
         if chosen is None:
             raise BillingError("Choose one of the monthly tiers: "
                                + ", ".join(t["id"] for t in catalog.MONTHLY_TIERS))
-        return model, chosen["id"]
+        callers = _checked_callers(chosen["id"], cold_callers)
+        return model, chosen["id"], callers
     if model == catalog.ANNUAL:
         chosen = catalog.annual_tier(tier)
         if chosen is None:
             raise BillingError("Choose one of the tiers: "
                                + ", ".join(t["id"] for t in catalog.annual_tiers()))
-        return model, chosen["id"]
+        callers = _checked_callers(chosen["id"], cold_callers)
+        return model, chosen["id"], callers
     raise BillingError("billing_model must be 'monthly', 'annual' or 'pay_per_meeting'")
+
+
+def _checked_callers(tier_id: str, cold_callers: int | None) -> int | None:
+    """Growth needs 1 or 2 cold callers; every other tier takes none."""
+    if tier_id == catalog.COLD_CALLER_TIER:
+        if cold_callers not in catalog.COLD_CALLER_PRICE_CENTS:
+            raise BillingError("Choose how many cold callers you need for Growth: 1 or 2.")
+        return cold_callers
+    if cold_callers is not None:
+        raise BillingError("Cold callers are only chosen on the Growth plan.")
+    return None
 
 
 def annual_enabled(db: Session) -> bool:
@@ -289,12 +314,14 @@ def _check_consent(model: str, accept_renewal_terms: bool,
                            "Reload the page and review them again.", status_code=409)
 
 
-def _consent_metadata(model: str, tier_id: str, now: datetime) -> dict:
+def _consent_metadata(model: str, tier_id: str, now: datetime,
+                      cold_callers: int | None = None) -> dict:
     return {"accept_renewal_terms": "true",
             "disclosure_version": catalog.DISCLOSURE_VERSION,
             "consented_at": now.astimezone(timezone.utc).isoformat(),
-            "consent_price_cents": str(catalog.price_cents(model, tier_id) or ""),
-            "consent_interval": catalog.interval_for(model)}
+            "consent_price_cents": str(catalog.price_cents(model, tier_id, cold_callers) or ""),
+            "consent_interval": catalog.interval_for(model),
+            "cold_callers": str(cold_callers or "")}
 
 
 def _record_consent(sub: BillingSubscription, meta: dict, session_id: str | None,
@@ -319,9 +346,9 @@ def _record_consent(sub: BillingSubscription, meta: dict, session_id: str | None
 
 def start_checkout(db: Session, user: User, *, billing_model: str, tier: str | None = None,
                    accept_renewal_terms: bool = False, disclosure_version: str | None = None,
-                   now: datetime | None = None) -> dict:
+                   cold_callers: int | None = None, now: datetime | None = None) -> dict:
     now = now or _now()
-    model, tier_id = _validate(billing_model, tier)
+    model, tier_id, callers = _validate(billing_model, tier, cold_callers)
     if model == catalog.ANNUAL and not annual_enabled(db):
         raise BillingError("Annual billing is not offered right now.", status_code=409)
     _check_consent(model, accept_renewal_terms, disclosure_version)
@@ -336,7 +363,8 @@ def start_checkout(db: Session, user: User, *, billing_model: str, tier: str | N
         raise BillingError("Pay per meeting is no longer offered to new accounts. "
                            "Choose a monthly plan.", status_code=409)
     if (sub is not None and sub.status in GRANTING and sub.billing_model == model
-            and sub.tier == tier_id and not sub.cancel_at_period_end):
+            and sub.tier == tier_id and sub.cold_callers == callers
+            and not sub.cancel_at_period_end):
         raise BillingError("You are already on this plan.", status_code=409)
     used_trial = had_trial(sub)
     trial_end, pilot_set = (trial_end_for(db, user.id, had_trial=used_trial, now=now)
@@ -352,13 +380,14 @@ def start_checkout(db: Session, user: User, *, billing_model: str, tier: str | N
             sub = BillingSubscription(user_id=user.id, billing_model=model, tier=tier_id)
             db.add(sub)
         sub.billing_model, sub.tier, sub.is_stub = model, tier_id, True
+        sub.cold_callers = callers
         sub.cancel_at_period_end, sub.canceled_at = False, None
-        sub.price_unit_amount_cents = catalog.price_cents(model, tier_id)
+        sub.price_unit_amount_cents = catalog.price_cents(model, tier_id, callers)
         sub.price_interval = (catalog.interval_for(model)
                               if model in catalog.SUBSCRIPTION_MODELS else None)
         if model in catalog.SUBSCRIPTION_MODELS:
             # A stub checkout completes here and now.
-            _record_consent(sub, _consent_metadata(model, tier_id, now), None, now)
+            _record_consent(sub, _consent_metadata(model, tier_id, now, callers), None, now)
         if model in catalog.SUBSCRIPTION_MODELS and trial_end is not None:
             sub.status = "trialing"
             sub.trial_used = True
@@ -392,17 +421,23 @@ def start_checkout(db: Session, user: User, *, billing_model: str, tier: str | N
         if model in catalog.SUBSCRIPTION_MODELS:
             price_setting = (f"stripe_price_{tier_id}_annual" if model == catalog.ANNUAL
                              else f"stripe_price_{tier_id}")
+            # Growth's price depends on the caller count, so a fixed Stripe price
+            # id configured for the tier would bill the wrong amount: always
+            # bill the catalog price for it.
+            price_id = (None if tier_id == catalog.COLD_CALLER_TIER
+                        else getattr(settings, price_setting, "") or None)
             session = stripe.create_subscription_checkout(
                 customer_id=customer_id, user_id=str(user.id),
                 tier=catalog.monthly_tier(tier_id),
                 success_url=success_url, cancel_url=cancel_url,
-                price_id=getattr(settings, price_setting, "") or None,
+                price_id=price_id,
                 billing_model=model, interval=catalog.interval_for(model),
-                unit_amount_cents=catalog.price_cents(model, tier_id),
+                unit_amount_cents=catalog.price_cents(model, tier_id, callers),
+                cold_callers=callers,
                 trial_end=int(trial_end.timestamp()) if pilot_set else None,
                 trial_days=0 if used_trial else catalog.TRIAL_DAYS,
                 session_metadata={
-                    **_consent_metadata(model, tier_id, now),
+                    **_consent_metadata(model, tier_id, now, callers),
                     "trial_end": str(int(trial_end.timestamp())) if trial_end else ""})
         else:
             session = stripe.create_setup_checkout(
@@ -418,7 +453,7 @@ def start_checkout(db: Session, user: User, *, billing_model: str, tier: str | N
         # EXISTING row keeps its current plan until the webhook confirms the
         # switch -- abandoning checkout must not downgrade anyone.
         sub = BillingSubscription(user_id=user.id, billing_model=model, tier=tier_id,
-                                  status="incomplete")
+                                  status="incomplete", cold_callers=callers)
         db.add(sub)
     sub.stripe_customer_id = customer_id
     sub.stripe_checkout_session_id = session.get("id")
@@ -631,9 +666,12 @@ def _price_of(obj: dict) -> dict:
 def _apply_subscription(sub: BillingSubscription, obj: dict) -> None:
     """Mirror a Stripe subscription object onto the row: status, period,
     trial, cancel flag and the price Stripe actually bills."""
-    tier = (obj.get("metadata") or {}).get("tier")
+    meta = obj.get("metadata") or {}
+    tier = meta.get("tier")
     if catalog.monthly_tier(tier):
         sub.billing_model, sub.tier = _model_of(obj), tier
+        sub.cold_callers = (callers_of(meta.get("cold_callers"))
+                            if tier == catalog.COLD_CALLER_TIER else None)
     sub.status = _STRIPE_STATUS.get(str(obj.get("status")), sub.status)
     sub.current_period_end = _period_end(obj) or sub.current_period_end
     trial_end = _ts(obj.get("trial_end"))
@@ -723,7 +761,8 @@ def _on_checkout_completed(db: Session, obj: dict) -> str:
         return _on_credit_purchase_completed(db, user, obj)
 
     try:
-        model, tier_id = _validate(meta.get("billing_model"), meta.get("tier"))
+        model, tier_id, callers = _validate(meta.get("billing_model"), meta.get("tier"),
+                                            callers_of(meta.get("cold_callers")))
     except BillingError:
         return "bad_metadata"
     now = _now()
@@ -770,6 +809,7 @@ def _on_checkout_completed(db: Session, obj: dict) -> str:
         sub.trial_ends_at = sub.trial_started_at = sub.current_period_end = None
         sub.price_unit_amount_cents = sub.price_interval = sub.price_currency = None
     sub.billing_model, sub.tier, sub.is_stub = model, tier_id, False
+    sub.cold_callers = callers
     sub.stripe_customer_id = obj.get("customer") or sub.stripe_customer_id
     sub.stripe_subscription_id = new_subscription
     if sub.stripe_checkout_session_id == obj.get("id"):
@@ -1246,7 +1286,7 @@ def charge_amount(sub: BillingSubscription) -> int | None:
     the subscription webhook). The catalog is used only for stub rows --
     a live row whose Stripe price is unknown gets None, never a guess."""
     if sub.is_stub:
-        return catalog.price_cents(sub.billing_model, sub.tier)
+        return catalog.price_cents(sub.billing_model, sub.tier, sub.cold_callers)
     return sub.price_unit_amount_cents
 
 
@@ -1309,7 +1349,9 @@ def notice_content(sub: BillingSubscription, notice: dict) -> tuple[str, list[st
     tier = catalog.monthly_tier(sub.tier) or {"name": sub.tier}
     term = _interval_word(sub)
     annual = term == "year"
-    plan = f"Vectorae {tier['name']} ({'annual' if annual else 'monthly'})"
+    callers = (f", {sub.cold_callers} cold caller{'s' if sub.cold_callers > 1 else ''}"
+               if sub.cold_callers else "")
+    plan = f"Vectorae {tier['name']} ({'annual' if annual else 'monthly'}{callers})"
     amount = _money(notice.get("amount_cents"))
     when = _date(notice.get("charge_at"))
     cancel_url = f"{settings.frontend_url.rstrip('/')}/profile"
@@ -1539,7 +1581,9 @@ def subscription_out(sub: BillingSubscription | None) -> dict | None:
         # catalog before that (None for pay per meeting).
         "price_cents": (sub.price_unit_amount_cents
                         if sub.price_unit_amount_cents is not None
-                        else catalog.price_cents(sub.billing_model, sub.tier)),
+                        else catalog.price_cents(sub.billing_model, sub.tier,
+                                                 sub.cold_callers)),
+        "cold_callers": sub.cold_callers,
         "interval": (sub.price_interval or catalog.interval_for(sub.billing_model)
                      if sub.billing_model in catalog.SUBSCRIPTION_MODELS else None),
         "needs_support": bool(sub.support_note),

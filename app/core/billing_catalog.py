@@ -103,9 +103,19 @@ DISCLOSURE_VERSION = "2026-11-10.1"
 # the 2026-11-18 cost-based price, so gross margin per tier grows by $200
 # (leads_only +$309, starter +$349, growth +$415, scale +$759). The cap rule
 # (cap x 30 <= price) still holds with more room; the caps are unchanged.
+# FOUNDER PRICING DECISION (2026-12-23): Growth is priced by the number of cold
+# callers the client needs (1 or 2), not by one fixed price. The caller count is
+# stored on the subscription (billing_subscriptions.cold_callers) so renewals and
+# webhooks charge the same price the client chose.
+COLD_CALLER_TIER = "growth"
+COLD_CALLER_PRICE_CENTS: dict[int, int] = {
+    1: 142_000,                # $1,420 with one cold caller
+    2: 626_000,                # $6,260 with two cold callers
+}
+
 TIER_PRICE_CENTS: dict[str, int] = {
-    "starter": 47_900,         # $479 (was $279)
-    "growth": 74_900,          # $749 (was $549)
+    "starter": 60_900,         # $609 (founder, 2026-12-23; was $479)
+    "growth": 142_000,         # $1,420 = the 1-cold-caller price (see COLD_CALLER_PRICE_CENTS)
     "scale": 179_900,          # $1,799 (was $1,599)
     "leads_only": 45_900,      # $459 (was $259)
 }
@@ -127,6 +137,9 @@ MONTHLY_TIERS: list[dict[str, Any]] = [
         "price_cents": TIER_PRICE_CENTS["growth"],
         "tagline": "For a small team adding LinkedIn to email.",
         "plan": "growth",
+        "cold_caller_options": [
+            {"cold_callers": n, "price_cents": COLD_CALLER_PRICE_CENTS[n]}
+            for n in sorted(COLD_CALLER_PRICE_CENTS)],
     },
     {
         "id": "scale",
@@ -206,23 +219,49 @@ def sellable_tier(tier_id: str | None) -> dict[str, Any] | None:
 
 
 def annual_tier(tier_id: str | None) -> dict[str, Any] | None:
-    """A tier that can be bought yearly (sold, with a monthly price)."""
+    """A tier that can be bought yearly (sold, with a monthly price). Growth is
+    priced by its cold-caller count, which an annual checkout does not carry yet,
+    so it is not offered yearly (2026-12-23)."""
     tier = sellable_tier(tier_id)
-    return tier if tier is not None and int(tier["price_cents"]) > 0 else None
+    if tier is None or tier["id"] == COLD_CALLER_TIER:
+        return None
+    return tier if int(tier["price_cents"]) > 0 else None
 
 
-def annual_price_cents(tier_id: str | None) -> int | None:
+def cold_callers_valid(tier_id: str | None, cold_callers: int | None) -> bool:
+    """Whether a checkout's caller count is one the tier offers. Only Growth
+    takes one; every other tier must carry none."""
+    if (tier_id or "").strip().lower() != COLD_CALLER_TIER:
+        return cold_callers is None
+    return cold_callers in COLD_CALLER_PRICE_CENTS
+
+
+def monthly_price_cents(tier_id: str | None, cold_callers: int | None = None) -> int | None:
+    """One month's price for a sold or legacy tier, given the caller count for
+    Growth. None when the tier is unknown or Growth has no valid caller count."""
+    tier = monthly_tier(tier_id)
+    if tier is None:
+        return None
+    if tier["id"] == COLD_CALLER_TIER:
+        return COLD_CALLER_PRICE_CENTS.get(cold_callers) if cold_callers is not None else None
+    return int(tier["price_cents"])
+
+
+def annual_price_cents(tier_id: str | None, cold_callers: int | None = None) -> int | None:
     tier = annual_tier(tier_id)
-    return int(tier["price_cents"]) * ANNUAL_MONTHS_CHARGED if tier else None
+    if tier is None:
+        return None
+    monthly = monthly_price_cents(tier_id, cold_callers)
+    return monthly * ANNUAL_MONTHS_CHARGED if monthly is not None else None
 
 
-def price_cents(billing_model: str, tier_id: str | None) -> int | None:
+def price_cents(billing_model: str, tier_id: str | None,
+                cold_callers: int | None = None) -> int | None:
     """What one billing period of a subscription costs, or None."""
     if billing_model == ANNUAL:
-        return annual_price_cents(tier_id)
+        return annual_price_cents(tier_id, cold_callers)
     if billing_model == MONTHLY:
-        tier = monthly_tier(tier_id)
-        return int(tier["price_cents"]) if tier else None
+        return monthly_price_cents(tier_id, cold_callers)
     return None
 
 

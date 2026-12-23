@@ -102,9 +102,10 @@ export const billingApi = {
   overview: () => api<BillingOverview>("/billing"),
   /** The trial a checkout started now would get (the backend decides). */
   checkoutTerms: () => api<CheckoutTerms>("/billing/checkout-terms"),
-  checkout: (billing_model: CheckoutModel, tier?: string, acceptRenewalTerms = false) =>
+  checkout: (billing_model: CheckoutModel, tier?: string, acceptRenewalTerms = false,
+    coldCallers?: number) =>
     api<CheckoutResult>("/billing/checkout",
-      { body: checkoutPayload(billing_model, tier, acceptRenewalTerms) }),
+      { body: checkoutPayload(billing_model, tier, acceptRenewalTerms, coldCallers) }),
   /** The reason is optional: cancelling must stay as easy as signing up. */
   cancel: (feedback: { reason?: string; comment?: string } = {}) =>
     api<Subscription>("/billing/cancel", { method: "POST", body: feedback }),

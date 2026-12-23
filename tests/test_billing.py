@@ -161,7 +161,7 @@ class TestCatalog:
         assert [t["id"] for t in tiers] == ["starter", "growth", "scale", "leads_only"]
         assert [t["name"] for t in tiers] == ["Starter", "Growth", "Scale", "Leads Only"]
         assert {t["id"]: t["price_cents"] for t in tiers} == {
-            "starter": 47_900, "growth": 74_900, "scale": 179_900, "leads_only": 45_900}
+            "starter": 60_900, "growth": 142_000, "scale": 179_900, "leads_only": 45_900}
         prices = [t["price_cents"] for t in tiers[:3]]
         assert prices == sorted(prices) and len(set(prices)) == 3
         assert all(t["trial_days"] == catalog.TRIAL_DAYS for t in tiers)
@@ -198,7 +198,7 @@ class TestStubCheckout:
         """Founder decision 2026-11-10: no free trial -- a new account's first
         monthly checkout is active (charged) at once, never trialing."""
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
-                                                      "tier": "growth", **CONSENT})
+                                                      "tier": "growth", "cold_callers": 1, **CONSENT})
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["mode"] == "stub" and body["checkout_url"] is None
@@ -239,7 +239,7 @@ class TestStubCheckout:
     def test_a_second_monthly_plan_gets_no_second_trial(self, client, db_session, test_user):
         client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "starter", **CONSENT})
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
-                                                      "tier": "growth", **CONSENT})
+                                                      "tier": "growth", "cold_callers": 1, **CONSENT})
         assert resp.json()["subscription"]["status"] == "active"
 
     @pytest.mark.parametrize("body", [{"billing_model": "monthly", "tier": "platinum"},
@@ -280,7 +280,7 @@ class TestLiveCheckoutAndWebhooks:
     def test_monthly_checkout_returns_a_stripe_url_and_changes_nothing_yet(
             self, client, db_session, test_user, live_stripe):
         resp = client.post("/billing/checkout", json={"billing_model": "monthly",
-                                                      "tier": "growth", **CONSENT})
+                                                      "tier": "growth", "cold_callers": 1, **CONSENT})
         assert resp.status_code == 200, resp.text
         assert resp.json()["checkout_url"].startswith("https://checkout.stripe.com/")
         (call,) = live_stripe["create_subscription_checkout"]
@@ -306,8 +306,8 @@ class TestLiveCheckoutAndWebhooks:
 
     def test_the_webhook_lifecycle(self, client, db_session, test_user, live_stripe,
                                    webhook_secret):
-        client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "growth", **CONSENT})
-        meta = {"user_id": str(test_user.id), "billing_model": "monthly", "tier": "growth"}
+        client.post("/billing/checkout", json={"billing_model": "monthly", "tier": "growth", "cold_callers": 1, **CONSENT})
+        meta = {"user_id": str(test_user.id), "billing_model": "monthly", "tier": "growth", "cold_callers": "1"}
 
         resp = _post_webhook(client, _event("checkout.session.completed", {
             "mode": "subscription", "customer": "cus_123", "subscription": "sub_1",

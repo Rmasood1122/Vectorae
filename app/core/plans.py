@@ -96,7 +96,7 @@ PLANS: dict[str, dict[str, Any]] = {
     },
     "starter": {
         "max_strategies": 10,
-        # $9/day x 30 = $270/mo, under the $479 price. Was 25.0 ($750/mo).
+        # $9/day x 30 = $270/mo, under the $609 price. Was 25.0 ($750/mo).
         "max_ai_spend_usd_per_day": 9.0,
         "max_leads_per_strategy": 500,
         "max_sequence_steps": 10,

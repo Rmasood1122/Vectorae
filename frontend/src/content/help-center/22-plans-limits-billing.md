@@ -70,8 +70,8 @@ Prices are in US dollars. Each plan has a fixed monthly price.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
-- Starter: $479 per month
-- Growth: $749 per month
+- Starter: $609 per month
+- Growth: $1,420 per month with 1 cold caller, or $6,260 per month with 2 cold callers (you choose on the pricing page)
 - Scale: $1,799 per month
 - Leads Only: $459 per month
 
