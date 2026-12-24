@@ -100,6 +100,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/agents/claim_check/check` | user | `app.api.agents` | `check_claims` |
 | POST | `/agents/{name}/run` | user | `app.api.agents` | `run_agent` |
 | PATCH | `/alerts/{alert_id}/displacement` | user | `app.api.leads` | `patch_displacement_alert` |
+| GET | `/analytics/email-quality` | user | `app.api.analytics_overview` | `analytics_email_quality` |
 | GET | `/analytics/meetings-ledger` | user | `app.api.meetings_ledger` | `get_meetings_ledger` |
 | GET | `/analytics/meetings-ledger/export` | user | `app.api.meetings_ledger` | `export_meetings_ledger` |
 | GET | `/analytics/overview` | user | `app.api.analytics_overview` | `analytics_overview_report` |

@@ -144,6 +144,16 @@ def strip_foreign_links(body: str, booking_url: str | None, own_domains: set[str
         logger.warning("removed %d off-allowlist link(s) from a generated body", len(removed))
     return "\n".join(out).strip()
 
+
+
+def clean_generated_body(session: Session, strategy: Strategy, step: SequenceStep,
+                         lead: Lead, body: str, booking_url: str | None) -> str:
+    """`body` with every link the sender did not authorise removed. Applied to
+    whatever a MODEL wrote: the first draft and a spam-gate rewrite alike."""
+    return strip_foreign_links(body, booking_url, _own_domains(session, strategy),
+                               _kept_links(step, lead))
+
+
 _SYSTEM = (
     "You are a B2B outreach copywriter. You write one concise, specific, "
     "non-spammy email for one lead, following the messaging playbook and "
@@ -291,6 +301,7 @@ def render_message(
     booking_url: str | None = None,
     inputs_out: dict | None = None,
     why_now: str | None = None,
+    learned: str | None = None,
 ) -> tuple[str, str]:
     """Returns (subject, body) — the caller persists them before sending.
 
@@ -305,6 +316,10 @@ def render_message(
     F02 Signal Radar: `why_now` is signal_radar.prompt_block() for the one
     signal offered to this email (its untrusted text already delimited), or
     None. Only the email send path passes it.
+
+    `learned` is reply_patterns.guidance_for(): what this account's own sent
+    emails show about getting replies. App-written sentences only, so it
+    needs no delimiting. Only the email send path passes it.
 
     Feature 3: the step's brief is enriched with the product's founder voice
     profile (app/services/voice_profiler.py) when one has been analysed, so
@@ -339,6 +354,8 @@ def render_message(
         context = f"{context}\n\n{cta}".strip()
     if why_now:
         context = f"{context}\n\n{why_now}".strip()
+    if learned:
+        context = f"{context}\n\n{learned}".strip()
     voice = style_profile.suffix_for_strategy(session, strategy)
     used["style_profile"] = bool(voice)
     # Feature 3: the founder's own voice, cloned from their LinkedIn posts and
@@ -377,8 +394,7 @@ def render_message(
     subject = str(data.get("subject") or "").strip() or "Quick question"
     body = str(data.get("body") or "").strip()
     if body:
-        body = strip_foreign_links(body, booking_url, _own_domains(session, strategy),
-                                   _kept_links(step, lead))
+        body = clean_generated_body(session, strategy, step, lead, body, booking_url)
     if not body:
         raise ValueError("personalization returned an empty body")
     words = len(body.split())

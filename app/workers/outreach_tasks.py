@@ -1254,6 +1254,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 pool=_sender_identity.mailbox_pool(
                     session, getattr(account, "user_id", None)))
 
+        # ---- The spam gate, on every email (docs/features/spam-gate.md) ----
+        # Checked just before the review queue for an email nobody has reviewed
+        # yet, so its reviewer sees it ONCE with every reason; and again on the
+        # final words below, because an approval or a signature can change them.
+        is_email = not (is_whatsapp or is_linkedin or is_phone)
+
         # ---- Part 1 Feature 5: the human review queue ---------------------
         # AFTER rendering, because three of the four triggers are facts about
         # the prospect right now and the fourth is about the copy that was
@@ -1277,6 +1283,10 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                     message.error = None
                     session.commit()
                     return "held_for_review"
+            if is_email and send_review.review_for(session, message.id) is None \
+                    and _held_as_spam(session, strategy, lead, message, outbound, now,
+                                      account=account):
+                return "held_spam_gate"
             decision = send_review.gate(session, lead, message,
                                         outbound.subject, outbound.body, now=now)
             if decision["action"] == "hold":
@@ -1341,6 +1351,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             if overclaim:
                 raise guardrails.ForbiddenPhraseBlocked(
                     ["relationship claim not supported by your email history"])
+
+        # The spam gate on the exact words about to leave. Nothing after this
+        # line changes them.
+        if is_email and _held_as_spam(session, strategy, lead, message, outbound, now,
+                                      account=account):
+            return "held_spam_gate"
 
         if channel is None:
             if is_linkedin:
@@ -1622,6 +1638,50 @@ def _html_twin(session: Session, lead: Lead, message: Message, body: str) -> dic
         body, open_tracking.pixel_url(message.id), click_url=click)}
 
 
+def _clear_draft(session: Session, strategy: Strategy, lead: Lead, step,
+                 message: Message, subject: str, body: str, booking_url: str | None,
+                 guidance) -> tuple[str, str]:
+    """A model-written draft, checked for spam signals and repaired until it
+    reads clean or the rounds run out (docs/features/spam-gate.md). The final
+    check in send_message_impl decides; this never sends or holds."""
+    from app.services import spam_gate  # noqa: PLC0415
+
+    check_spam = spam_gate.enabled(session)
+    if not (check_spam or guidance.avoid):
+        return subject, body
+    result = spam_gate.clear_draft(
+        spam_gate.Draft(subject, body), threaded=spam_gate.is_threaded(session, message),
+        clean_body=lambda text: personalization.clean_generated_body(
+            session, strategy, step, lead, text, booking_url),
+        must_keep=(booking_url,) if booking_url else (),
+        keep_case=(lead.company or "", lead.full_name or ""),
+        style_problems=lambda draft: guidance.problems(draft.subject, draft.body),
+        check_spam=check_spam)
+    spam_gate.record_draft(message, result)
+    return result.draft.subject, result.draft.body
+
+
+def _held_as_spam(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                  outbound: OutboundMessage, now: datetime, *, account=None) -> bool:
+    """The spam gate on the words about to be sent. True = tagged: the email
+    is in the review queue with its reasons and must not be transmitted. The
+    reviewer sees exactly the words that were tagged: they may be a person's."""
+    from app.services import mailbox_signature, send_review, spam_gate  # noqa: PLC0415
+
+    if not spam_gate.enabled(session):
+        return False
+    report = spam_gate.check_final(session, message, outbound.subject, outbound.body)
+    spam_gate.record_final(message, report, now)
+    if not report.tagged:
+        return False
+    message.subject, message.body = outbound.subject, outbound.body
+    _audit(session, strategy, lead, message, "held_spam_gate",
+           extra={"spam_score": report.score, "reasons": report.codes[:20]})
+    send_review.hold_for_spam(session, lead, message, outbound.subject, outbound.body,
+                              spam_gate.explain(report, mailbox_signature.text_for(account, None)))
+    return True
+
+
 def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
                            sequence: Sequence, message: Message,
                            now: datetime | None = None,
@@ -1655,10 +1715,30 @@ def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
     # context, not an argument, so render_message is called exactly as before.
     from app.services import sender_identity  # noqa: PLC0415
 
+    # What this account's own sent emails show about getting replies
+    # (docs/features/reply-patterns.md). Empty until there is enough evidence.
+    from app.services import reply_patterns  # noqa: PLC0415
+
+    guidance = reply_patterns.guidance_for(session, owner_id, lead.id, now)
+    if guidance.prompt:
+        render_kwargs["learned"] = guidance.prompt
+    step = _step_of(session, message)
     with sender_identity.sending_from(sender_account):
-        subject, body = render_message(session, strategy, lead,
-                                       _step_of(session, message), booking_url,
+        subject, body = render_message(session, strategy, lead, step, booking_url,
                                        inputs_out=used, **render_kwargs)
+    if guidance.used:
+        used["reply_patterns"] = guidance.used
+    # The spam gate's repair loop, BEFORE the claim check below, so words the
+    # repair wrote are checked for claims exactly like the first draft's.
+    # Not for an email a person has approved: those words send, not these, so
+    # this draft is neither worth repairing nor a fact about the email.
+    from app.services import send_review  # noqa: PLC0415
+
+    review = send_review.review_for(session, message.id)
+    approved = review is not None and review.status == send_review.APPROVED
+    if not approved:
+        subject, body = _clear_draft(session, strategy, lead, step, message, subject, body,
+                                     booking_url, guidance)
     # Feature A1: every claim about the prospect must be backed by stored data.
     # BEFORE the compliance footer is appended, so the footer is never parsed
     # for claims and never altered.
@@ -1685,7 +1765,8 @@ def _render_email_outbound(session: Session, strategy: Strategy, lead: Lead,
     message.subject = subject
     message.body = body
     message.unsubscribe_token = token
-    message.personalization_json = used or None
+    if not (approved and message.personalization_json):
+        message.personalization_json = used or None
     metadata = _html_twin(session, lead, message, body)
     return OutboundMessage(
         message_id=str(message.id),

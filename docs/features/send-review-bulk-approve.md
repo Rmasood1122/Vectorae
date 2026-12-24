@@ -35,6 +35,7 @@ Per-id outcomes, so one bad id never aborts the rest:
 |---|---|
 | `approved` | was pending, now approved; its message is back to `SCHEDULED` |
 | `already_decided` | approved or rejected already — **not** re-approved, `decided_at` untouched |
+| `tagged_as_spam` | the spam gate still tags the words — stays pending, needs an edit ([spam-gate.md](spam-gate.md)) |
 | `not_found` | not this user's, or does not exist — never distinguished (R-C4) |
 
 The response carries `requested`, `approved`, `already_decided`, `not_found` and

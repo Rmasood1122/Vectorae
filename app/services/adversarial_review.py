@@ -49,7 +49,7 @@ from app.db.models import (
     WhatsAppTemplate,
     WhatsAppTemplateStatus,
 )
-from app.services import prompt_safety
+from app.services import prompt_safety, spam_rules
 
 logger = logging.getLogger(__name__)
 
@@ -59,12 +59,9 @@ MIN_OVERRIDE_REASON = 10
 
 # High-risk spam triggers: blocking. Filters weigh these heavily and a cold
 # prospect reads them as a scam.
-_SPAM_BLOCK = ("guaranteed", "risk-free", "risk free", "100% free", "act now", "click here",
-               "buy now", "earn money", "make money fast", "cash bonus", "winner",
-               "once in a lifetime", "no obligation", "double your")
+_SPAM_BLOCK = spam_rules.HIGH_RISK_PHRASES
 # Softer: warn.
-_SPAM_WARN = ("limited time", "urgent", "special promotion", "exclusive deal", "free trial",
-              "no cost", "apply now", "amazing", "incredible opportunity")
+_SPAM_WARN = spam_rules.SALESY_PHRASES
 _PRESSURE = ("last chance", "final notice", "final attempt", "you're missing out",
              "you are missing out", "why haven't you", "i've emailed you", "i have emailed you",
              "ignoring me", "surely you", "bumping this to the top of your inbox")

@@ -127,7 +127,8 @@ def register(server) -> None:
             "approve_message would need one call per message for. Takes up to "
             f"{send_review.BULK_APPROVE_MAX} review ids from list_review_queue, in ONE "
             "transaction. One bad id never aborts the rest: each id comes back "
-            "with its own outcome -- approved, already_decided, or not_found. "
+            "with its own outcome -- approved, already_decided, not_found, or "
+            "tagged_as_spam (stays pending: edit it with approve_message). "
             "Approving decides WHO stops waiting for a human; it never decides "
             "what the send path checks, so suppression, consent, unsubscribe, "
             "the daily send approval and every copy guard still run before "
@@ -152,16 +153,18 @@ def register(server) -> None:
             # reviews the routes refused (MEMORY.md M-93).
             result = send_review.approve_many(
                 call.db, call.user.id, parsed, actor_user_id=call.user.id)
-            counts = {k: result[k] for k in ("approved", "already_decided", "not_found")}
+            counts = {k: result[k] for k in ("approved", "already_decided", "not_found",
+                                             "tagged_as_spam")}
             audit(call, "bulk_approve_messages", target_type="send_review",
                   target_id=None, outcome="approved",
                   detail=("approved={approved} already_decided={already_decided} "
-                          "not_found={not_found}").format(**counts))
+                          "not_found={not_found} tagged_as_spam={tagged_as_spam}").format(**counts))
         return {
             "summary": (f"Approved {counts['approved']} of {result['requested']} "
                         f"review(s); released to the send queue. "
                         f"{counts['already_decided']} already decided, "
-                        f"{counts['not_found']} not found."),
+                        f"{counts['not_found']} not found, "
+                        f"{counts['tagged_as_spam']} still tagged as spam and need an edit."),
             "requested": result["requested"],
             "counts": counts,
             "items": result["items"],

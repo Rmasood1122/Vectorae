@@ -64,7 +64,8 @@ def test_the_success_path_approves_every_pending_review(world, mine, db_session)
     out = data(call_tool(world.me, "bulk_approve_messages",
                          {"review_ids": [str(r.id) for r in mine]}, scope=WRITE))
 
-    assert out["counts"] == {"approved": 3, "already_decided": 0, "not_found": 0}
+    assert out["counts"] == {"approved": 3, "already_decided": 0, "not_found": 0,
+                             "tagged_as_spam": 0}
     assert len(out["items"]) == 3
     assert {i["outcome"] for i in out["items"]} == {"approved"}
     assert "3" in out["summary"]
@@ -97,7 +98,8 @@ def test_another_accounts_review_reads_as_not_found(world, mine, db_session):
     out = data(call_tool(world.me, "bulk_approve_messages",
                          {"review_ids": [str(mine[0].id), str(theirs.id)]}, scope=WRITE))
 
-    assert out["counts"] == {"approved": 1, "already_decided": 0, "not_found": 1}
+    assert out["counts"] == {"approved": 1, "already_decided": 0, "not_found": 1,
+                             "tagged_as_spam": 0}
     by_id = {i["review_id"]: i["outcome"] for i in out["items"]}
     assert by_id[str(theirs.id)] == "not_found"
     db_session.expire_all()
@@ -112,7 +114,8 @@ def test_an_already_decided_review_is_reported_not_re_approved(world, mine, db_s
     out = data(call_tool(world.me, "bulk_approve_messages",
                          {"review_ids": [str(r.id) for r in mine]}, scope=WRITE))
 
-    assert out["counts"] == {"approved": 2, "already_decided": 1, "not_found": 0}
+    assert out["counts"] == {"approved": 2, "already_decided": 1, "not_found": 0,
+                             "tagged_as_spam": 0}
     by_id = {i["review_id"]: i["outcome"] for i in out["items"]}
     assert by_id[str(mine[0].id)] == "already_decided"
 
@@ -123,7 +126,8 @@ def test_a_duplicate_id_is_counted_once(world, mine):
     out = data(call_tool(world.me, "bulk_approve_messages",
                          {"review_ids": [str(mine[0].id), str(mine[0].id)]}, scope=WRITE))
 
-    assert out["counts"] == {"approved": 1, "already_decided": 0, "not_found": 0}
+    assert out["counts"] == {"approved": 1, "already_decided": 0, "not_found": 0,
+                             "tagged_as_spam": 0}
     assert len(out["items"]) == 1
 
 

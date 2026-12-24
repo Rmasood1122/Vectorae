@@ -1,7 +1,8 @@
 /** Part 1 Feature 5 — the human review queue, shaped for the UI.
  *  Pure; tested in src/tests/sendReview.test.ts. */
 
-export type TriggerCode = "prior_objection" | "deal_stalled" | "vip_title" | "tone_flag";
+export type TriggerCode =
+  | "prior_objection" | "deal_stalled" | "vip_title" | "tone_flag" | "spam_gate";
 export type ReviewStatus = "pending" | "approved" | "rejected";
 
 export interface ReviewTrigger {
@@ -77,11 +78,14 @@ export function rejectToast(result: Pick<SendReviewItem, "reject_outcome_detail"
  *  50 because two were decided in another tab must SAY so, or the reviewer
  *  believes the queue is clear when it is not. */
 export function bulkApproveToast(result: {
-  approved: number; already_decided: number; not_found: number;
+  approved: number; already_decided: number; not_found: number; tagged_as_spam?: number;
 }): string {
   const parts = [`Approved ${result.approved}`];
   if (result.already_decided) parts.push(`${result.already_decided} already decided`);
   if (result.not_found) parts.push(`${result.not_found} not found`);
+  if (result.tagged_as_spam) {
+    parts.push(`${result.tagged_as_spam} still tagged as spam, edit before approving`);
+  }
   return `${parts.join(" — ")}. Approved messages send on the next tick.`;
 }
 
@@ -95,10 +99,11 @@ export function decisionLabel(item: Pick<SendReviewItem, "status" | "closed_by_s
  *  next person to read the queue needs to know why. */
 export const MIN_REJECT_NOTE = 5;
 
-/** Most serious first: an objection is the one that can end a relationship,
- *  a tone flag is the one a reviewer can simply fix. */
+/** Most serious first. The spam gate leads because approving alone does not
+ *  release it: the words have to change. Then an objection, which can end a
+ *  relationship; a tone flag is the one a reviewer can simply fix. */
 const SEVERITY: Record<TriggerCode, number> = {
-  prior_objection: 0, deal_stalled: 1, vip_title: 2, tone_flag: 3,
+  spam_gate: 0, prior_objection: 1, deal_stalled: 2, vip_title: 3, tone_flag: 4,
 };
 
 export function sortTriggers(triggers: ReviewTrigger[]): ReviewTrigger[] {
@@ -107,7 +112,7 @@ export function sortTriggers(triggers: ReviewTrigger[]): ReviewTrigger[] {
 }
 
 export function triggerTone(code: TriggerCode): "destructive" | "warning" | "default" {
-  if (code === "prior_objection") return "destructive";
+  if (code === "prior_objection" || code === "spam_gate") return "destructive";
   if (code === "deal_stalled" || code === "vip_title") return "warning";
   return "default";
 }

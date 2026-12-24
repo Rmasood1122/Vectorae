@@ -40,6 +40,7 @@ A message is checked after its text has been written and right before it would b
 - **Deal has stalled** – the prospect has an open deal whose expected close date has passed, or Vectorae has marked the prospect as "cooling".
 - **Executive / VIP contact** – the prospect's job title matches a fixed list: founder, co-founder, owner, CEO, COO, CFO, CTO, CMO, CRO, "chief …", president, managing director, partner, VP or vice president, "head of", board member, or chair.
 - **Tone or spam check flagged the copy** – the written message trips Vectorae's tone or spam rules (the same rules used in the pre-launch review).
+- **Tagged as spam: edit before it can send** – the spam check that runs just before every email is sent still tags this one after trying to repair it. The reasons are listed on the card. It cannot be approved unchanged. Edit the subject or body, then approve. The check reads the wording only. It cannot see what Gmail or Outlook will decide.
 
 The queue covers email, WhatsApp and LinkedIn messages. AI phone calls are not held, because a live call cannot be read and approved in advance.
 

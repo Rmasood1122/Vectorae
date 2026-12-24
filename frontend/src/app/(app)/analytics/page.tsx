@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { historyLabel } from "@/lib/analyticsHistory";
 import { Badge } from "@/components/ui/badge";
 import { AnalyticsOverviewSection } from "@/components/analytics/overview/AnalyticsOverviewSection";
+import { EmailQualityPanel } from "@/components/analytics/overview/EmailQualityPanel";
 import { SendingNowPanel } from "@/components/analytics/overview/SendingNowPanel";
 import { campaignLabels } from "@/components/analytics/overview/CampaignComparisonChart";
 import { DEFAULT_PERIOD, PERIODS, type Period } from "@/lib/api/analyticsOverview";
@@ -123,6 +124,10 @@ export default function AnalyticsPage() {
 
       {/* KPI tiles, line, bar, donut and pie for the chosen period and campaign. */}
       <AnalyticsOverviewSection days={period} strategyId={strategyId || undefined} />
+
+      {/* Spam, automatic-reply and human-reply rates, and what the weekly
+          pattern job learned (docs/features/email-quality.md). */}
+      <EmailQualityPanel days={period} strategyId={strategyId || undefined} />
 
       <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
         <h2 className="text-base font-semibold">Campaign detail</h2>

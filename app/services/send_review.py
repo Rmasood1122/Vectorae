@@ -75,6 +75,10 @@ PRIOR_OBJECTION = "prior_objection"
 DEAL_STALLED = "deal_stalled"
 VIP_TITLE = "vip_title"
 TONE_FLAG = "tone_flag"
+#: Written by hold_for_spam, never by evaluate(): the spam gate has already
+#: decided, so this one has no switch among the triggers below.
+SPAM_GATE = "spam_gate"
+SPAM_GATE_LABEL = "Tagged as spam: edit before it can send"
 
 TRIGGERS = (PRIOR_OBJECTION, DEAL_STALLED, VIP_TITLE, TONE_FLAG)
 
@@ -377,6 +381,34 @@ def gate(db: Session, lead: Lead, message: Message, subject: str | None,
         return {"action": "send", "subject": subject, "body": body}
 
 
+def hold_for_spam(db: Session, lead: Lead, message: Message, subject: str | None,
+                  body: str | None, reasons: list[str]) -> SendReview:
+    """Put an email the spam gate still tags in front of a person, with what
+    to change, and every other reason it needs one. Reopens an approved review: approving words does not make a
+    filter accept them, and only an edit can. The caller has decided to hold;
+    this sets the message's status and commits."""
+    review = review_for(db, message.id)
+    others = {t["code"]: t for t in (review.triggers_json or [])} if review else {}
+    others |= {t["code"]: t for t in evaluate(db, lead, subject, body, message.channel.value)}
+    # The gate already says what the older wording check would.
+    triggers = [t for code, t in others.items() if code not in (SPAM_GATE, TONE_FLAG)]
+    if review is None:
+        review = SendReview(message_id=message.id, lead_id=lead.id,
+                            user_id=_owner_id(db, lead))
+        db.add(review)
+    review.status = PENDING
+    review.decided_at = review.decided_by_user_id = None
+    review.edited_subject = review.edited_body = None
+    spam = {"code": SPAM_GATE, "label": SPAM_GATE_LABEL, "detail": " ".join(reasons)[:2000]}
+    review.triggers_json = [spam, *triggers]
+    _snapshot(review, subject, body, content_hash(subject, body))
+    message.status = MessageStatus.AWAITING_REVIEW
+    message.error = None
+    db.commit()
+    _notify(db, review, lead)
+    return review
+
+
 def _snapshot(review: SendReview, subject: str | None, body: str | None, digest: str) -> None:
     review.subject_snapshot = (subject or "")[:500] or None
     review.body_snapshot = body
@@ -445,6 +477,18 @@ def _chosen_mailbox(db: Session, review: SendReview, message: Message, account_i
         "message": "that mailbox cannot send this email; choose an active one"})
 
 
+def _still_spam(db: Session, message: Message | None, subject: str | None,
+                body: str | None) -> list[str]:
+    """What the spam gate would hold these words for at send time. Asked when
+    a person approves, so they learn it now and not from a returned email."""
+    from app.services import spam_gate  # noqa: PLC0415
+
+    if message is None or message.channel is not ChannelType.EMAIL or not spam_gate.enabled(db):
+        return []
+    report = spam_gate.check_final(db, message, subject, body)
+    return spam_gate.explain(report) if report.tagged else []
+
+
 def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
                     note: str | None = None, subject: str | None = None,
                     body: str | None = None, sender_account_id=None,
@@ -460,6 +504,12 @@ def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
     _require_pending(review)
     now = now or _now()
     message = db.get(Message, review.message_id)
+    spam = _still_spam(db, message,
+                       subject if subject is not None else review.subject_snapshot,
+                       body if body is not None else review.body_snapshot)
+    if spam:
+        raise HTTPException(status_code=422, detail={
+            "error": "still_tagged_as_spam", "message": "still tagged as spam: " + " ".join(spam)})
     if sender_account_id is not None and message is not None:
         # Before anything is written, so a refusal changes nothing. The send
         # path honours it: approved_sender_ref.
@@ -514,7 +564,8 @@ def approve_many(db: Session, user_id, review_ids, *, actor_user_id=None,
     One bad id never aborts the rest: a review that is not this user's, or
     does not exist, is reported `not_found` (never distinguished, so another
     account's review cannot be probed), and one already decided is reported
-    `already_decided` rather than silently re-approved.
+    `already_decided` rather than silently re-approved. One the spam gate
+    still tags is reported `tagged_as_spam` and stays pending: it needs an edit.
     """
     now = now or _now()
     seen: set = set()
@@ -533,7 +584,7 @@ def approve_many(db: Session, user_id, review_ids, *, actor_user_id=None,
     }
 
     items: list[dict] = []
-    counts = {"approved": 0, "already_decided": 0, "not_found": 0}
+    counts = {"approved": 0, "already_decided": 0, "not_found": 0, "tagged_as_spam": 0}
     for rid in ordered:
         review = owned.get(rid)
         if review is None:
@@ -544,6 +595,11 @@ def approve_many(db: Session, user_id, review_ids, *, actor_user_id=None,
             counts["already_decided"] += 1
             items.append({"review_id": str(rid), "outcome": "already_decided",
                           "status": review.status})
+            continue
+        if _still_spam(db, db.get(Message, review.message_id), review.subject_snapshot,
+                       review.body_snapshot):
+            counts["tagged_as_spam"] += 1
+            items.append({"review_id": str(rid), "outcome": "tagged_as_spam"})
             continue
         _apply_approval(db, review, actor_user_id=actor_user_id, now=now)
         counts["approved"] += 1

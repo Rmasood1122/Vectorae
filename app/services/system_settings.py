@@ -208,6 +208,12 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                                "executives -- otherwise every message queues."),
     "send_review_tone": (True, "Hold a send whose rendered copy trips the "
                          "tone/spam rules."),
+    "spam_gate_enabled": (True, "Check every prospect email for spam signals just "
+                          "before it is sent, repair what is found, check again, and "
+                          "hold it for a person if it is still tagged."),
+    "reply_patterns_enabled": (True, "Every week, learn which copy patterns get "
+                               "replies from each account's own sent emails and "
+                               "apply them to new ones."),
     # Part 1 Feature 7 -- re-engagement memory ("not now" is not "never").
     "reengagement_memory_enabled": (True, "Turn every 'not now' reply into a "
                                     "dated return visit, with the reason the "

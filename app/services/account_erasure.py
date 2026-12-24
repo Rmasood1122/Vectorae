@@ -169,7 +169,7 @@ DELETED: frozenset[str] = frozenset({
     "cancellation_feedback", "customer_payments", "customer_sales", "sales_payouts",
     "client_workspaces", "compliance_rules", "crm_activities", "crm_custom_field_values",
     "crm_custom_fields", "crm_lead_meta", "crm_lead_tags", "crm_notes", "crm_saved_views",
-    "crm_tags", "deals", "deliverability_checks", "device_tokens", "displacement_alerts",
+    "crm_tags", "deals", "deliverability_checks", "reply_pattern_runs", "device_tokens", "displacement_alerts",
     # The Doctor's record of automatic repairs: operational, no legal retention.
     "doctor_actions",
     "enrichment_attempts", "external_crm_connections", "external_crm_links",

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import CustomSmtpAccount, Strategy
 from app.services import generated_copy_guard as guard
-from app.services import sender_identity
+from app.services import sender_identity, spam_rules
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,10 @@ def problem(text: str) -> str | None:
         return "signature must not contain a line that is only --"
     if guard.signoff_placeholders(None, text):
         return "signature must not contain a placeholder such as [Your Name]"
+    for reason in spam_rules.score(None, text).reasons:
+        if reason.points >= spam_rules.THRESHOLD:
+            # On its own it would hold every email this mailbox sends.
+            return f"signature would get every email tagged as spam: {reason.detail}"
     return None
 
 
@@ -79,6 +83,22 @@ def _split_footer(lines: list[str]) -> tuple[list[str], list[str]]:
             cut = start
             continue
         return lines[:end], lines[end:]
+
+
+def unsigned(body: str | None, boxes) -> str:
+    """The words of the email alone: no footer, no region notice, and no
+    signature of any of `boxes` (the account's mailboxes)."""
+    copy, _ours = _split_footer((body or "").replace("\r\n", "\n").split("\n"))
+    text = "\n".join(copy).rstrip()
+    for box in boxes:
+        own = text_for(box, None)
+        if own and text.endswith("\n" + own):
+            return text[: len(text) - len(own)].rstrip()
+        if own and not (box.signature or "").strip():
+            head, last = text.rpartition("\n")[::2]      # the name over a company line
+            if head.endswith("\n" + own) and last.strip():
+                return head[: len(head) - len(own)].rstrip()
+    return text
 
 
 def _is_company(line: str, company: str | None) -> bool:

@@ -90,6 +90,7 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `standing_duration_invalid` | 422 | `detail={error,message}` | no, send 1 to 365 days together with `auto_enroll: true` | `message` (`auto_enroll_days` must be between 1 and 365, or it was sent while automatic enrolment is off) | none | backend | `app/api/sequences.py` (standing_duration_invalid) via `app/services/standing_enrollment.py` (DurationInvalid) |
 | `smtp_account_removed` | 409 | `detail={error,message}` | no, add the mailbox again as a new one | `message` (the mailbox was removed and its stored password erased; it cannot be tested, given a password or switched back on) | none | backend | `app/services/custom_smtp_service.py` (smtp_account_removed) via `app/api/smtp_accounts.py` (removed_detail) |
 | `review_already_decided` | 409 | `detail={error,message}` | no | `message` (says whether it was approved or rejected) | none | backend | `app/services/send_review.py` (review_already_decided) |
+| `still_tagged_as_spam` | 422 | `detail={error,message}` | after an edit | `message` (each reason and how to fix it) | none | backend | `app/services/send_review.py` (still_tagged_as_spam) |
 | `sender_mailbox_unavailable` | 422 | `detail={error,message}` | no | `message` (choose an active mailbox) | none | backend | `app/services/send_review.py` (sender_mailbox_unavailable) |
 | `call_sheet_not_configured` | 409 | `detail={error,message}` | no, set `CALL_SHEET_OWNER_EMAIL` to an existing, not suspended account on the API first | `message` (names the variable and which of the three is wrong: not set, no such account, suspended; the configured address is not echoed) | none | backend | `app/services/call_sheet.py` (call_sheet_not_configured) via `app/api/admin.py` (call_sheet_preview) |
 | `lead_has_no_phone` | 422 | `detail={error,message}` | no | `message` (the lead has no usable phone number on record, so nothing was recorded) | none | backend | `app/services/do_not_call.py` (lead_has_no_phone) |
@@ -137,9 +138,8 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `sequence_permission_required` | 403 | `detail={error,message}` | no, until an owner or manager grants `can_manage_sequences` | `message` (handling sequences needs the owner or a manager, or a granted permission) | none | backend | `app/api/sequences.py` (sequence_permission_required) |
 | `sequence_permission_not_applicable` | 409 | `detail={error,message}` | no | `message` (the target is already an owner or a manager; there is nothing to grant or revoke) | none | backend | `app/services/workspaces.py` (sequence_permission_not_applicable) |
 
-Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks
-(`app/api/health.py:145`, `app/services/health_checks.py:66`, `app/services/meeting_ai.py:239`)
-are diagnostic strings, not API codes; they are excluded by the checker (not `snake_case`).
+Free-text `"error"` values in health checks, webhook delivery logs and AI fallbacks (`app/api/health.py:145`, `app/services/health_checks.py:66`,
+`app/services/meeting_ai.py:239`) are diagnostic strings, not API codes; they are excluded by the checker (not `snake_case`).
 
 ## 4. Compliance codes (`compliance_code`, defaults to `rule`)
 

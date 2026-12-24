@@ -108,6 +108,7 @@ OWNERSHIP: dict[str, list[str]] = {
     "commission_client_payments": ["user_id"],
     "commission_payouts": ["user_id"],
     "deliverability_checks": ["user_id"],
+    "reply_pattern_runs": ["user_id"],             # weekly copy-pattern counts (no email text)
     "device_tokens": ["user_id"],
     "enrichment_attempts": ["user_id"],            # F01 cost ledger (no PII)
     # Email network (docs/features/email-network.md)

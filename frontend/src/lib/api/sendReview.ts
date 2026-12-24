@@ -45,6 +45,8 @@ export interface BulkApproveResult {
   approved: number;
   already_decided: number;
   not_found: number;
+  /** Still tagged by the spam gate; left pending for an edit. */
+  tagged_as_spam: number;
   items: { review_id: string; outcome: string; status?: string }[];
 }
 

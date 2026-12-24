@@ -26,7 +26,7 @@ from app.api.deps import get_current_user
 from app.core.rate_limiting import enforce_rate_limit
 from app.db.base import get_db
 from app.db.models import User
-from app.services import analytics_overview, funnel_timing
+from app.services import analytics_overview, email_quality, funnel_timing
 
 router = APIRouter(tags=["analytics"])
 
@@ -81,4 +81,25 @@ def analytics_time_to_meeting(
                                     window_days=window_days,
                                     strategy_id=strategy_id)
     except funnel_timing.StrategyNotFound:
+        raise HTTPException(status_code=404, detail="strategy not found") from None
+
+
+@router.get("/analytics/email-quality")
+def analytics_email_quality(
+    days: int = Query(default=analytics_overview.DEFAULT_DAYS,
+                      ge=analytics_overview.MIN_DAYS, le=analytics_overview.MAX_DAYS),
+    strategy_id: uuid.UUID | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Spam, automatic-reply and human-reply rates, and the learned patterns.
+
+    `strategy_id` narrows the rates only: Gmail's reported rate and the
+    learned patterns are always the whole account's. Fields are defined in
+    docs/features/email-quality.md."""
+    enforce_rate_limit(str(current_user.id), "analytics_email_quality", "RATE_LIMIT_GET",
+                       READ_WINDOW_SECONDS)
+    try:
+        return email_quality.report(db, current_user, days=days, strategy_id=strategy_id)
+    except analytics_overview.StrategyNotFound:
         raise HTTPException(status_code=404, detail="strategy not found") from None

@@ -100,6 +100,8 @@ celery_app = Celery(
         # sequence-campaign-duration: hourly sweep that stops a sequence past
         # its campaign end date (app/services/sequence_admin.py).
         "app.workers.sequence_tasks",
+        # Weekly: which copy patterns get replies (docs/features/reply-patterns.md).
+        "app.workers.reply_pattern_tasks",
         # Daily call sheet (docs/features/daily-call-sheet.md): one mail a
         # day; does nothing while CALL_SHEET_ENABLED is off.
         "app.workers.call_sheet_tasks",
@@ -247,6 +249,7 @@ celery_app.conf.task_routes = {
     "app.workers.approval_tasks.*": {"queue": "default"},
     # sequence-campaign-duration: short database work, same shape.
     "app.workers.sequence_tasks.*": {"queue": "default"},
+    "app.workers.reply_pattern_tasks.*": {"queue": "learning"},
     # Daily call sheet: short database work and a handful of account mails.
     "app.workers.call_sheet_tasks.*": {"queue": "default"},
     # Lead website reader: an exact name, which Celery matches before the
@@ -341,6 +344,12 @@ celery_app.conf.beat_schedule = {
     "email-network-weekly-refresh": {
         "task": "leadpilot.network.email_weekly_refresh",
         "schedule": crontab(day_of_week="monday", hour=4, minute=25),
+    },
+    # Which copy patterns get replies, per account: Monday 05:20 UTC, after the
+    # nightly learning run and before the week's first US sends.
+    "reply-patterns-weekly": {
+        "task": "app.workers.reply_pattern_tasks.learn_reply_patterns",
+        "schedule": crontab(day_of_week="monday", hour=5, minute=20),
     },
     # Replies are polled first in each burst and due messages dispatched at
     # its end, so a reply that arrived since the last burst ("stop" included)

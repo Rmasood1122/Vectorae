@@ -1863,6 +1863,19 @@ class Message(TimestampMixin, Base):
     # predicate is spelled differently on SQLite and PostgreSQL.
     origin: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
 
+    # --- Spam gate (migration 0146, docs/features/spam-gate.md) -------------
+    # NULL = never checked. `spam_tagged`: the FIRST check tagged it; it stays
+    # true once the copy is fixed, so a tag rate can be counted. `spam_verdict`:
+    # clean | fixed | tagged -- how the last check ended. `spam_reasons_json`:
+    # rule codes from the tagged check, never words from the email.
+    spam_tagged: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    spam_verdict: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    spam_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    spam_reasons_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    spam_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     # F-DB-03 (migration 0065): the dispatcher's every-tick scan is
     # WHERE status = 'scheduled' AND scheduled_at <= now ORDER BY scheduled_at.
     __table_args__ = (
@@ -4182,6 +4195,30 @@ class WorkspaceInvitation(Base):
 # ==========================================================================
 # Feature Group 9 -- trust & deliverability (migration 0031)
 # ==========================================================================
+
+
+class ReplyPatternRun(TimestampMixin, Base):
+    """One weekly reading of which copy patterns got replies, per account.
+
+    The newest row is the one in force; older rows are the history. Counts and
+    pattern keys only, never words from an email
+    (docs/features/reply-patterns.md)."""
+
+    __tablename__ = "reply_pattern_runs"
+    __table_args__ = (
+        Index("ix_reply_pattern_runs_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    emails: Mapped[int] = mapped_column(Integer)
+    replies: Mapped[int] = mapped_column(Integer)
+    # insufficient | no_pattern | applied | withdrawn (reply_patterns.STATUSES)
+    status: Mapped[str] = mapped_column(String(20))
+    # [{key, action, with_sent, with_replied, without_sent, without_replied, p_value}]
+    findings_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # {"applied": {sent, replied}, "holdout": {sent, replied}, "p_value"}
+    lift_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class DeliverabilityCheck(Base):
