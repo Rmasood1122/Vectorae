@@ -125,9 +125,9 @@ OWNERSHIP: dict[str, list[str]] = {
     # connected_email_accounts" -- a name that existed nowhere, so the
     # mailboxes were in no export at all.)
     "custom_smtp_accounts": ["user_id"],
-    # The mailbox planner's saved versions, and which product updates this
-    # person was emailed (docs/features/mailbox-planner.md, product-updates.md).
+    # docs/features/mailbox-planner.md: saved versions of the mailbox plan.
     "mailbox_plan_changes": ["user_id"],
+    # Which product updates this person was emailed (product-updates.md).
     "product_update_deliveries": ["user_id"],
     "guardrail_exclusions": ["user_id"],
     "guardrail_library": ["user_id"],

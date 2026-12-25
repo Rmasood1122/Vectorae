@@ -4,8 +4,9 @@
 `/product-mail/unsubscribe/{token}` (`app/api/product_updates.py`) · **Services**
 `app/services/product_updates.py`, `app/services/feedback_email.py`,
 `app/services/account_mail.py` · **Pages** Admin > Product Updates, `/feedback` ·
-**Migration** `0146_mailbox_plan_mail` · **Beat** `product-mail-sweep`, hourly ·
-**Tests** `tests/test_product_updates.py`
+**Migration** `0147_product_updates` · **Beat** `product-mail-sweep`, hourly ·
+**Tests** `tests/test_product_updates.py`,
+`frontend/src/tests/productUpdates.test.tsx`
 
 ## Product updates
 

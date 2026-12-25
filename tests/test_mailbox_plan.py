@@ -245,7 +245,7 @@ def test_the_migration_builds_the_models_and_reverses(tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     engine = sa.create_engine(f"sqlite:///{tmp_path}/x.db")
-    tables = ("mailbox_plan_changes", "product_updates", "product_update_deliveries")
+    tables = ("mailbox_plan_changes",)
     with engine.begin() as conn:
         conn.execute(sa.text("CREATE TABLE users (id CHAR(32) PRIMARY KEY)"))
         with Operations.context(MigrationContext.configure(conn)):
@@ -257,7 +257,6 @@ def test_the_migration_builds_the_models_and_reverses(tmp_path):
                     c.name: c.nullable for c in table.columns}
                 assert {i["name"] for i in seen.get_indexes(name)} == {
                     i.name for i in table.indexes}
-            assert "product_mail_opt_out_at" in {c["name"] for c in seen.get_columns("users")}
             module.downgrade()
             seen = sa.inspect(conn)
             assert seen.get_table_names() == ["users"]

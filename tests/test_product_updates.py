@@ -3,10 +3,12 @@
 nobody is mailed twice, and that an unproven comparison cannot be sent."""
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import pytest
+import sqlalchemy as sa
 
 from app.db import models as m
 from app.services import account_mail, feedback_email, product_updates as svc, system_settings
@@ -212,3 +214,34 @@ class TestSchedule:
     def test_the_sweep_runs_all_three(self, db_session, monkeypatch, mailbox):
         monkeypatch.setattr(notification_tasks, "SessionLocal", lambda: db_session)
         assert set(notification_tasks.product_mail_sweep()) == {"feedback", "plans", "updates"}
+
+
+def test_the_migration_builds_the_models_and_reverses(tmp_path):
+    import importlib.util
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "alembic", "versions", "0147_product_updates.py")
+    spec = importlib.util.spec_from_file_location("m0147", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    engine = sa.create_engine(f"sqlite:///{tmp_path}/x.db")
+    tables = ("product_updates", "product_update_deliveries")
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE users (id CHAR(32) PRIMARY KEY)"))
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+            seen = sa.inspect(conn)
+            for name in tables:
+                table = m.Base.metadata.tables[name]
+                assert {c["name"]: c["nullable"] for c in seen.get_columns(name)} == {
+                    c.name: c.nullable for c in table.columns}
+                assert {i["name"] for i in seen.get_indexes(name)} == {
+                    i.name for i in table.indexes}
+            assert "product_mail_opt_out_at" in {c["name"] for c in seen.get_columns("users")}
+            module.downgrade()
+            seen = sa.inspect(conn)
+            assert seen.get_table_names() == ["users"]
+            assert [c["name"] for c in seen.get_columns("users")] == ["id"]

@@ -498,7 +498,7 @@ class User(TimestampMixin, Base):
     onboarding_email_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Migration 0146 (docs/features/mailbox-planner.md): the once-only claim of
+    # Migration 0147 (docs/features/product-updates.md): the once-only claim of
     # the one-month feedback email, and when this person opted out of product
     # news (feedback requests and product updates -- never service messages).
     feedback_email_sent_at: Mapped[datetime | None] = mapped_column(
@@ -7859,7 +7859,7 @@ class MailboxPlanChange(Base):
 
 
 class ProductUpdate(TimestampMixin, Base):
-    """A "what changed in Vectorae" announcement (migration 0146,
+    """A "what changed in Vectorae" announcement (migration 0147,
     docs/features/product-updates.md). Written by an administrator, a draft
     until published, then emailed once to every user and administrator."""
 
