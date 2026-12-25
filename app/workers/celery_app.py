@@ -662,6 +662,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.notification_tasks.onboarding_email_catch_up",
         "schedule": _hourly(),
     },
+    # Mailbox-plan emails that were not sent (docs/features/mailbox-planner.md).
+    # Hourly, same burst.
+    "product-mail-sweep": {
+        "task": "app.workers.notification_tasks.product_mail_sweep",
+        "schedule": _hourly(),
+    },
     # Auto lead discovery: sources AUTO_DISCOVERY_LEADS_PER_RUN leads/day for
     # every active strategy (app/workers/lead_tasks.py defines the number; do
     # not restate it here -- M-64).

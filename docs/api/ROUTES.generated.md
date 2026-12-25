@@ -402,6 +402,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/linkedin-tasks/{task_id}/complete` | user | `app.api.linkedin_tasks` | `complete_task` |
 | POST | `/linkedin-tasks/{task_id}/open` | user | `app.api.linkedin_tasks` | `open_task` |
 | GET | `/local-business/types` | user | `app.api.local_business` | `list_types` |
+| GET | `/mailbox-plan` | user | `app.api.mailbox_plan` | `get_mailbox_plan` |
+| PUT | `/mailbox-plan` | user | `app.api.mailbox_plan` | `save_mailbox_plan` |
+| GET | `/mailbox-plan/quote` | user | `app.api.mailbox_plan` | `quote_mailbox_plan` |
 | DELETE | `/me` | user | `app.api.account_data` | `delete_my_account` |
 | GET | `/me/api-keys` | user | `app.api.api_keys` | `list_keys` |
 | POST | `/me/api-keys` | user | `app.api.api_keys` | `create_key` |

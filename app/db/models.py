@@ -7812,6 +7812,43 @@ class PipelineClaim(Base):
     )
 
 
+class MailboxPlanChange(Base):
+    """One saved version of an account's mailbox plan (migration 0146,
+    docs/features/mailbox-planner.md). The NEWEST row is the plan; the rows
+    before it are its history, so "what changed" is always two rows compared.
+
+    Prices are what was quoted when it was saved. Nothing is charged from here.
+    `owner_notified_at` / `admins_notified_at` are the once-only claims of the
+    two emails, taken before the send and released if it fails.
+    """
+
+    __tablename__ = "mailbox_plan_changes"
+    __table_args__ = (
+        Index("ix_mailbox_plan_changes_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    mailboxes_json: Mapped[list] = mapped_column(JSON, nullable=False)
+    domain: Mapped[str | None] = mapped_column(String(253), nullable=True)
+    weekly_emails: Mapped[int] = mapped_column(Integer, nullable=False)
+    monthly_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    domain_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    owner_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    admins_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Set in Python: two saves in one second must still have an order.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(), nullable=False
+    )
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.

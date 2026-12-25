@@ -127,6 +127,42 @@ def onboarding_email_catch_up() -> dict:
         session.close()
 
 
+def _with_session(work):
+    session = SessionLocal()
+    try:
+        return work(session)
+    finally:
+        session.close()
+
+
+@celery_app.task(name="app.workers.notification_tasks.mailbox_plan_mail")
+def mailbox_plan_mail(change_id: str) -> dict:
+    """Email the owner and the admins about one saved mailbox plan. No
+    retries: product_mail_sweep picks up whatever this did not send."""
+    from app.services import mailbox_plan  # noqa: PLC0415
+
+    return _with_session(lambda db: mailbox_plan.notify(db, change_id))
+
+
+@celery_app.task(name="app.workers.notification_tasks.product_mail_sweep")
+def product_mail_sweep() -> dict:
+    """Hourly (beat entry `product-mail-sweep`): plan emails never sent."""
+    from app.services import mailbox_plan  # noqa: PLC0415
+
+    return {"plans": _with_session(mailbox_plan.sweep)}
+
+
+def enqueue_mail(task, *args, countdown: int = 0) -> bool:
+    """Queue a task above. Never raises; tests monkeypatch.
+    Broker down: the hourly sweep sends it."""
+    try:
+        task.apply_async(args=list(args), countdown=countdown, retry=False)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not queue %s: %s", task.name, type(exc).__name__)
+        return False
+
+
 def enqueue_event(user_id, event: str, **kwargs) -> bool:
     """Queue one event_bus.emit. Returns True when queued, False when it had
     to be delivered inline. Never raises. Tests monkeypatch this."""
