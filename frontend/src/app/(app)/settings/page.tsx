@@ -30,6 +30,7 @@ import { CrmCards } from "@/components/settings/CrmCards";
 import { ApiKeysCard, WebhooksCard } from "@/components/settings/WebhooksCard";
 import { oauthResultMessage } from "@/lib/api/ecosystem";
 import { ComplianceAuditCard, DeliverabilityCard } from "@/components/settings/DeliverabilityCard";
+import { UiTemplateCard } from "@/components/settings/UiTemplateCard";
 import { NavLayoutCard } from "@/components/settings/NavLayoutCard";
 import { PagesCard } from "@/components/settings/PagesCard";
 import { SmtpAccountsCard } from "@/components/settings/SmtpAccountsCard";
@@ -125,6 +126,7 @@ function AppearanceSettings() {
 
   return (
     <div className="space-y-6">
+      <UiTemplateCard />
       {/* Preset picker */}
       <div className="space-y-2">
         <Label>Preset</Label>

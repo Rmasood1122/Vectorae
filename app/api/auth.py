@@ -32,6 +32,7 @@ POST /auth/password-reset/confirm — token + new password; signs out
 GET  /me/theme      — the user's theme JSON (section H)
 PUT  /me/theme      — persist theme JSON (validated; contrast_warnings
                       flag persisted so the user was demonstrably informed)
+PUT  /me/theme/template — which interface template this person uses
 POST /me/theme/background — upload a background image; served at /media/*
 
 NOTE: only these user-scoped endpoints enforce auth in M5. Wiring
@@ -44,6 +45,7 @@ import logging
 import re
 import secrets
 from pathlib import Path
+from typing import Literal
 
 from fastapi import (
     APIRouter,
@@ -151,6 +153,16 @@ class ThemeIn(BaseModel):
                 raise HTTPException(status_code=422,
                                     detail=f"{name} must be #rrggbb")
         return self.model_dump()
+
+
+# The interface templates a person may choose in Settings > Appearance; the same
+# names as frontend/src/lib/uiTemplate.ts. "classic" is the original interface
+# (docs/features/ui-templates.md).
+UI_TEMPLATES = ("classic", "a", "b", "c", "d", "e", "f", "g", "h")
+
+
+class UiTemplateIn(BaseModel):
+    template: Literal["classic", "a", "b", "c", "d", "e", "f", "g", "h"]
 
 
 def _wants_cookie(request: Request) -> bool:
@@ -811,9 +823,25 @@ def get_theme(user: User = Depends(auth_svc.get_current_user)) -> dict:
 @router.put("/me/theme")
 def put_theme(body: ThemeIn, db: Session = Depends(get_db),
               user: User = Depends(auth_svc.get_current_user)) -> dict:
-    user.theme_json = body.validated()
+    theme = body.validated()
+    # The template is saved by its own route; saving colours must not undo it.
+    chosen = (user.theme_json or {}).get("ui_template")
+    if chosen is not None:
+        theme["ui_template"] = chosen
+    user.theme_json = theme
     db.commit()
     return {"theme": user.theme_json}
+
+
+@router.put("/me/theme/template")
+def put_ui_template(body: UiTemplateIn, db: Session = Depends(get_db),
+                    user: User = Depends(auth_svc.get_current_user)) -> dict:
+    """/me routes act as the signed-in person, so a workspace member's choice
+    never changes the owner's screen."""
+    # A new dict: SQLAlchemy does not see a change made inside a JSON value.
+    user.theme_json = {**(user.theme_json or {}), "ui_template": body.template}
+    db.commit()
+    return {"template": body.template}
 
 
 @router.post("/me/theme/background", status_code=201)

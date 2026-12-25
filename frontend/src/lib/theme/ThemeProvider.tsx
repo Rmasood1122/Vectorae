@@ -86,8 +86,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     applyTheme(theme);
     restoreSession()
       .then((signedIn) => (signedIn ? getTheme() : null))
-      .then((saved) => {
-        if (saved && Object.keys(saved).length > 0) {
+      .then((stored) => {
+        // The interface template is saved beside the colors and is not one of
+        // them (lib/uiTemplate.ts): alone, it is no saved theme.
+        const { ui_template: _template, ...saved } = stored ?? {};
+        if (Object.keys(saved).length > 0) {
           const preset = saved.preset && PRESETS[saved.preset];
           setTheme({ ...(preset ?? DEFAULT_THEME), ...saved, preset: (saved.preset ?? null) } as Theme);
         }
