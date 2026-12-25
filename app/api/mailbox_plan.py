@@ -9,7 +9,7 @@ save (app/services/rbac.py).
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
@@ -27,7 +27,9 @@ from app.services.custom_smtp_service import MAX_ACCOUNTS
 router = APIRouter(prefix="/mailbox-plan", tags=["mailbox-plan"])
 
 _DOMAIN = r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
-_COUNT = Query(default=0, ge=0, le=MAX_ACCOUNTS)
+#: A type, not a shared default: FastAPI writes the parameter's name into a
+#: shared Query object, so every count was read from the first one's name.
+_Count = Annotated[int, Query(ge=0, le=MAX_ACCOUNTS)]
 
 
 class MailboxIn(BaseModel):
@@ -67,9 +69,9 @@ def get_mailbox_plan(db: Session = Depends(get_db),
 
 
 @router.get("/quote")
-def quote_mailbox_plan(existing: int = _COUNT, local: int = _COUNT, fresh: int = _COUNT,
-                       prewarmed_2_4: int = _COUNT,
-                       prewarmed_4_8: int = _COUNT, prewarmed_8: int = _COUNT,
+def quote_mailbox_plan(existing: _Count = 0, local: _Count = 0, fresh: _Count = 0,
+                       prewarmed_2_4: _Count = 0,
+                       prewarmed_4_8: _Count = 0, prewarmed_8: _Count = 0,
                        db: Session = Depends(get_db),
                        user: User = Depends(get_current_user)) -> dict:
     """`existing` counts only mailboxes that are not connected yet."""

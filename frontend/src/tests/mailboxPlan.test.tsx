@@ -79,7 +79,7 @@ describe("Mailboxes page", () => {
   it("shows prices, the warm-up truth and that nothing is charged", async () => {
     answer = { ...overview, saved: { mailboxes: [{ name: "Jane", kind: "fresh", email: null }], domain: null, saved_at: "" } };
     show(<MailboxesPage />);
-    await screen.findByText("$12 a month");
+    await screen.findByText("$9 a month");
     screen.getByText(/does not warm up a mailbox/i);
     screen.getByText(/saving charges nothing/i);
   });

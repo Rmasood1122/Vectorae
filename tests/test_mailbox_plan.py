@@ -56,7 +56,13 @@ class TestPrices:
         # A dollar less would not: the price is not padded either.
         assert cat.net_profit_cents(price - 100, cost) < target
 
-    def test_a_local_mailbox_is_quoted_by_the_route(self, client):
+    @pytest.mark.parametrize("kind", list(cat.KINDS))
+    def test_the_route_prices_each_kind_it_is_asked_for(self, client, kind):
+        body = client.get(f"/mailbox-plan/quote?{kind}=2").json()
+        assert body["monthly_price_cents"] == 2 * cat.monthly_price_cents(kind)
+        assert body["capacity_by_week"][-1] == 2 * cat.WARM_DAILY * svc.sending_days()
+
+    def test_the_route_adds_the_kinds_together(self, client):
         body = client.get("/mailbox-plan/quote?local=2&fresh=1").json()
         assert body["monthly_price_cents"] == 2 * 600 + 900
 
