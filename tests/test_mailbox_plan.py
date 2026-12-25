@@ -50,9 +50,15 @@ class TestPrices:
     def test_every_price_leaves_the_owners_their_profit(self, kind):
         price, cost = cat.monthly_price_cents(kind), cat.KINDS[kind]["cost_cents"]
         assert price % 100 == 0
-        assert cat.net_profit_cents(price, cost) >= cat.OWNER_PROFIT_CENTS
+        # The founder's figures: $1 on a local mailbox, $3 on Google or Microsoft.
+        target = 100 if kind == cat.LOCAL else 300
+        assert cat.net_profit_cents(price, cost) >= target
         # A dollar less would not: the price is not padded either.
-        assert cat.net_profit_cents(price - 100, cost) < cat.OWNER_PROFIT_CENTS
+        assert cat.net_profit_cents(price - 100, cost) < target
+
+    def test_a_local_mailbox_is_quoted_by_the_route(self, client):
+        body = client.get("/mailbox-plan/quote?local=2&fresh=1").json()
+        assert body["monthly_price_cents"] == 2 * 600 + 900
 
     def test_a_domain_never_loses_money(self):
         assert cat.net_profit_cents(cat.domain_price_cents(), cat.DOMAIN_COST_CENTS) >= 0
@@ -174,8 +180,8 @@ class TestEmails:
         by_to = {mail["to"]: mail for mail in mailbox}
         assert set(by_to) == {owner.email, "admin@example.com"}
         text = by_to[owner.email]["text"]
-        assert "Added: Ana Roy: Pre-warmed, 8 or more weeks" in text
-        assert "Removed: Tom Lee" in text and "$32 (was $24) a month" in text
+        assert "Added: Ana Roy: Pre-warmed Google or Microsoft, 8 or more weeks" in text
+        assert "Removed: Tom Lee" in text and "$27 (was $18) a month" in text
         assert "Nothing has been charged" in text
 
     def test_only_the_admin_sees_the_profit(self, db_session, owner, mailbox):

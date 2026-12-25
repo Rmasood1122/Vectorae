@@ -8,27 +8,30 @@ the owner and the administrators, and a person arranges the mailboxes.
 
 PRICE = (vendor cost + owners' profit + Stripe's fixed fee)
         / (1 - Stripe's percentage - sales commission), rounded UP to a dollar,
-so the owners keep at least OWNER_PROFIT_CENTS on every mailbox, every month,
+so the owners keep at least `profit_cents` on every mailbox, every month,
 before income tax. Rounding up means it is never less than the target.
 
 Vendor cost (read on the vendor's own page, 2026-12-25, inboxkit.com/pricing):
 fresh mailbox $3.00 a month; pre-warmed $6.00 (2-4 weeks of history), $7.00
-(4-8 weeks), $9.00 (8+ weeks); domain fee $15 for a .com. Re-check it before
-changing a price: these move.
+(4-8 weeks), $9.00 (8+ weeks); domain fee $15 for a .com. A local (private SMTP)
+mailbox: $3.00, Mailforge's list price as reported by third parties on
+2026-12-25, not read on its own page. Re-check before changing a price.
 """
 from __future__ import annotations
 
 from typing import Any
 
-#: FOUNDER PRICING DECISION TO CONFIRM: what the owners keep, together, per
-#: provisioned mailbox per month, before income tax. The only place it is set.
-OWNER_PROFIT_CENTS = 500
+#: Founder decision, 2026-12-25: what the owners keep, together, per provisioned
+#: mailbox per month, before income tax. $1 on a local mailbox (private SMTP
+#: hosting), $3 on a Google or Microsoft one. The only place it is set.
+LOCAL_PROFIT_CENTS = 100
+GOOGLE_MICROSOFT_PROFIT_CENTS = 300
 #: Stripe, US card: 2.9% + $0.30. Sales commission: 25% of what is charged.
 STRIPE_FIXED_CENTS = 30
 STRIPE_PER_MILLE = 29
 COMMISSION_PER_MILLE = 250
 
-EXISTING, FRESH = "existing", "fresh"
+EXISTING, LOCAL, FRESH = "existing", "local", "fresh"
 PREWARMED_2_4, PREWARMED_4_8, PREWARMED_8 = "prewarmed_2_4", "prewarmed_4_8", "prewarmed_8"
 
 #: One domain carries at most this many mailboxes; its fee is a yearly cost.
@@ -50,19 +53,28 @@ PLAN_MONTHLY_EMAILS = {"starter": 2400, "growth": 7200, "scale": 24000,
 
 KINDS: dict[str, dict[str, Any]] = {
     EXISTING: {"label": "A mailbox I already have", "cost_cents": 0,
+               "profit_cents": 0,
                "ramp": (WARM_DAILY,) * RAMP_WEEKS,
                "note": "Free. You connect it yourself. If it has never sent outreach, "
                        "treat it as new and warm it up first."},
-    FRESH: {"label": "New mailbox, not warmed", "cost_cents": 300, "ramp": _NEW_RAMP,
+    LOCAL: {"label": "New local mailbox, not warmed", "cost_cents": 300,
+            "profit_cents": LOCAL_PROFIT_CENTS, "ramp": _NEW_RAMP,
+            "note": "Private email hosting, not Google or Microsoft. Needs about 2 to 4 "
+                    "weeks of warm-up before full volume."},
+    FRESH: {"label": "New Google or Microsoft mailbox, not warmed", "cost_cents": 300,
+            "profit_cents": GOOGLE_MICROSOFT_PROFIT_CENTS, "ramp": _NEW_RAMP,
             "note": "Needs about 2 to 4 weeks of warm-up before full volume."},
-    PREWARMED_2_4: {"label": "Pre-warmed, 2 to 4 weeks of history", "cost_cents": 600,
-                    "ramp": _PREWARMED_RAMP,
+    PREWARMED_2_4: {"label": "Pre-warmed Google or Microsoft, 2 to 4 weeks of history",
+                    "cost_cents": 600,
+                    "profit_cents": GOOGLE_MICROSOFT_PROFIT_CENTS, "ramp": _PREWARMED_RAMP,
                     "note": "Can send in week 1, starting slowly."},
-    PREWARMED_4_8: {"label": "Pre-warmed, 4 to 8 weeks of history", "cost_cents": 700,
-                    "ramp": _PREWARMED_RAMP,
+    PREWARMED_4_8: {"label": "Pre-warmed Google or Microsoft, 4 to 8 weeks of history",
+                    "cost_cents": 700,
+                    "profit_cents": GOOGLE_MICROSOFT_PROFIT_CENTS, "ramp": _PREWARMED_RAMP,
                     "note": "Can send in week 1, starting slowly."},
-    PREWARMED_8: {"label": "Pre-warmed, 8 or more weeks of history", "cost_cents": 900,
-                  "ramp": _PREWARMED_RAMP,
+    PREWARMED_8: {"label": "Pre-warmed Google or Microsoft, 8 or more weeks of history",
+                  "cost_cents": 900,
+                  "profit_cents": GOOGLE_MICROSOFT_PROFIT_CENTS, "ramp": _PREWARMED_RAMP,
                   "note": "Can send in week 1, starting slowly."},
 }
 
@@ -76,8 +88,8 @@ def _charge(cost_cents: int, profit_cents: int) -> int:
 
 def monthly_price_cents(kind: str) -> int:
     """What the customer pays a month for one mailbox of `kind`."""
-    cost = KINDS[kind]["cost_cents"]
-    return _charge(cost, OWNER_PROFIT_CENTS) if cost else 0
+    spec = KINDS[kind]
+    return _charge(spec["cost_cents"], spec["profit_cents"]) if spec["cost_cents"] else 0
 
 
 def domain_price_cents() -> int:

@@ -32,7 +32,7 @@ _COUNT = Query(default=0, ge=0, le=MAX_ACCOUNTS)
 
 class MailboxIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    kind: Literal["existing", "fresh", "prewarmed_2_4", "prewarmed_4_8", "prewarmed_8"]
+    kind: Literal["existing", "local", "fresh", "prewarmed_2_4", "prewarmed_4_8", "prewarmed_8"]
     email: EmailStr | None = None
 
     @field_validator("name")
@@ -67,12 +67,14 @@ def get_mailbox_plan(db: Session = Depends(get_db),
 
 
 @router.get("/quote")
-def quote_mailbox_plan(existing: int = _COUNT, fresh: int = _COUNT, prewarmed_2_4: int = _COUNT,
+def quote_mailbox_plan(existing: int = _COUNT, local: int = _COUNT, fresh: int = _COUNT,
+                       prewarmed_2_4: int = _COUNT,
                        prewarmed_4_8: int = _COUNT, prewarmed_8: int = _COUNT,
                        db: Session = Depends(get_db),
                        user: User = Depends(get_current_user)) -> dict:
     """`existing` counts only mailboxes that are not connected yet."""
-    counts = {cat.EXISTING: existing, cat.FRESH: fresh, cat.PREWARMED_2_4: prewarmed_2_4,
+    counts = {cat.EXISTING: existing, cat.LOCAL: local, cat.FRESH: fresh,
+              cat.PREWARMED_2_4: prewarmed_2_4,
               cat.PREWARMED_4_8: prewarmed_4_8, cat.PREWARMED_8: prewarmed_8}
     return svc.quote(getattr(user.plan, "value", user.plan) or "free", counts,
                      svc.connected_mailboxes(db, user.id))

@@ -3,7 +3,7 @@
 import { apiClient } from "./client";
 
 export type MailboxKind =
-  | "existing" | "fresh" | "prewarmed_2_4" | "prewarmed_4_8" | "prewarmed_8";
+  | "existing" | "local" | "fresh" | "prewarmed_2_4" | "prewarmed_4_8" | "prewarmed_8";
 
 export interface PlannedMailbox {
   name: string;

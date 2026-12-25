@@ -22,7 +22,7 @@ import { countKinds } from "@/lib/api/mailboxPlan";
 
 const quote = {
   capacity_by_week: [25, 50, 75, 100, 125], weekly_emails: 125, limited_by_plan: false,
-  replaces_connected: false, monthly_price_cents: 1200, domains: 1, domain_price_cents: 2200,
+  replaces_connected: false, monthly_price_cents: 900, domains: 1, domain_price_cents: 2200,
 };
 const overview = {
   plan: { name: "Starter", can_send_email: true, weekly_emails: 560, recommended_mailboxes: 5,
@@ -31,8 +31,8 @@ const overview = {
   domain_price_cents: 2200, saved: null, connected: [], quote,
   options: [
     { kind: "existing", label: "A mailbox I already have", note: "Free.", monthly_price_cents: 0 },
-    { kind: "fresh", label: "New mailbox, not warmed", note: "Needs warm-up.", monthly_price_cents: 1200 },
-    { kind: "prewarmed_8", label: "Pre-warmed", note: "Starts slowly.", monthly_price_cents: 2000 },
+    { kind: "fresh", label: "New mailbox, not warmed", note: "Needs warm-up.", monthly_price_cents: 900 },
+    { kind: "prewarmed_8", label: "Pre-warmed", note: "Starts slowly.", monthly_price_cents: 1800 },
   ],
 };
 let answer: unknown = overview;

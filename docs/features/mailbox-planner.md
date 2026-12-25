@@ -48,20 +48,26 @@ advice: 5, 10, 15, 20, 25 a day for a new mailbox (the ramp the code had until
     price = (vendor cost + owners' profit + $0.30) / (1 - 2.9% - 25%), rounded up to $1
 
 25% is the sales commission on what is charged, 2.9% + $0.30 is Stripe. The
-owners' profit is **$5 per mailbox per month, together, before income tax**
-(`OWNER_PROFIT_CENTS`). **This is an assumption for the founders to confirm.**
+owners' profit is a founder decision of 2026-12-25, together and before income
+tax: **$1 a month on a local mailbox** (`LOCAL_PROFIT_CENTS`) and **$3 on a
+Google or Microsoft one** (`GOOGLE_MICROSOFT_PROFIT_CENTS`). "Local" is read as
+private SMTP hosting, not Google or Microsoft.
 
 | Option | Vendor cost | Price a month | Owners keep |
 |---|---|---|---|
 | Existing mailbox | none | free | none |
-| New, not warmed | $3.00 | $12 | $5.35 |
-| Pre-warmed 2 to 4 weeks | $6.00 | $16 | $5.23 |
-| Pre-warmed 4 to 8 weeks | $7.00 | $18 | $5.67 |
-| Pre-warmed 8+ weeks | $9.00 | $20 | $5.12 |
+| New local, not warmed | $3.00 | $6 | $1.02 |
+| New Google or Microsoft, not warmed | $3.00 | $9 | $3.18 |
+| Pre-warmed 2 to 4 weeks | $6.00 | $13 | $3.07 |
+| Pre-warmed 4 to 8 weeks | $7.00 | $15 | $3.51 |
+| Pre-warmed 8+ weeks | $9.00 | $18 | $3.67 |
 | Domain, per 3 mailboxes | $15.00 | $22 a year | $0.56 |
 
-Vendor costs were read on <https://www.inboxkit.com/pricing> on 2026-12-25.
-They are one vendor's list prices, not a contract. The customer sees the price
+Google and Microsoft costs were read on <https://www.inboxkit.com/pricing> on
+2026-12-25. The local cost is Mailforge's list price as third parties report it
+(<https://woodpecker.co/blog/mailforge-pricing/>), with a 10-mailbox minimum;
+it was not read on Mailforge's own page. These are list prices, not contracts.
+No price was found for a pre-warmed local mailbox, so none is offered. The customer sees the price
 only; cost and profit appear in the administrators' email.
 
 ## Names
