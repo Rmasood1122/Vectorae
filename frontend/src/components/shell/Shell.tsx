@@ -23,6 +23,9 @@ import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import { hardNavigate } from "@/lib/hardNavigate";
 import { SESSION_ENDED_EVENT } from "@/lib/sessionEvents";
 import { planGateRedirect } from "@/lib/post-login";
+import { TemplateShell } from "@/components/templates/TemplateShell";
+import { syncUiTemplate } from "@/lib/uiTemplate";
+import { useUiTemplate } from "@/lib/useUiTemplate";
 
 /** Responsive app shell: collapsible sidebar on >=md, bottom-tab bar on
  *  mobile (the M7 Capacitor wrapper ships THIS layout). Also the protected
@@ -81,6 +84,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [ready, setReady] = useState(false);
+  // Settings > Appearance: this browser's copy at once, then the account's.
+  const template = useUiTemplate();
+  useEffect(() => { if (ready) void syncUiTemplate(); }, [ready]);
   // The sidebar exists in two layouts. "rail" is always icons only; "sidebar"
   // follows the existing collapse toggle.
   const hasSidebar = layout === "sidebar" || layout === "rail";
@@ -193,6 +199,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
   };
 
   if (!ready) return null;
+
+  if (template !== "classic") {
+    return (
+      <TemplateShell template={template} nav={nav} mark={mark} onSignOut={signOut}>
+        {children}
+      </TemplateShell>
+    );
+  }
 
   return (
     <div className="flex min-h-dvh">

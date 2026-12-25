@@ -1,3 +1,4 @@
+import "./templates.css";
 import { Shell } from "@/components/shell/Shell";
 // useToast() (components/ui/toast.tsx) is a no-op unless a <ToastProvider>
 // is mounted above it -- nothing here did, so every error/success toast

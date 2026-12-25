@@ -66,7 +66,7 @@ The AI phone channel ("phone") is also switched off for the whole deployment by 
 
 ## How much do the plans cost?
 
-Prices are in US dollars. Each plan has a fixed monthly price.
+Prices are in US dollars. Each plan has a fixed monthly price, except Growth, whose price depends on how many cold callers you choose.
 
 **Monthly subscription** (marked Recommended on the Pricing page):
 
@@ -81,12 +81,13 @@ Enterprise is no longer sold to new accounts. Accounts already on Enterprise kee
 
 There is no free trial: a monthly plan is charged when you subscribe.
 
-**Annual subscription** (only where your deployment offers it; it is switched off by default): the same four tiers, paid once a year at the price of 10 months, so two months are free:
+**Annual subscription** (only where your deployment offers it; it is switched off by default): Starter, Scale and Leads Only, paid once a year at the price of 10 months, so two months are free:
 
-- Starter: $4,790 per year
-- Growth: $7,490 per year
+- Starter: $6,090 per year
 - Scale: $17,990 per year
 - Leads Only: $4,590 per year
+
+Growth has no annual price. It is sold monthly only.
 
 An annual plan has exactly the same limits as the monthly plan of the same tier, and is charged when you subscribe, like a monthly plan. It renews automatically every year at the same price until you cancel.
 

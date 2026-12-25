@@ -14,6 +14,10 @@ export async function saveTheme(theme: Theme): Promise<Theme> {
   return data.theme;
 }
 
+/** The interface template, saved on its own so it never touches the colors. */
+export const saveUiTemplate = (template: string) =>
+  api<{ template: string }>("/me/theme/template", { method: "PUT", body: { template } });
+
 export async function uploadBackground(file: File): Promise<string> {
   const formData = new FormData();
   formData.append("file", file);
