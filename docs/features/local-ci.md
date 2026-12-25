@@ -34,7 +34,7 @@ check only when all of these hold:
 
 | Condition | Why |
 |---|---|
-| GitHub failed the job with `runner_id: 0` and no steps | it never started; a job that ran and failed is never outvoted |
+| GitHub failed the job with `runner_id: 0` and no steps | it never started; a job that ran and failed, in any attempt, is never outvoted |
 | the record is for the PR's head commit | code pushed after the run is not covered |
 | the record is for the current `master` commit | a moved `master` can break a passing branch |
 | the job's local result is `success` | |

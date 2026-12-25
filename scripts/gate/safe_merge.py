@@ -236,8 +236,16 @@ def evaluate(api: GitHubApi, repo: str, number: int, required: list[str],
     unstarted: set[str] = set()
     local_ok: set[str] = set()
     if local_record is not None:
+        # Every attempt, not only the latest: a re-run that never started must
+        # not hide an earlier attempt that ran and failed.
+        history = api.get(f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100&filter=all")
+        if history.get("total_count", 0) > len(history.get("check_runs", [])):
+            raise GitHubError("more than 100 check runs on this commit; cannot read them all")
+        started = {run["name"] for run in history.get("check_runs", [])
+                   if not never_started(api, repo, run)}
         unstarted = {name for name, name_runs in by_name.items()
-                     if all(never_started(api, repo, run) for run in name_runs)}
+                     if name not in started
+                     and all(never_started(api, repo, run) for run in name_runs)}
         master_sha = api.get(f"repos/{repo}/commits/{BASE_BRANCH}")["sha"]
         local_ok = local_successes(local_record(head_sha), head_sha, master_sha)
 

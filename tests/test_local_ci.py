@@ -67,6 +67,10 @@ class FakeApi:
         self.world, self.puts = world, []
 
     def get(self, path: str):
+        latest = path.removesuffix("&filter=all")
+        if path != latest and path not in self.world:  # no re-runs: both lists agree
+            runs = self.world[latest]["check_runs"]
+            return {"total_count": len(runs), "check_runs": copy.deepcopy(runs)}
         return copy.deepcopy(self.world[path])
 
     def put(self, path: str, fields: dict):
@@ -114,6 +118,26 @@ def test_one_real_failure_among_unstarted_duplicates_is_refused():
     runs.append({**runs[0], "id": 99})
     world[f"repos/{REPO}/actions/jobs/99"] = {"runner_id": 3, "steps": [{"name": "x"}]}
     assert _merge(world, _record(), "--local-ci") == (1, [])
+
+
+def _history(world: dict, runs: list, total: int) -> None:
+    world[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100&filter=all"] = {
+        "total_count": total, "check_runs": runs}
+
+
+def test_an_unstarted_rerun_does_not_hide_an_earlier_real_failure():
+    world = _blocked_world()
+    runs = world[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"]["check_runs"]
+    _history(world, [*runs, {**runs[0], "id": 99}], len(runs) + 1)
+    world[f"repos/{REPO}/actions/jobs/99"] = {"runner_id": 3, "steps": [{"name": "Gate"}]}
+    assert _merge(world, _record(), "--local-ci") == (1, [])
+
+
+def test_a_history_too_long_to_read_is_an_error():
+    world = _blocked_world()
+    runs = world[f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"]["check_runs"]
+    _history(world, runs, 101)
+    assert _merge(world, _record(), "--local-ci") == (2, [])
 
 
 @pytest.mark.parametrize("record", [
