@@ -752,6 +752,14 @@ def queued_jobs(monkeypatch):
     monkeypatch.setattr("app.workers.notification_tasks.enqueue_onboarding_email",
                         _onboarding_email)
 
+    jobs["mail"] = []
+
+    def _mail(task, *args, countdown=0):
+        jobs["mail"].append((task.name.rsplit(".", 1)[-1], args))
+        return True
+
+    monkeypatch.setattr("app.workers.notification_tasks.enqueue_mail", _mail)
+
     jobs["intel"] = []
 
     def _intel(task, *args):
