@@ -413,6 +413,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/me/theme` | user | `app.api.auth` | `get_theme` |
 | PUT | `/me/theme` | user | `app.api.auth` | `put_theme` |
 | POST | `/me/theme/background` | user | `app.api.auth` | `upload_background` |
+| PUT | `/me/theme/template` | user | `app.api.auth` | `put_ui_template` |
 | DELETE | `/me/voice-clone` | user | `app.api.voice_twin` | `revoke` |
 | GET | `/me/voice-clone` | user | `app.api.voice_twin` | `get_voice_clone` |
 | POST | `/me/voice-clone/consent` | user | `app.api.voice_twin` | `consent` |
