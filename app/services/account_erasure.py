@@ -180,6 +180,7 @@ DELETED: frozenset[str] = frozenset({
     # when account_export began exporting it.
     "custom_smtp_accounts",
     "mailbox_plan_changes",
+    "product_update_deliveries",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
     # Run Pipeline v2: the run records and the dated evidence recorded about
     # each prospect (docs/features/run-pipeline-v2-orchestrator.md,

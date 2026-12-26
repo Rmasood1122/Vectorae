@@ -376,6 +376,9 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # Apollo has been removed (open sources only). Hunter is the only email
     # verification provider. The system now uses dataset for sourcing and Hunter
     # for email verification only.
+    # docs/features/product-updates.md
+    "feedback_email_enabled": (True, "Ask every account for feedback once, by email, "
+                               "one month after its address was verified."),
     "waterfall_enrichment_enabled": (True, "Find each lead's email through "
                                      "Hunter for verification. Apollo has been "
                                      "removed — the system now uses open sources "

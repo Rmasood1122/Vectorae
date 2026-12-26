@@ -44,6 +44,10 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | PUT | `/admin/integrations/{provider}` | admin | `app.api.admin_integrations` | `set_system_integration` |
 | POST | `/admin/playbook/recompute` | admin | `app.api.admin` | `recompute_playbook` |
 | GET | `/admin/playbook/scores` | admin | `app.api.admin` | `list_playbook_scores` |
+| GET | `/admin/product-updates` | admin | `app.api.product_updates` | `list_product_updates` |
+| POST | `/admin/product-updates` | admin | `app.api.product_updates` | `create_product_update` |
+| DELETE | `/admin/product-updates/{update_id}` | admin | `app.api.product_updates` | `delete_product_update` |
+| POST | `/admin/product-updates/{update_id}/publish` | admin | `app.api.product_updates` | `publish_product_update` |
 | GET | `/admin/quickstart/timing` | admin | `app.api.quickstart` | `quickstart_timing` |
 | POST | `/admin/rate-limits/reset/{user_id}` | admin | `app.api.admin` | `reset_rate_limits` |
 | GET | `/admin/rate-limits/{user_id}` | admin | `app.api.admin` | `get_rate_limits` |
@@ -489,6 +493,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/practice/sessions/{session_id}` | user | `app.api.practice` | `get_session` |
 | POST | `/practice/sessions/{session_id}/finish` | user | `app.api.practice` | `finish_session` |
 | POST | `/practice/sessions/{session_id}/reply` | user | `app.api.practice` | `post_reply` |
+| GET | `/product-mail/unsubscribe/{token}` | token | `app.api.product_updates` | `show_product_mail_opt_out` |
+| POST | `/product-mail/unsubscribe/{token}` | token | `app.api.product_updates` | `product_mail_opt_out` |
 | POST | `/products` | user | `app.api.products` | `create_product` |
 | GET | `/products/{product_id}` | user | `app.api.products` | `get_product` |
 | PUT | `/products/{product_id}/local-business` | user | `app.api.products` | `set_business_type` |

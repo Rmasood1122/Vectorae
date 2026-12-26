@@ -127,6 +127,8 @@ OWNERSHIP: dict[str, list[str]] = {
     "custom_smtp_accounts": ["user_id"],
     # docs/features/mailbox-planner.md: saved versions of the mailbox plan.
     "mailbox_plan_changes": ["user_id"],
+    # Which product updates this person was emailed (product-updates.md).
+    "product_update_deliveries": ["user_id"],
     "guardrail_exclusions": ["user_id"],
     "guardrail_library": ["user_id"],
     "integration_tokens": ["user_id"],
@@ -235,6 +237,7 @@ EXCLUDED: dict[str, str] = {
     "subject_line_patterns": "global aggregate, no owner",
     "suppression_list": "global do-not-contact list, no owner",
     "system_settings": "deployment configuration, no owner",
+    "product_updates": "announcements written by Vectorae, no owner",
     "tutorial_catalogue": "product content, no owner",
     "help_chunks": "help-center search index built from docs/help-center, no owner",
     "whatsapp_templates": "global, no owner column",

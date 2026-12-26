@@ -119,6 +119,7 @@ from app.api.voice_twin import router as voice_twin_router               # voice
 from app.api.oauth import router as oauth_router                         # connector OAuth 2.1 AS
 from app.api.agents import router as agents_router
 from app.api.mailbox_plan import router as mailbox_plan_router
+from app.api.product_updates import router as product_updates_router
 from app.api.smtp_accounts import router as smtp_accounts_router                       # Vectorae agents + master
 from app.api.pending import router as pending_router                                    # pending tab: user-only actions
 
@@ -403,6 +404,7 @@ app.include_router(agents_router)                # Vectorae agents: /agents, /ag
 app.include_router(smtp_accounts_router)         # /smtp-accounts — custom outbound email accounts
 app.include_router(pending_router)               # /pending — user-only action queue
 app.include_router(mailbox_plan_router)          # /mailbox-plan — how many mailboxes, at what price
+app.include_router(product_updates_router)       # /admin/product-updates, /product-mail/unsubscribe
 
 # Remote MCP server for the Claude / ChatGPT connector: the MCP path and its
 # RFC 9728 metadata (app/mcp/server.py). Plain routes, not a Mount, so the

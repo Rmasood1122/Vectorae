@@ -662,8 +662,8 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.notification_tasks.onboarding_email_catch_up",
         "schedule": _hourly(),
     },
-    # Mailbox-plan emails that were not sent (docs/features/mailbox-planner.md).
-    # Hourly, same burst.
+    # One-month feedback request, unsent mailbox-plan emails and undelivered
+    # product updates (docs/features/product-updates.md). Hourly, same burst.
     "product-mail-sweep": {
         "task": "app.workers.notification_tasks.product_mail_sweep",
         "schedule": _hourly(),

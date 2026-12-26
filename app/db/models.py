@@ -498,6 +498,15 @@ class User(TimestampMixin, Base):
     onboarding_email_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Migration 0147 (docs/features/product-updates.md): the once-only claim of
+    # the one-month feedback email, and when this person opted out of product
+    # news (feedback requests and product updates -- never service messages).
+    feedback_email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    product_mail_opt_out_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # Feature Group 2 (migration 0025): voice-matched messaging. The samples
     # are kept so the user can edit and re-run them; only the extracted
     # PROFILE ever reaches an outreach prompt (see style_profile.py).
@@ -7847,6 +7856,50 @@ class MailboxPlanChange(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
         server_default=func.now(), nullable=False
     )
+
+
+class ProductUpdate(TimestampMixin, Base):
+    """A "what changed in Vectorae" announcement (migration 0147,
+    docs/features/product-updates.md). Written by an administrator, a draft
+    until published, then emailed once to every user and administrator."""
+
+    __tablename__ = "product_updates"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    changed_on: Mapped[date] = mapped_column(Date, nullable=False)
+    what_changed: Mapped[str] = mapped_column(Text, nullable=False)
+    affects: Mapped[str] = mapped_column(Text, nullable=False)
+    better: Mapped[str] = mapped_column(Text, nullable=False)
+    weaker: Mapped[str] = mapped_column(Text, nullable=False)
+    vs_competitors: Mapped[str | None] = mapped_column(Text, nullable=True)
+    competitor_source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+
+
+class ProductUpdateDelivery(Base):
+    """One recipient of one ProductUpdate. The unique pair is what makes a
+    second worker, a retry or the hourly sweep unable to mail anyone twice."""
+
+    __tablename__ = "product_update_deliveries"
+    __table_args__ = (
+        UniqueConstraint("update_id", "user_id", name="uq_product_update_delivery"),
+        Index("ix_product_update_deliveries_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    # product_updates.id. No foreign key: only a draft can be deleted, and a
+    # draft has no deliveries, so there is nothing for one to protect.
+    update_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=1, server_default="1",
+                                          nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new

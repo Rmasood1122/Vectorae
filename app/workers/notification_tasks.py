@@ -144,16 +144,31 @@ def mailbox_plan_mail(change_id: str) -> dict:
     return _with_session(lambda db: mailbox_plan.notify(db, change_id))
 
 
+@celery_app.task(name="app.workers.notification_tasks.product_update_mail")
+def product_update_mail() -> dict:
+    """One batch of published product updates; queues the next batch while
+    there is one, a minute apart, so other jobs run in between."""
+    from app.services import product_updates  # noqa: PLC0415
+
+    result = _with_session(product_updates.deliver)
+    if result["more"] and result["sent"]:
+        enqueue_mail(product_update_mail, countdown=60)
+    return result
+
+
 @celery_app.task(name="app.workers.notification_tasks.product_mail_sweep")
 def product_mail_sweep() -> dict:
-    """Hourly (beat entry `product-mail-sweep`): plan emails never sent."""
-    from app.services import mailbox_plan  # noqa: PLC0415
+    """Hourly (beat entry `product-mail-sweep`): feedback requests that are
+    due, plan emails that were never sent, and undelivered product updates."""
+    from app.services import feedback_email, mailbox_plan  # noqa: PLC0415
 
-    return {"plans": _with_session(mailbox_plan.sweep)}
+    return {"feedback": _with_session(feedback_email.send_due),
+            "plans": _with_session(mailbox_plan.sweep),
+            "updates": product_update_mail()}
 
 
 def enqueue_mail(task, *args, countdown: int = 0) -> bool:
-    """Queue a task above. Never raises; tests monkeypatch.
+    """Queue one of the three tasks above. Never raises; tests monkeypatch.
     Broker down: the hourly sweep sends it."""
     try:
         task.apply_async(args=list(args), countdown=countdown, retry=False)
