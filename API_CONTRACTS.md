@@ -102,7 +102,7 @@ who signed in (`request.state.actor`).
 2. Every response carries `X-Request-ID` (echoed if the client sent one). Quote it in bug reports.
 3. A resource owned by another account returns **404**, never 403 (ERRORS.md §5).
 4. Error bodies follow `ERRORS.md` §1; branch on `error` / `detail.error` codes, never on text.
-5. Lists that report a total set `X-Total-Count` (exposed by CORS, `app/main.py:225`).
+5. Lists that report a total set `X-Total-Count` (exposed by CORS, `app/main.py` (expose_headers)).
 6. Timestamps are ISO 8601 UTC. IDs are UUIDs unless the path says otherwise.
 7. Compliance refusals are final for that request: 422 + `compliance_code` (ERRORS.md §4).
 

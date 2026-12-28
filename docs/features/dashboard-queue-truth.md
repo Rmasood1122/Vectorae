@@ -57,6 +57,25 @@ New campaign state `held` ("On hold"): every message left waits for a person.
 paused campaign `due_now` is now 0 and the messages are under `paused`; it used to count
 them as due although no round would try them.
 
+## 3. On the screen
+
+One component writes the words for both panels (`frontend/src/components/analytics/QueueFacts.tsx`):
+
+- **Next send:** the time, "Next try" and the next round when mail is due, or the reason.
+- **7 late, waiting since Dec 23** when mail is overdue. The diagnosis no longer says
+  "nothing is stopping outreach" while mail is late.
+- **Also waiting:** "Needs you" (held, with what to do) and "Moved to later, goes by itself"
+  (put off), each reason with its count.
+
+The first home template's line for a campaign says the same. Checked in Chromium with
+made-up answers in all nine interface templates, at 1280 and 375 pixels wide: no page
+scrolls sideways and no script error.
+
+## 4. The notice
+
+`app/services/queue_overdue.py`, every hour from the scheduler: when an account has overdue
+mail, its owner gets one notice in the app and in Slack, at most one in 24 hours.
+
 ## 5. Memory
 
 The API has 512 MB and runs at about 430 MB. Peak Python memory of one call, on 2,500

@@ -38,3 +38,7 @@ All are for the signed-in account (in a workspace, its owner). Another account's
 answers 404 `interrupted_send_not_found`, the same as one that does not exist. A second
 answer, or an email that is being sent right now, is 409 `interrupted_send_not_open` with
 the reason. A viewer can read the list and not answer.
+
+A refusal stays in the dialog, in the server's words. After an answer the list is read
+again. The page is in the classic menu and in the "Results" group of the eight other
+templates.

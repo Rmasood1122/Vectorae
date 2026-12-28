@@ -10,7 +10,7 @@ import {
   Inbox,
   KanbanSquare,
   LayoutGrid,
-  Mails,
+  MailQuestion, Mails,
   Megaphone,
   Network,
   Route,
@@ -68,6 +68,9 @@ export const NAV: NavItem[] = [
   // Every bounce, unsent email, dropped lead and unsubscribe, with the reason
   // (app/services/why_report.py). After Analytics: that says how many, this why.
   { href: "/why", label: "Why", icon: CircleHelp, hint: "What failed, and the reason" },
+  // Emails whose sending broke off: the owner says whether each one went out
+  // (docs/features/interrupted-emails.md).
+  { href: "/interrupted", label: "Interrupted", icon: MailQuestion, hint: "Did these emails go out?" },
   // Private LinkedIn network (Growth+ and Pay per meeting). The page itself explains the upgrade.
   { href: "/network", label: "Network", icon: Network },
   // Feature 2. Sits before Settings, not after: Settings is the conventional

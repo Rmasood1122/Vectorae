@@ -32,7 +32,7 @@ export function DeliveryMetrics({ metrics, days }: { metrics: OverviewMetrics; d
         <StatTile label="Click rate" value={ratePct(metrics.click_rate)}
                   sub="clicks ÷ messages sent" />
         <StatTile label="Overdue" value={formatCount(metrics.overdue_scheduled)}
-                  sub="scheduled, past their time, not sent" />
+                  sub="due, and missed by more than two sending rounds" />
         <StatTile label="Awaiting review" value={formatCount(metrics.awaiting_review)}
                   sub="held for a person to approve" />
         <StatTile label="Dropped leads" value={formatCount(metrics.dropped_leads)}

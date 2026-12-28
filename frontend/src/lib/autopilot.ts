@@ -5,6 +5,8 @@
 
 /** "email": Autopilot runs on email only, never LinkedIn or WhatsApp.
  *  "all": email, LinkedIn and WhatsApp as each becomes ready. */
+import type { QueueFields } from "@/lib/sendQueue";
+
 export type ChannelMode = "all" | "email";
 
 export const CHANNEL_MODE_LABELS: Record<ChannelMode, string> = {
@@ -97,12 +99,11 @@ export interface DiagnosticReason {
   blocking: boolean;
 }
 
-export interface DiagnosticChannel {
+export interface DiagnosticChannel extends QueueFields {
   channel: string;
   label: string;
   sending: boolean;
   scheduled: number;
-  next_send_at: string | null;
   reasons: DiagnosticReason[];
 }
 
@@ -215,7 +216,11 @@ export function timezoneNote(tz: SendTimeView["timezones"]): string | null {
 }
 
 export function diagnosticsHeadline(d: Diagnostics): string {
-  if (d.sending) return "Sending is set up. Nothing is stopping outreach right now.";
+  if (d.sending) {
+    const late = d.channels.reduce((sum, c) => sum + (c.overdue ?? 0), 0);
+    if (late) return `Sending is set up, but ${late === 1 ? "1 message is" : `${late} messages are`} late.`;
+    return "Sending is set up. Nothing is stopping outreach right now.";
+  }
   const n = blockingCount(d);
   return n === 1 ? "1 thing is stopping sends." : `${n} things are stopping sends.`;
 }
