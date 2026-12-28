@@ -65,7 +65,8 @@ from app.services import anthropic_client, send_health, usage_meter
 logger = get_logger("services.send_health_rca")
 
 # --- literals mirrored from the send path (asserted equal in the tests) ------
-HOLD_PREFIXES: tuple[str, ...] = ("bounce_shield: ", "champion_tracker: ", "plan_limit: ")
+HOLD_PREFIXES: tuple[str, ...] = ("bounce_shield: ", "champion_tracker: ", "plan_limit: ",
+                                  "send_retries: ")
 DAILY_CAP_PREFIX = "daily sending limit: "
 NO_SENDER_PREFIX = "no sending account: "
 SENDER_AUTH_PREFIX = "sender not authenticated: "

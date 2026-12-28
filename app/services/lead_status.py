@@ -83,6 +83,9 @@ def has_named_role(lead: Lead) -> bool:
 #: records our own decision not to act on it.
 STATUS_HOLD = "status_hold"
 NO_NAMED_ROLE = "no_named_role"
+#: The email address, or the company's domain, is on another country's suffix
+#: than the lead (or than the strategy's locations, when the lead has none).
+OTHER_COUNTRY = "other_country"
 #: The lead has a phone number and no email address, and the find-emails
 #: stage kept it for the daily call sheet instead of dropping it
 #: (docs/features/call-only-leads.md). Written by
@@ -103,20 +106,38 @@ def is_call_only(lead: Lead) -> bool:
             and (lead.enrichment_json or {}).get(STATUS_HOLD) == CALL_ONLY)
 
 
-def hold_reason(raw: LeadStatus, gated: LeadStatus) -> str | None:
+def hold_reason(raw: LeadStatus, gated: LeadStatus, lead: Lead | None = None) -> str | None:
     """Why `gated` differs from the verifier's `raw` verdict, or None."""
-    return NO_NAMED_ROLE if gated is not raw else None
+    if gated is raw:
+        return None
+    return OTHER_COUNTRY if lead is not None and has_named_role(lead) else NO_NAMED_ROLE
+
+
+def in_another_country(lead: Lead) -> bool:
+    """Whether the lead's address is on another country's suffix
+    (domain_lookup.other_country). The strategy's locations are read through
+    the lead's own session; a lead outside one is judged on its own country."""
+    from sqlalchemy.orm import object_session  # noqa: PLC0415
+
+    from app.services import domain_lookup  # noqa: PLC0415
+
+    session = object_session(lead) if isinstance(lead, Lead) else None
+    if session is None:
+        return isinstance(lead, Lead) and domain_lookup.other_country(lead, None) is not None
+    with session.no_autoflush:
+        return domain_lookup.other_country(
+            lead, domain_lookup.countries_for_lead(session, lead)) is not None
 
 
 def with_hold(enrichment: dict | None, raw: LeadStatus,
-              gated: LeadStatus) -> dict:
+              gated: LeadStatus, lead: Lead | None = None) -> dict:
     """`enrichment` with STATUS_HOLD set when the gate held this lead.
 
     Cleared when it did not, so a lead that later gains a title and
     re-verifies does not keep a stale hold.
     """
     data = {**(enrichment or {})}
-    reason = hold_reason(raw, gated)
+    reason = hold_reason(raw, gated, lead)
     if reason is None:
         data.pop(STATUS_HOLD, None)
     else:
@@ -162,7 +183,8 @@ def bulk_import_manual_verify_allowed(lead: Lead, target: LeadStatus) -> bool:
 
 
 def gate_automatic_verification(status: LeadStatus, lead: Lead) -> LeadStatus:
-    """Hold an automatic VERIFIED at FLAGGED when the lead has no named role.
+    """Hold an automatic VERIFIED at FLAGGED when the lead has no named role,
+    or when its address belongs to another country than the lead.
 
     Applied by EVERY path that promotes a lead without a person looking --
     the legacy verify stage, the F01 waterfall verify stage and the champion
@@ -175,7 +197,8 @@ def gate_automatic_verification(status: LeadStatus, lead: Lead) -> LeadStatus:
     deliberately NOT gated: a person deciding to contact a lead is the
     intended escape hatch.
     """
-    if status is LeadStatus.VERIFIED and not has_named_role(lead):
+    if status is LeadStatus.VERIFIED and (not has_named_role(lead)
+                                          or in_another_country(lead)):
         return LeadStatus.FLAGGED
     return status
 

@@ -226,6 +226,9 @@ _CATALOGUE: tuple[Reason, ...] = (
     Reason("send_retry", "The last attempt failed and will be tried again",
            "The mail service or the writing service did not accept the last attempt.",
            "Nothing to do unless it repeats. If it does, test the mailbox."),
+    Reason("send_gave_up", "Sending failed every time",
+           "The message was tried several times over a day and did not go out. It is on hold.",
+           "Test the mailbox, then send the message again."),
     Reason("send_unconfirmed", "We do not know if it arrived",
            "The mail service stopped answering during the send. It is not sent again, so "
            "nobody gets it twice.",
@@ -236,6 +239,9 @@ _CATALOGUE: tuple[Reason, ...] = (
            "Look in the mailbox's Sent folder."),
     Reason("recipient_refused", "The mail service refused the address",
            "Your mail service would not accept this recipient."),
+    Reason("bounced_before", "This address bounced before",
+           "An earlier email from your account to this address came back for good, so nothing "
+           "more is sent to it, from any strategy."),
     Reason("provider_refused", "The mail service refused to send it",
            "The service that sends for you turned this message down for good. What it said is "
            "shown with each item."),
@@ -290,6 +296,16 @@ _CATALOGUE: tuple[Reason, ...] = (
     Reason("check_unavailable", "A safety check could not run",
            "A check that must pass before sending could not be done, so the message was moved "
            "to later. It is tried again by itself."),
+    Reason("send_window", "Outside the sending hours",
+           "It came due outside the hours it may be sent in where this person is. It goes out "
+           "in the next sending hours."),
+    Reason("contact_gap", "Another sequence wrote to this person",
+           "A person is left alone for a few days before another sequence writes to them. The "
+           "message goes out after that."),
+    Reason("other_country", "The address is in another country",
+           "The email or website of this contact belongs to another country than the contact or "
+           "the strategy, so it is probably another company.",
+           "Remove the lead, or add the country to the strategy's locations if you want it."),
     Reason("no_send_window", "No allowed time to send",
            "Your sending rules leave no time of day when this message may go out.",
            "Widen the sending hours in the compliance rules."),
@@ -490,6 +506,7 @@ MESSAGE_RULES: tuple[Rule, ...] = (
     # the mailbox and the plan
     Rule("address_risky", prefixes=("bounce_shield: ",)),
     Rule("plan_limit", prefixes=("plan_limit: ",)),
+    Rule("send_gave_up", prefixes=("send_retries: ",)),
     Rule("no_mailbox", prefixes=("no sending account: ",)),
     Rule("mailbox_limit", prefixes=("daily sending limit: ",)),
     Rule("mailbox_pool_unavailable", prefixes=("sending deferred: ",)),
@@ -500,15 +517,20 @@ MESSAGE_RULES: tuple[Rule, ...] = (
     Rule("daily_approval", prefixes=("daily_send_approval: ",)),
     Rule("autopilot_hold", prefixes=("autopilot: ",)),
     Rule("no_send_window", prefixes=("no permitted send window",)),
+    Rule("send_window", prefixes=("send window: ",)),
+    Rule("contact_gap", prefixes=("contact gap: ",)),
+    Rule("lead_paused", prefixes=("paused for this person: ",)),
+    Rule("other_country", prefixes=("other country: ",)),
+    Rule("bounced_before", prefixes=("address bounced before: ",)),
     Rule("check_unavailable", contains=("-- deferred (fails closed)",)),
     Rule("spend_cap", prefixes=("AccountBudgetExceededError: ", "BudgetExceededError: ",
                                 "MonthlySpendCapReached: ")),
     # what the mail service said
     Rule("send_unconfirmed", contains=("did not confirm this send",)),
-    Rule("recipient_refused", exact=("recipient refused",)),
+    Rule("recipient_refused", prefixes=("recipient refused",)),
     Rule("send_retry", statuses=_SCHEDULED,
          prefixes=("smtp send failed: ", "[", "RateLimitExceeded: ", "OutcomeUnknown: "),
-         contains=("Error: ",)),
+         contains=("Error: ", "it is tried again later")),
     Rule("provider_refused", statuses=_FAILED, prefixes=("[",)),
     Rule("provider_refused", exact=("whatsapp delivery failed",)),
     Rule("needs_template", contains=("",), statuses=("needs_template",)),

@@ -972,7 +972,7 @@ def _verify_one_legacy(session: Session, batch: LeadBatch, lead: Lead,
     raw_status = result.lead_status
     lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
     lead.enrichment_json = {
-        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status, lead),
         "verification": {"status": result.status.value, "score": result.score},
     }
     # Part 1 Feature 10: the verifier's three verdicts are three different
@@ -1150,7 +1150,7 @@ def _verify_one_waterfall(session: Session, batch: LeadBatch, lead: Lead,
     raw_status = wf.LEAD_STATUS_FOR[verdict]
     lead.status = _lead_status.gate_automatic_verification(raw_status, lead)
     lead.enrichment_json = {
-        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status),
+        **_lead_status.with_hold(lead.enrichment_json, raw_status, lead.status, lead),
         # The legacy key, still read by older consumers.
         "verification": {"status": record.get("legacy_status") or verdict,
                          "score": record.get("score")},

@@ -994,7 +994,7 @@ def _find_new_email(db: Session, owner, new: Lead, old: Lead, person: Person, ve
         raw_status = wf.LEAD_STATUS_FOR[result.verdict]
         new.status = _lead_status.gate_automatic_verification(raw_status, new)
         new.enrichment_json = _lead_status.with_hold(
-            new.enrichment_json, raw_status, new.status)
+            new.enrichment_json, raw_status, new.status, new)
         provenance.record_email_verification(
             db, new, wf.PROVENANCE_STATUS_FOR[result.verdict],
             result.verified.score if result.verified else None, commit=False)

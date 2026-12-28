@@ -218,6 +218,9 @@ _HELD_ADVICE: dict[str, str] = {
     send_holds.PLAN_LIMIT_PREFIX:
         "The current plan does not cover this channel or step. It is released when "
         "the plan covers it again.",
+    send_holds.SEND_RETRIES_PREFIX:
+        "It failed every time it was tried and did not go out. Check the mailbox, then "
+        "send it again.",
 }
 
 # --- held_message: mail waiting because the account has NO sender -----------

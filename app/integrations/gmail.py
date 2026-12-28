@@ -18,26 +18,26 @@ import email
 import logging
 import re
 import uuid
-from email.message import EmailMessage
+from dataclasses import dataclass, replace
+from email.message import EmailMessage, Message as ParsedMessage
 from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db.models import ChannelType, GmailAccount, Lead, Message, Product, Strategy, User
 from app.integrations.outreach_base import (
-    InboundMessage,
-    OutboundMessage,
-    OutreachChannel,
-    SendResult,
-    register_channel,
+    InboundMessage, OutboundMessage, OutreachChannel, SendResult, register_channel,
 )
 from app.core.mime_policy import OUTBOUND_POLICY
-from app.integrations.plumbing import BaseHttpAdapter, ExternalAPIError, OutcomeUnknown
+from app.integrations.plumbing import (
+    BaseHttpAdapter, CircuitOpenError, ExternalAPIError, OutcomeUnknown,
+)
 from app.services import crypto
 
 logger = logging.getLogger(__name__)
@@ -75,7 +75,6 @@ _GMAIL_RETRY_LATER_REASONS = {"rateLimitExceeded", "userRateLimitExceeded",
                               "dailyLimitExceeded"}
 # users.messages.list: maxResults up to 500; pages followed per poll.
 _INBOX_PAGE_SIZE = 100
-_INBOX_PAGES_MAX = 10
 # Prospect addresses per `{from:a from:b ...}` search (Gmail's OR group).
 _FROM_CHUNK = 25
 _PLAIN_ADDRESS = re.compile(r"^[^\s\"'(){}<>,;:\[\]]+@[^\s\"'(){}<>,;:\[\]]+$")
@@ -285,6 +284,40 @@ def build_mime(from_address: str | None, message: OutboundMessage) -> EmailMessa
     return mime
 
 
+@dataclass
+class UnreadMessage:
+    """A listed message Gmail did not hand over. The poll keeps its window open
+    for it instead of passing it."""
+
+    provider_message_id: str
+    error_type: str
+
+
+def _as_message(part: dict) -> ParsedMessage:
+    """One part of Gmail's JSON as the object every other channel is read from,
+    so that "which text is the reply" and "what does this notice say" are
+    decided once (app/services/smtp_inbox.py, delivery_status.py)."""
+    msg = ParsedMessage()
+    for item in part.get("headers") or []:
+        if item.get("name", "").lower() not in ("content-type", "content-transfer-encoding"):
+            msg[item.get("name", "")] = item.get("value", "")
+    kind = part.get("mimeType") or "text/plain"
+    children = part.get("parts") or []
+    if any(c.get("mimeType") == "message/delivery-status" for c in children):
+        kind += "; report-type=delivery-status"
+    # Gmail has already undone the transfer encoding; the text is UTF-8.
+    msg["Content-Type"] = f"{kind}; charset=utf-8" if kind.startswith("text/") else kind
+    if part.get("filename"):
+        msg.add_header("Content-Disposition", "attachment", filename=part["filename"])
+    if children or kind.startswith("multipart/"):
+        msg.set_payload([_as_message(child) for child in children])
+        return msg
+    data = ((part.get("body") or {}).get("data") or "").rstrip("=")
+    msg["Content-Transfer-Encoding"] = "base64"
+    msg.set_payload(data.replace("-", "+").replace("_", "/") + "=" * (-len(data) % 4))
+    return msg
+
+
 @register_channel
 class GmailChannel(BaseHttpAdapter, OutreachChannel):
     channel = "email"
@@ -381,15 +414,29 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
 
     # ---- inbound ----------------------------------------------------------
     def fetch_replies(self, since: datetime | None = None) -> list[InboundMessage]:
-        """New inbound messages for this mailbox. Uses a Gmail search query
-        window; message payloads are fetched individually and parsed
-        tolerantly. users.messages.list returns ids only (paged by
-        nextPageToken); users.messages.get fetches each one.
+        """Every new inbound message for this mailbox (see iter_replies). One
+        that cannot be read is an error here."""
+        found = []
+        for msg in self.iter_replies(since=since):
+            if isinstance(msg, UnreadMessage):
+                raise ExternalAPIError(self.provider, "/users/me/messages",
+                                       "a message could not be read")
+            found.append(msg)
+        return found
+
+    def iter_replies(self, since: datetime | None = None):
+        """New inbound messages, one by one, so that what was read is handled
+        before the next is fetched. A message Gmail will not hand over comes as
+        an UnreadMessage and the rest still follows; one deleted since it was
+        listed is left out. Raises when the mailbox itself cannot be read.
+
+        Uses a Gmail search query window; message payloads are fetched
+        individually and parsed tolerantly. users.messages.list returns ids only
+        (paged by nextPageToken); users.messages.get fetches each one.
 
         `after:<epoch seconds>` is not in Google's current search docs (they
         show dates such as after:2004/04/16) but is the exact cut-off this
-        poll needs: a date would re-read up to a day of mail, and replies
-        are not de-duplicated downstream.
+        poll needs: a date would re-read up to a day of mail.
 
         Only two kinds of message are fetched (the privacy policy, section
         3: "We do not read, store or use other email in your mailbox"):
@@ -400,10 +447,7 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
             (a reply written as a fresh message, e.g. "please stop") -- found
             by a Gmail search on `from:` those addresses, so Gmail filters
             and other senders' mail is never listed.
-        Other mail is never downloaded, stored or sent to a model. Threads
-        are matched by threadId: sent rows keep Gmail's threadId
-        (Message.thread_ref) but not their own Message-ID, so In-Reply-To /
-        References cannot be matched yet."""
+        Other mail is never downloaded, stored or sent to a model."""
         query = "in:inbox -from:me"
         if since is not None:
             query += f" after:{int(since.timestamp())}"
@@ -416,22 +460,56 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
             senders = " ".join(f"from:{a}" for a in addresses[i:i + _FROM_CHUNK])
             for stubs in self._listed(f"{query} {{{senders}}}"):
                 wanted += [s["id"] for s in stubs]
-        out: list[InboundMessage] = []
         for msg_id in dict.fromkeys(wanted):   # de-duplicated, order kept
-            data = self.call("GET", f"/users/me/messages/{msg_id}",
-                             params={"format": "full"})
-            out.append(self._parse_inbound(data))
-        return out
+            try:
+                found = self._read(msg_id)
+            except (CircuitOpenError, SoftTimeLimitExceeded):
+                raise
+            except Exception as exc:  # noqa: BLE001 -- this message, not the mailbox
+                status = getattr(exc, "status", None)
+                if status == 401:              # the sign-in
+                    raise
+                if status == 404:              # deleted since it was listed
+                    continue
+                found = UnreadMessage(msg_id, type(exc).__name__)
+            yield found
+
+    def _read(self, msg_id: str) -> InboundMessage:
+        """One message. A delivery notice is read a second time in its original
+        form: only that is certain to carry the server's own status, which
+        decides whether the lead is dropped."""
+        from app.services import delivery_status  # noqa: PLC0415
+
+        path = f"/users/me/messages/{msg_id}"
+        data = self.call("GET", path, params={"format": "full"})
+        found = self._parse_inbound(data)
+        if "bounce" not in found.raw:
+            return found
+        try:
+            wire = self.call("GET", path, params={"format": "raw"}).get("raw") or ""
+            original = email.message_from_bytes(base64.urlsafe_b64decode(wire + "==="))
+        except (ExternalAPIError, ValueError) as exc:
+            logger.warning("gmail notice read without its original form error=%s",
+                           type(exc).__name__)
+            return found
+        stated = delivery_status.read(original)
+        if delivery_status.decide(stated) is None:
+            return found
+        return replace(found, raw={**found.raw, "bounce": stated})
 
     def _listed(self, query: str):
-        """users.messages.list pages for `query`: lists of {id, threadId}."""
+        """users.messages.list pages for `query`: lists of {id, threadId}. Every
+        page: Gmail lists the newest first, so stopping early would lose the
+        mail that has waited longest."""
         params: dict = {"q": query, "maxResults": _INBOX_PAGE_SIZE}
-        for _ in range(_INBOX_PAGES_MAX):
+        seen: set[str] = set()
+        while True:
             listing = self.call("GET", "/users/me/messages", params=params)
             yield [s for s in listing.get("messages") or [] if s.get("id")]
             token = listing.get("nextPageToken")
-            if not token:
+            if not token or token in seen:
                 return
+            seen.add(token)
             params = {**params, "pageToken": token}
 
     def _owned_lead_ids(self):
@@ -475,27 +553,15 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
 
     @staticmethod
     def _parse_inbound(data: dict) -> InboundMessage:
+        from app.services import delivery_status, smtp_inbox  # noqa: PLC0415
+
         payload = data.get("payload") or {}
         headers = {h.get("name", "").lower(): h.get("value", "")
                    for h in payload.get("headers") or []}
-
-        def _decode(part: dict) -> str:
-            body = (part.get("body") or {}).get("data")
-            if not body:
-                return ""
-            try:
-                return base64.urlsafe_b64decode(body + "===").decode(errors="replace")
-            except Exception:
-                return ""
-
-        text = ""
-        if payload.get("mimeType", "").startswith("text/"):
-            text = _decode(payload)
-        for part in payload.get("parts") or []:
-            if part.get("mimeType") == "text/plain":
-                text = _decode(part) or text
-                break
-        if not text:
+        # The same readers as every other channel, on the same kind of object.
+        parsed = _as_message(payload)
+        text = smtp_inbox.body_text(parsed)
+        if not text.strip():
             text = data.get("snippet", "")
 
         _, from_addr = parseaddr(headers.get("from", ""))
@@ -508,6 +574,8 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
                 if headers.get(name)}
         if auto:
             raw["headers"] = auto
+        if smtp_inbox.is_delivery_notice(parsed):
+            raw["bounce"] = delivery_status.read(parsed)
         # gaps-sweep-2 #6: the reply's own Message-ID and References chain, so
         # an answer can set In-Reply-To / References and thread in the
         # prospect's client too (app/services/email_threading.py sanitises).
