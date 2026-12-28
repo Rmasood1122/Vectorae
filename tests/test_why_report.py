@@ -627,7 +627,10 @@ DYNAMIC_ERRORS = {
     ("app/workers/outreach_tasks.py", "first_touch_guard.error_text("),
     ("app/workers/outreach_tasks.py", "first_touch_guard.race_error_text("),
     ("app/workers/outreach_tasks.py", "result.error"),   # what the mail service said
-    ("app/workers/outreach_tasks.py", "f'{type(exc).__name__}: {exc}'"),
+    ("app/workers/outreach_tasks.py", "text"),            # "<exception>: ...", read as send_retry
+    ("app/workers/outreach_tasks.py", 'f"{text} -- the mail service '),   # send_unconfirmed
+    ("app/services/interrupted_sends.py", "f'{error} -- "),               # send_retry
+    ("app/workers/outreach_tasks.py", "wait.reason"),     # contact_gap.ERROR_PREFIX + why
     ("app/workers/outreach_tasks.py", "reason"),         # _fail, checked below
 }
 _MESSAGE_NAMES = {"message", "msg", "touch", "local"}

@@ -7,8 +7,8 @@ export type ThreadKind = "message" | "reply" | "call" | "booking" | "meeting" | 
  *  app/services/send_holds.py hold_of (guard prefixes, daily approval, the
  *  review queue). Never re-derived from `error` here. */
 export interface MessageHold {
-  kind: "bounce_shield" | "champion_tracker" | "plan_limit" | "daily_send_approval"
-    | "send_review" | string;
+  kind: "bounce_shield" | "champion_tracker" | "plan_limit" | "send_retries"
+    | "daily_send_approval" | "send_review" | string;
   label: string;
   reason: string;
 }
