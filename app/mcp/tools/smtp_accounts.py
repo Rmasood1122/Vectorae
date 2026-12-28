@@ -1,7 +1,15 @@
 """MCP connector tools for managing SMTP accounts and testing sends.
 
 The user may connect up to 50 custom SMTP mailboxes per workspace to send mail
-directly from their own infrastructure. These tools let them:
+directly from their own infrastructure. A mailbox belongs to exactly one
+workspace (its owner's `user_id`). Every tool takes `workspace_id` from
+list_workplaces and names the workspace it acted on; the workspace selected in
+a browser is never read (docs/features/smtp-tools-workspace.md).
+
+Without `workspace_id` a tool acts on the caller's PERSONAL workspace and says
+so. `add_smtp_account` is stricter: when the caller has more than one workspace
+it refuses and lists them, because that is the one call that would otherwise
+put a mailbox in the wrong place.
 
   list_smtp_accounts         every mailbox, paused and switched-off ones included
                              (never a removed one)
@@ -33,6 +41,7 @@ from app.mcp.context import tool_call
 from app.mcp.tools import iso, parse_id, read_only
 from app.mcp.tools.campaigns import audit, destructive, refused
 from app.services import custom_smtp_service as svc
+from app.services import workspaces
 from app.services.smtp_channel import SmtpChannel
 
 WRITE_TOOLS = frozenset({"add_smtp_account", "test_smtp_account",
@@ -49,6 +58,42 @@ DISPLAY_NAME_MAX_CHARS = 200
 
 TARGET = "smtp_account"
 
+WorkspaceId = Annotated[str | None, Field(
+    description="Workspace id from list_workplaces: the workspace the mailbox "
+                "belongs to. Omitted = your personal workspace, named in the "
+                "response. Never the workspace selected in a browser.")]
+
+
+def _workspace(call) -> dict[str, Any]:
+    """The workspace this call acts on, as every response reports it."""
+    ws = call.workspace or workspaces.personal_workspace(call.db, call.user)
+    return {"workspace_id": str(ws.id), "workspace_name": ws.name}
+
+
+def _where(call) -> dict[str, Any]:
+    """`_workspace` plus whether it was chosen by default."""
+    return {**_workspace(call), "workspace_defaulted": call.workspace is None}
+
+
+def _in(where: dict[str, Any]) -> str:
+    """" in <name>", for a summary line."""
+    note = (" (your personal workspace, used because no workspace_id was given)"
+            if where.get("workspace_defaulted") else "")
+    return f" in {where['workspace_name']!r}{note}"
+
+
+def _require_unambiguous(call) -> None:
+    """A new mailbox needs a named workspace when there is a choice."""
+    if call.workspace is not None:
+        return
+    mine = workspaces.memberships(call.db, call.user)
+    if len(mine) > 1:
+        options = "; ".join(f"{w['id']} = {w['name']!r} ({w['role']})" for w in mine)
+        raise refused(call, "add_smtp_account", HTTPException(status_code=422, detail=(
+            "You belong to more than one workspace, so workspace_id is required to "
+            f"add a mailbox. Nothing was added. Workspaces: {options}")),
+            target_type=TARGET, target_id=None)
+
 
 def _refusal(call, tool: str, exc: svc.SmtpServiceError, target_id, status: int):
     """Audit a service refusal; tool_call turns the result into a ToolError.
@@ -56,6 +101,10 @@ def _refusal(call, tool: str, exc: svc.SmtpServiceError, target_id, status: int)
     answer, whatever status the caller passed for "not found"."""
     if isinstance(exc, svc.SmtpAccountRemoved):
         error = HTTPException(status_code=409, detail=svc.removed_detail())
+    elif status == 404:
+        error = HTTPException(status_code=404, detail=(
+            f"{exc}{_in(_where(call))}. Pass the workspace_id the mailbox belongs "
+            "to; list_workplaces lists yours."))
     else:
         error = HTTPException(status_code=status, detail=str(exc))
     return refused(call, tool, error, target_type=TARGET, target_id=target_id)
@@ -66,12 +115,13 @@ def _usable(call, account_id):
     return svc.ensure_usable(svc.get_account_or_404(call.db, account_id, call.user.id))
 
 
-def _out(db, a) -> dict[str, Any]:
-    return {"id": str(a.id), "email_address": a.email_address,
+def _out(call, a, where: dict[str, Any]) -> dict[str, Any]:
+    return {"workspace_id": where["workspace_id"],
+            "workspace_name": where["workspace_name"], "id": str(a.id), "email_address": a.email_address,
             "display_name": a.display_name, "smtp_host": a.smtp_host,
             "smtp_port": a.smtp_port, "use_tls": a.use_tls,
             "daily_limit": a.daily_limit, "is_active": a.is_active,
-            "sends_today": svc.sends_today(db, a.id), "created_at": iso(a.created_at)}
+            "sends_today": svc.sends_today(call.db, a.id), "created_at": iso(a.created_at)}
 
 
 def register(server) -> None:
@@ -80,9 +130,12 @@ def register(server) -> None:
         name="list_smtp_accounts",
         title="List SMTP accounts",
         description=(
-            "Lists the custom SMTP mailboxes the signed-in user has connected, "
+            "Lists the custom SMTP mailboxes of ONE workspace, "
             "INCLUDING paused and switched-off ones (is_active=false), which are "
-            "not used for sending. Returns id, email, host, port, display name, "
+            "not used for sending. Without workspace_id it lists your personal "
+            "workspace only and says so; call it once per workspace from "
+            "list_workplaces to see them all. Returns workspace_id, "
+            "workspace_name, id, email, host, port, display name, "
             "daily limit, is_active, sends_today and created_at; never the "
             "password. A mailbox is switched off by update_smtp_account_status "
             "or automatically when its login is rejected; re-enable it with "
@@ -90,23 +143,28 @@ def register(server) -> None:
             "delete_smtp_account is NOT listed and cannot be re-enabled."),
         annotations=read_only("List SMTP accounts"),
     )
-    def list_smtp_accounts() -> dict[str, Any]:
-        with tool_call() as call:
-            accounts = [_out(call.db, a) for a in svc.list_accounts(
+    def list_smtp_accounts(workspace_id: WorkspaceId = None) -> dict[str, Any]:
+        with tool_call(workspace_id=workspace_id) as call:
+            where = _where(call)
+            accounts = [_out(call, a, where) for a in svc.list_accounts(
                 call.db, call.user.id, include_inactive=True)]
         active = sum(1 for a in accounts if a["is_active"])
-        return {"summary": f"{len(accounts)} SMTP mailbox(es), {active} active.",
+        return {"summary": f"{len(accounts)} SMTP mailbox(es), {active} active"
+                           f"{_in(where)}.",
+                **where,
                 "count": len(accounts), "active_count": active, "accounts": accounts}
 
     @server.tool(
         name="add_smtp_account",
         title="Add SMTP account",
         description=(
-            "Connects a new custom SMTP mailbox for the signed-in user; active "
+            "Connects a new custom SMTP mailbox to one workspace; active "
             "mailboxes are used for email sends before Gmail. The password is "
             "encrypted at rest and never returned. Does not test the "
             "credentials (call test_smtp_account) and sends nothing. Not "
-            "idempotent: calling it twice creates two mailboxes. Refused at "
+            "idempotent: calling it twice creates two mailboxes. workspace_id "
+            "is required when you belong to more than one workspace (the "
+            "refusal lists them). Refused at "
             f"{svc.MAX_ACCOUNTS} active mailboxes. Requires leadpilot:write scope."),
         annotations=destructive("Add SMTP account", idempotent=False),
     )
@@ -119,21 +177,25 @@ def register(server) -> None:
         display_name: Annotated[str | None, Field(description="Friendly name for this account")] = None,
         use_tls: Annotated[bool, Field(description="true = STARTTLS (port 587); false = SSL (port 465)")] = True,
         daily_limit: Annotated[int, Field(ge=1, le=500, description="Max sends per day from this account")] = 25,
+        workspace_id: WorkspaceId = None,
     ) -> dict[str, Any]:
-        with tool_call(scope=scopes.WRITE) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            _require_unambiguous(call)
+            where = _where(call)
             try:
                 account = svc.add_account(
                     session=call.db, user_id=call.user.id, email_address=email_address,
                     smtp_host=smtp_host, smtp_port=smtp_port, smtp_username=smtp_username,
                     smtp_password=smtp_password, display_name=display_name,
-                    use_tls=use_tls, daily_limit=daily_limit)
+                    use_tls=use_tls, daily_limit=daily_limit,
+                    actor_id=(call.actor or call.user).id)
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "add_smtp_account", exc, None, 400) from None
             audit(call, "add_smtp_account", target_type=TARGET, target_id=account.id,
                   outcome="added", detail=f"host={smtp_host}:{smtp_port}")
-            out = _out(call.db, account)
-        return {"summary": f"SMTP mailbox {out['id']} added; not yet tested.",
-                "status": "added", **out}
+            out = _out(call, account, where)
+        return {"summary": f"SMTP mailbox {out['id']} added{_in(where)}; not yet tested.",
+                "status": "added", **where, **out}
 
     @server.tool(
         name="test_smtp_account",
@@ -149,9 +211,11 @@ def register(server) -> None:
     )
     def test_smtp_account(
         account_id: Annotated[str, Field(description="SMTP account id from list_smtp_accounts")],
+        workspace_id: WorkspaceId = None,
     ) -> dict[str, Any]:
         aid = parse_id(account_id, "account_id")
-        with tool_call(scope=scopes.WRITE) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            where = _where(call)
             try:
                 account = _usable(call, aid)
             except svc.SmtpServiceError as exc:
@@ -162,8 +226,8 @@ def register(server) -> None:
         if not ok:
             raise ToolError(
                 "SMTP connection failed — check host, port, credentials and TLS setting")
-        return {"summary": f"SMTP mailbox {aid} accepted the login.",
-                "id": str(aid), "ok": True}
+        return {"summary": f"SMTP mailbox {aid} accepted the login{_in(where)}.",
+                **where, "id": str(aid), "ok": True}
 
     @server.tool(
         name="update_smtp_account_status",
@@ -181,10 +245,12 @@ def register(server) -> None:
     def update_smtp_account_status(
         account_id: Annotated[str, Field(description="SMTP account id from list_smtp_accounts")],
         is_active: Annotated[bool, Field(description="true to resume, false to pause")],
+        workspace_id: WorkspaceId = None,
     ) -> dict[str, Any]:
         aid = parse_id(account_id, "account_id")
         status = "resumed" if is_active else "paused"
-        with tool_call(scope=scopes.WRITE) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            where = _where(call)
             try:
                 account = _usable(call, aid)
             except svc.SmtpServiceError as exc:
@@ -193,8 +259,9 @@ def register(server) -> None:
             call.db.flush()
             audit(call, "update_smtp_account_status", target_type=TARGET, target_id=aid,
                   outcome=status)
-            out = _out(call.db, account)
-        return {"summary": f"SMTP mailbox {aid} {status}.", "status": status, **out}
+            out = _out(call, account, where)
+        return {"summary": f"SMTP mailbox {aid} {status}{_in(where)}.",
+                "status": status, **where, **out}
 
     @server.tool(
         name="set_smtp_display_name",
@@ -216,10 +283,12 @@ def register(server) -> None:
         display_name: Annotated[str, Field(
             min_length=1, max_length=DISPLAY_NAME_MAX_CHARS,
             description="The name a recipient sees, e.g. 'Carla Duggan'")],
+        workspace_id: WorkspaceId = None,
     ) -> dict[str, Any]:
         aid = parse_id(account_id, "account_id")
         name = " ".join(display_name.split())
-        with tool_call(scope=scopes.WRITE) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            where = _where(call)
             if not name:
                 # Blank is what the defect LOOKS like: every mailbox on the
                 # live account held null or "". Storing it again would be a
@@ -238,8 +307,8 @@ def register(server) -> None:
             # display name is a person's name (R-S5).
             audit(call, "set_smtp_display_name", target_type=TARGET, target_id=aid,
                   outcome="renamed")
-            out = _out(call.db, account)
-        return {"summary": f"SMTP mailbox {aid} renamed.", **out}
+            out = _out(call, account, where)
+        return {"summary": f"SMTP mailbox {aid} renamed{_in(where)}.", **where, **out}
 
     @server.tool(
         name="delete_smtp_account",
@@ -257,16 +326,20 @@ def register(server) -> None:
     )
     def delete_smtp_account(
         account_id: Annotated[str, Field(description="SMTP account id from list_smtp_accounts")],
+        workspace_id: WorkspaceId = None,
     ) -> dict[str, Any]:
         aid = parse_id(account_id, "account_id")
-        with tool_call(scope=scopes.WRITE) as call:
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id,
+                       rbac_method="DELETE") as call:
+            where = _where(call)
             try:
-                svc.remove_account(call.db, aid, call.user.id)
+                svc.remove_account(call.db, aid, call.user.id,
+                                   removed_by=(call.actor or call.user).id)
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "delete_smtp_account", exc, aid, 404) from None
             audit(call, "delete_smtp_account", target_type=TARGET, target_id=aid,
                   outcome="removed")
-        return {"summary": (f"SMTP mailbox {aid} removed: its stored password was erased "
-                            "and it cannot be switched back on."),
-                "id": str(aid), "status": "removed", "is_active": False,
+        return {"summary": (f"SMTP mailbox {aid} removed{_in(where)}: its stored "
+                            "password was erased and it cannot be switched back on."),
+                **where, "id": str(aid), "status": "removed", "is_active": False,
                 "credentials_erased": True}

@@ -1,5 +1,7 @@
 # SMTP account connector tools
 
+> Which workspace each tool acts on: `docs/features/smtp-tools-workspace.md`.
+
 Spec for the five MCP tools in `app/mcp/tools/smtp_accounts.py` (R-C6). They let a
 signed-in user manage their own custom SMTP mailboxes from the connector — the
 mailboxes that M-70 makes the **first choice** for every email send, so a workspace

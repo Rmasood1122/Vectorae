@@ -48,6 +48,9 @@ class ToolCall:
     # with an explicit grant (workspaces.Context.can_manage_sequences).
     role: str = "owner"
     can_manage_sequences: bool = True
+    # The workspace a `workspace_id` argument named; None when none was given
+    # (the call then acts on the signed-in user's own data).
+    workspace: Workspace | None = None
 
 
 def http_detail(exc: HTTPException) -> str:
@@ -74,12 +77,14 @@ SEQUENCE_PERMISSION_MESSAGE = ("Handling sequences needs the owner or a manager 
 @contextmanager
 def tool_call(*, scope: str = scopes.READ,
               workspace_id: str | None = None,
-              rbac_path: str = "/") -> Iterator[ToolCall]:
+              rbac_path: str = "/",
+              rbac_method: str = "POST") -> Iterator[ToolCall]:
     """`rbac_path` is the REST path this tool's write corresponds to, handed to
     `rbac.enforce` for a cross-workspace write. A sequence tool passes
     "/sequences", which is what lets a viewer or sdr holding the
     `can_manage_sequences` grant through the coarse gate -- as the REST API
-    does for the same person -- and nobody else."""
+    does for the same person -- and nobody else. A tool that removes something
+    passes `rbac_method="DELETE"`, which REST refuses to an sdr."""
     token = get_access_token()
     if token is None:
         raise ToolError("Not signed in to Vectorae. Reconnect the Vectorae connector.")
@@ -96,6 +101,7 @@ def tool_call(*, scope: str = scopes.READ,
         try:
             acting_user = actor
             role, can_manage_sequences = "owner", True
+            workspace = None
             if workspace_id:
                 from app.services import rbac, workspaces  # noqa: PLC0415
                 try:
@@ -108,13 +114,13 @@ def tool_call(*, scope: str = scopes.READ,
                     # route but not where the connector reaches it is enforced
                     # for one caller only (M-93).
                     #
-                    # ("POST", "/") is what every workspace write tool is: a
+                    # ("POST", "/") is what most workspace write tools are: a
                     # non-safe method on a path no SDR rule blocks, so this
                     # mirrors REST exactly -- viewer refused, sdr and above
                     # allowed -- rather than inventing a second policy (R-C1).
-                    # A workspace tool that DELETES would need its own method
-                    # passed in; none exists today (docs/features/
-                    # connector-actor-attribution.md).
+                    # A tool that DELETES passes rbac_method="DELETE"
+                    # (delete_smtp_account; docs/features/
+                    # smtp-tools-workspace.md).
                     #
                     # Enforced HERE, not per tool, because every workspace tool
                     # passes through this one place: a tool added later cannot
@@ -130,7 +136,7 @@ def tool_call(*, scope: str = scopes.READ,
                     # connector and REST agree again for every role.
                     if scope == scopes.WRITE:
                         try:
-                            rbac.enforce(ctx.role, "POST", rbac_path,
+                            rbac.enforce(ctx.role, rbac_method, rbac_path,
                                          can_manage_sequences=ctx.can_manage_sequences)
                         except HTTPException as exc:
                             if rbac.is_sequence_path(rbac_path):
@@ -142,10 +148,12 @@ def tool_call(*, scope: str = scopes.READ,
                         raise ToolError(f"Workspace {workspace_id!r} has no owner.")
                     acting_user = owner
                     role, can_manage_sequences = ctx.role, ctx.can_manage_sequences
+                    workspace = ctx.workspace
                 except HTTPException as exc:
                     raise ToolError(http_detail(exc)) from None
             yield ToolCall(db=db, user=acting_user, token=token, actor=actor,
-                           role=role, can_manage_sequences=can_manage_sequences)
+                           role=role, can_manage_sequences=can_manage_sequences,
+                           workspace=workspace)
         except HTTPException as exc:
             db.rollback()
             raise ToolError(http_detail(exc)) from None
