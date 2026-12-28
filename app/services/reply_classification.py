@@ -99,6 +99,9 @@ def classify_reply(from_address: str, subject: str | None, body: str,
     if worded is not None and from_system:
         return worded
 
+    if _stop_is_in_the_subject(subject, own_words):
+        return "unsubscribe_request"
+
     label = _classify(from_address, subject, body)
     # A plain opt-out ("stop emailing me", "unsubscribe", "remove me", "delete
     # my data") is an unsubscribe_request whatever the model said AND whoever
@@ -125,6 +128,31 @@ def classify_reply(from_address: str, subject: str | None, body: str,
 
         enabled = bool(system_settings.get(session, "reply_fraud_detection_enabled"))
     return reply_fraud.second_pass(label, from_address, subject, body, enabled=enabled)
+
+
+_REPLY_MARK = re.compile(r"^\s*(?:(?:re|aw|wg|sv|tr|rv|fwd?)\s*:\s*)+", re.I)
+_ONLY_A_STOP = re.compile(
+    r"\W*(?:(?:please|bitte|merci|por favor)\W+)?(?:stop|unsubscribe|unsub|opt[ -]?out|"
+    r"remove(?: me)?|no more e-?mails?)(?:\W+(?:please|bitte|merci|por favor))?\W*", re.I)
+_SENT_FROM_A_PHONE = re.compile(
+    r"^[^\S\n]*(?:sent from|get outlook for|(?:von meinem|gesendet von)|envoy[ée] (?:de|depuis)|"
+    r"enviado desde)\b.{0,60}$", re.I | re.M)
+
+
+def _stop_is_in_the_subject(subject: str | None, own_words: str) -> bool:
+    """The whole request is the subject of an email that says nothing else.
+    After "Re:" the subject is ours ("Re: Stop losing leads"), so there it has
+    to be the stop word alone."""
+    from app.services import reply_copilot  # noqa: PLC0415
+
+    if _SENT_FROM_A_PHONE.sub("", own_words).strip():
+        return False
+    typed = _REPLY_MARK.sub("", subject or "")
+    if _ONLY_A_STOP.fullmatch(typed):
+        return True
+    # A one-word subject in another language is a line of its own there too.
+    return reply_copilot.opt_out_language(typed) and (
+        typed == (subject or "") or len(typed.split()) == 1)
 
 
 # A signature starts at a line that is "--" (the "-- " delimiter, often

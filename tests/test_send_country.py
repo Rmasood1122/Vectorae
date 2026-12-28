@@ -34,12 +34,30 @@ class TestReadingLocations:
         (["Hamburg, Germany"], {"de"}), (["Paris, France"], {"fr"}), (["London, UK"], {"gb"}),
         (["England"], {"gb"}), (["Sydney, NSW"], {"au"}), (["Mexico"], {"mx"}),
         (["USA", "Toronto, ON"], {"us", "ca"}),
+        # One entry that names more than one (review of release 2A, item 2).
+        (["United States / Canada"], {"us", "ca"}), (["US and Canada"], {"us", "ca"}),
+        (["USA or UK"], {"us", "gb"}), (["U.S.A. & Mexico"], {"us", "mx"}),
+        (["US, Canada"], {"us", "ca"}), (["US/CA"], {"us", "ca"}),
+        (["Germany, Austria and Switzerland"], {"de", "at", "ch"}),
+        (["Dallas / Fort Worth, TX"], {"us"}), (["Texas and Oklahoma"], {"us"}),
+        (["Portland OR 97201"], {"us"}), (["Portland, OR"], {"us"}),
+        (["Trinidad and Tobago"], {"tt"}), (["Bosnia & Herzegovina"], {"ba"}),
+        (["Newfoundland and Labrador"], {"ca"}),
+        # Second review of release 2A, item 4.
+        (["DE and MD"], {"us"}), (["LA and MS"], {"us"}), (["ID or MT"], {"us"}),
+        (["DE, MD"], {"us"}), (["DE / MD / VA"], {"us"}), (["OR and WA"], {"us"}),
+        (["US + Canada"], {"us", "ca"}), (["US-Canada"], {"us", "ca"}),
+        (["USA - Canada"], {"us", "ca"}), (["USA – Canada"], {"us", "ca"}),
+        (["Winston-Salem, NC"], {"us"}), (["Guinea-Bissau"], {"gw"}),
+        (["Remote - US"], {"us"}), (["Georgia - USA"], {"us"}),
+        (["Baden-Württemberg, Germany"], {"de"}),
     ])
     def test_the_country_is_read(self, locations, countries):
         assert _countries(*locations) == countries
 
     @pytest.mark.parametrize("locations", [
         ["Houston"], ["Dallas", "Fort Worth"], ["Rio de Janeiro"], ["Jersey City"], ["Europe"],
+        ["North America"], ["Latin America"], ["Houston and Dallas"],
         ["Mars"], [""], [None], []])
     def test_cities_alone_declare_no_country(self, locations):
         """The founder's rule (M-57): undeclared means allowed."""
@@ -140,6 +158,17 @@ class TestAtSendTime:
         decisions = db_session.execute(select(m.ComplianceAuditLog.decision).where(
             m.ComplianceAuditLog.message_id == message.id)).scalars().all()
         assert decisions == ["held_other_country"]
+
+    def test_only_the_address_that_is_written_to_counts(
+            self, db_session, message, verified_leads, fake_channel):
+        """Review of release 2A, item 3: a US person with a .com address was held
+        because the company site on file is a foreign one."""
+        lead = verified_leads[0]
+        self._address(db_session, lead, "lead0@example.com", {"state": "Texas"})
+        lead.enrichment_json = {**lead.enrichment_json, "company_domain": "example.co.uk"}
+        db_session.commit()
+        morning = NOW + timedelta(hours=6)         # the sending hours in Texas
+        assert self._go(db_session, message, fake_channel, now=morning) == "sent"
 
     def test_adding_the_country_to_the_strategy_releases_it(
             self, db_session, message, verified_leads, verified_strategy, fake_channel):

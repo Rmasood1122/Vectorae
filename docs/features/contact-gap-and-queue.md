@@ -41,8 +41,11 @@ lock would not be safe behind Neon's pooled endpoint (MEMORY M-99).
 ## Addresses
 
 - **Refused by the server.** A permanent answer about the address (5.1.1, 5.2.1, "no such user") is a bounce.
-  An answer about us, or about a full mailbox, is not: the email fails and the lead is kept. A temporary
-  answer (4xx) is tried again.
+  A full mailbox (5.2.2) is not: the email fails and the lead is kept. A temporary answer (4xx) is tried
+  again.
+- **Our own mailbox refused.** "Sending quota exceeded", 5.7.x and other answers about us say nothing about
+  the person. The email is tried again (1 h, 4 h, 1 day, then held and listed), and the mailbox goes behind
+  the healthy ones, so the next emails leave from another one.
 - **Bounced before.** `sequence_engine.bounced_before` looks at this account's own bounces only. Temporary
   and reputation codes do not count, and neither does a bounce of an address the lead no longer has. The
   email is cancelled and the enrollment stops. Nothing is added to the suppression list, because another
@@ -50,12 +53,15 @@ lock would not be safe behind Neon's pooled endpoint (MEMORY M-99).
 
 ## Country
 
-`domain_lookup.other_country` compares the suffix of the email and of the company domain with the lead's
-country, or with the countries of the strategy's locations when the lead has none.
+`domain_lookup.other_country` compares a suffix with the lead's country, or with the countries of the
+strategy's locations when the lead has none. Verification looks at the email and at the company domain;
+a send looks at the email only, because that is the address that is written to.
 
 - At verification the lead is flagged with the reason `other_country`.
 - At send time the email is held (`held_other_country`) and looked at again once a day.
 - A strategy with city names only, or no locations, declares no country and allows every suffix (M-57).
+- One entry can name several countries ("United States / Canada", "US and Canada"): all of them are allowed.
+  "North America" names no country. Several US state codes together are US states ("DE and MD").
 - .io, .ai, .co, .me and other suffixes sold as generic are never foreign. .eu is fine for the EU and EEA.
 - "DE" can be Germany or Delaware. Both are allowed until another location in the list settles it.
 - To release a held email, add the country to the strategy's locations. When the lead's own country is the

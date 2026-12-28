@@ -242,14 +242,22 @@ _DEAD_ADDRESS = re.compile(r"5\.(?:1\.(?![78]$)\d+|2\.1)$")
 _DEAD_ADDRESS_CODES = (550, 551, 553)
 _ABOUT_THE_SENDER = re.compile(
     r"spam|block|black ?list|blocklist|policy|reputation|denied|relay|authenticat|spf|dkim|"
-    r"dmarc|sender", re.IGNORECASE)
+    r"dmarc|sender|sending|quota|limit|exceeded|too many|suspend", re.IGNORECASE)
+#: Codes that are about us whatever the text says: security and policy (5.7.x)
+#: and our own address (5.1.7, 5.1.8).
+_OUR_CODES = re.compile(r"5\.(?:7\.\d+|1\.[78])$")
+#: Codes about the recipient's address or mailbox ("5.2.2 over quota").
+_THEIR_CODES = re.compile(r"5\.[12]\.\d+$")
 
 
 def _recipient_refused(recipients: dict) -> SendResult:
     """The server refused the address before it took the email, so nothing was
-    sent. A 4xx answer is temporary. A 5xx answer is final, and
-    raw["dead_address"] says so when it is about the address itself and not
-    about our standing or a full mailbox. The address is never in the text."""
+    sent. A 4xx answer is temporary. So is a refusal because of OUR mailbox (a
+    sending quota, a reputation or relay rule): it says nothing about the
+    person, and the failure ranks this mailbox behind the healthy ones
+    (custom_smtp_service.open_failures). Any other 5xx answer is final, and
+    raw["dead_address"] says when it is about the address itself and not about
+    a full mailbox. The address is never in the text."""
     answer = next(iter((recipients or {}).values()), None)
     code, text = answer if isinstance(answer, tuple) and len(answer) == 2 else (None, b"")
     text = text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text or "")
@@ -258,8 +266,10 @@ def _recipient_refused(recipients: dict) -> SendResult:
     said = " ".join(str(part) for part in (code, status) if part)
     if isinstance(code, int) and 400 <= code < 500:
         return SendResult(ok=False, error=f"recipient not accepted for now: {said}")
-    dead = (bool(_DEAD_ADDRESS.fullmatch(status)) if status
-            else code in _DEAD_ADDRESS_CODES and not _ABOUT_THE_SENDER.search(text))
+    if (_OUR_CODES.fullmatch(status or "")
+            or not _THEIR_CODES.fullmatch(status or "") and _ABOUT_THE_SENDER.search(text)):
+        return SendResult(ok=False, error=f"mailbox refused by its own server: {said}")
+    dead = (bool(_DEAD_ADDRESS.fullmatch(status)) if status else code in _DEAD_ADDRESS_CODES)
     return SendResult(ok=False, permanent_failure=True,
                       error=f"recipient refused: {said}" if said else "recipient refused",
                       raw={"dead_address": status or str(code)} if dead else {})

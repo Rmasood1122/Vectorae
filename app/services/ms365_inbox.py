@@ -315,10 +315,14 @@ def _list_folder(channel, folder: str, window: datetime,
     return list(items.values()), cursor
 
 
+def _is_ours(item: dict, addresses: set[str]) -> bool:
+    return bool(_sender(item)) and _sender(item) in addresses
+
+
 def _read_one(session: Session, account: Microsoft365Account, channel, item: dict,
               addresses: set[str]) -> InboundMessage | None:
     """One listed message, or None when it is not this owner's business."""
-    ours = bool(_sender(item)) and _sender(item) in addresses
+    ours = _is_ours(item, addresses)
     notice = looks_like_a_notice(item)
     if not (ours or notice):
         return None                   # never opened, so never stored
@@ -384,19 +388,28 @@ def poll_account(session: Session, account: Microsoft365Account, *,
     account.last_poll_at = now
     session.commit()          # first, so a mailbox that hangs is not first again
     window = _aware(account.last_read_at) or _window(None, now)
-    handled = failures = 0
+    handled = 0
+
+    def move_to(item: dict) -> None:
+        stamp = min(received_at(item) or window, ceiling)
+        if stamp > (_aware(account.last_read_at) or window):
+            account.last_read_at = stamp
+        session.commit()
+
     try:
         channel = _channel(session, account, channel)
         items, horizon = _listing(channel, window, deadline)
         ceiling = min(now - SETTLE, horizon or now)
         addresses = smtp_inbox.emailed_addresses(session, account) if items else set()
-        held = False
+        held = opened = False
+        waiting: list[str] = []      # failed before anything could be opened
+        last = None
         for item in items:
             if time.monotonic() > deadline:
                 break
+            last, failed, answered = item, False, True
             try:
                 inbound = _read_one(session, account, channel, item, addresses)
-                failures = 0
                 if inbound is not None and outreach_tasks.route_inbound_impl(
                         session, inbound, account) != outreach_tasks.ALREADY_ROUTED:
                     handled += 1
@@ -404,20 +417,31 @@ def poll_account(session: Session, account: Microsoft365Account, *,
                 raise
             except Exception as exc:  # noqa: BLE001 -- one message, not the mailbox
                 session.rollback()
-                if isinstance(exc, GraphUnavailable):
-                    failures += 1
-                    if exc.reason != ERROR_GRAPH or failures >= MAX_OPEN_FAILURES:
-                        raise
+                failed, answered = True, not isinstance(exc, GraphUnavailable)
+                if not answered and exc.reason != ERROR_GRAPH:
+                    raise
                 logger.error("ms365_inbox: message could not be handled",
                              account_id=str(account_id), error_type=type(exc).__name__)
-                if not mailbox_unreadable.give_up("ms365", account, item["id"]):
-                    held = True
-            if held:
-                continue
-            stamp = min(received_at(item) or window, ceiling)
-            if stamp > (_aware(account.last_read_at) or window):
-                account.last_read_at = stamp
-            session.commit()
+            if not opened and answered and (_is_ours(item, addresses)
+                                            or looks_like_a_notice(item)):
+                # Graph does hand messages over, so the earlier ones failed by
+                # themselves and each is counted.
+                opened = True
+                held = not _given_up(account, waiting)
+            if not answered and not opened:
+                waiting.append(item["id"])
+                held = True
+            elif failed and not _given_up(account, [item["id"]]):
+                held = True
+            if not held:
+                move_to(item)
+        if waiting and not opened:
+            if len(waiting) >= MAX_OPEN_FAILURES:
+                # Nothing could be opened: the mailbox, not these messages. They
+                # are not counted, or an outage of a day would pass them all.
+                raise GraphUnavailable(ERROR_GRAPH)
+            if _given_up(account, waiting):
+                move_to(last)
     except GraphUnavailable as exc:
         session.rollback()
         account.read_last_error = exc.reason[:200]
@@ -430,6 +454,13 @@ def poll_account(session: Session, account: Microsoft365Account, *,
     session.commit()
     mailbox_unreadable.recovered("ms365", account_id)
     return handled
+
+
+def _given_up(account: Microsoft365Account, message_ids: list[str]) -> bool:
+    """Count one more failure for each; True when all of them may be passed."""
+    from app.services import mailbox_unreadable  # noqa: PLC0415
+
+    return all([mailbox_unreadable.give_up("ms365", account, ref) for ref in message_ids])
 
 
 def _aware(value: datetime | None) -> datetime | None:
