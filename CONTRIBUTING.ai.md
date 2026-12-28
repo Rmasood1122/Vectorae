@@ -53,6 +53,7 @@ show the plan in the PR description. A human may always say "plan first".
    diff-scoped (`docs/features/doc-sync-gate.md`) and does NOT substitute for `eval-gate`'s
    `full_suite_pass_rate` (GAP-GATE-04).
 4. Merge: a human runs `scripts/gate/safe_merge.sh <PR> --dry-run`, then without `--dry-run` (R-S4).
+   If GitHub cannot start jobs, run `scripts/gate/local_ci.sh` and add `--local-ci` (DECISIONS MERGE-LOCAL, `docs/features/local-ci.md`).
 5. After merge: co-founder review (MERGE-B); `post-merge-alarm` opens a `master-broken` issue if master goes red.
 6. Deploy: automatic on Render for both `leadpilot-api` and `leadpilot-worker` (`autoDeploy: yes`, branch `master`, ~2 min after merge — M-35; deploy by hand only if a merge did not trigger one) and manual on Vercel; smoke `GET /health` → `status: ok`.
 
