@@ -2457,8 +2457,10 @@ def _apply_inbound(session: Session, inbound, lead: Lead | None,
                 session, lead, matched_message,
                 meta={"from": inbound.from_address, **notice})
             return "policy_bounce"
-        engine.record_bounce(session, lead, matched_message,
-                             meta={"from": inbound.from_address})
+        engine.record_bounce(session, lead, matched_message, meta={
+            "from": inbound.from_address,
+            # Read by sequence_engine.bounced_before: 4.x is not a dead address.
+            **({"status": notice["status"]} if notice.get("status") else {})})
         return classification
 
     if classification == "out_of_office":

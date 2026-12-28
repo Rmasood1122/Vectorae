@@ -14,7 +14,7 @@ from sqlalchemy.exc import OperationalError, PendingRollbackError
 
 from app.config import settings
 from app.db import models as m
-from app.integrations.outreach_base import OutboundMessage, SendResult
+from app.integrations.outreach_base import InboundMessage, OutboundMessage, SendResult
 from app.services import sequence_engine as engine
 from app.services import why_reasons
 from app.workers import outreach_tasks as tasks
@@ -361,6 +361,29 @@ class TestAddressThatBounced:
         self._bounced(db_session, twin)
         message = self._message(db_session, enrolled, verified_leads[0])
         assert _go(db_session, message, fake_channel) == "sent"
+
+    @pytest.mark.parametrize("status,answer", [
+        ("5.1.1", "cancelled_bounced_address"),
+        ("4.4.7", "sent"),        # gave up after days; the address may be fine
+        (None, "cancelled_bounced_address")])
+    def test_a_notice_from_the_inbox_counts_by_its_own_code(
+            self, db_session, enrolled, fake_channel, twin, verified_leads, gmail_account,
+            status, answer):
+        """The reader and this check meet in the stored bounce: the reader has
+        to write down the code (docs/features/reply-and-bounce-reading.md)."""
+        notice = {"recipient": "lead0@co0.com", "recipients": ["lead0@co0.com"],
+                  "action": "failed", "status": status}
+        ours = self._message(db_session, enrolled, verified_leads[0])
+        verified_leads[0].email = "moved@co0.com"      # the notice is about the twin
+        twin.email = "lead0@co0.com"
+        db_session.commit()
+        assert tasks.route_inbound_impl(db_session, InboundMessage(
+            from_address="mailer-daemon@mx.example.com", to_address=None, body="",
+            subject="Undeliverable", thread_ref=None, provider_message_id="n1", received_at=NOW,
+            raw={"bounce": notice}), gmail_account) == "bounce"
+        verified_leads[0].email = "lead0@co0.com"
+        db_session.commit()
+        assert _go(db_session, ours, fake_channel) == answer
 
     def test_a_check_that_cannot_run_sends_nothing(self, db_session, enrolled, fake_channel,
                                                    monkeypatch):
