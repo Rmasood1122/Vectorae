@@ -1,6 +1,6 @@
 # No email leaves without a working unsubscribe link
 
-GAP-OUT-34, GAP-OUT-35, GAP-DELIV-03. Branch `claude/quirky-shannon-yy1bby`. Not merged, not deployed.
+GAP-OUT-34, GAP-OUT-35, GAP-DELIV-03. Merged #510 (`c82bc0e1`), live 2026-12-28.
 Always on. There is no switch that skips it.
 
 ## Deploy the API before the worker

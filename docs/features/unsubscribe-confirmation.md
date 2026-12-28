@@ -1,6 +1,6 @@
 # Unsubscribe page that a person confirms
 
-GAP-OUT-33, GAP-GATE-10, GAP-OPS-06. Branch `claude/quirky-shannon-yy1bby`. Not merged, not deployed, and
+GAP-OUT-33, GAP-GATE-10, GAP-OPS-06. Merged #510 (`c82bc0e1`), live 2026-12-28, and
 **switched off** until an operator turns it on.
 
 ## The problem

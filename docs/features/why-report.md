@@ -1,6 +1,6 @@
 # Why: every bounce, unsent email, dropped lead and unsubscribe, with its reason
 
-Branch `claude/quirky-shannon-yy1bby`. Not merged, not deployed.
+Merged #510 (`c82bc0e1`), live 2026-12-28.
 
 ## The problem
 
