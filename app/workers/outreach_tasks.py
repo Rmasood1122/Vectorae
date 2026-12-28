@@ -13,9 +13,16 @@ drives them deterministically with fakes and SQLite.
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import case, exists, or_, select, update
+from sqlalchemy.exc import (
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+    PendingRollbackError,
+    SQLAlchemyError,
+)
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -45,7 +52,7 @@ from app.db.models import (
     WhatsAppTemplateStatus,
 )
 from app.integrations.outreach_base import OutboundMessage, OutreachChannel
-from app.services import account_profile
+from app.services import account_profile, contact_gap, interrupted_sends
 from app.services import sequence_engine as engine
 from app.services import message_personalization as personalization
 from app.services.message_personalization import (
@@ -249,8 +256,8 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
         .where(Message.status == MessageStatus.SCHEDULED,
-               Message.scheduled_at <= now, *_strategy_scope(strategy_id), _live_sequence())
-        .order_by(_unsubscribe_holds_last(), Message.scheduled_at)
+               Message.scheduled_at <= now, *_strategy_scope(strategy_id), *_can_go_out())
+        .order_by(_held_last(), Message.scheduled_at)
     ).all()
 
     stagger = max(settings.send_stagger_seconds, 0)
@@ -772,6 +779,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             engine.skip_message(session, message, reason="skipped_casl_window", now=now)
             return "skipped_casl_window"
 
+    # ---- the address itself: did it bounce before, is it in this country ----
+    refused = (_refuse_bounced_address(session, strategy, lead, message, enrollment, now)
+               or _hold_other_country(session, strategy, lead, message, now))
+    if refused is not None:
+        return refused
+
     # ---- send window --------------------------------------------------------
     tz = engine.lead_timezone(lead)
     if rules.window_empty:
@@ -782,18 +795,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         session.commit()
         return "deferred_no_send_window"
     if not engine.in_send_window(now, tz, rules.window):
-        message.scheduled_at = engine.next_window_slot(now, tz, rules.window)
-        # Best time to send (docs/features/autopilot-launch.md): a message
-        # deferred to the next window (e.g. after a daily-approval hold to
-        # local midnight) goes to that day's best slot inside the SAME
-        # resolved window, not to its first minute. Only ever later; flag off
-        # = unchanged. Placement only -- nothing here sends.
-        from app.services import send_time  # noqa: PLC0415
-
-        message.scheduled_at = send_time.place(
-            session, strategy, lead, message.channel, message.scheduled_at,
-            window=rules.window, spread_key=lead.id, now=now)
-        session.commit()
+        # Best time to send (docs/features/autopilot-launch.md): the best slot
+        # of the day the window opens on, not its first minute. Placement only.
+        _defer_to_window(session, strategy, lead, message, rules.window, tz, now)
         return "deferred_window"
     # The person's OWN sending window (PUT /best-time) is hard at send time
     # too: inside the permitted window but outside theirs -> placed at the
@@ -804,6 +808,7 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                                             window=rules.window)
     if override_slot is not None:
         message.scheduled_at = override_slot
+        message.error = f"{WINDOW_ERROR_PREFIX}outside the sending hours you set"
         session.commit()
         return "deferred_override_window"
 
@@ -912,6 +917,7 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 hour=0, minute=0, second=0, microsecond=0
             ) + timedelta(days=1)
             message.scheduled_at = engine.next_window_slot(tomorrow, tz, rules.window)
+            message.error = f"{send_holds.DAILY_CAP_PREFIX}WhatsApp messages for today are used up"
             session.commit()
             return "deferred_cap"
     else:
@@ -1088,6 +1094,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         if raced is not None:
             return _cancel_lost_first_touch(raced, after_integrity_error=False)
 
+    # LAST before the claim, and nothing may commit between the two: the lock
+    # it takes on this person ends with the claim's commit.
+    waits = _wait_for_contact_gap(session, strategy, lead, message, rules.window, tz, now)
+    if waits is not None:
+        return waits
+
     # ---- claim (scheduled -> sending), render, persist BEFORE transmit ----
     # The claim is a CONDITIONAL UPDATE, never an ORM attribute write: the
     # status guards at the top of this function are reads, not locks, so two
@@ -1154,8 +1166,13 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 message.error = None   # the earlier mailbox's failure; this is a new attempt
         else:
             message.sender_ref = str(account.id)
+    if _is_old_reason(message.error):
+        message.error = None   # why it waited; it is going out now
     session.commit()
 
+    handed_over = False        # True once a mail service may have the message
+    stored = None              # the stored text of an email the owner sends again
+    lead_id, strategy_id = lead.id, strategy.id
     try:
         # Set only on the path where a MODEL writes the words from a step
         # brief. Every other render below carries the owner's own text (an
@@ -1180,6 +1197,12 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             elif local_business.is_customer(lead):
                 # Local business mode, Part B: the owner's own win-back copy.
                 outbound = _render_customer_email_outbound(session, strategy, lead, message)
+            elif (stored := interrupted_sends.stored_words(session, message)) is not None:
+                # The owner asked to send this one again: the text it already
+                # has, not a new one. Checked like a written one below unless
+                # a person approved it.
+                outbound = _render_stored_outbound(session, strategy, lead, message, stored)
+                model_written_email = _approved_text(session, message) is None
             else:
                 # Email network (docs/features/email-network.md): a lead's
                 # step-1 email may carry the first email its owner wrote and
@@ -1366,10 +1389,15 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
 
         if not account_erasure.confirm_send_claim(session, message.id):
             raise account_erasure.SendClaimLost(str(message.id))
+        handed_over = True
         result = channel.send(outbound)
     except Exception as exc:
         from app.services import account_erasure  # noqa: PLC0415
 
+        if isinstance(exc, SQLAlchemyError):
+            _give_up_transaction(session)   # nothing below can read or write until then
+            message = session.get(Message, message_id)
+            lead, strategy = session.get(Lead, lead_id), session.get(Strategy, strategy_id)
         if isinstance(exc, account_erasure.SendClaimLost):
             # Nothing was transmitted. The row is no longer ours: never write
             # status or content to it. If the prospect was erased while this
@@ -1405,6 +1433,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             GeneratedCopyClaimsResearch,
             GeneratedCopyNotAnEmail,
         )
+
+        if stored is not None and type(exc).__module__ == GeneratedCopyNotAnEmail.__module__:
+            message.body = None   # text the guards refuse is written afresh next time
 
         if isinstance(exc, GeneratedCopyClaimsAttachment):
             # HELD, not failed. The brief is the root cause and a brief edit
@@ -1503,82 +1534,31 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             message.error = f"ComplianceError: {exc}"
             session.commit()
             return "blocked_compliance"
-        message.status = MessageStatus.SCHEDULED  # transient: retry later
-        message.error = f"{type(exc).__name__}: {exc}"
-        session.commit()
+        failure = exc
+        if _settled(session, lambda: _after_exception(
+                session, message_id, failure, now, handed_over=handed_over,
+                fit=lambda moment: engine.next_window_slot(moment, tz, rules.window))):
+            return "failed_permanent"
         raise
 
     if not result.ok:
         if is_phone:
             _phone_send_failed(session, strategy, message, result.error or "call failed", now)
-        if (result.raw or {}).get("mailbox_unusable") and isinstance(account, CustomSmtpAccount):
-            # Bad credentials are the MAILBOX's fault: take it out of rotation
-            # so it stops being the least-used pick; the message stays
-            # scheduled (transient below) and the next dispatch uses another.
-            account.is_active = False
-            logger.warning("smtp_mailbox_deactivated mailbox_id=%s reason=credentials_rejected",
-                           account.id)
-        if result.permanent_failure:
-            message.status = MessageStatus.FAILED
-            message.error = result.error
-            session.commit()
-            return "failed_permanent"
-        message.status = MessageStatus.SCHEDULED
-        message.error = result.error
-        if not is_phone and isinstance(account, CustomSmtpAccount):
-            # Marked so pick_account ranks this mailbox after healthy ones
-            # until another mailbox takes the message (open_failures).
-            message.error = f"{_SMTP_SEND_FAILED}{result.error}"
-        session.commit()
-        return "failed_transient"
+        return _settled(session, lambda: _record_failed(
+            session, message_id, result, account, now,
+            fit=lambda moment: engine.next_window_slot(moment, tz, rules.window)))
 
-    unsubscribe_gate.clear_hold(message)
-    message.status = MessageStatus.SENT
-    message.sent_at = now
-    message.provider_message_id = result.provider_message_id
-    message.thread_ref = result.thread_ref
-    message.rfc_message_id = result.rfc_message_id
-    message.rfc_references = result.rfc_references
-    if is_phone:
-        # "Sent" = the call was placed. What happened on it arrives on the
-        # provider's webhook (app/api/calls.py).
-        from app.services import phone_calls  # noqa: PLC0415
-
-        call = phone_calls.call_for_message(session, message)
-        if call is not None:
-            call.provider_call_id = result.provider_message_id
-            call.provider = (result.raw or {}).get("provider") or call.provider
-            call.status = "ringing"
-            # Voice twin: the live-control link for "Take over" (never shown).
-            call.control_url = ((result.raw or {}).get("control_url") or None)
-    sent_meta = {"step_no": message.step_no, "variant": message.variant}
-    if outcome_source:
-        sent_meta["source"] = outcome_source
-    if email_verdict_tag:
-        # F01: what the shield let this send through on -- the success metric
-        # (bounces on verified sends) is measured on this tag. Absent when the
-        # shield is off, so the meta stays byte-identical to before.
-        sent_meta["email_verdict"] = email_verdict_tag
-    # GAP-LI-06: LinkedIn tasks are queued for the user to send manually; the
-    # OutcomeEvent.SENT for LinkedIn is written by linkedin_tasks.complete()
-    # (outcome done or replied) so analytics reflect actual delivery, not queuing.
-    if not is_linkedin:
-        session.add(Outcome(lead_id=lead.id, message_id=message.id,
-                            event=OutcomeEvent.SENT,
-                            channel=message.channel.value,
-                            meta_json=sent_meta))
-    if lead.status in (LeadStatus.VERIFIED, LeadStatus.FLAGGED):
-        lead.status = LeadStatus.CONTACTED
-    # Feature Group 9: the region, regime and checks behind this send, in the
-    # same commit as the send itself.
-    _audit(session, strategy, lead, message, "sent")
-    session.commit()
+    # It is with the recipient now. A database that drops here must not leave
+    # the row saying "sending": written again on a fresh connection.
+    _settled(session, lambda: _record_sent(
+        session, message_id, result, now, outcome_source=outcome_source,
+        email_verdict_tag=email_verdict_tag))
 
     # F04: an answer to a reply is not a sequence step -- the stopped
     # sequence is neither advanced nor completed by it. Nor is a "not now"
     # re-engagement touch (Part 1 Feature 7).
     if not (is_reply_copilot or is_notnow_touch):
-        engine.schedule_next_step(session, message, now=now)
+        _settled(session, lambda: _advance_sequence(session, message_id, now))
     return "sent"
 
 
@@ -1948,6 +1928,7 @@ def _prepare_linkedin(session: Session, strategy: Strategy, lead: Lead,
         tomorrow = now.astimezone(timezone.utc).replace(
             hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         message.scheduled_at = engine.next_window_slot(tomorrow, tz)
+        message.error = f"{send_holds.DAILY_CAP_PREFIX}a full day of LinkedIn tasks is waiting"
         session.commit()
         return "deferred_cap"
     return None, action
@@ -2042,6 +2023,7 @@ def _prepare_phone(session: Session, strategy: Strategy, lead: Lead, message: Me
         tomorrow = now.astimezone(timezone.utc).replace(
             hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         message.scheduled_at = engine.next_window_slot(tomorrow, tz)
+        message.error = f"{send_holds.DAILY_CAP_PREFIX}calls for today are used up"
         session.commit()
         return "deferred_cap"
     return None
@@ -2125,19 +2107,81 @@ def _thread_ref_for_followup(session: Session, message: Message,
 # --------------------------------------------------------------------------
 
 
+#: What the router answers for mail it handled before. A poll reads some mail
+#: twice on purpose (it never moves its cursor past anything unread), so this is
+#: normal and changes nothing.
+ALREADY_ROUTED = "already_routed"
+#: Gmail can index a message a little after it arrived.
+GMAIL_POLL_OVERLAP = timedelta(minutes=10)
+#: At most this long for one Gmail mailbox in one poll. One that needs longer
+#: keeps its old `last_poll_at` and so stays first in line: without a limit it
+#: would use up the whole task every time and no other mailbox would be read.
+GMAIL_POLL_SECONDS = 90
+
+
 def poll_account_replies_impl(session: Session, account: GmailAccount,
                               channel: OutreachChannel | None = None,
                               now: datetime | None = None) -> int:
+    """Read one Gmail mailbox and route what it holds, one message at a time.
+
+    `last_poll_at` moves only when everything was read and routed. After a poll
+    that failed half-way the next one covers the same window again, and the
+    router recognises what it has handled. A mailbox that cannot be read tells
+    its owner; it is not switched off."""
+    import time  # noqa: PLC0415
+
+    from celery.exceptions import SoftTimeLimitExceeded  # noqa: PLC0415
+
+    from app.integrations.gmail import UnreadMessage  # noqa: PLC0415
+    from app.services import mailbox_unreadable  # noqa: PLC0415
+
     now = now or _now()
-    channel = channel or _get_channel(session, account)
-    since = account.last_poll_at or (now - timedelta(days=2))
-    inbound = channel.fetch_replies(since=since)
+    account_id = account.id
+    since = (account.last_poll_at - GMAIL_POLL_OVERLAP if account.last_poll_at
+             else now - timedelta(days=2))
     handled = 0
-    for msg in inbound:
-        route_inbound_impl(session, msg, account)
-        handled += 1
-    account.last_poll_at = now
+    complete = True
+    deadline = time.monotonic() + GMAIL_POLL_SECONDS
+    try:
+        channel = channel or _get_channel(session, account)
+        for msg in getattr(channel, "iter_replies", channel.fetch_replies)(since=since):
+            if time.monotonic() > deadline:
+                logger.warning("gmail mailbox not read to its end account=%s handled=%s; "
+                               "the next poll goes on", account_id, handled)
+                complete = False
+                break
+            if isinstance(msg, UnreadMessage):
+                # Gmail would not hand this one over; the others are still read.
+                error_type = msg.error_type
+            else:
+                try:
+                    if route_inbound_impl(session, msg, account) != ALREADY_ROUTED:
+                        handled += 1
+                    continue
+                except SoftTimeLimitExceeded:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- one message, not the mailbox
+                    session.rollback()
+                    error_type = type(exc).__name__
+            logger.error("gmail message could not be handled account=%s error=%s",
+                         account_id, error_type)
+            if not mailbox_unreadable.give_up("gmail", account,
+                                              msg.provider_message_id):
+                complete = False
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the mailbox itself
+        session.rollback()
+        reason = (mailbox_unreadable.GMAIL_REFUSED if mailbox_unreadable.refused_sign_in(exc)
+                  else mailbox_unreadable.GMAIL_UNAVAILABLE)
+        logger.warning("gmail mailbox could not be read account=%s reason=%s error=%s",
+                       account_id, reason, type(exc).__name__)
+        mailbox_unreadable.failed("gmail", account, reason)
+        return handled
+    if complete:
+        account.last_poll_at = now
     session.commit()
+    mailbox_unreadable.recovered("gmail", account_id)
     return handled
 
 
@@ -2211,7 +2255,45 @@ def route_inbound_impl(session: Session, inbound, account: GmailAccount) -> str:
         return _route_inbound(session, inbound, account)
 
 
+def _storable(value: str | None, limit: int | None = None) -> str | None:
+    """Text PostgreSQL accepts: no NUL, no half character, not too long. One
+    mail it refuses would otherwise fail on every poll."""
+    if value is None:
+        return None
+    text = str(value).replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    return text[:limit]
+
+
+def _already_routed(session: Session, account, inbound, body: str) -> bool:
+    """Whether this very mail is stored: same mailbox, same Message-ID (or same
+    arrival time when it has none), same sender, same subject, same words.
+
+    Everything is compared, because the cost is lopsided: a repeat handled twice
+    is a duplicate row, a "stop" taken for a repeat is a person written to again."""
+    rfc_id = getattr(inbound, "rfc_message_id", None)
+    if not rfc_id and inbound.received_at is None:
+        return False
+    same_mail = ((InboundReply.rfc_message_id == rfc_id,) if rfc_id else
+                 (InboundReply.rfc_message_id.is_(None),
+                  InboundReply.received_at == inbound.received_at))
+    return any(
+        (row.subject or "") == (_storable(inbound.subject, 500) or "") and row.body == body
+        for row in session.execute(
+            select(InboundReply.subject, InboundReply.body)
+            .where(*same_mail, InboundReply.account_ref == str(account.id),
+                   InboundReply.channel == "email",
+                   InboundReply.from_address == _storable(inbound.from_address, 320))))
+
+
 def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
+    from app.services import delivery_status  # noqa: PLC0415
+
+    body = _storable(inbound.body) or ""
+    if _already_routed(session, account, inbound, body):
+        return ALREADY_ROUTED
+    raw = inbound.raw if isinstance(getattr(inbound, "raw", None), dict) else {}
+    notice = raw.get("bounce") or {}
+
     # Every lookup below is scoped to the leads owned by the user whose Gmail
     # account received this message. Both used to be global: an inbound reply
     # was matched to the FIRST lead anywhere in the database with that address
@@ -2229,7 +2311,16 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
     )
 
     matched_message: Message | None = None
-    if inbound.thread_ref:
+    returned_id = notice.get("original_message_id")
+    if returned_id:
+        # A notice returns the exact email it is about; a thread only says which
+        # conversation, and its newest step need not be the one that bounced.
+        matched_message = session.execute(
+            select(Message).where(Message.rfc_message_id == returned_id,
+                                  Message.lead_id.in_(owned_lead_ids))
+        ).scalars().first()
+    returned_ours = matched_message is not None
+    if matched_message is None and inbound.thread_ref:
         matched_message = session.execute(
             select(Message)
             .where(Message.thread_ref == inbound.thread_ref,
@@ -2273,30 +2364,34 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
     if lead is None:
         # GAP-OUT-19: a bounce notice comes FROM a mail daemon, so neither
         # branch above can match it. Who it is ABOUT is in the notice's own
-        # delivery-status part, parsed by smtp_inbox into raw["bounce"]. Only
-        # an address the notice itself NAMES is looked up, and only among this
-        # owner's leads (R-C4) -- nothing is guessed. Gmail never sets this
-        # key, so its routing is unchanged.
-        bounced_for = ((inbound.raw or {}).get("bounce") or {}).get("recipient") \
-            if isinstance(getattr(inbound, "raw", None), dict) else None
+        # delivery-status part, parsed by delivery_status into raw["bounce"].
+        # Only an address the notice itself NAMES is looked up, and only among
+        # this owner's leads (R-C4) -- nothing is guessed.
+        bounced_for = notice.get("recipient")
         if bounced_for:
             lead = session.execute(
                 select(Lead).where(Lead.email == str(bounced_for).strip().lower(),
                                    Lead.id.in_(owned_lead_ids))
             ).scalars().first()
 
-    classification = classify_reply(inbound.from_address, inbound.subject, inbound.body,
-                                    session=session)
+    classification = classify_reply(inbound.from_address, inbound.subject, body,
+                                    session=session, bounce=notice or None)
+    if (classification == delivery_status.BOUNCE and lead is not None
+            and returned_id and not returned_ours and notice.get("recipients")
+            and (lead.email or "").strip().lower() not in notice["recipients"]):
+        # The owner answered by hand in this thread and copied somebody else:
+        # another email, to another address, bounced. Not this lead's.
+        classification = delivery_status.AUTOMATED
 
     reply_row = InboundReply(
         lead_id=lead.id if lead else None,
         message_id=matched_message.id if matched_message else None,
         account_ref=str(account.id),
         channel="email",
-        thread_ref=inbound.thread_ref,
-        from_address=inbound.from_address,
-        subject=inbound.subject,
-        body=inbound.body,
+        thread_ref=_storable(inbound.thread_ref, 128),
+        from_address=_storable(inbound.from_address, 320),
+        subject=_storable(inbound.subject, 500),
+        body=body,
         classification=classification,
         received_at=inbound.received_at,
         # gaps-sweep-2 #6: what an answer needs for In-Reply-To / References.
@@ -2312,16 +2407,26 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         headers=reply_authenticity.headers_from_raw(getattr(inbound, "raw", None)),
         sent_at=matched_message.sent_at if matched_message else None)
     session.add(reply_row)
+    # Flushed, not committed: the row becomes permanent in the SAME commit as
+    # the first action below. Stored on its own, a crash in between would make
+    # the next poll take a stop request nobody applied for one already handled.
+    session.flush()
+    outcome = _apply_inbound(session, inbound, lead, matched_message, classification, notice)
     session.commit()
 
     # Feature 2: classify what the HUMAN should do next. Dispatched AFTER the
     # commit so the task can never look up a row that is not there yet, and
-    # before the routing below so a slow model call cannot delay the hard
-    # stop / suppression that routing performs. enqueue() never raises.
+    # after the routing so a slow model call cannot delay the hard stop /
+    # suppression. enqueue() never raises.
     from app.workers import reply_tasks  # noqa: PLC0415
 
     reply_tasks.enqueue(reply_row.id)
+    return outcome
 
+
+def _apply_inbound(session: Session, inbound, lead: Lead | None,
+                   matched_message: Message | None, classification: str, notice: dict) -> str:
+    """What a stored reply changes. Its first commit also stores the reply."""
     if lead is None:
         return f"unmatched_{classification}"
     # Feature Group 9: a machine's "reply" is stored (above) but is not a
@@ -2347,15 +2452,15 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         # say the REFUSAL was ours, not the recipient's. Only that evidence
         # -- never the absence of a status code -- is reason enough to spare
         # the lead a drop and the campaign a bounce-rate hit it did not earn.
-        bounce_meta = ((inbound.raw or {}).get("bounce") or {}) \
-            if isinstance(getattr(inbound, "raw", None), dict) else {}
-        if engine.is_policy_class_bounce(bounce_meta.get("status")):
+        if engine.is_policy_class_bounce(notice.get("status")):
             engine.record_policy_rejection(
                 session, lead, matched_message,
-                meta={"from": inbound.from_address, **bounce_meta})
+                meta={"from": inbound.from_address, **notice})
             return "policy_bounce"
-        engine.record_bounce(session, lead, matched_message,
-                             meta={"from": inbound.from_address})
+        engine.record_bounce(session, lead, matched_message, meta={
+            "from": inbound.from_address,
+            # Read by sequence_engine.bounced_before: 4.x is not a dead address.
+            **({"status": notice["status"]} if notice.get("status") else {})})
         return classification
 
     if classification == "out_of_office":
@@ -2370,7 +2475,8 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
     # interested / question / objection / not_interested → stop + record
     for e in enrollments:
         if e.status is not EnrollmentStatus.STOPPED:
-            engine.stop_enrollment(session, e, reason=f"replied_{classification}")
+            engine.stop_enrollment(session, e, reason=f"replied_{classification}",
+                                   commit=False)       # one commit, with the reply
     lead.status = LeadStatus.REPLIED
     session.add(Outcome(lead_id=lead.id,
                         message_id=matched_message.id if matched_message else None,
@@ -2536,6 +2642,11 @@ def dispatch_due_messages() -> int:
         except Exception:  # noqa: BLE001 -- it only decides what is reported
             logger.exception("the unsubscribe outage could not be rechecked")
             session.rollback()
+        try:
+            interrupted_sends.requeue_never_sent(session)
+        except Exception:  # noqa: BLE001 -- the next sweep looks again
+            logger.exception("emails left in sending could not be put back")
+            session.rollback()
         return len(dispatch_due_messages_impl(session))
     finally:
         session.close()
@@ -2550,6 +2661,8 @@ def send_message(self, message_id: str) -> str:
         from app.services import usage_meter  # noqa: PLC0415
 
         message = session.get(Message, uuid.UUID(message_id))
+        if _moved_later(message):
+            return "not_due"
         sequence = session.get(Sequence, message.sequence_id) if message else None
         strategy = session.get(Strategy, sequence.strategy_id) if sequence else None
         with usage_meter.owner_scope(session, strategy, "outreach"):
@@ -2585,31 +2698,42 @@ def poll_replies() -> int:
     One beat entry (`poll-gmail-replies`), one task, because beat runs in
     exactly one container (M-37) and a second schedule entry would be a
     second place to get that wrong. A failure on one mailbox is logged and
-    the next mailbox is still read.
+    the next mailbox is still read. The one that has waited longest goes
+    first, whatever its kind: when the task runs out of time, the mailboxes
+    it did not reach are the first of the next run.
     """
-    from app.services import ms365_inbox, smtp_inbox  # noqa: PLC0415
+    from celery.exceptions import SoftTimeLimitExceeded  # noqa: PLC0415
+
+    from app.services import mailbox_unreadable, ms365_inbox, smtp_inbox  # noqa: PLC0415
 
     session = SessionLocal()
     try:
+        waiting = [("gmail", poll_account_replies_impl, a)
+                   for a in session.execute(select(GmailAccount)).scalars()]
+        waiting += [("smtp", smtp_inbox.poll_account, a) for a in smtp_inbox.pollable(session)]
+        waiting += [("ms365", ms365_inbox.poll_account, a)
+                    for a in ms365_inbox.pollable(session)]
+        # str(): SQLite hands back times without a zone. "" sorts a mailbox that
+        # was never read first.
+        waiting.sort(key=lambda entry: str(entry[2].last_poll_at or ""))
+        waiting = [(kind, poll, account, account.id) for kind, poll, account in waiting]
         total = 0
-        for account in session.execute(select(GmailAccount)).scalars().all():
+        for kind, poll, account, account_id in waiting:
             try:
-                total += poll_account_replies_impl(session, account)
-            except Exception:
-                logger.exception("reply polling failed for account %s", account.id)
-        for mailbox in smtp_inbox.pollable(session):
-            try:
-                total += smtp_inbox.poll_account(session, mailbox)
-            except Exception:
+                total += poll(session, account)
+            except SoftTimeLimitExceeded:
                 session.rollback()
-                logger.exception("reply polling failed for SMTP mailbox %s", mailbox.id)
-        for ms_mailbox in ms365_inbox.pollable(session):
-            try:
-                total += ms365_inbox.poll_account(session, ms_mailbox)
-            except Exception:
-                session.rollback()
-                logger.exception("reply polling failed for Microsoft mailbox %s",
-                                 ms_mailbox.id)
+                logger.warning("reply polling ran out of time at %s mailbox %s; the rest is "
+                               "read by the next run", kind, account_id)
+                return total
+            except Exception as exc:  # noqa: BLE001 -- the next mailbox is still read
+                session.rollback()       # or every mailbox after this one fails too
+                # The type only: a database error quotes its parameters, which
+                # are a person's address and words.
+                logger.error("reply polling failed for %s mailbox %s error=%s", kind,
+                             account_id, type(exc).__name__)
+        for account in ms365_inbox.unreadable(session):
+            mailbox_unreadable.failed("ms365", account, ms365_inbox.ERROR_NO_CONSENT)
         return total
     finally:
         session.close()
@@ -2758,6 +2882,8 @@ def _next_followup_step(session: Session, enrollment: SequenceEnrollment,
     not advanced.)"""
     rejected = _rejected_steps(session, enrollment)
     step_no = last.step_no + 1
+    if step_no in _steps_given_up(session, enrollment):
+        return None
     if step_no not in rejected:
         return step_no
     while step_no in rejected:
@@ -2880,6 +3006,8 @@ def send_followup_impl(session: Session, enrollment_id: uuid.UUID, step_no: int,
         # A reviewer rejected this step in the send-review queue: decided,
         # never re-created.
         return "skipped_rejected_in_review"
+    if step_no in _steps_given_up(session, enrollment):
+        return "skipped_failed_for_good"
 
     if not _acquire_followup_lock(enrollment_id, step_no):
         return "locked"
@@ -3284,14 +3412,18 @@ def _hold_unrendered_placeholder(session: Session, strategy: Strategy, lead: Lea
     return "held_copy_placeholder"
 
 
-def _unsubscribe_holds_last():
-    """ORDER BY: messages held by the unsubscribe check after every other one.
+def _held_last():
+    """ORDER BY: messages held by a check of the message itself -- the
+    unsubscribe check, another country, a send that failed -- after every
+    other one.
 
     A held message comes due again and again while its cause lasts, and as the
     oldest row it would take a first-touch slot each time to send nothing --
     what the paused sequences did on 2026-12-22 (see _live_sequence). Last in
     line it only uses a slot nobody else wants. Order, not a gate."""
-    return case((Message.error.startswith(unsubscribe_gate.ERROR_PREFIX, autoescape=True), 1),
+    return case((or_(Message.error.startswith(unsubscribe_gate.ERROR_PREFIX, autoescape=True),
+                     Message.error.startswith(COUNTRY_ERROR_PREFIX, autoescape=True),
+                     Message.error.contains(interrupted_sends.RETRY_TEXT)), 1),
                 else_=0)
 
 
@@ -3303,6 +3435,16 @@ def _approved_text(session: Session, message: Message) -> str | None:
     if review is None or review.status != send_review.APPROVED:
         return None
     return review.edited_body or review.body_snapshot or ""
+
+
+def _fixed_text(session: Session, message: Message) -> str | None:
+    """The body of an email whose words are not written now: approved by a
+    person, or stored by a send the owner asked to repeat. None otherwise."""
+    approved = _approved_text(session, message)
+    if approved is not None:
+        return approved
+    stored = interrupted_sends.stored_words(session, message)
+    return stored[1] if stored is not None else None
 
 
 def _open_unsubscribe_link(session: Session, strategy: Strategy, lead: Lead,
@@ -3317,30 +3459,36 @@ def _open_unsubscribe_link(session: Session, strategy: Strategy, lead: Lead,
         link_domains.activate(unsubscribe_gate.preflight(
             session, lead, user_id=notifications_owner(session, strategy),
             sender_address=account.email_address,
-            approved_text=_approved_text(session, message)))
+            approved_text=_fixed_text(session, message)))
     except unsubscribe_gate.UnsubscribeCheckFailed as exc:
         return _hold_unsubscribe_check(session, strategy, lead, message, exc, now)
     return None
 
 
-def _compliance_footer(session: Session, strategy: Strategy, lead: Lead) -> str:
-    """The footer (and regional notice) every email ends with, on its own."""
+def _compliance_parts(session: Session, strategy: Strategy, lead: Lead,
+                      subject: str | None = "") -> tuple:
+    """(subject, footer, headers, token) of a compliant email with no text yet."""
     from app.services import account_profile  # noqa: PLC0415
 
     with account_profile.footer_address(session, strategy):
-        return engine.build_compliant_email(lead, "", "")[1]
+        return engine.build_compliant_email(lead, subject, "")
+
+
+def _compliance_footer(session: Session, strategy: Strategy, lead: Lead) -> str:
+    """The footer (and regional notice) every email ends with, on its own."""
+    return _compliance_parts(session, strategy, lead)[1]
 
 
 def _arm_unsubscribe_check(session: Session, strategy: Strategy, lead: Lead,
                            message: Message, account, outbound: OutboundMessage) -> None:
     """Hand the channel what the transmitted bytes must contain. Raises
     UnsubscribeCheckFailed; the channel raises it too, on the bytes."""
-    approved = _approved_text(session, message) is not None
+    fixed = _fixed_text(session, message) is not None
     unsubscribe_gate.arm(
         session, outbound, message, lead,
         user_id=notifications_owner(session, strategy),
         sender_address=account.email_address,
-        footer=(lambda: _compliance_footer(session, strategy, lead)) if approved else None,
+        footer=(lambda: _compliance_footer(session, strategy, lead)) if fixed else None,
         html_twin=lambda body: _html_twin(session, lead, message, body))
 
 
@@ -3392,3 +3540,377 @@ def run_outbound_impl(self, strategy_id: str, user_id: str, verified_leads_first
         return pipeline_run.run(session, strategy, user, verified_leads_first=verified_leads_first)
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------
+# The queue: who may go out, why something waits, and what a failed or broken
+# send leaves behind (docs/features/contact-gap-and-queue.md). At the END of
+# this module for the same reason as the helpers above (M-77).
+# --------------------------------------------------------------------------
+
+#: `messages.error` of an email moved into the hours it may be sent in.
+WINDOW_ERROR_PREFIX = "send window: "
+#: ... and of one whose address is on another country's suffix.
+COUNTRY_ERROR_PREFIX = "other country: "
+COUNTRY_RECHECK = timedelta(days=1)
+#: How long to wait when a check could not be made at all.
+CHECK_AGAIN = timedelta(hours=1)
+#: Two clocks and a countdown never agree to the second.
+_DUE_SLACK = timedelta(seconds=30)
+
+_OLD_REASONS = (WINDOW_ERROR_PREFIX, COUNTRY_ERROR_PREFIX, contact_gap.ERROR_PREFIX,
+                engine.PAUSED_ERROR_PREFIX, send_holds.DAILY_CAP_PREFIX)
+
+
+def _is_old_reason(error: str | None) -> bool:
+    """A reason for waiting that no longer applies once the message goes out."""
+    text = error or ""
+    return text.startswith(_OLD_REASONS) or interrupted_sends.RETRY_TEXT in text
+
+
+def _can_go_out() -> tuple:
+    """WHERE clauses of dispatch: skip what the send gate would refuse and
+    leave waiting -- a paused sequence, or a person whose enrollment is paused.
+    Such a row was due on every sweep and took a first-touch slot to send
+    nothing. Not a gate (R-L1): the gate still runs."""
+    return (_live_sequence(), ~exists(
+        select(SequenceEnrollment.id).where(
+            SequenceEnrollment.sequence_id == Message.sequence_id,
+            SequenceEnrollment.lead_id == Message.lead_id,
+            SequenceEnrollment.status == EnrollmentStatus.PAUSED).correlate(Message)))
+
+
+def _moved_later(message: Message | None) -> bool:
+    """Was this task's message given a later time after it was enqueued? Then
+    another task, or a person, already decided about it. An approved answer is
+    dated a few minutes ahead on purpose and is judged by the send path."""
+    from app.services import reply_copilot  # noqa: PLC0415
+
+    return (message is not None and message.status is MessageStatus.SCHEDULED
+            and message.origin != reply_copilot.ORIGIN
+            and message.scheduled_at is not None
+            and _aware(message.scheduled_at) > _now() + _DUE_SLACK)
+
+
+def _refuse_bounced_address(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                            enrollment: SequenceEnrollment, now: datetime) -> str | None:
+    """CANCEL an email to an address this account already had a permanent
+    bounce for, from any of its strategies (engine.bounced_before). None to go
+    on. Not a suppression: only this account's own mail is refused. A lookup
+    error fails CLOSED."""
+    if message.channel is not ChannelType.EMAIL:
+        return None
+    message_id = message.id
+    try:
+        bounced = engine.bounced_before(session, _owner_or_raise(session, strategy), lead)
+    except Exception:
+        logger.exception("bounced-address check failed for message %s -- deferred", message_id)
+        session.rollback()
+        message = session.get(Message, message_id)
+        message.scheduled_at = now + CHECK_AGAIN
+        message.error = "bounced-address check could not be run -- deferred (fails closed)"
+        session.commit()
+        return "deferred_bounce_check_unavailable"
+    if not bounced:
+        return None
+    message.status = MessageStatus.CANCELLED
+    message.error = (f"{engine.BOUNCED_BEFORE_ERROR_PREFIX}an earlier email from this account to "
+                     "the same address came back, so nothing more is sent to it")
+    _audit(session, strategy, lead, message, "blocked_bounced_address")
+    session.commit()
+    if enrollment.status is not EnrollmentStatus.STOPPED:
+        engine.stop_enrollment(session, enrollment, reason=engine.STOP_BOUNCED_BEFORE)
+    return "cancelled_bounced_address"
+
+
+def _hold_other_country(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                        now: datetime) -> str | None:
+    """HOLD an email to an address on another country's suffix than the lead,
+    or than the strategy's locations when the lead has none; None to go on.
+
+    Domain lookup has refused such a domain since GAP-LV-04, but only when it
+    FINDS one: a lead that already had its address never went through it. Looked
+    at again every day, so adding the country to the strategy releases it. An
+    answer to somebody who wrote to us is not held."""
+    from app.services import domain_lookup, reply_copilot  # noqa: PLC0415
+
+    if message.channel is not ChannelType.EMAIL or message.origin == reply_copilot.ORIGIN:
+        return None
+    message_id = message.id
+    try:
+        other = domain_lookup.other_country(
+            lead, domain_lookup.countries_for_lead(session, lead), email_only=True)
+    except Exception:
+        logger.exception("country check failed for message %s -- deferred", message_id)
+        session.rollback()
+        message = session.get(Message, message_id)
+        message.scheduled_at = now + CHECK_AGAIN
+        message.error = "country check could not be run -- deferred (fails closed)"
+        session.commit()
+        return "deferred_country_check_unavailable"
+    if other is None:
+        return None
+    message.scheduled_at = now + COUNTRY_RECHECK
+    message.error = f"{COUNTRY_ERROR_PREFIX}{other.text()}"[:2000]
+    _audit(session, strategy, lead, message, "held_other_country",
+           extra={"domain": other.domain, "known": list(other.known)})
+    session.commit()
+    return "held_other_country"
+
+
+def _defer_to_window(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                     window: tuple[int, int, bool], tz: str, now: datetime) -> None:
+    """Move an email to the hours it may be sent in, on the FIRST day that has
+    them. Looking further than that day for a better hour is what pushed mail
+    due at 07:00 to the next day, every day (live: 100 of 100 sends)."""
+    from app.services import send_time  # noqa: PLC0415
+
+    opens = engine.next_window_slot(now, tz, window)
+    local = opens.astimezone(ZoneInfo(tz))
+    closes = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=window[1])
+    message.scheduled_at = send_time.place(
+        session, strategy, lead, message.channel, opens, window=window, spread_key=lead.id,
+        now=now, horizon=closes - local)
+    message.error = f"{WINDOW_ERROR_PREFIX}outside the sending hours where this person is"
+    session.commit()
+
+
+def _wait_for_contact_gap(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                          window: tuple[int, int, bool], tz: str, now: datetime) -> str | None:
+    """DEFER an email to a person another sequence has just written to
+    (app/services/contact_gap.py); None to go on, with this person locked until
+    the caller commits its claim. A lookup error fails CLOSED."""
+    if not contact_gap.applies_to(message):
+        return None
+    message_id = message.id
+    try:
+        if not contact_gap.days(session):
+            return None
+        owner_id = _owner_or_raise(session, strategy)
+        contact_gap.lock(session, owner_id, lead)
+        wait = contact_gap.decide(session, owner_id, lead, message, now)
+    except Exception:
+        logger.exception("contact gap check failed for message %s -- deferred", message_id)
+        session.rollback()
+        message = session.get(Message, message_id)
+        message.scheduled_at = now + CHECK_AGAIN
+        message.error = "contact gap check could not be run -- deferred (fails closed)"
+        session.commit()
+        return "deferred_contact_gap_unavailable"
+    if wait is None:
+        return None
+    message.scheduled_at = engine.next_window_slot(wait.until, tz, window)
+    message.error = wait.reason
+    _audit(session, strategy, lead, message, contact_gap.AUDIT_DEFERRED,
+           extra={"other_message": str(wait.other_message_id)})
+    session.commit()
+    return contact_gap.SEND_RESULT
+
+
+def _render_stored_outbound(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                            stored: tuple[str | None, str]) -> OutboundMessage:
+    """The text an earlier try stored, footer and signature included, with
+    fresh headers. No model call. `_arm_unsubscribe_check` keeps the stored
+    unsubscribe link when it is good and replaces it when it is not."""
+    subject, body = stored
+    subject, _footer, headers, token = _compliance_parts(session, strategy, lead, subject)
+    message.unsubscribe_token = token
+    return OutboundMessage(
+        message_id=str(message.id), lead_id=str(lead.id), to_address=lead.email,
+        subject=subject, body=body, headers=headers,
+        thread_ref=_thread_ref_for_followup(session, message, headers),
+        metadata=_html_twin(session, lead, message, body))
+
+
+def _steps_given_up(session: Session, enrollment: SequenceEnrollment) -> set[int]:
+    """Steps the follow-up sweep must not write again: the address was refused,
+    the email may have gone out, or it already failed twice. One other failure
+    is still recovered once. Without this a refused step was written, paid for
+    and refused again after every follow-up delay."""
+    failed: dict[int, int] = {}
+    for step_no, error in session.execute(
+            select(Message.step_no, Message.error).where(
+                Message.sequence_id == enrollment.sequence_id,
+                Message.lead_id == enrollment.lead_id,
+                Message.status == MessageStatus.FAILED)).all():
+        final = ((error or "").startswith(RECIPIENT_REFUSED)
+                 or contact_gap.UNCONFIRMED_TEXT in (error or ""))
+        failed[step_no] = failed.get(step_no, 0) + (2 if final else 1)
+    return {step_no for step_no, weight in failed.items() if weight >= 2}
+
+
+#: Start of SmtpChannel's text for an address the server would not take, with
+#: the code it gave. A row without a code was stored before the reason was, and
+#: may have been our own quota, so it counts as one ordinary failure.
+RECIPIENT_REFUSED = "recipient refused: "
+
+
+def _give_up_transaction(session: Session) -> None:
+    """After a database error nothing can be read or written until the
+    transaction is given up. Skipping this is what left emails in "sending":
+    the handler's own commit raised PendingRollbackError."""
+    try:
+        session.rollback()
+    except SQLAlchemyError as exc:
+        logger.warning("send_rollback_failed error=%s", type(exc).__name__)
+        session.invalidate()
+
+
+def _settled(session: Session, step):
+    """Run `step`, which records what happened to a send, and once more on a
+    fresh connection when the database dropped it. `step` must read its rows by
+    id. A second failure is raised: the row then stays in "sending" and is
+    listed for the owner (interrupted_sends), never sent again by itself."""
+    try:
+        return step()
+    except SQLAlchemyError as exc:
+        logger.warning("send_result_not_stored error=%s -- trying once more", type(exc).__name__)
+        _give_up_transaction(session)
+        return step()
+
+
+def _is_passing_fault(exc: Exception) -> bool:
+    """A limit or an outage of ours: it says nothing about this message, so it
+    waits and does not use up one of its tries."""
+    from app.integrations.plumbing import CircuitOpenError, RateLimitExceeded  # noqa: PLC0415
+    from app.services.usage_meter import BudgetExceededError  # noqa: PLC0415
+
+    return isinstance(exc, (CircuitOpenError, RateLimitExceeded, BudgetExceededError,
+                            OperationalError, InterfaceError, PendingRollbackError))
+
+
+def _after_exception(session: Session, message_id: uuid.UUID, exc: Exception, now: datetime, *,
+                     handed_over: bool, fit) -> bool:
+    """Record a send that raised. True when the email may have gone out: it is
+    FAILED, for the owner to decide, and the task must not run again.
+
+    Before the hand-over nothing was transmitted, so it is tried again later
+    (interrupted_sends.back_off). After it, only two things prove that: the
+    channel never reached the service, or the service answered with a refusal."""
+    import httpx  # noqa: PLC0415
+
+    from app.integrations.plumbing import CircuitOpenError, RateLimitExceeded  # noqa: PLC0415
+
+    message = session.get(Message, message_id)
+    if message is None:
+        return False
+    text = f"{type(exc).__name__}: {exc}"[:1500]
+    if isinstance(exc, SQLAlchemyError):      # its text quotes the row it was writing (R-S5)
+        text = f"{type(exc).__name__}: the database could not be reached or refused the change"
+    not_sent = isinstance(exc, (CircuitOpenError, RateLimitExceeded, NotImplementedError,
+                                httpx.ConnectError, httpx.ConnectTimeout)) or (
+        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500)
+    if handed_over and message.channel is ChannelType.EMAIL and not not_sent:
+        message.status = MessageStatus.FAILED
+        message.error = (f"{text} -- the mail service {contact_gap.UNCONFIRMED_TEXT}, so "
+                         "it is not resent automatically; check the mailbox's Sent folder")
+        session.commit()
+        return True
+    if _is_passing_fault(exc):
+        message.status = MessageStatus.SCHEDULED
+        message.scheduled_at = fit(now + CHECK_AGAIN)
+        message.error = text
+        session.commit()
+        return False
+    interrupted_sends.back_off(session, message, text, now, fit=fit)
+    return False
+
+
+def _record_failed(session: Session, message_id: uuid.UUID, result, account, now: datetime, *,
+                   fit) -> str:
+    """Record what the channel answered when it did not send."""
+    message, raw = session.get(Message, message_id), result.raw or {}
+    if raw.get("mailbox_unusable") and isinstance(account, CustomSmtpAccount):
+        # Bad credentials are the MAILBOX's fault: take it out of rotation so
+        # it stops being the least-used pick; the message stays due, uses up no
+        # try, and the next dispatch picks another mailbox.
+        session.get(CustomSmtpAccount, account.id).is_active = False
+        logger.warning("smtp_mailbox_deactivated mailbox_id=%s reason=credentials_rejected",
+                       account.id)
+        message.status = MessageStatus.SCHEDULED
+        message.error = f"{_SMTP_SEND_FAILED}{result.error}"
+        session.commit()
+        return "failed_transient"
+    if result.permanent_failure:
+        message.status = MessageStatus.FAILED
+        message.error = result.error
+        session.commit()
+        if raw.get("dead_address"):
+            # The same event as a delivery notice a minute later: the lead is
+            # dropped, its sequences stop, the campaign's bounce rate counts it.
+            engine.record_bounce(session, session.get(Lead, message.lead_id), message,
+                                 meta={"status": raw["dead_address"], "source": "smtp_refused"})
+        return "failed_permanent"
+    error = result.error or "the send failed"
+    if isinstance(account, CustomSmtpAccount):
+        # Marked so pick_account ranks this mailbox after healthy ones until
+        # another mailbox takes the message (open_failures).
+        error = f"{_SMTP_SEND_FAILED}{error}"
+    interrupted_sends.back_off(session, message, error, now, fit=fit)
+    return "failed_transient"
+
+
+def _record_sent(session: Session, message_id: uuid.UUID, result, now: datetime, *,
+                 outcome_source: str | None, email_verdict_tag: str | None) -> None:
+    """The message is with its recipient: status, outcome, lead and audit row
+    in one commit. Reads its rows by id, so it can run again after a dropped
+    connection."""
+    message = session.get(Message, message_id)
+    if message is None:            # erased while it was being transmitted
+        return
+    lead = session.get(Lead, message.lead_id)
+    unsubscribe_gate.clear_hold(message)
+    message.status = MessageStatus.SENT
+    message.sent_at = now
+    message.provider_message_id = result.provider_message_id
+    message.thread_ref = result.thread_ref
+    message.rfc_message_id = result.rfc_message_id
+    message.rfc_references = result.rfc_references
+    if message.channel is ChannelType.PHONE:
+        # "Sent" = the call was placed. What happened on it arrives on the
+        # provider's webhook (app/api/calls.py).
+        from app.services import phone_calls  # noqa: PLC0415
+
+        call = phone_calls.call_for_message(session, message)
+        if call is not None:
+            call.provider_call_id = result.provider_message_id
+            call.provider = (result.raw or {}).get("provider") or call.provider
+            call.status = "ringing"
+            # Voice twin: the live-control link for "Take over" (never shown).
+            call.control_url = ((result.raw or {}).get("control_url") or None)
+    sent_meta = {"step_no": message.step_no, "variant": message.variant}
+    if outcome_source:
+        sent_meta["source"] = outcome_source
+    if email_verdict_tag:
+        # F01: what the shield let this send through on -- the success metric
+        # (bounces on verified sends) is measured on this tag. Absent when the
+        # shield is off, so the meta stays byte-identical to before.
+        sent_meta["email_verdict"] = email_verdict_tag
+    # GAP-LI-06: LinkedIn tasks are queued for the user to send manually; the
+    # OutcomeEvent.SENT for LinkedIn is written by linkedin_tasks.complete()
+    # (outcome done or replied) so analytics reflect actual delivery, not queuing.
+    if message.channel is not ChannelType.LINKEDIN:
+        session.add(Outcome(lead_id=lead.id, message_id=message.id,
+                            event=OutcomeEvent.SENT,
+                            channel=message.channel.value,
+                            meta_json=sent_meta))
+    if lead.status in (LeadStatus.VERIFIED, LeadStatus.FLAGGED):
+        lead.status = LeadStatus.CONTACTED
+    # Feature Group 9: the region, regime and checks behind this send, in the
+    # same commit as the send itself.
+    _audit(session, session.get(Strategy, lead.strategy_id), lead, message, "sent")
+    session.commit()
+
+
+def _advance_sequence(session: Session, message_id: uuid.UUID, now: datetime) -> None:
+    """Schedule the next step, unless a try that lost its connection already
+    had."""
+    message = session.get(Message, message_id)
+    if message is None or session.execute(
+            select(Message.id).where(Message.sequence_id == message.sequence_id,
+                                     Message.lead_id == message.lead_id,
+                                     Message.origin.is_(None),
+                                     Message.status == MessageStatus.SCHEDULED,
+                                     Message.step_no > message.step_no).limit(1)).first():
+        return
+    engine.schedule_next_step(session, message, now=now)

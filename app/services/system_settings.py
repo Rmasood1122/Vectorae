@@ -363,6 +363,11 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     "outreach_max_contacts_per_company": (3, "Most people Autopilot enrols at "
                                           "ONE employer in a sweep, best-scored "
                                           "first. 0 = no cap."),
+    # app/services/contact_gap.py, docs/features/contact-gap-and-queue.md.
+    "contact_gap_days": (2, "Days a person is left alone after an email from "
+                         "one sequence before another sequence may write to "
+                         "them. The later email waits, it is not dropped. "
+                         "0 = no gap."),
     # F01 -- waterfall enrichment + bounce shield. Both OFF by default; see
     # docs/features/f01-waterfall-enrichment.md. Turn the waterfall on FIRST:
     # the shield blocks every lead that has no waterfall verdict on record.

@@ -8,6 +8,10 @@ the message is kept, visible and releasable:
     F10 Champion Tracker 'champion_tracker: '  (app/services/champion_tracker.py)
     Plan entitlement     'plan_limit: '        (app/services/plan_holds.py)
 
+and so does an email that failed every try it gets:
+
+    Send retries         'send_retries: '      (app/services/interrupted_sends.py)
+
 A held message is still the message for its step. Everything that asks "is a
 step already pending for this enrollment?" (the follow-up sweep in
 app/workers/outreach_tasks.py) must count it, or it creates a second copy of
@@ -33,8 +37,9 @@ from app.db.models import Message, MessageStatus
 BOUNCE_SHIELD_PREFIX = "bounce_shield: "        # F01
 CHAMPION_TRACKER_PREFIX = "champion_tracker: "  # F10
 PLAN_LIMIT_PREFIX = "plan_limit: "              # plan downgrade (plan_holds.py)
+SEND_RETRIES_PREFIX = "send_retries: "          # failed every try (interrupted_sends.py)
 HOLD_PREFIXES: tuple[str, ...] = (BOUNCE_SHIELD_PREFIX, CHAMPION_TRACKER_PREFIX,
-                                  PLAN_LIMIT_PREFIX)
+                                  PLAN_LIMIT_PREFIX, SEND_RETRIES_PREFIX)
 
 # A message in one of these states IS the step: a held copy of it is redundant.
 _LIVE = (MessageStatus.SCHEDULED, MessageStatus.SENDING, MessageStatus.SENT,
@@ -94,6 +99,7 @@ _HOLD_KINDS: dict[str, tuple[str, str]] = {
     BOUNCE_SHIELD_PREFIX: ("bounce_shield", "Bounce Shield"),
     CHAMPION_TRACKER_PREFIX: ("champion_tracker", "Champion Tracker"),
     PLAN_LIMIT_PREFIX: ("plan_limit", "Plan limit"),
+    SEND_RETRIES_PREFIX: ("send_retries", "Sending failed"),
     DAILY_APPROVAL_PREFIX: ("daily_send_approval", "Daily approval"),
 }
 

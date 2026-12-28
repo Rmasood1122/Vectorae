@@ -23,8 +23,8 @@ downloaded only when those headers show it is ours:
     mailbox's owner (`messages.rfc_message_id`); or
   * it is FROM an address of a lead this owner has emailed; or
   * it is a delivery-status notification from a mail daemon -- fetched
-    because the recipient it is about is only in the body, and DISCARDED
-    without being stored when that recipient is not one of the owner's leads.
+    because the email it is about is only named in the body, and DISCARDED
+    without being stored when that is not one Vectorae sent for this owner.
 
 Every other message is never downloaded, so it can never be stored, counted
 or sent to a model.
@@ -33,7 +33,7 @@ CREDENTIALS. IMAP logs in with the SMTP username and password: there is no
 second credential column (see `CustomSmtpAccount`). The password is read
 through `app.core.crypto.decrypt`, held in a local, and never logged.
 
-Spec: docs/features/smtp-inbox-reading.md
+Spec: docs/features/smtp-inbox-reading.md, docs/features/reply-and-bounce-reading.md
 """
 
 from __future__ import annotations
@@ -41,10 +41,12 @@ from __future__ import annotations
 import email
 import imaplib
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from email.message import Message as EmailMessageType
 from email.utils import parsedate_to_datetime, parseaddr
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -58,6 +60,10 @@ from app.db.models import (
     Strategy,
 )
 from app.integrations.outreach_base import InboundMessage
+from app.services import delivery_status
+from app.services.delivery_status import header, part_text
+from app.services.delivery_status import is_mail_system as is_mailer_daemon
+from app.services.delivery_status import read as _dsn_details
 
 logger = get_logger(__name__)
 
@@ -84,10 +90,12 @@ KNOWN_IMAP_HOSTS = {
     "mail.privateemail.com": "mail.privateemail.com",
 }
 
-#: At most this many UIDs are considered in one poll. A mailbox with more
-#: waiting is caught up over the following polls: the watermark advances per
-#: message, so nothing is re-read and nothing is skipped (M-92's shape).
-MAX_UIDS_PER_POLL = 200
+#: At most this many UIDs, and this many seconds, for one mailbox in one poll.
+#: The rest is read by the next poll: every message that was LOOKED AT moves the
+#: cursor, wanted or not, so unrelated mail is passed once and never hides what
+#: is behind it.
+MAX_UIDS_PER_POLL = 1000
+POLL_SECONDS = 60
 #: Body text kept per message. The classifier reads the first 4,000
 #: characters; this bounds what is STORED on `inbound_replies.body`.
 MAX_BODY_CHARS = 20_000
@@ -106,10 +114,9 @@ ERROR_SELECT = "INBOX could not be opened"
 ERRORS = (ERROR_NO_PASSWORD, ERROR_NO_HOST, ERROR_DECRYPT, ERROR_LOGIN,
           ERROR_CONNECT, ERROR_SELECT)
 
-_MAILER_DAEMON = re.compile(
-    r"^(?:mailer-daemon|postmaster|mail-daemon|mdaemon|bounces?|"
-    r"no-?reply-bounce)@", re.I)
 _MSG_ID = re.compile(r"<[^<>\s]{1,500}>")
+#: RFC 5530 response codes for a server that cannot answer just now.
+_TRY_LATER = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG)\]", re.I)
 
 
 class ImapUnavailable(Exception):
@@ -183,9 +190,12 @@ def login(account: CustomSmtpAccount, *, timeout: int | None = None):
         raise ImapUnavailable(ERROR_CONNECT) from None
     try:
         conn.login(account.smtp_username, password)
-    except Exception:
+    except Exception as exc:
         _close(conn)
-        raise ImapUnavailable(ERROR_LOGIN) from None
+        # A dropped connection or "try again later" is not a refused password,
+        # and the owner must not be told to change one.
+        busy = isinstance(exc, (OSError, imaplib.IMAP4.abort)) or _TRY_LATER.search(str(exc))
+        raise ImapUnavailable(ERROR_CONNECT if busy else ERROR_LOGIN) from None
     return conn
 
 
@@ -195,12 +205,20 @@ def connect(account: CustomSmtpAccount):
     Read-only is load-bearing: this is the user's real mailbox, so the poll
     must not mark their mail \\Seen or move it. Tests replace this function.
     """
-    conn = login(account)
+    try:
+        conn = login(account)
+    except ImapUnavailable as exc:
+        # The task ran out of time while connecting: that says nothing about
+        # this server. (`login` itself stays as it is: a send files its copy
+        # through it, and must not fail for it.)
+        if isinstance(exc.__context__, SoftTimeLimitExceeded):
+            raise exc.__context__ from None
+        raise
     try:
         status, _ = conn.select(MAILBOX, readonly=True)
         if status != "OK":
             raise ImapUnavailable(ERROR_SELECT)
-    except ImapUnavailable:
+    except (ImapUnavailable, SoftTimeLimitExceeded):
         _close(conn)
         raise
     except Exception:
@@ -262,125 +280,52 @@ def _our_message_ids(session: Session, account: CustomSmtpAccount,
 
 
 def _referenced_ids(headers: EmailMessageType) -> set[str]:
-    raw = " ".join(filter(None, (headers.get("In-Reply-To"), headers.get("References"))))
-    return set(_MSG_ID.findall(raw))
-
-
-def is_mailer_daemon(address: str | None) -> bool:
-    _, addr = parseaddr(address or "")
-    return bool(_MAILER_DAEMON.match((addr or "").strip()))
+    return set(_MSG_ID.findall(f"{header(headers, 'In-Reply-To')} "
+                               f"{header(headers, 'References')}"))
 
 
 def _is_dsn(headers: EmailMessageType) -> bool:
     """A delivery-status notification, by RFC 3464's own content type or by a
     daemon sender. Either is enough to FETCH it; keeping it still depends on
-    the recipient it names being one of the owner's leads."""
-    content_type = (headers.get("Content-Type") or "").lower()
+    the email or the recipient it names being one of the owner's."""
+    content_type = header(headers, "Content-Type").lower()
     if "multipart/report" in content_type and "delivery-status" in content_type:
         return True
-    return is_mailer_daemon(headers.get("From"))
+    return is_mailer_daemon(header(headers, "From"))
 
 
-def _dsn_details(msg: EmailMessageType) -> dict:
-    """What a bounce notice says: the recipient it is about and, when the
-    notice embeds the original message, that message's own Message-ID.
-
-    Reads RFC 3464's `message/delivery-status` part (Final-Recipient /
-    Original-Recipient, `rfc822; <addr>`) and falls back to the embedded
-    `message/rfc822` part's To -- which many servers send instead.
-
-    The delivery-status part's per-recipient blocks are HEADER blocks, so
-    Python's email parser hands them back as sub-Messages with empty bodies
-    (`get_payload()` is a list, `get_payload(decode=True)` is None): the
-    fields are read off those headers, and off the part's own text when a
-    server sends it unstructured.
-    """
-    recipients: list[str] = []
-    status = action = None
-    original_id: str | None = None
-    for part in msg.walk():
-        ctype = (part.get_content_type() or "").lower()
-        if ctype == "message/delivery-status":
-            blocks = [b for b in (part.get_payload() or [])
-                      if isinstance(b, EmailMessageType)]
-            for block in blocks:
-                for field in ("Original-Recipient", "Final-Recipient"):
-                    value = block.get(field)
-                    if value:
-                        _, parsed = parseaddr(value.split(";", 1)[-1].strip().strip("<>"))
-                        if parsed:
-                            recipients.append(parsed.strip().lower())
-                status = status or block.get("Status")
-                action = action or block.get("Action")
-            text = "" if blocks else _part_text(part)
-            if text:
-                for field in ("Original-Recipient", "Final-Recipient"):
-                    for value in re.findall(rf"^{field}:\s*(.+)$", text, re.I | re.M):
-                        _, parsed = parseaddr(value.split(";", 1)[-1].strip().strip("<>"))
-                        if parsed:
-                            recipients.append(parsed.strip().lower())
-                status = status or _first(re.findall(r"^Status:\s*(\d\.\d+\.\d+)",
-                                                    text, re.I | re.M))
-                action = action or _first(re.findall(r"^Action:\s*(\w+)",
-                                                     text, re.I | re.M))
-        elif ctype == "message/rfc822":
-            for inner in part.get_payload():
-                if not isinstance(inner, EmailMessageType):
-                    continue
-                original_id = original_id or _first(_MSG_ID.findall(
-                    inner.get("Message-ID") or ""))
-                _, parsed = parseaddr(inner.get("To") or "")
-                if parsed:
-                    recipients.append(parsed.strip().lower())
-    out: dict = {"recipient": _first(recipients), "recipients": recipients}
-    if status:
-        out["status"] = status.strip()
-    if action:
-        out["action"] = action.strip()
-    if original_id:
-        out["original_message_id"] = original_id
-    return out
-
-
-def _first(values) -> str | None:
-    for value in values:
-        if value:
-            return value
-    return None
-
-
-def _part_text(part: EmailMessageType) -> str:
-    try:
-        payload = part.get_payload(decode=True)
-    except Exception:  # noqa: BLE001
-        payload = None
-    if payload is None:
-        payload = part.get_payload()
-        return payload if isinstance(payload, str) else ""
-    charset = part.get_content_charset() or "utf-8"
-    try:
-        return payload.decode(charset, errors="replace")
-    except (LookupError, AttributeError):
-        return payload.decode("utf-8", errors="replace")
+def notice_is_ours(session: Session, account, bounce: dict | None,
+                   addresses: set[str]) -> bool:
+    """Whether a delivery notice is about an email Vectorae sent for this owner:
+    it names a lead's address, or it returns an email with our own Message-ID
+    (an address that forwards is reported under the address it forwards to)."""
+    named = {a for a in (bounce or {}).get("recipients") or [] if a}
+    original = (bounce or {}).get("original_message_id")
+    return bool(named & addresses) or bool(
+        _our_message_ids(session, account, {original} if original else set()))
 
 
 def _body_text(msg: EmailMessageType) -> str:
-    """The message's text, preferring text/plain. An attachment is never
-    decoded: only inline text parts are read."""
-    if not msg.is_multipart():
-        return _part_text(msg) if (msg.get_content_type() or "").startswith("text/") else ""
+    """The message's text, preferring text/plain; an email that is only HTML is
+    turned into text, or a one-word "stop" would be lost among its tags. An
+    attachment is never decoded, an attached email included: only the sender's
+    own inline text is read."""
     plain = html = ""
-    for part in msg.walk():
-        if part.is_multipart() or (part.get_filename() or ""):
+    for part in delivery_status.own_parts(msg):
+        if part is not msg and part.get_filename():
             continue
-        ctype = (part.get_content_type() or "").lower()
+        ctype = part.get_content_type()
         if ctype == "text/plain" and not plain:
-            plain = _part_text(part)
+            plain = part_text(part)
         elif ctype == "text/html" and not html:
-            html = _part_text(part)
+            html = part_text(part)
         elif ctype == "message/delivery-status" and not plain:
-            plain = _part_text(part)
-    return plain or html
+            plain = part_text(part)
+    if plain.strip() or not html:
+        return plain
+    from app.services.safe_fetch import html_to_text  # noqa: PLC0415
+
+    return html_to_text(html)[1] or html
 
 
 _AUTO_REPLY_HEADERS = ("auto-submitted", "x-autoreply", "x-autorespond",
@@ -389,7 +334,7 @@ _AUTO_REPLY_HEADERS = ("auto-submitted", "x-autoreply", "x-autorespond",
 
 def _received_at(headers: EmailMessageType) -> datetime | None:
     try:
-        parsed = parsedate_to_datetime(headers.get("Date") or "")
+        parsed = parsedate_to_datetime(header(headers, "Date"))
     except (TypeError, ValueError):
         return None
     if parsed is None:
@@ -414,14 +359,14 @@ def to_inbound(uid: int, uidvalidity: int | None, msg: EmailMessageType,
     """
     from app.services import email_threading  # noqa: PLC0415
 
-    _, from_addr = parseaddr(msg.get("From") or "")
-    _, to_addr = parseaddr(msg.get("To") or "")
+    _, from_addr = parseaddr(header(msg, "From"))
+    _, to_addr = parseaddr(header(msg, "To"))
     raw: dict = {"imap_uid": uid, "imap_uidvalidity": uidvalidity}
-    auto = {name: msg[name] for name in _AUTO_REPLY_HEADERS if msg.get(name)}
+    auto = {name: header(msg, name) for name in _AUTO_REPLY_HEADERS if msg.get(name)}
     if auto:
         raw["headers"] = auto
-    references = msg.get("References")
-    in_reply_to = msg.get("In-Reply-To")
+    references = header(msg, "References") or None
+    in_reply_to = header(msg, "In-Reply-To") or None
     if bounce:
         raw["bounce"] = bounce
         # A DSN carries no In-Reply-To of its own, so the original message's
@@ -431,13 +376,13 @@ def to_inbound(uid: int, uidvalidity: int | None, msg: EmailMessageType,
     return InboundMessage(
         provider_message_id=provider_message_id or f"imap:{uidvalidity or 0}:{uid}",
         thread_ref=thread_ref,
-        from_address=from_addr or (msg.get("From") or ""),
+        from_address=from_addr or header(msg, "From"),
         to_address=to_addr or None,
-        subject=msg.get("Subject"),
+        subject=header(msg, "Subject") or None,
         body=(_body_text(msg) or "")[:MAX_BODY_CHARS],
         received_at=_received_at(msg),
         raw=raw,
-        rfc_message_id=email_threading.clean_message_id(msg.get("Message-ID")),
+        rfc_message_id=email_threading.clean_message_id(header(msg, "Message-ID")),
         rfc_references=email_threading.clean_references(references, in_reply_to),
     )
 
@@ -452,10 +397,11 @@ def to_inbound(uid: int, uidvalidity: int | None, msg: EmailMessageType,
 # send bounced. Public names, so that sharing is a stated interface rather
 # than one module reaching into another's privates.
 is_delivery_notice = _is_dsn
-delivery_notice_details = _dsn_details
+delivery_notice_details = delivery_status.read
 referenced_message_ids = _referenced_ids
 emailed_addresses = _emailed_addresses
 our_message_ids = _our_message_ids
+body_text = _body_text
 
 
 # --------------------------------------------------------------------------
@@ -476,23 +422,34 @@ def _uidvalidity(conn) -> int | None:
     return None
 
 
+def _command(conn, reason: str, *args) -> list:
+    """One UID command. A server that drops the line or refuses is a mailbox we
+    cannot read now, never a message to pass over."""
+    try:
+        status, data = conn.uid(*args)
+    except (OSError, imaplib.IMAP4.error):
+        raise ImapUnavailable(ERROR_CONNECT) from None
+    if status != "OK":
+        raise ImapUnavailable(reason)
+    return data or []
+
+
 def _search_uids(conn, account: CustomSmtpAccount, uidvalidity: int | None,
                  since: datetime) -> list[int]:
-    """The UIDs to consider.
+    """The UIDs to consider, oldest first.
 
     The watermark is used only when the server's UIDVALIDITY still matches the
     one it was taken under (RFC 3501 2.3.1.1); otherwise every UID the server
-    holds has been renumbered and the poll falls back to a date window.
+    holds has been renumbered and the poll falls back to a date window. The
+    router drops what was handled before, so a window that overlaps is safe.
     """
     fresh = (account.imap_last_uid is None or uidvalidity is None
              or account.imap_uidvalidity != uidvalidity)
     criteria = (["SINCE", since.strftime("%d-%b-%Y")] if fresh
                 else ["UID", f"{int(account.imap_last_uid) + 1}:*"])
-    status, data = conn.uid("SEARCH", None, *criteria)
-    if status != "OK":
-        return []
+    data = _command(conn, ERROR_SELECT, "SEARCH", None, *criteria)
     uids: list[int] = []
-    for chunk in data or []:
+    for chunk in data:
         for token in (chunk.decode() if isinstance(chunk, bytes) else str(chunk)).split():
             try:
                 uids.append(int(token))
@@ -500,17 +457,43 @@ def _search_uids(conn, account: CustomSmtpAccount, uidvalidity: int | None,
                 continue
     floor = 0 if fresh else int(account.imap_last_uid)
     # `UID n:*` always returns at least one UID even when none is above n.
-    return sorted(u for u in set(uids) if u > floor)[:MAX_UIDS_PER_POLL]
+    return sorted(u for u in set(uids) if u > floor)
 
 
 def _fetch(conn, uid: int, section: str) -> bytes | None:
-    status, data = conn.uid("FETCH", str(uid), f"(BODY.PEEK[{section}])")
-    if status != "OK":
-        return None
-    for item in data or []:
+    """The bytes, or None when the message is no longer there."""
+    for item in _command(conn, ERROR_CONNECT, "FETCH", str(uid), f"(BODY.PEEK[{section}])"):
         if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], bytes):
             return item[1]
     return None
+
+
+def _read_one(session: Session, account: CustomSmtpAccount, conn, uid: int,
+              uidvalidity: int | None, addresses: set[str]) -> InboundMessage | None:
+    """One message, or None when it is not this owner's business."""
+    header_bytes = _fetch(conn, uid, "HEADER")
+    if not header_bytes:
+        return None
+    headers = email.message_from_bytes(header_bytes)
+    _, sender = parseaddr(header(headers, "From"))
+    sender = (sender or "").strip().lower()
+    dsn = _is_dsn(headers)
+    ours = bool(sender and sender in addresses) or bool(
+        _our_message_ids(session, account, _referenced_ids(headers)))
+    if not (ours or dsn):
+        return None           # never downloaded, so never stored or classified
+    full = _fetch(conn, uid, "")
+    if not full:
+        return None
+    msg = email.message_from_bytes(full)
+    bounce = _dsn_details(msg) if dsn else None
+    if dsn and not ours and not notice_is_ours(session, account, bounce, addresses):
+        # Fetched only to read which email it is about. Not one of ours, so it
+        # is dropped here, unstored and unclassified.
+        logger.info("smtp_inbox: delivery notice is not about an email of this owner; "
+                    "discarded", account_id=str(account.id), uid=uid)
+        return None
+    return to_inbound(uid, uidvalidity, msg, bounce=bounce)
 
 
 def fetch_replies(session: Session, account: CustomSmtpAccount, *,
@@ -525,85 +508,96 @@ def fetch_replies(session: Session, account: CustomSmtpAccount, *,
     try:
         uidvalidity = _uidvalidity(conn)
         window = since or (datetime.now(timezone.utc) - timedelta(days=FIRST_POLL_DAYS))
-        uids = _search_uids(conn, account, uidvalidity, window)
-        if not uids:
-            return []
-        addresses = _emailed_addresses(session, account)
-        out: list[InboundMessage] = []
-        for uid in uids:
-            header_bytes = _fetch(conn, uid, "HEADER")
-            if not header_bytes:
-                continue
-            headers = email.message_from_bytes(header_bytes)
-            _, sender = parseaddr(headers.get("From") or "")
-            sender = (sender or "").strip().lower()
-            dsn = _is_dsn(headers)
-            ours = bool(sender and sender in addresses) or bool(
-                _our_message_ids(session, account, _referenced_ids(headers)))
-            if not (ours or dsn):
-                continue      # never downloaded, so never stored or classified
-            full = _fetch(conn, uid, "")
-            if not full:
-                continue
-            msg = email.message_from_bytes(full)
-            bounce = _dsn_details(msg) if dsn else None
-            if dsn and not ours:
-                # Fetched only to read the recipient it is about. If that is
-                # not one of this owner's leads the notice is not ours and is
-                # dropped here, unstored and unclassified.
-                named = {a for a in (bounce or {}).get("recipients") or [] if a}
-                if not named & addresses:
-                    logger.info("smtp_inbox: delivery notice names no lead of "
-                                "this owner; discarded",
-                                account_id=str(account.id), uid=uid)
-                    continue
-            out.append(to_inbound(uid, uidvalidity, msg, bounce=bounce))
-        return out
+        uids = _search_uids(conn, account, uidvalidity, window)[:MAX_UIDS_PER_POLL]
+        addresses = _emailed_addresses(session, account) if uids else set()
+        found = (_read_one(session, account, conn, uid, uidvalidity, addresses)
+                 for uid in uids)
+        return [inbound for inbound in found if inbound is not None]
     finally:
         _close(conn)
 
 
+def _window_start(account: CustomSmtpAccount, now: datetime) -> datetime:
+    """Where a poll without a usable watermark starts. A day before the last
+    complete read: SINCE compares calendar dates in the SERVER's time zone."""
+    if account.last_read_at is None:
+        return now - timedelta(days=FIRST_POLL_DAYS)
+    return account.last_read_at - timedelta(days=1)
+
+
 def poll_account(session: Session, account: CustomSmtpAccount, *,
                  now: datetime | None = None, connect_fn=None) -> int:
-    """Read one mailbox and route everything it holds. Returns how many
-    messages were routed.
+    """Read one mailbox and route what it holds. Returns how many messages were
+    routed.
 
-    The watermark advances per message, after that message is routed and
-    committed, so a failure part-way through loses nothing and re-reads
-    nothing (M-92). A mailbox that cannot be read records a COARSE reason on
-    the row and returns 0 -- it is never deactivated: a send failure is what
-    retires a mailbox (M-71), and an IMAP host that is wrong or unreachable
-    must not stop that mailbox sending.
+    One message at a time: read, route, move the watermark, commit. Mail that is
+    not ours moves it too, so a busy inbox cannot hide a reply. A poll that dies
+    half-way has lost nothing and repeats nothing. A single message that fails
+    keeps the watermark in front of itself while the ones behind it are still
+    handled; the router recognises those when they are read again.
+
+    A mailbox that cannot be read records a COARSE reason on the row and tells
+    its owner -- it is never deactivated: a send failure is what retires a
+    mailbox (M-71), and an IMAP host that is wrong or unreachable must not stop
+    that mailbox sending.
     """
-    from app.workers.outreach_tasks import route_inbound_impl  # noqa: PLC0415
+    from app.services import mailbox_unreadable  # noqa: PLC0415
+    from app.workers import outreach_tasks  # noqa: PLC0415
 
     now = now or datetime.now(timezone.utc)
+    account_id = account.id
+    since = _window_start(account, now)
     account.last_poll_at = now
+    account.last_read_at = account.last_read_at or since
+    session.commit()          # first, so a mailbox that hangs is not first again
+    deadline = time.monotonic() + POLL_SECONDS
+    handled = 0
+    conn = None
     try:
-        inbound = fetch_replies(session, account,
-                               since=account.last_read_at
-                               or (now - timedelta(days=FIRST_POLL_DAYS)),
-                               connect_fn=connect_fn)
+        conn = (connect_fn or connect)(account)
+        uidvalidity = _uidvalidity(conn)
+        uids = _search_uids(conn, account, uidvalidity, since)
+        # Without a UIDVALIDITY no cursor survives the session: read it all.
+        batch = uids if uidvalidity is None else uids[:MAX_UIDS_PER_POLL]
+        addresses = _emailed_addresses(session, account) if uids else set()
+        held = False
+        for uid in batch:
+            if uidvalidity is not None and time.monotonic() > deadline:
+                break
+            try:
+                inbound = _read_one(session, account, conn, uid, uidvalidity, addresses)
+                if inbound is not None and outreach_tasks.route_inbound_impl(
+                        session, inbound, account) != outreach_tasks.ALREADY_ROUTED:
+                    handled += 1
+            except (ImapUnavailable, SoftTimeLimitExceeded):
+                raise
+            except Exception as exc:  # noqa: BLE001 -- one message, not the mailbox
+                session.rollback()
+                logger.error("smtp_inbox: message could not be handled",
+                             account_id=str(account_id), uid=uid,
+                             error_type=type(exc).__name__)
+                if not mailbox_unreadable.give_up("smtp", account, uid):
+                    held = True
+            if not held:
+                account.imap_last_uid, account.imap_uidvalidity = uid, uidvalidity
+                session.commit()
+        else:
+            if not held and len(batch) == len(uids):
+                account.last_read_at = now
     except ImapUnavailable as exc:
+        session.rollback()
         account.imap_last_error = exc.reason[:200]
         session.commit()
         logger.warning("smtp_inbox: mailbox could not be read",
-                       account_id=str(account.id), reason=exc.reason)
-        return 0
+                       account_id=str(account_id), reason=exc.reason)
+        mailbox_unreadable.failed("smtp", account, exc.reason)
+        return handled
+    finally:
+        if conn is not None:
+            _close(conn)
     account.imap_last_error = None
     session.commit()
-
-    handled = 0
-    for msg in inbound:
-        route_inbound_impl(session, msg, account)
-        uid = (msg.raw or {}).get("imap_uid")
-        validity = (msg.raw or {}).get("imap_uidvalidity")
-        if isinstance(uid, int):
-            account.imap_last_uid = uid
-            account.imap_uidvalidity = validity
-        account.last_read_at = now
-        session.commit()
-        handled += 1
+    mailbox_unreadable.recovered("smtp", account_id)
     return handled
 
 
