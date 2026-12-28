@@ -135,7 +135,7 @@ _ONLY_A_STOP = re.compile(
     r"\W*(?:(?:please|bitte|merci|por favor)\W+)?(?:stop|unsubscribe|unsub|opt[ -]?out|"
     r"remove(?: me)?|no more e-?mails?)(?:\W+(?:please|bitte|merci|por favor))?\W*", re.I)
 _SENT_FROM_A_PHONE = re.compile(
-    r"^\s*(?:sent from|get outlook for|(?:von meinem|gesendet von)|envoy[ée] (?:de|depuis)|"
+    r"^[^\S\n]*(?:sent from|get outlook for|(?:von meinem|gesendet von)|envoy[ée] (?:de|depuis)|"
     r"enviado desde)\b.{0,60}$", re.I | re.M)
 
 

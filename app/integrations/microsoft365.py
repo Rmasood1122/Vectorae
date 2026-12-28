@@ -455,6 +455,11 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
         does NOT retry: a read that fails is simply not advanced past, and
         the next poll reads it again (`ms365_inbox.poll_account` moves its
         watermark only as far as the message it has routed).
+
+        An answer about ONE message, whatever its status, does not count
+        against the breaker: five refused messages in a row would close it for
+        the readable ones behind them, a request to stop among them. No answer
+        at all does count, and so does a listing that fails (`call()`).
         """
         self.breaker.check()
         try:
@@ -473,7 +478,6 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
             raise ExternalAPIError(self.provider, "/me/messages/$value",
                                    "the message could not be read") from exc
         if resp.status_code >= 400:
-            self.breaker.record_failure()
             raise ExternalAPIError(
                 self.provider, "/me/messages/$value",
                 f"HTTP {resp.status_code}: {resp.text[:300]}",

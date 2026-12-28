@@ -210,16 +210,19 @@ def _code_countries(code: str) -> set[str]:
     return {c for c in (region, (countries.normalize_country(code) or "").lower()) if c}
 
 
-#: "United States / Canada", "US and Canada". Not the state in "Portland OR 97201".
-_BETWEEN_PLACES = re.compile(r"\s*[/&;]\s*|\s+(?:and|or)\s+(?!\d)")
+#: "United States / Canada", "US and Canada". Not the state in "Portland OR 97201",
+#: and not the hyphen in "Winston-Salem".
+_BETWEEN_PLACES = re.compile(r"\s*[/&;+]\s*|\s+[-\u2013\u2014]\s+|\s+(?:and|or)\s+(?!\d)")
 #: A part of the world, not the country "America".
 _WIDER_THAN_A_COUNTRY = re.compile(r"\b(?:north|south|latin|central) america\b")
 
 
 def _places(entry: object) -> list[str]:
     """The places one entry names. A country with an "and" in its own name
-    stays whole ("Trinidad and Tobago"), and a comma separates only when a
-    country stands on each side of it: "US, Canada", not "Paris, Texas"."""
+    stays whole ("Trinidad and Tobago"), and a comma or a hyphen separates only
+    when a country stands on each side of it: "US, Canada" and "US-Canada", not
+    "Paris, Texas". Several codes that are all US states are US states: "DE and
+    MD" is not Germany and Moldova."""
     from app.services import business_dataset  # noqa: PLC0415
 
     by_name = _countries_by_name()
@@ -230,10 +233,17 @@ def _places(entry: object) -> list[str]:
     places = []
     for piece in _BETWEEN_PLACES.split(text):
         piece = piece.replace("\0", " and ")
-        parts = [part.strip() for part in piece.split(",") if part.strip()]
-        listed = all(part in by_name and part not in business_dataset._US_STATES
-                     for part in parts)
-        places += parts if listed else [piece]
+        for between in (",", "-"):
+            parts = [part.strip() for part in piece.split(between) if part.strip()]
+            if piece not in by_name and all(
+                    part in by_name and part not in business_dataset._US_STATES for part in parts):
+                places += parts
+                break
+        else:
+            places.append(piece)
+    codes = [part.strip() for place in places for part in place.split(",")]
+    if len(codes) > 1 and set(codes) <= business_dataset._STATE_CODES:
+        return ["usa"]
     return places
 
 

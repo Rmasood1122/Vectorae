@@ -355,6 +355,68 @@ class TestABusyMicrosoftInbox:
         self._poll(db_session, readable, graph)
         assert is_suppressed(db_session, email=emailed_lead.email)
 
+    def _real_client(self, db, account, redis, graph, broken=()):
+        """The real Graph client and its circuit breaker over a fake wire. A
+        request in `broken` ("list" or a message id) gets HTTP 503, or an
+        exception when the value is one."""
+        from app.integrations import microsoft365
+
+        def answer(request):
+            path = request.url.path
+            what = path.split("/messages/")[1].split("/")[0] if "/messages/" in path else "list"
+            if what in broken:
+                fault = broken[what] if isinstance(broken, dict) else 503
+                if isinstance(fault, Exception):
+                    raise fault
+                return httpx.Response(fault, text="refused")
+            if what != "list":
+                return httpx.Response(200, content=graph.mime[what])
+            since = request.url.params["$filter"].rpartition(" ")[2]
+            return httpx.Response(200, json=graph.list_folder(
+                path.split("/mailFolders/")[1].split("/")[0], since=since,
+                top=int(request.url.params["$top"])))
+
+        channel = microsoft365.Microsoft365Channel(
+            account=account, session=db, redis=redis, sleep=lambda _s: None,
+            http=httpx.Client(base_url=microsoft365.GRAPH_API_BASE,
+                              transport=httpx.MockTransport(answer)))
+        channel._auth = lambda: {"headers": {}}      # type: ignore[assignment]
+        return channel
+
+    @pytest.mark.parametrize("order", [
+        ["r1", "b0", "b1", "b2", "b3", "b4", "stop", "r2"],     # one readable before and after
+        ["b0", "b1", "b2", "b3", "b4", "stop"],                 # nothing readable first
+        ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "r1", "stop"]])
+    @pytest.mark.parametrize("fault", [500, 503, 429])
+    def test_five_refused_emails_do_not_close_the_way_to_a_stop_request(
+            self, db_session, readable, emailed_lead, model, fake_redis, order, fault):
+        """Second review of release 2A, item 1: the fifth refusal opened the
+        circuit breaker, so everything behind it counted as unreadable too."""
+        items = [_item(g, sender=emailed_lead.email, received=NOW - timedelta(hours=20 - i))
+                 for i, g in enumerate(order)]
+        graph = PagedGraph(items, {g: _reply_mime(
+            g, emailed_lead.email, body="Please stop emailing me." if g == "stop" else f"note {g}")
+            for g in order})
+        channel = self._real_client(db_session, readable, fake_redis, graph,
+                                    {g: fault for g in order if g.startswith("b")})
+        self._poll(db_session, readable, channel)
+        assert is_suppressed(db_session, email=emailed_lead.email)
+        assert not channel.breaker.is_open()
+
+    @pytest.mark.parametrize("broken", ["list", "timeout"])
+    def test_a_real_outage_still_opens_the_circuit_breaker(
+            self, db_session, readable, fake_redis, broken):
+        fault = {"list": 503} if broken == "list" else {"g": httpx.ReadTimeout("no answer")}
+        channel = self._real_client(db_session, readable, fake_redis, PagedGraph([]), fault)
+        for _ in range(channel.breaker.failure_threshold):
+            assert not channel.breaker.is_open()
+            with pytest.raises(Exception, match="failed after|could not be read"):
+                if broken == "list":
+                    channel.list_folder("inbox", since="2026-08-01T00:00:00Z", top=5)
+                else:
+                    channel.fetch_mime("g")
+        assert channel.breaker.is_open()
+
     def test_mail_that_shows_up_late_in_the_listing_is_still_read(
             self, db_session, readable, emailed_lead, model):
         """Graph can list a message seconds after a newer one."""
@@ -777,7 +839,14 @@ class TestARealOptOutIsNeverLost:
         "Bitte keine E-Mails mehr.", "Bitte senden Sie mir keine weiteren Nachrichten.",
         "Schreiben Sie mir nicht mehr", "Kontaktieren Sie uns bitte nicht mehr.",
         "Bitte nehmen Sie mich aus dem Verteiler", "Löschen Sie meine Daten.",
-        "Keine E-Mails mehr!", "Keine weiteren Emails bitte",
+        "Keine E-Mails mehr!", "Keine weiteren Emails bitte", "Bitte keine Anrufe mehr.",
+        "Ich will keine Werbung mehr von Ihnen bekommen", "Wir möchten keine weiteren Mails.",
+        "Bitte streichen Sie uns von Ihrer Liste", "Nimm mich bitte von der Liste",
+        "Tragen Sie mich bitte aus.", "Bitte tragen Sie mich aus dem Newsletter aus",
+        "Bitte entfernen Sie mich.", "Wir möchten nicht mehr kontaktiert werden",
+        "Hiermit melde ich mich vom Newsletter ab", "Rufen Sie mich nicht mehr an.",
+        "Je ne veux plus être contacté", "Nous ne souhaitons plus être sollicités.",
+        "Je ne veux plus recevoir de publicité", "Je ne souhaite plus rien recevoir.",
         "Ich möchte keine E-Mails mehr erhalten", "Ich möchte mich abmelden", "Abmelden",
         "Ne me contactez plus.", "Merci de ne plus m’écrire", "Désabonnez-moi",
         "Je ne souhaite plus recevoir vos emails", "Arrêtez de m'envoyer des mails",
@@ -785,6 +854,9 @@ class TestARealOptOutIsNeverLost:
         "Veuillez supprimer mes données", "Retirez-moi de votre liste",
         "No me escriban más", "Por favor, no me envíen más correos",
         "Denme de baja", "Quiero darme de baja", "Dejen de escribirme",
+        "No quiero más correos.", "No quiero más correos suyos", "No deseo recibir más información",
+        "Quítenme de la lista", "Sáquenme de su lista de correo", "No me llamen más",
+        "No me envíen nada más", "Bórrenme, por favor", "No más llamadas",
         "No más correos, por favor", "No quiero recibir más correos",
         "Elimínenme de su lista", "Baja",
     ])
@@ -809,6 +881,23 @@ class TestARealOptOutIsNeverLost:
         "No me llamen antes de las 9.", "No me envíe el contrato todavía.",
         "La tarifa más baja, por favor.",
         "Ich möchte mehr erfahren.", "Le bus s'arrête ici.",
+        # interested, in the words of a stop (second review of release 2A, item 2)
+        "No quiero más llamadas perdidas, cuénteme más",
+        "No quiero recibir más llamadas perdidas, ¿cómo funciona?",
+        "No quiero más correos rebotados, cuénteme más.", "Quíteme una duda: ¿cuánto cuesta?",
+        "¿Puedo darme de baja cuando quiera?", "No me llame al fijo, mejor al móvil.",
+        "No me envíe el correo a esta dirección, use la de abajo.",
+        "Ich will keine Anrufe mehr verpassen, erzählen Sie mehr!",
+        "Wir möchten keine E-Mails mehr verpassen.", "Wir wollen keine Werbung mehr schalten.",
+        "Bitte helfen Sie uns, damit wir keine Nachrichten mehr verlieren.",
+        "Wir wollen keine Kontaktformulare mehr, sondern echte Anrufe.",
+        "Tragen Sie mich bitte in den Kalender von Montag ein",
+        "Nehmen Sie mich bitte auf die Liste von Interessenten",
+        "Tragen Sie uns in die Liste vom Webinar ein.", "Löschen Sie meine Anfrage von gestern.",
+        "Rufen Sie mich bitte nicht mehr vor 9 Uhr an.",
+        "Nous ne voulons plus être dépendants des plateformes.",
+        "Nous ne voulons plus recevoir de faux leads.", "Nous ne voulons plus manquer d'appels.",
+        "Enlevez-moi un doute : combien ça coûte ?",
     ])
     def test_ordinary_german_french_or_spanish_is_not_one(self, model, words):
         model.answer = "question"
@@ -823,6 +912,30 @@ class TestARealOptOutIsNeverLost:
         model.answer = "interested"
         body = f"Ja, gern!\n\n{header}\n\nReply no more emails and I will stop.\nAbmelden\n"
         assert reply_classification.classify_reply(LEAD, "AW: Hi", body) == "interested"
+
+    @pytest.mark.parametrize("module,name", [
+        ("reply_copilot", "_OPT_OUT"), ("reply_copilot", "_OPT_OUT_DE_FR_ES"),
+        ("reply_classification", "_SENT_FROM_A_PHONE")])
+    def test_a_line_pattern_never_reads_past_its_own_line(self, module, name):
+        """Second review of release 2A, item 3: `^\\s*` starts on every line and
+        runs over all the blank lines after it, which took 58 seconds for
+        19,900 of them. Checked on the pattern, not on a clock (R-G6)."""
+        import importlib
+        import re
+
+        pattern = getattr(importlib.import_module(f"app.services.{module}"), name)
+        assert not re.search(r"\^\\s[*+]", pattern.pattern)
+        assert not re.search(r"\\s\*\[[^\]]*\]\*\\s\*\$", pattern.pattern), \
+            "two runs of blanks side by side are tried in every split"
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_a_stop_among_very_many_blank_lines(self, model, newline):
+        blank = newline * 19_900
+        for word in ("STOP", "Abmelden", "\u00a0 Baja. "):
+            assert reply_classification.classify_reply(
+                LEAD, "Re: Hi", f"Hi{blank}{word}{blank}x") == "unsubscribe_request"
+        assert model.calls == 3
+        assert reply_classification.classify_reply(LEAD, "Re: Hi", f"Hi{blank}x") == "question"
 
     def test_a_foreign_bounce_notice_that_quotes_a_footer_stays_a_bounce(self, model):
         model.answer = "bounce"

@@ -61,7 +61,7 @@ a send looks at the email only, because that is the address that is written to.
 - At send time the email is held (`held_other_country`) and looked at again once a day.
 - A strategy with city names only, or no locations, declares no country and allows every suffix (M-57).
 - One entry can name several countries ("United States / Canada", "US and Canada"): all of them are allowed.
-  "North America" names no country.
+  "North America" names no country. Several US state codes together are US states ("DE and MD").
 - .io, .ai, .co, .me and other suffixes sold as generic are never foreign. .eu is fine for the EU and EEA.
 - "DE" can be Germany or Delaware. Both are allowed until another location in the list settles it.
 - To release a held email, add the country to the strategy's locations. When the lead's own country is the

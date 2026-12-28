@@ -43,6 +43,14 @@ class TestReadingLocations:
         (["Portland OR 97201"], {"us"}), (["Portland, OR"], {"us"}),
         (["Trinidad and Tobago"], {"tt"}), (["Bosnia & Herzegovina"], {"ba"}),
         (["Newfoundland and Labrador"], {"ca"}),
+        # Second review of release 2A, item 4.
+        (["DE and MD"], {"us"}), (["LA and MS"], {"us"}), (["ID or MT"], {"us"}),
+        (["DE, MD"], {"us"}), (["DE / MD / VA"], {"us"}), (["OR and WA"], {"us"}),
+        (["US + Canada"], {"us", "ca"}), (["US-Canada"], {"us", "ca"}),
+        (["USA - Canada"], {"us", "ca"}), (["USA – Canada"], {"us", "ca"}),
+        (["Winston-Salem, NC"], {"us"}), (["Guinea-Bissau"], {"gw"}),
+        (["Remote - US"], {"us"}), (["Georgia - USA"], {"us"}),
+        (["Baden-Württemberg, Germany"], {"de"}),
     ])
     def test_the_country_is_read(self, locations, countries):
         assert _countries(*locations) == countries
