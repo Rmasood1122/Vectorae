@@ -42,6 +42,19 @@ CELERY_CHECK_FAILED = "heartbeat check failed"
 _db_ok_at: float | None = None
 
 
+async def check_unsubscribe_page(redis) -> dict[str, Any] | None:
+    """The outage of our own unsubscribe page, or None when there is none on
+    record. Every campaign email waits while it lasts. A code, never the text."""
+    from app.services import unsubscribe_outage  # noqa: PLC0415
+
+    try:
+        entry = unsubscribe_outage.parse(await redis.get(unsubscribe_outage.KEY))
+    except Exception as e:  # noqa: BLE001 -- check_redis reports that one
+        logger.warning("health.unsubscribe_page_unknown", error_type=type(e).__name__)
+        return None
+    return entry and {"status": "degraded", "reason": entry["code"], "since": entry["since"]}
+
+
 def check_database(db) -> dict[str, Any]:
     """`SELECT 1` on the request's session. {"status": "ok"} or "down".
 

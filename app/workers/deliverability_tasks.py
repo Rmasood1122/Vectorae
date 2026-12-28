@@ -7,8 +7,12 @@ available on demand (POST /deliverability/check).
 
 from __future__ import annotations
 
+import logging
+
 from app.db.base import SessionLocal
 from app.workers.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
 
 
 @celery_app.task(name="app.workers.deliverability_tasks.run_daily_checks")
@@ -30,12 +34,22 @@ def refresh_mailbox_health() -> dict:
     to catch -- a complaint spike and a volume spike -- do their damage inside
     a day. The DOMAIN sweep above stays daily: DNS records and blocklist
     entries do not change between breakfast and lunch.
+
+    It also asks again about link hosts that stopped answering, so one that
+    recovers is used again without anybody pressing Verify.
     """
-    from app.services import mailbox_health  # noqa: PLC0415
+    from app.services import link_domains, mailbox_health  # noqa: PLC0415
 
     session = SessionLocal()
     try:
-        return mailbox_health.refresh_all(session)
+        result = mailbox_health.refresh_all(session)
+        try:
+            result["link_domains"] = link_domains.recheck_failing(session)
+        except Exception:  # noqa: BLE001 -- the health result stands without it
+            logger.exception("link domains could not be rechecked")
+            session.rollback()
+            result["link_domains"] = None
+        return result
     finally:
         session.close()
 

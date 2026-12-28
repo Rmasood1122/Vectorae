@@ -33,6 +33,7 @@ from app.services.health_checks import (
     check_celery_heartbeat,
     check_database,
     check_redis,
+    check_unsubscribe_page,
 )
 from app.services.deployment_monitoring import (
     check_render_service_health,
@@ -89,6 +90,12 @@ async def health_check(
     components["celery"] = await check_celery_heartbeat(redis)
     if components["celery"]["status"] != "ok" and overall == "ok":
         overall = "degraded"
+
+    # --- Our own unsubscribe page: shown only while an outage is on record ---
+    outage = await check_unsubscribe_page(redis)
+    if outage is not None:
+        components["unsubscribe_page"] = outage
+        overall = "degraded" if overall == "ok" else overall
 
     from app.api import status_public  # noqa: PLC0415
     from app.services import status_history  # noqa: PLC0415

@@ -26,6 +26,7 @@ from app.integrations.outreach_base import (
     SendResult,
 )
 from app.core.crypto import decrypt as decrypt_str, encrypt as encrypt_str
+from app.services import unsubscribe_gate
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,10 @@ class SmtpChannel(OutreachChannel):
         # no 8BITMIME is negotiated with the server.
         msg.set_content(message.body,
                         cte=None if message.body.isascii() else "quoted-printable")
+
+        # R-L2, on the bytes themselves and before a connection is opened. It
+        # raises, and the send path holds the message.
+        unsubscribe_gate.check_wire(msg.as_bytes(), message)
 
         # Where the conversation is when it fails decides what the failure
         # means: before DATA nothing was sent; during it the outcome is unknown.

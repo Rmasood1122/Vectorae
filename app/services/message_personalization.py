@@ -41,7 +41,7 @@ def _own_domains(session: Session, strategy: Strategy) -> set[str]:
     """This app's public hosts plus the account owner's business domains
     (login address and connected mailboxes; consumer webmail excluded)."""
     from app.config import settings  # noqa: PLC0415
-    from app.services import deliverability  # noqa: PLC0415
+    from app.services import deliverability, link_domains  # noqa: PLC0415
 
     # recipient_link_host too: once recipient links move to their own domain
     # (app/config.py (link_base_url)) that host is no longer public_base_url's,
@@ -58,6 +58,7 @@ def _own_domains(session: Session, strategy: Strategy) -> set[str]:
                 if domain not in deliverability.CONSUMER_DOMAINS:
                     hosts.add(domain)
             hosts.update(d for d, _ in deliverability.sending_domains(session, user.id))
+            hosts.update(link_domains.link_hosts(session, user.id, verified_only=True))
     except Exception:  # noqa: BLE001 -- fail closed: fewer allowed links
         logger.warning("could not resolve the sender's own domains", exc_info=True)
     return {h for h in hosts if h}

@@ -14,7 +14,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -54,7 +54,8 @@ from app.services.message_personalization import (
     render_whatsapp_variables,
 )
 from app.services.reply_classification import classify_reply
-from app.services import compliance_rules, reengagement, send_holds
+from app.services import compliance_rules, link_domains, reengagement, send_holds
+from app.services import unsubscribe_gate, unsubscribe_outage
 from app.services.custom_smtp_service import SEND_FAILED_PREFIX as _SMTP_SEND_FAILED
 from app.services import whatsapp_optin as optin_svc
 from app.services.whatsapp_window import window_state_for_lead
@@ -249,7 +250,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
         .join(Product, Product.id == Strategy.product_id)
         .where(Message.status == MessageStatus.SCHEDULED,
                Message.scheduled_at <= now, *_strategy_scope(strategy_id), _live_sequence())
-        .order_by(Message.scheduled_at)
+        .order_by(_unsubscribe_holds_last(), Message.scheduled_at)
     ).all()
 
     stagger = max(settings.send_stagger_seconds, 0)
@@ -309,6 +310,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
 # --------------------------------------------------------------------------
 
 
+@link_domains.isolated      # one email's link host and token never reach the next
 def send_message_impl(session: Session, message_id: uuid.UUID,
                       channel: OutreachChannel | None = None,
                       now: datetime | None = None,
@@ -1010,6 +1012,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             message.error = send_holds.DAILY_CAP_REASON   # why it moved to tomorrow
             session.commit()
             return "deferred_cap"
+        held = _open_unsubscribe_link(session, strategy, lead, message, account, now)
+        if held is not None:
+            return held
 
     # ---- one cold opener per person per channel, decided AT THE CLAIM -----
     # The gate ~400 lines up decides correctly but decides EARLY: nothing
@@ -1342,6 +1347,9 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
                 raise guardrails.ForbiddenPhraseBlocked(
                     ["relationship claim not supported by your email history"])
 
+        if account is not None:     # an email: nothing below may change its words
+            _arm_unsubscribe_check(session, strategy, lead, message, account, outbound)
+
         if channel is None:
             if is_linkedin:
                 channel = _get_linkedin_channel(session, strategy)
@@ -1442,7 +1450,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
             session.commit()
             return "held_copy_claims_research"
 
-        held = _hold_signoff_placeholder(session, strategy, lead, message, exc, now)
+        held = (_hold_unsubscribe_check(session, strategy, lead, message, exc, now)
+                or _hold_signoff_placeholder(session, strategy, lead, message, exc, now))
         if held is not None:
             return held
 
@@ -1523,6 +1532,7 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         session.commit()
         return "failed_transient"
 
+    unsubscribe_gate.clear_hold(message)
     message.status = MessageStatus.SENT
     message.sent_at = now
     message.provider_message_id = result.provider_message_id
@@ -2521,6 +2531,11 @@ def _route_linkedin_inbound(session: Session, lead: Lead,
 def dispatch_due_messages() -> int:
     session = SessionLocal()
     try:
+        try:
+            unsubscribe_gate.recheck_outage(session)
+        except Exception:  # noqa: BLE001 -- it only decides what is reported
+            logger.exception("the unsubscribe outage could not be rechecked")
+            session.rollback()
         return len(dispatch_due_messages_impl(session))
     finally:
         session.close()
@@ -3267,6 +3282,86 @@ def _hold_unrendered_placeholder(session: Session, strategy: Strategy, lead: Lea
            extra={"placeholders": exc.placeholders[:20]})
     session.commit()
     return "held_copy_placeholder"
+
+
+def _unsubscribe_holds_last():
+    """ORDER BY: messages held by the unsubscribe check after every other one.
+
+    A held message comes due again and again while its cause lasts, and as the
+    oldest row it would take a first-touch slot each time to send nothing --
+    what the paused sequences did on 2026-12-22 (see _live_sequence). Last in
+    line it only uses a slot nobody else wants. Order, not a gate."""
+    return case((Message.error.startswith(unsubscribe_gate.ERROR_PREFIX, autoescape=True), 1),
+                else_=0)
+
+
+def _approved_text(session: Session, message: Message) -> str | None:
+    """The body a person approved in the review queue, or None."""
+    from app.services import send_review  # noqa: PLC0415
+
+    review = send_review.review_for(session, message.id)
+    if review is None or review.status != send_review.APPROVED:
+        return None
+    return review.edited_body or review.body_snapshot or ""
+
+
+def _open_unsubscribe_link(session: Session, strategy: Strategy, lead: Lead,
+                           message: Message, account, now: datetime) -> str | None:
+    """Open the unsubscribe link this email will carry (R-L2). A held code, or
+    None to go on.
+
+    BEFORE the claim and before the render on purpose: an outage then costs no
+    model call, and the row is still SCHEDULED. The render and the final check
+    use this same token (link_domains.activate)."""
+    try:
+        link_domains.activate(unsubscribe_gate.preflight(
+            session, lead, user_id=notifications_owner(session, strategy),
+            sender_address=account.email_address,
+            approved_text=_approved_text(session, message)))
+    except unsubscribe_gate.UnsubscribeCheckFailed as exc:
+        return _hold_unsubscribe_check(session, strategy, lead, message, exc, now)
+    return None
+
+
+def _compliance_footer(session: Session, strategy: Strategy, lead: Lead) -> str:
+    """The footer (and regional notice) every email ends with, on its own."""
+    from app.services import account_profile  # noqa: PLC0415
+
+    with account_profile.footer_address(session, strategy):
+        return engine.build_compliant_email(lead, "", "")[1]
+
+
+def _arm_unsubscribe_check(session: Session, strategy: Strategy, lead: Lead,
+                           message: Message, account, outbound: OutboundMessage) -> None:
+    """Hand the channel what the transmitted bytes must contain. Raises
+    UnsubscribeCheckFailed; the channel raises it too, on the bytes."""
+    approved = _approved_text(session, message) is not None
+    unsubscribe_gate.arm(
+        session, outbound, message, lead,
+        user_id=notifications_owner(session, strategy),
+        sender_address=account.email_address,
+        footer=(lambda: _compliance_footer(session, strategy, lead)) if approved else None,
+        html_twin=lambda body: _html_twin(session, lead, message, body))
+
+
+def _hold_unsubscribe_check(session: Session, strategy: Strategy, lead: Lead,
+                            message: Message, exc: Exception, now: datetime) -> str | None:
+    """HOLD an email whose unsubscribe link is missing or does not work; None
+    for any other exception.
+
+    Never failed for good: most causes are an outage or a setting, and the lead
+    is still wanted. A log line and an audit row each time; the owner is told
+    once per outage of our own page (unsubscribe_outage), not once per message."""
+    if not isinstance(exc, unsubscribe_gate.UnsubscribeCheckFailed):
+        return None
+    unsubscribe_gate.hold(message, exc, now)
+    _audit(session, strategy, lead, message, unsubscribe_gate.HELD,
+           extra={"reason": exc.code})
+    session.commit()
+    logger.warning("message %s held: unsubscribe check failed (%s)", message.id, exc.code)
+    if exc.outage:
+        unsubscribe_outage.tell(notifications_owner(session, strategy))
+    return unsubscribe_gate.HELD
 
 
 def first_touches_per_sweep() -> int | None:

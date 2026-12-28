@@ -226,6 +226,18 @@ class Microsoft365OAuth:
             logger.warning("could not fetch Microsoft 365 profile email", exc_info=True)
             return None
 
+    def fetch_sign_in_name(self, access_token: str) -> str | None:
+        """userPrincipalName. Its domain is one the tenant has PROVEN to be its
+        own; `mail` is a plain attribute an administrator can set to anything."""
+        try:
+            resp = self.http.get(f"{GRAPH_API_BASE}/me",
+                                 headers={"Authorization": f"Bearer {access_token}"})
+            resp.raise_for_status()
+            return resp.json().get("userPrincipalName")
+        except httpx.HTTPError:
+            logger.warning("could not fetch the Microsoft 365 sign-in name", exc_info=True)
+            return None
+
     @staticmethod
     def _redirect_uri() -> str:
         from app.api.crm_integrations import redirect_uri  # noqa: PLC0415
@@ -368,7 +380,12 @@ class Microsoft365Channel(BaseHttpAdapter, OutreachChannel):
 
         # Standard base64, NOT Gmail's urlsafe alphabet: Graph rejects "-"
         # and "_" with "Invalid base64 string for MIME content".
-        payload = base64.b64encode(mime.as_bytes())
+        wire = mime.as_bytes()
+        # R-L2, on the bytes themselves. It raises; the send path holds it.
+        from app.services import unsubscribe_gate  # noqa: PLC0415
+
+        unsubscribe_gate.check_wire(wire, message)
+        payload = base64.b64encode(wire)
 
         try:
             # Never retried once it may have reached Graph: a timeout or a

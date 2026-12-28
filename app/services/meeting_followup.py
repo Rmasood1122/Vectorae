@@ -30,8 +30,11 @@ email, phone AND LinkedIn; the account's F05 exclusion lists (except the
 `customer` / `open_deal` reasons the meeting itself creates -- see that
 module); the F10 departure block; and an opt-out recorded on the person's
 earlier record. A person who unsubscribed does not get a follow-up because
-they took a call first. A check that cannot run refuses the send (fails
-closed); it never sends unchecked. Blocked = draft_status `suppressed`
+they took a call first. It is a sales email, so it also carries the compliance
+footer and the one-click unsubscribe headers, and passes the same unsubscribe
+check as every sequence email (unsubscribe_gate), on the exact bytes that
+replace the draft just before it is sent. A check that cannot run refuses the
+send (fails closed); it never sends unchecked. Blocked = draft_status `suppressed`
 (suppression list) or `blocked` (any other guard), with the reason in
 draft_error.
 """
@@ -376,6 +379,58 @@ def _account_for(db: Session, user: User) -> GmailAccount | None:
     ).scalar_one_or_none()
 
 
+def _compliance_footer(db: Session, lead: Lead) -> str:
+    """The footer (and regional notice) every sequence email ends with."""
+    from app.services import account_profile, sequence_engine  # noqa: PLC0415
+
+    strategy = db.get(Strategy, lead.strategy_id) if lead.strategy_id else None
+    with account_profile.footer_address(db, strategy):
+        _subject, footer, _headers, _token = sequence_engine.build_compliant_email(lead, "", "")
+    return footer
+
+
+def _threading(db: Session, lead: Lead) -> tuple[str | None, dict]:
+    """(Gmail threadId, reply headers) of the last email we sent the lead."""
+    from app.services import email_threading  # noqa: PLC0415
+
+    parent = _latest_sent(db, lead)
+    if parent is None:
+        return None, {}
+    return parent.thread_ref, email_threading.reply_headers(parent.rfc_message_id,
+                                                            parent.rfc_references)
+
+
+def _finish_draft(db: Session, row: MeetingOutcome, lead: Lead, account: GmailAccount,
+                  user: User) -> None:
+    """Give the saved draft a working unsubscribe link and headers, check the
+    bytes, and put them back. Raises UnsubscribeCheckFailed; nothing is sent.
+
+    The draft is read from Gmail first, because the person may have edited it
+    there, and only then completed in place."""
+    from email.utils import getaddresses  # noqa: PLC0415
+
+    from app.integrations import gmail  # noqa: PLC0415
+    from app.services import link_domains, unsubscribe_gate  # noqa: PLC0415
+
+    context = unsubscribe_gate.preflight(db, lead, user_id=user.id,
+                                         sender_address=account.email_address)
+    with link_domains.using(context):
+        footer = _compliance_footer(db, lead)
+    thread_ref, reply_headers = _threading(db, lead)
+    mime = gmail.read_draft(db, account, row.gmail_draft_id) or gmail.draft_mime(
+        account.email_address, lead.email, row.followup_subject or "",
+        row.followup_body or "", reply_headers)
+    to = {link_domains.normalise_address(a) for _n, a in getaddresses(mime.get_all("To", []))}
+    if context.address not in to:
+        raise unsubscribe_gate.UnsubscribeCheckFailed(
+            "wrong_lead", "the draft in Gmail is no longer addressed to this contact")
+    unsubscribe_gate.complete_draft(mime, footer, context,
+                                    unsubscribe_gate.own_hosts(db, user.id))
+    wire = mime.as_bytes()
+    unsubscribe_gate.check_bytes(wire, unsubscribe_gate.clearance(db, context))
+    gmail.replace_draft(db, account, row.gmail_draft_id, wire, thread_ref=thread_ref)
+
+
 def save_gmail_draft(db: Session, row: MeetingOutcome, *, user: User) -> MeetingOutcome:
     """Create (or replace) the Gmail draft for this row's email text."""
     from app.integrations import gmail  # noqa: PLC0415
@@ -406,15 +461,12 @@ def save_gmail_draft(db: Session, row: MeetingOutcome, *, user: User) -> Meeting
             row.draft_error = "connect Gmail in Settings to save this as a draft"
         else:
             try:
-                from app.services import email_threading  # noqa: PLC0415
-
-                parent = _latest_sent(db, lead)
+                thread_ref, reply_headers = _threading(db, lead)
+                # With the footer, so the draft reads in Gmail as it will send
+                # and still has its link if it is sent from there by hand.
                 kwargs = dict(to=lead.email, subject=row.followup_subject,
-                              body=row.followup_body,
-                              thread_ref=parent.thread_ref if parent else None,
-                              reply_headers=(email_threading.reply_headers(
-                                  parent.rfc_message_id, parent.rfc_references)
-                                  if parent else {}))
+                              body=row.followup_body + _compliance_footer(db, lead),
+                              thread_ref=thread_ref, reply_headers=reply_headers)
                 draft = (gmail.update_draft(db, account, row.gmail_draft_id, **kwargs)
                          if row.gmail_draft_id else
                          gmail.create_draft(db, account, **kwargs))
@@ -476,7 +528,7 @@ def send_followup(db: Session, row: MeetingOutcome, *, user: User,
                   now: datetime | None = None) -> MeetingOutcome:
     """Send the saved draft. Raises FollowupNotSendable with the reason."""
     from app.integrations import gmail  # noqa: PLC0415
-    from app.services import crm_events  # noqa: PLC0415
+    from app.services import crm_events, unsubscribe_gate  # noqa: PLC0415
 
     lead = db.get(Lead, row.lead_id)
     if row.sent_at is not None:
@@ -503,7 +555,13 @@ def send_followup(db: Session, row: MeetingOutcome, *, user: User,
     if account is None:
         raise FollowupNotSendable("Gmail is not connected")
     try:
+        _finish_draft(db, row, lead, account, user)
         sent = gmail.send_draft(db, account, row.gmail_draft_id)
+    except unsubscribe_gate.UnsubscribeCheckFailed as exc:
+        # Still a saved draft: Send works again once the cause is gone.
+        row.draft_error = f"not sent: {exc.reason}"[:2000]
+        db.commit()
+        raise FollowupNotSendable(row.draft_error) from exc
     except gmail.GmailScopeMissing as exc:
         row.draft_status, row.draft_error = "reauth_required", str(exc)
         db.commit()
@@ -517,7 +575,7 @@ def send_followup(db: Session, row: MeetingOutcome, *, user: User,
 
     row.sent_at = now or _now()
     row.gmail_message_id = sent.get("id") or row.gmail_message_id
-    row.draft_status = "sent"
+    row.draft_status, row.draft_error = "sent", None
     crm_events.record_activity(
         db, lead.id, CrmActivityKind.FOLLOWUP_EMAIL_SENT, actor_user_id=user.id,
         to_value=row.followup_subject,

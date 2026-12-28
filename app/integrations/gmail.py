@@ -14,6 +14,7 @@ breaker) for all Gmail API calls via BaseHttpAdapter.
 """
 
 import base64
+import email
 import logging
 import re
 import uuid
@@ -307,7 +308,12 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
         (List-Unsubscribe etc.) arrive pre-built in message.headers — this
         channel only transports them."""
         mime = build_mime(self.account.email_address, message)
-        raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
+        wire = mime.as_bytes()
+        # R-L2, on the bytes themselves. It raises; the send path holds it.
+        from app.services import unsubscribe_gate  # noqa: PLC0415
+
+        unsubscribe_gate.check_wire(wire, message)
+        raw = base64.urlsafe_b64encode(wire).decode()
         payload: dict = {"raw": raw}
         if message.thread_ref:
             # Gmail threads a message only with threadId AND RFC 2822
@@ -555,6 +561,12 @@ def _gmail_http() -> httpx.Client:
 
 def _raw_message(from_addr: str | None, to: str, subject: str, body: str,
                  reply_headers: dict | None = None) -> str:
+    mime = draft_mime(from_addr, to, subject, body, reply_headers)
+    return base64.urlsafe_b64encode(mime.as_bytes()).decode()
+
+
+def draft_mime(from_addr: str | None, to: str, subject: str, body: str,
+               reply_headers: dict | None = None) -> EmailMessage:
     mime = EmailMessage(policy=OUTBOUND_POLICY)
     mime["From"] = from_addr or "me"
     mime["To"] = to
@@ -562,11 +574,11 @@ def _raw_message(from_addr: str | None, to: str, subject: str, body: str,
     for name, value in (reply_headers or {}).items():
         mime[name] = value
     mime.set_content(body)
-    return base64.urlsafe_b64encode(mime.as_bytes()).decode()
+    return mime
 
 
 def _drafts_call(session: Session, account: GmailAccount, method: str, path: str,
-                 payload: dict, oauth: GmailOAuth | None = None) -> dict:
+                 payload: dict | None, oauth: GmailOAuth | None = None) -> dict:
     token = get_valid_access_token(session, account, oauth)
     with _gmail_http() as http:
         resp = http.request(method, path, json=payload,
@@ -606,6 +618,29 @@ def update_draft(session: Session, account: GmailAccount, draft_id: str, *,
     """users.drafts.update (full replace)."""
     message: dict = {"raw": _raw_message(account.email_address, to, subject, body,
                                          reply_headers)}
+    if thread_ref:
+        message["threadId"] = thread_ref
+    return _drafts_call(session, account, "PUT", f"/users/me/drafts/{draft_id}",
+                        {"id": draft_id, "message": message}, oauth)
+
+
+def read_draft(session: Session, account: GmailAccount, draft_id: str,
+               oauth: GmailOAuth | None = None) -> EmailMessage | None:
+    """users.drafts.get, format=raw: the draft as it is NOW, edits made in
+    Gmail included. None when Gmail returned no message body."""
+    data = _drafts_call(session, account, "GET", f"/users/me/drafts/{draft_id}?format=raw",
+                        None, oauth)
+    raw = (data.get("message") or {}).get("raw")
+    if not raw:
+        return None
+    return email.message_from_bytes(
+        base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=OUTBOUND_POLICY)
+
+
+def replace_draft(session: Session, account: GmailAccount, draft_id: str, wire: bytes, *,
+                  thread_ref: str | None = None, oauth: GmailOAuth | None = None) -> dict:
+    """users.drafts.update with exactly these bytes (full replace)."""
+    message: dict = {"raw": base64.urlsafe_b64encode(wire).decode()}
     if thread_ref:
         message["threadId"] = thread_ref
     return _drafts_call(session, account, "PUT", f"/users/me/drafts/{draft_id}",
