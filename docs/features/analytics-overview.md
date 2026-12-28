@@ -109,10 +109,10 @@ Mail goes out in sweeps: beat runs the dispatch at minutes `range(4, 60, beat_sw
 (`app/workers/celery_app.py`; 30 by default, so :04 and :34). `sweep_minutes` and
 `next_sweep_at` are in the response.
 
-**A scheduled message counts** only if the send path would take it: status `scheduled`, its
-sequence not `paused` or `completed` (`sequence_engine.STOPPED_SEQUENCE_STATUSES`), its
-enrollment not `paused` and not `stopped` (a Reply Copilot answer excepted). This is the
-filter of `daily_send_approval.queued_counts` plus the sequence gate.
+**What a scheduled message counts as** (due, put off, on hold, paused, planned), what
+"overdue" means and how `next_send_at` is chosen are defined once for every screen in
+`docs/features/dashboard-queue-truth.md` (`app/services/send_queue_state.py`). Changed
+2026-12-28: this table used to have a rule of its own.
 
 State of a campaign, first match wins:
 
@@ -122,14 +122,15 @@ State of a campaign, first match wins:
 | `sending` | at least one message with status `sent` or `bounced` and `sent_at` within the last `sweep_minutes` minutes |
 | `queued` | at least one counted message with `scheduled_at` at or before `next_sweep_at` that the daily approval does not hold. **Queued is not a promise of a send**: the next round will *try* these messages, and the send path can still hold each one (a mailbox at its daily limit, the send window, no sender). The page's tooltip says so. |
 | `waiting_for_approval` | no such message, and at least one that the daily approval holds: either already parked by the send path (`messages.error` starts `daily_send_approval: `), or due by the next sweep, automatic (`daily_send_approval`'s own rule: not approved one by one in the review queue, not a human-approved Reply Copilot answer), on a gated channel that the decision in force (`effective_decision`) does not approve |
-| `scheduled` | counted messages exist, none before the next sweep |
+| `held` | every message left waits for a person to do something; `held_reasons` says what |
+| `scheduled` | messages go out later by themselves, none before the next sweep |
 | `idle` | nothing scheduled |
 
 Per campaign it also returns: `last_sent_at` (latest `sent_at` in the last 30 days, else
 null), `sent_today` (sent or bounced since local midnight in the account's zone),
-`sent_recently` (within `sweep_minutes`), `due_now` (counted, `scheduled_at <= now`, not
-parked), `queued_next_sweep`, `waiting_for_approval`, `next_send_at` (earliest `scheduled_at`
-of a counted message; for a parked one that is the next local midnight).
+`sent_recently` (within `sweep_minutes`), `queued_next_sweep`, `waiting_for_approval`, and
+the shared fields `due_now`, `overdue`, `oldest_overdue_at`, `put_off`, `put_off_reasons`,
+`held`, `held_reasons`, `paused`, `planned`, `next_send_at`, `next_send_reason`.
 
 `approval` reports whether the daily approval gate is on and today's decision
 (`not_required`, `pending`, `approved`, `declined`) with the approved channels.
@@ -182,8 +183,9 @@ a longer history must pass `partial` so the chart says so.
   account. A first-touch backlog larger than one sweep's stagger slots also waits.
 - **A send in progress to the second.** `sending` means a message left within one sweep
   interval, not that one is leaving now.
-- **Replies or bounces to custom SMTP mailboxes.** Nothing polls them (MEMORY M-70), so
-  `replied` and the reply outcomes undercount for accounts that send through SMTP.
+- **Replies in a mailbox we cannot read.** Custom SMTP and Microsoft 365 mailboxes are read
+  (`docs/features/smtp-inbox-reading.md`, `docs/features/microsoft365-inbox.md`), but a
+  mailbox whose sign-in fails is not, so `replied` undercounts until it is reconnected.
 - **Opens and clicks, revenue, cost, deliverability.** Not on this page's new charts.
 - **History of lead statuses or message states.** Both are as of now; neither is a trend.
 - **A meeting that was later cancelled** is still one `booked` outcome.

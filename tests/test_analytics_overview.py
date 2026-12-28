@@ -20,7 +20,7 @@ from sqlalchemy import event as sa_event
 
 from app.db import models as m
 from app.main import app
-from app.services import analytics_overview, send_holds
+from app.services import analytics_overview, daily_send_approval, send_holds, system_settings
 from tests.conftest import auth_headers
 
 # Wednesday 2026-12-02 18:00 UTC = 12:00 in America/Chicago (UTC-6, no DST).
@@ -567,8 +567,10 @@ def _statements(db, fn) -> int:
 
 
 class TestCost:
-    def test_the_statement_count_does_not_grow_with_the_data(self, db_session):
+    @pytest.mark.parametrize("approval", [False, True])
+    def test_the_statement_count_does_not_grow_with_the_data(self, db_session, approval):
         user = _account(db_session, "cost@leadpilot.dev", tz=CHICAGO)
+        system_settings.set(db_session, daily_send_approval.FLAG, approval)
         s = _campaign(db_session, user, "First")
         _message(db_session, _sequence(db_session, s), _lead(db_session, s), sent_at=_at(2, 12))
         db_session.commit()

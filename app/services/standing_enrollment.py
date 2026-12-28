@@ -80,6 +80,7 @@ import hashlib
 import logging
 import threading
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import event, func, or_, select
@@ -436,7 +437,28 @@ def set_auto_enroll(db: Session, sequence: Sequence, *, enabled: bool,
 # --------------------------------------------------------------------------
 
 
-def _candidates(db: Session, strategy: Strategy) -> list[Lead]:
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """The columns of one lead that the reachability checks and the segment
+    caps read. Whole leads carry their enrichment (30 KB each), and this list
+    has no limit."""
+
+    id: uuid.UUID
+    email: str | None
+    phone: str | None
+    linkedin_url: str | None
+    company: str | None
+    fpta_overall: float | None
+    ai_booking_likelihood: float | None
+    company_domain: str | None
+
+    @property
+    def enrichment_json(self) -> dict:
+        """The one key of it the exclusion check reads."""
+        return {"company_domain": self.company_domain}
+
+
+def _candidates(db: Session, strategy: Strategy) -> list[Candidate]:
     """The strategy's VERIFIED prospect leads in NO sequence of the strategy,
     oldest first -- the order outreach_segment keeps, so a lead held back
     today is ahead of tomorrow's arrivals."""
@@ -446,17 +468,19 @@ def _candidates(db: Session, strategy: Strategy) -> list[Lead]:
     enrolled = (select(SequenceEnrollment.lead_id)
                 .join(Sequence, Sequence.id == SequenceEnrollment.sequence_id)
                 .where(Sequence.strategy_id == strategy.id))
-    return list(db.execute(
-        select(Lead)
+    return [Candidate(*row) for row in db.execute(
+        select(Lead.id, Lead.email, Lead.phone, Lead.linkedin_url, Lead.company,
+               Lead.fpta_overall, Lead.ai_booking_likelihood,
+               Lead.enrichment_json["company_domain"].as_string())
         .where(Lead.strategy_id == strategy.id,
                Lead.status.in_(tuple(engine.ENROLLABLE_STATUSES)),
                Lead.source != local_business.CUSTOMER_SOURCE,
                Lead.id.not_in(enrolled))
         .order_by(Lead.created_at, Lead.id)
-    ).scalars().all())
+    ).all()]
 
 
-def unenrolled_verified_leads(db: Session, strategy: Strategy) -> list[Lead]:
+def unenrolled_verified_leads(db: Session, strategy: Strategy) -> list[Candidate]:
     """The strategy's verified leads in no sequence of the strategy, minus
     those enrolment would never reach (no email, suppressed, excluded, left
     the company). Read by Run Pipeline's "verified leads first" option
@@ -471,7 +495,7 @@ def unenrolled_verified_leads(db: Session, strategy: Strategy) -> list[Lead]:
 
 
 def _reachable(db: Session, strategy: Strategy, sequence: Sequence,
-               leads: list[Lead]) -> list[Lead]:
+               leads: list[Candidate]) -> list[Candidate]:
     """`leads` minus those enrolment would skip anyway (no address for the
     first step, suppressed, excluded, left the company).
 
@@ -484,13 +508,13 @@ def _reachable(db: Session, strategy: Strategy, sequence: Sequence,
     steps = sorted(sequence.steps, key=lambda s: s.step_no)
     first = steps[0].effective_channel(sequence) if steps else sequence.channel
     if first is ChannelType.LINKEDIN:
-        def has_address(lead: Lead) -> bool:
+        def has_address(lead: Candidate) -> bool:
             return bool(lead.linkedin_url)
     elif first in (ChannelType.WHATSAPP, ChannelType.PHONE):
-        def has_address(lead: Lead) -> bool:
+        def has_address(lead: Candidate) -> bool:
             return bool(lead.phone)
     else:
-        def has_address(lead: Lead) -> bool:
+        def has_address(lead: Candidate) -> bool:
             return bool(lead.email)
     guard_owner = guardrails.active_owner(db, strategy.id)
     return [lead for lead in leads

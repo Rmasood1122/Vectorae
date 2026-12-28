@@ -73,7 +73,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.db.models import (
     BatchStage,
@@ -246,10 +246,18 @@ _SEND_FIX_DEFAULT = ("Open the campaign to see the failed messages.", None)
 # --------------------------------------------------------------------------
 
 
+#: Research documents are hundreds of kilobytes per strategy and no check reads
+#: them (docs/features/dashboard-queue-truth.md section 5).
+WITHOUT_DOCUMENTS = tuple(defer(column) for column in (
+    Strategy.strategy_document, Strategy.gtm_document, Strategy.verified_passes_json,
+    Strategy.market_signals_json))
+
+
 def owned_strategies(session: Session, user_id) -> list[tuple[Strategy, str]]:
     """(strategy, product name) for every strategy the account owns."""
     return list(session.execute(
         select(Strategy, Product.name).join(Product, Product.id == Strategy.product_id)
+        .options(*WITHOUT_DOCUMENTS)
         .where(Product.user_id == user_id)
         .order_by(Strategy.updated_at.desc())
     ).tuples())
@@ -683,7 +691,8 @@ def _task_error_findings(session: Session, now: datetime) -> list[dict]:
 def _cross_account_findings(session: Session, now: datetime, stuck_minutes: int) -> list[dict]:
     out = []
     strategies = [(s, "") for s in session.execute(
-        select(Strategy).where(Strategy.status.in_(STUCK_STATUSES))).scalars()]
+        select(Strategy).options(*WITHOUT_DOCUMENTS)
+        .where(Strategy.status.in_(STUCK_STATUSES))).scalars()]
     stuck = list(_stuck(session, strategies, now, stuck_minutes))
     if stuck:
         out.append(finding(
@@ -855,6 +864,7 @@ def sweep(session: Session, *, now: datetime | None = None) -> dict:
     stuck_minutes = _stuck_minutes(session)
     rows = session.execute(
         select(Strategy, Product.user_id).join(Product, Product.id == Strategy.product_id)
+        .options(*WITHOUT_DOCUMENTS)
         .where(Strategy.status.in_(STUCK_STATUSES))
     ).tuples().all()
     owners = {uid for s, uid in rows

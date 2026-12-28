@@ -657,11 +657,12 @@ def _snapshot(db: Session, row: AutopilotLaunch) -> list[str]:
     eligible_statuses: list[LeadStatus] = [LeadStatus.VERIFIED]
     if _dataset_batch_ids(db, batch_ids):
         eligible_statuses.append(LeadStatus.FLAGGED)
-    leads = db.execute(
-        select(Lead).where(Lead.batch_id.in_(batch_ids), Lead.status.in_(eligible_statuses))
-        .order_by(Lead.created_at, Lead.id)).scalars().all() if batch_ids else []
-    ids = [str(lead.id) for lead in leads
-           if champion_tracker.CHAMPION_KEY not in (lead.enrichment_json or {})]
+    # Ids only: this runs in the web process too, and 2,500 whole leads are 76 MB.
+    moved = Lead.enrichment_json[champion_tracker.CHAMPION_KEY].as_string()
+    ids = [str(lead_id) for lead_id in db.execute(
+        select(Lead.id).where(Lead.batch_id.in_(batch_ids), Lead.status.in_(eligible_statuses),
+                              moved.is_(None))
+        .order_by(Lead.created_at, Lead.id)).scalars()] if batch_ids else []
     row.eligible_json = ids
     flag_modified(row, "eligible_json")
     return ids

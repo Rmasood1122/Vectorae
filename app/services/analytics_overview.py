@@ -32,14 +32,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.plans import get_plan
 from app.db.models import (
     ChannelType,
-    EnrollmentStatus,
     InboundReply,
     Lead,
     LeadStatus,
@@ -52,7 +51,7 @@ from app.db.models import (
     SequenceEnrollment,
     Strategy,
 )
-from app.services import daily_send_approval, reply_copilot, reply_intent, send_holds
+from app.services import daily_send_approval, reply_intent, send_holds, send_queue_state
 from app.services import sequence_engine as engine
 
 #: Bounds on `days`, enforced by the route. The plan may narrow it further.
@@ -72,7 +71,9 @@ LAST_SENT_LOOKBACK_DAYS = 30
 
 #: Regression ceilings asserted by the tests (a fixed number of statements,
 #: whatever the amount of data).
-OVERVIEW_STATEMENT_CEILING = 12
+#: 12 until 2026-12-28; the overdue tile now asks send_queue_state, which reads
+#: the queue once and, for an account with daily approval on, that decision.
+OVERVIEW_STATEMENT_CEILING = 15
 SENDING_NOW_STATEMENT_CEILING = 8
 
 #: "sent" everywhere in this module (see the module docstring).
@@ -95,8 +96,9 @@ SENDING = "sending"
 WAITING = "waiting_for_approval"
 QUEUED = "queued"
 SCHEDULED = "scheduled"
+HELD = "held"
 IDLE = "idle"
-_STATE_RANK = {SENDING: 0, QUEUED: 1, WAITING: 2, SCHEDULED: 3, PAUSED: 4, IDLE: 5}
+_STATE_RANK = {SENDING: 0, QUEUED: 1, WAITING: 2, HELD: 3, SCHEDULED: 4, PAUSED: 5, IDLE: 6}
 
 _STATUS_LABELS = {
     MessageStatus.SCHEDULED: "Scheduled",
@@ -165,7 +167,8 @@ def _strategies(db: Session, uid: uuid.UUID, strategy_id: uuid.UUID | None = Non
     STRATEGY_SCAN_LIMIT of them, and how many there are in all."""
     where = _owned(uid, strategy_id)
     rows = db.execute(
-        select(Strategy.id, Product.name, Strategy.campaign_state, Strategy.created_at)
+        select(Strategy.id, Product.name, Strategy.campaign_state,
+               Strategy.campaign_pause_reason, Strategy.created_at)
         .join(Product, Product.id == Strategy.product_id)
         .where(*where)
         .order_by(Strategy.created_at.desc(), Strategy.id)
@@ -334,9 +337,6 @@ def _metrics(db: Session, uid: uuid.UUID, strategy_id: uuid.UUID | None, *,
             func.coalesce(func.sum(case((and_(
                 Message.status == MessageStatus.REJECTED_DOWNSTREAM, in_window), 1),
                 else_=0)), 0),
-            func.coalesce(func.sum(case((and_(Message.status == MessageStatus.SCHEDULED,
-                                              Message.scheduled_at < now), 1),
-                                        else_=0)), 0),
             func.coalesce(func.sum(case((Message.status == MessageStatus.AWAITING_REVIEW,
                                          1), else_=0)), 0),
         )
@@ -346,7 +346,10 @@ def _metrics(db: Session, uid: uuid.UUID, strategy_id: uuid.UUID | None, *,
         .where(*scope)
     ).one()
     unsubscribed, clicked = int(outcome_counts[0]), int(outcome_counts[1])
-    bounced, rejected, overdue, awaiting = (int(value) for value in message_counts)
+    bounced, rejected, awaiting = (int(value) for value in message_counts)
+    # The Sending now table's own number, so the two never disagree.
+    overdue = sum(queue.overdue for channels in send_queue_state.read(
+        db, uid, now, strategy_id=strategy_id).values() for queue in channels.values())
     metrics = {
         "unsubscribe_rate": _rate(unsubscribed, sent),
         "bounced": bounced,
@@ -524,16 +527,8 @@ def overview(db: Session, user, *, days: int = DEFAULT_DAYS,
 # --------------------------------------------------------------------------
 
 
-def next_sweep(now: datetime) -> datetime:
-    """When beat next runs the dispatch sweep. Beat fires it on `_sweep(4)`
-    (app/workers/celery_app.py): minutes range(4, 60, beat_sweep_minutes) --
-    the same marks outreach_tasks._stagger_window_seconds counts to."""
-    now = _aware(now)
-    marks = list(range(4, 60, settings.beat_sweep_minutes)) or [4]
-    base = now.replace(second=0, microsecond=0)
-    ahead = next((m - now.minute for m in marks if m > now.minute),
-                 60 - now.minute + marks[0])
-    return base + timedelta(minutes=ahead)
+#: When the dispatch sweep runs next (send_queue_state owns the definition).
+next_sweep = send_queue_state.next_sweep
 
 
 def _approval(db: Session, uid, now: datetime) -> tuple[dict, frozenset[str]]:
@@ -557,7 +552,8 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
       sending                a message was sent within one sweep interval
       queued                 a message the next dispatch sweep will pick up
       waiting_for_approval   messages are due and the daily approval holds them
-      scheduled              messages are scheduled, none before the next sweep
+      scheduled              messages go out later by themselves
+      held                   every message left waits for a person to do something
       idle                   nothing scheduled
     """
     now = _aware(now or _now())
@@ -573,52 +569,8 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
     def _sum(*conditions):
         return func.sum(case((and_(*conditions), 1), else_=0))
 
-    # ---- what is scheduled, and whether the send path would take it ------
-    # The eligibility filter is daily_send_approval.queued_counts': an
-    # enrollment that is not paused or stopped (a Reply Copilot answer may
-    # answer the stop), plus the sequence-status gate (GAP-LV-08).
-    tagged = Message.error.like(f"{daily_send_approval.ERROR_PREFIX}%")
-    untagged = or_(Message.error.is_(None), ~tagged)
-    # The gate's own SQL rule for "automatic" (private there; reused so the two
-    # cannot drift -- a copy here would be a second definition).
-    automatic = daily_send_approval._automatic_clause(uid)
-    waiting: dict[uuid.UUID, dict] = {}
-    for sid, channel, due, soon, soon_auto, parked, first in db.execute(
-        select(Lead.strategy_id, Message.channel,
-               _sum(untagged, Message.scheduled_at <= now),
-               _sum(untagged, Message.scheduled_at <= sweep_at),
-               _sum(untagged, Message.scheduled_at <= sweep_at, automatic),
-               _sum(tagged),
-               func.min(Message.scheduled_at))
-        .join(Lead, Lead.id == Message.lead_id)
-        .join(Strategy, Strategy.id == Lead.strategy_id)
-        .join(Product, Product.id == Strategy.product_id)
-        .join(Sequence, Sequence.id == Message.sequence_id)
-        .join(SequenceEnrollment, and_(SequenceEnrollment.sequence_id == Message.sequence_id,
-                                       SequenceEnrollment.lead_id == Message.lead_id))
-        .where(Product.user_id == uid,
-               Message.status == MessageStatus.SCHEDULED,
-               Sequence.status.not_in(tuple(engine.STOPPED_SEQUENCE_STATUSES)),
-               SequenceEnrollment.status != EnrollmentStatus.PAUSED,
-               or_(SequenceEnrollment.status != EnrollmentStatus.STOPPED,
-                   Message.origin == reply_copilot.ORIGIN))
-        .group_by(Lead.strategy_id, Message.channel)
-    ).all():
-        row = waiting.setdefault(sid, {"due": 0, "queued": 0, "waiting": 0, "next": None,
-                                       "queued_email": 0})
-        channel = getattr(channel, "value", channel)
-        soon, soon_auto, parked = int(soon or 0), int(soon_auto or 0), int(parked or 0)
-        row["due"] += int(due or 0)
-        row["waiting"] += parked
-        queued_here = soon - soon_auto if channel in held_channels else soon
-        if channel in held_channels:
-            row["waiting"] += soon_auto
-        row["queued"] += queued_here
-        if channel == "email":
-            row["queued_email"] += queued_here
-        first = _aware(first)
-        if first is not None and (row["next"] is None or first < row["next"]):
-            row["next"] = first
+    # ---- what is waiting, and for what (one definition for every screen) --
+    waiting = send_queue_state.read(db, uid, now, held_channels=held_channels)
 
     # ---- what was sent ---------------------------------------------------
     sent: dict[uuid.UUID, tuple] = {}
@@ -640,7 +592,8 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
     # once for the account, never per campaign: send_diagnostics' own answer,
     # the one the Sending diagnosis panel and Autopilot's launch read.
     sender_missing = None
-    if any(row["queued_email"] > 0 for row in waiting.values()):
+    if any("email" in channels and channels["email"].in_next_sweep > 0
+           for channels in waiting.values()):
         from app.services import send_diagnostics  # noqa: PLC0415
 
         sender_missing = next(
@@ -649,26 +602,34 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
 
     campaigns = []
     for strategy in strategies:
-        queue = waiting.get(strategy.id, {"due": 0, "queued": 0, "waiting": 0, "next": None,
-                                          "queued_email": 0})
+        channels = waiting.get(strategy.id, {})
+        queue = send_queue_state.merged(channels)
+        waits_for_approval = queue.held[send_queue_state.APPROVAL]
         last, today_count, recent = sent.get(strategy.id, (None, 0, 0))
         if strategy.campaign_state != engine.CAMPAIGN_ACTIVE:
             state = PAUSED
         elif recent > 0:
             state = SENDING
-        elif queue["queued"] > 0:
+        elif queue.in_next_sweep > 0:
             state = QUEUED
-        elif queue["waiting"] > 0:
+        elif waits_for_approval > 0:
             state = WAITING
-        elif queue["next"] is not None:
+        elif queue.planned or queue.put_off:
             state = SCHEDULED
+        elif queue.held:
+            state = HELD
         else:
             state = IDLE
         # Every queued message of the campaign is an email and nothing can
         # send email: the round will try them and hold every one.
+        queued_email = channels["email"].in_next_sweep if "email" in channels else 0
         blocked = (BLOCKED_NO_SENDER
                    if (sender_missing is not None and state == QUEUED
-                       and queue["queued_email"] == queue["queued"]) else None)
+                       and queued_email == queue.in_next_sweep) else None)
+        stopped = send_queue_state.campaign_reason(
+            strategy.campaign_state, strategy.campaign_pause_reason)
+        if stopped is None and blocked:
+            stopped = send_queue_state.reason(send_queue_state.NO_MAILBOX)
         campaigns.append({
             "strategy_id": str(strategy.id),
             "name": strategy.name,
@@ -678,10 +639,9 @@ def sending_now(db: Session, user, *, now: datetime | None = None) -> dict:
             "last_sent_at": _iso(last),
             "sent_today": today_count,
             "sent_recently": recent,
-            "due_now": queue["due"],
-            "queued_next_sweep": queue["queued"],
-            "waiting_for_approval": queue["waiting"],
-            "next_send_at": _iso(queue["next"]),
+            "queued_next_sweep": queue.in_next_sweep,
+            "waiting_for_approval": waits_for_approval,
+            **queue.out(now, stopped=stopped),
         })
     campaigns.sort(key=lambda c: (_STATE_RANK[c["state"]], c["name"].lower()))
 

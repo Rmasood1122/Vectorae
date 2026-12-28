@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Annotated, Literal
 
+from fastapi import HTTPException
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import and_, select
@@ -22,11 +23,15 @@ from app.services import crm_service, message_read
 
 MessageStatusArg = Literal[
     "scheduled", "sending", "sent", "failed", "cancelled", "bounced", "skipped",
-    "needs_template", "awaiting_review",
+    "needs_template", "awaiting_review", "rejected_downstream",
 ]
 ChannelArg = Literal["email", "whatsapp", "linkedin", "phone"]
 
 WRITE_TOOLS = frozenset({"reschedule_messages"})
+
+_NOT_FOUND_HELP = (
+    " in this workspace. If list_messages showed it with a workspace_id, pass the same "
+    "workspace_id. An id from list_review_queue is a review id: use its message_id.")
 
 
 def register(server) -> None:
@@ -79,15 +84,26 @@ def register(server) -> None:
         title="Get message",
         description=(
             "Returns one outreach message by id: channel, step, status, schedule "
-            "and send times, opens, and its subject and body."),
+            "and send times, opens, and its subject and body. For a message "
+            "listed with a workspace_id, pass the same workspace_id here."),
         annotations=read_only("Get message"),
     )
-    def get_message(message_id: str) -> dict[str, Any]:
+    def get_message(
+        message_id: str,
+        workspace_id: Annotated[str | None, Field(
+            description="Workspace id from list_workplaces; omit for your own workspace"
+        )] = None,
+    ) -> dict[str, Any]:
         message_uuid = parse_id(message_id, "message_id")
-        with tool_call() as call:
-            out = message_read.message_out(
-                message_read.owned_message(call.db, message_uuid, call.user),
-                include_body=True)
+        with tool_call(workspace_id=workspace_id) as call:
+            try:
+                message = message_read.owned_message(call.db, message_uuid, call.user)
+            except HTTPException as exc:
+                # Same answer for "another account's" and "no such id". It says
+                # what usually went wrong, because the id was often right.
+                raise HTTPException(status_code=exc.status_code,
+                                    detail=f"{exc.detail}{_NOT_FOUND_HELP}") from None
+            out = message_read.message_out(message, include_body=True)
         text = {k: out.pop(k) for k in ("subject", "body", "error")}
         return {
             "summary": (f"Message {out['id']}: {out['channel']} step {out['step_no']}, "
