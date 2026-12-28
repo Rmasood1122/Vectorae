@@ -9,6 +9,7 @@ import {
   Inbox,
   KanbanSquare,
   LayoutGrid,
+  Mails,
   Megaphone,
   Network,
   Route,
@@ -50,6 +51,8 @@ export const NAV: NavItem[] = [
   // stays first: it is the screen people open every morning.
   { href: "/crm", label: "CRM", icon: LayoutGrid },
   { href: "/campaigns", label: "Campaigns", icon: Megaphone },
+  // How many emails a week, from which mailboxes (docs/features/mailbox-planner.md).
+  { href: "/mailboxes", label: "Mailboxes", icon: Mails },
   // Engagement Hub. Placed immediately after Campaigns and in this order
   // because that is the order the work happens in: a campaign produces a
   // booking, a booking produces a meeting. Both sit ABOVE Strategies, which is

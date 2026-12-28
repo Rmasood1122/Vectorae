@@ -27,10 +27,20 @@ Then it squash-merges with the head SHA pinned, so a commit pushed between
 the check and the merge makes GitHub reject the merge instead of merging
 unchecked code.
 
+WHEN GITHUB ACTIONS CANNOT RUN (--local-ci)
+-------------------------------------------
+When the account's Actions budget is spent or a payment fails, GitHub marks
+every job "failure" without starting it. With --local-ci, such a job may be
+replaced by a passing scripts/gate/local_ci.sh record for the same head commit
+and the same master commit. Conditions 1-3 and 6 are unchanged. A job that did
+start on GitHub is judged by GitHub alone: a local pass never outvotes a real
+failure. The merge commit message names the checks that ran locally.
+
 USAGE
 -----
     scripts/gate/safe_merge.sh 47            # check, then merge
     scripts/gate/safe_merge.sh 47 --dry-run  # check only, merge nothing
+    scripts/gate/safe_merge.sh 47 --local-ci # accept local_ci.sh for jobs GitHub never started
 
 Requires the GitHub CLI (`gh`) authenticated for the repository. Exit codes:
 0 merged (or dry-run passed), 1 refused, 2 usage or API error.
@@ -117,6 +127,7 @@ class Evaluation:
     head_sha: str
     title: str
     problems: list[str] = field(default_factory=list)
+    ran_locally: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -154,8 +165,44 @@ def _fetch_pr(api: GitHubApi, repo: str, number: int,
     return pr
 
 
+def never_started(api: GitHubApi, repo: str, run: dict) -> bool:
+    """True only for an Actions job that failed without a runner ever taking it."""
+    if (run.get("app") or {}).get("slug") != "github-actions":
+        return False
+    if run.get("status") != "completed" or run.get("conclusion") != "failure":
+        return False
+    job = api.get(f"repos/{repo}/actions/jobs/{run['id']}")
+    # Both facts must be present: a reply without them proves nothing.
+    return job.get("runner_id") == 0 and job.get("steps") == []
+
+
+def local_successes(record: dict | None, head_sha: str, master_sha: str) -> set[str]:
+    """Jobs local_ci passed on this exact head against this exact master."""
+    if (not record or record.get("head_sha") != head_sha
+            or record.get("base_sha") != master_sha):
+        return set()
+    return {name for name, job in (record.get("jobs") or {}).items()
+            if job.get("conclusion") == "success"}
+
+
+def load_local_record(head_sha: str) -> dict | None:
+    """The record local_ci.py wrote in this clone, or None."""
+    result = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return None
+    path = Path(result.stdout.strip()) / "leadpilot-gate" / "local-ci" / f"{head_sha}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def evaluate(api: GitHubApi, repo: str, number: int, required: list[str],
-             sleep: Callable[[float], None] = time.sleep) -> Evaluation:
+             sleep: Callable[[float], None] = time.sleep,
+             local_record: Callable[[str], dict | None] | None = None) -> Evaluation:
+    """`local_record` maps a head SHA to its local_ci record; None = GitHub only."""
     pr = _fetch_pr(api, repo, number, sleep)
     head_sha = pr["head"]["sha"]
     ev = Evaluation(head_sha=head_sha, title=pr.get("title", ""))
@@ -186,8 +233,33 @@ def evaluate(api: GitHubApi, repo: str, number: int, required: list[str],
     for run in check_runs:
         by_name.setdefault(run["name"], []).append(run)
 
+    unstarted: set[str] = set()
+    local_ok: set[str] = set()
+    if local_record is not None:
+        # Every attempt, not only the latest: a re-run that never started must
+        # not hide an earlier attempt that ran and failed.
+        history = api.get(f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100&filter=all")
+        if history.get("total_count", 0) > len(history.get("check_runs", [])):
+            raise GitHubError("more than 100 check runs on this commit; cannot read them all")
+        started = {run["name"] for run in history.get("check_runs", [])
+                   if not never_started(api, repo, run)}
+        unstarted = {name for name, name_runs in by_name.items()
+                     if name not in started
+                     and all(never_started(api, repo, run) for run in name_runs)}
+        master_sha = api.get(f"repos/{repo}/commits/{BASE_BRANCH}")["sha"]
+        local_ok = local_successes(local_record(head_sha), head_sha, master_sha)
+
     for name in required:
         name_runs = by_name.get(name, [])
+        if name in unstarted:
+            if name in local_ok:
+                ev.ran_locally.append(name)
+            else:
+                ev.problems.append(
+                    f"Required check '{name}' never started on GitHub and has no passing local "
+                    f"run for {head_sha[:7]} on the current {BASE_BRANCH}. "
+                    f"Run scripts/gate/local_ci.sh on that commit, in this clone.")
+            continue
         if not name_runs:
             ev.problems.append(f"Required check '{name}' has not run on {head_sha[:7]}.")
             continue
@@ -201,8 +273,8 @@ def evaluate(api: GitHubApi, repo: str, number: int, required: list[str],
 
     required_set = set(required)
     for run in check_runs:
-        if run["name"] in required_set:
-            continue
+        if run["name"] in required_set or run["name"] in unstarted:
+            continue  # an optional job that never started says nothing either way
         if run.get("status") != "completed":
             ev.problems.append(f"Check '{run['name']}' is still {run.get('status')}.")
         elif run.get("conclusion") not in PASSING_CONCLUSIONS:
@@ -221,14 +293,16 @@ def evaluate(api: GitHubApi, repo: str, number: int, required: list[str],
 
 
 def merge(api: GitHubApi, repo: str, number: int, ev: Evaluation) -> dict:
-    return api.put(
-        f"repos/{repo}/pulls/{number}/merge",
-        {
-            "merge_method": "squash",
-            "sha": ev.head_sha,  # GitHub rejects the merge if the head moved
-            "commit_title": f"{ev.title} (#{number})",
-        },
-    )
+    fields = {
+        "merge_method": "squash",
+        "sha": ev.head_sha,  # GitHub rejects the merge if the head moved
+        "commit_title": f"{ev.title} (#{number})",
+    }
+    if ev.ran_locally:
+        fields["commit_message"] = (
+            f"GitHub Actions never started these checks; scripts/gate/local_ci.sh passed them "
+            f"on {ev.head_sha}: {', '.join(ev.ran_locally)}.")
+    return api.put(f"repos/{repo}/pulls/{number}/merge", fields)
 
 
 def _origin_url() -> str:
@@ -240,11 +314,14 @@ def _origin_url() -> str:
 
 
 def main(argv: list[str] | None = None, api: GitHubApi | None = None,
-         sleep: Callable[[float], None] = time.sleep) -> int:
+         sleep: Callable[[float], None] = time.sleep,
+         local_record: Callable[[str], dict | None] = load_local_record) -> int:
     parser = argparse.ArgumentParser(
         prog="safe_merge", description="Merge a PR into master only if every gate is green.")
     parser.add_argument("pr", type=int, help="pull request number")
     parser.add_argument("--dry-run", action="store_true", help="check only; do not merge")
+    parser.add_argument("--local-ci", action="store_true",
+                        help="accept a passing local_ci.sh run for jobs GitHub never started")
     parser.add_argument("--repo", help="OWNER/NAME (default: from git remote origin)")
     args = parser.parse_args(argv)
 
@@ -252,13 +329,16 @@ def main(argv: list[str] | None = None, api: GitHubApi | None = None,
         repo = args.repo or repo_from_remote(_origin_url())
         required = load_required_checks()
         api = api or GhCliApi()
-        ev = evaluate(api, repo, args.pr, required, sleep=sleep)
+        ev = evaluate(api, repo, args.pr, required, sleep=sleep,
+                      local_record=local_record if args.local_ci else None)
     except (GitHubError, ValueError, KeyError) as exc:
         print(f"safe_merge: ERROR: {exc}", file=sys.stderr)
         return 2
 
     print(f"safe_merge: PR #{args.pr} '{ev.title}' head {ev.head_sha[:7]}")
     print(f"safe_merge: required checks: {', '.join(required)}")
+    if ev.ran_locally:
+        print(f"safe_merge: passed by local_ci, not GitHub: {', '.join(ev.ran_locally)}")
     if not ev.ok:
         print("safe_merge: REFUSED. Not merging:")
         for problem in ev.problems:
