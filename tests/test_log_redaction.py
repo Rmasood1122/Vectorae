@@ -482,9 +482,169 @@ class TestWhatCountsAsAnAddress:
     def test_a_long_line_with_no_address_is_cheap_to_reject(self):
         """One bounded pattern: a megabyte of letters with a stray @ must not
         make the search quadratic. No clock is read -- an unbounded pattern
-        does not finish this in the life of a test run."""
+        does not finish this in the life of a test run.
+
+        It used to come back whole. Since 2026-12-28 very long text is cut
+        first (review of release 2B, item 4), and one word this long is all cut."""
         blob = "a" * 1_000_000 + "@" + "b" * 1_000_000
-        assert app_logging.redact(blob) == blob
+        assert app_logging.redact(blob) == " ...[cut, 2000001 characters]"
+
+
+# --------------------------------------------------------------------------
+# What a database error quotes (reviews of release 2B, items 3 and 4)
+# --------------------------------------------------------------------------
+
+@pytest.fixture()
+def json_log(capsys):
+    """Log one event through the shipped JSON set-up; gives the line, parsed."""
+    import json
+
+    saved, root = structlog.get_config(), logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+
+    def emit(event, **fields):
+        app_logging.configure_logging()
+        structlog.get_logger("probe.values").error(event, **fields)
+        return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    yield emit
+    root.handlers[:] = handlers
+    root.setLevel(level)
+    structlog.configure(**saved)
+
+
+NAME = "Synthia Sample"
+AFTER = "\n[SQL: INSERT INTO leads (name) VALUES (%(name)s)]"
+
+
+class TestTheRowADatabaseErrorQuotes:
+    @pytest.mark.parametrize("given,expected", [
+        # an index on an expression: the column part holds brackets too
+        (f"Key (lower(name))=({NAME}) already exists.", "Key (lower(name))=([value]) already exists."),
+        (f"Key (owner_id, lower(name::text))=(7f, {NAME}) already exists.",
+         "Key (owner_id, lower(name::text))=([value]) already exists."),
+        # a line break in the value
+        (f"DETAIL:  Key (name)=(Dr\n{NAME}) already exists.{AFTER}",
+         f"DETAIL:  Key (name)=([value]) already exists.{AFTER}"),
+        (f"Key (note)=(line\n\nline (two).\n{NAME}) is not present in table \"notes\".\n",
+         'Key (note)=([value]) is not present in table "notes".\n'),
+        (f"DETAIL:  Failing row contains (41, Main St 1\n{NAME}, null).{AFTER}",
+         f"DETAIL:  Failing row contains ([value]).{AFTER}"),
+        # ... after something that looks like the end
+        (f"Failing row contains (41, Acme (old).\n{NAME}, null).", "Failing row contains ([value])."),
+        (f"Failing row contains (41, Acme (old). Ltd\n{NAME}, null).\nCONTEXT:  COPY leads",
+         "Failing row contains ([value]).\nCONTEXT:  COPY leads"),
+        (f"[parameters: ('a]', 'b]\\n{NAME}')]\n(Background on this error at: https://example.com)",
+         "[parameters: [value]]\n(Background on this error at: https://example.com)"),
+        # the same as text inside quotes, where a line break is two characters
+        (f"UniqueViolation('Key (name)=(Dr\\n{NAME}) already exists.\\n')",
+         "UniqueViolation('Key (name)=([value]) already exists.\\n')"),
+        # no end that we know: a server that answers in German
+        (f"DETAIL:  Schlüssel Key (name)=({NAME}) existiert bereits.",
+         "DETAIL:  Schlüssel Key (name)=([value])"),
+        # two errors, each cleaned, and what stands between them kept
+        (f"Key (a)=({NAME}) already exists.\n\nThe above exception was the cause\n"
+         f"Key (b)=({NAME}) already exists.",
+         "Key (a)=([value]) already exists.\n\nThe above exception was the cause\n"
+         "Key (b)=([value]) already exists."),
+        # what is around it stays
+        (f"saving failed: Key (name)=({NAME}) already exists. (job 5)",
+         "saving failed: Key (name)=([value]) already exists. (job 5)"),
+    ])
+    def test_only_the_values_go(self, given, expected):
+        once = app_logging.redact(given)
+        assert once == expected
+        assert app_logging.redact(once) == once, "every line is cleaned twice"
+
+    def test_the_line_stays_json_and_keeps_its_other_fields(self, json_log):
+        """The rendered line is cleaned as one text, where a value must not
+        reach into the next field."""
+        key = f"DETAIL:  Key (lower(name))=(Dr\n{NAME}) already exists.\n"
+        row = f"DETAIL:  Failing row contains (41, \"Acme\", (old).\n{NAME}, null).\n"
+        said = json_log(
+            "save_failed", error=key, cause=ValueError(key), row=ValueError(row),
+            odd=ValueError(f"Key (a)=({NAME}) x"), lead_id="lead-1", note="see run(). ok]")
+        assert NAME not in repr(said) and "Acme" not in repr(said)
+        assert said["lead_id"] == "lead-1" and said["note"] == "see run(). ok]"
+        assert "Key (lower(name))=([value]) already exists" in said["cause"]
+        assert "Failing row contains ([value])." in said["row"]
+
+
+class _Counting:
+    """A pattern that counts the characters it was asked to look at."""
+
+    read = 0
+
+    def __init__(self, pattern):
+        self.pattern = pattern
+
+    def _count(self, text, start, end, found):
+        _Counting.read += (found.end() if found else min(end, len(text))) - start
+
+    def search(self, text, start):
+        found = self.pattern.search(text, start)
+        _Counting.read += (found.end() if found else len(text)) - start
+        return found
+
+    def match(self, text, start, end):
+        found = self.pattern.match(text, start, end)
+        _Counting.read += found.end() - start if found else 1
+        return found
+
+    def finditer(self, text, start=0, end=None):
+        end = len(text) if end is None else end
+        for found in self.pattern.finditer(text, start, end):
+            _Counting.read += found.end() - start
+            start = found.end()
+            yield found
+        _Counting.read += end - start
+
+
+class TestVeryLongText:
+    @pytest.mark.parametrize("piece", [
+        "Key (a)=(", "Failing row contains (", "[parameters: ", "Key (a)=(x) already exists",
+        "Key (a)=(x) already exists.\n", "Failing row contains (x). ", "[parameters: x]\n",
+        "Key (", "Key (a)=([value]) already exists ", "[parameters: [value]]"])
+    def test_repeated_markers_are_read_a_few_times_not_once_each(self, monkeypatch, piece):
+        """Each marker used to read to the end of the line and back: 23 seconds
+        for 104,000 characters. Counted, not timed (R-G6)."""
+        monkeypatch.setattr(app_logging, "_ENDINGS", {
+            kind: (_Counting(ending), *rest)
+            for kind, (ending, *rest) in app_logging._ENDINGS.items()})
+        for name in ("_QUOTED", "_GOES_ON", "_STRING_END"):
+            monkeypatch.setattr(app_logging, name, _Counting(getattr(app_logging, name)))
+        text = '{"a": "' + (piece * 6000)[:app_logging.MAX_TEXT - 100].replace("\n", "\\n") + '"}'
+        for clean in (app_logging.redact, app_logging._redact_line):
+            _Counting.read = 0
+            clean(text)
+            assert 0 < _Counting.read <= 6 * len(text)
+
+    def test_it_is_cut_and_says_so(self):
+        text = "word " * 100_000
+        said = app_logging.redact(text)
+        assert len(said) <= app_logging.MAX_TEXT and said.endswith("...[cut, 500000 characters]")
+        assert app_logging.redact(said) == said, "cleaned twice, cut once"
+
+    @pytest.mark.parametrize("secret", [
+        "gAAAA" + "Zq7x" * 100, "synthia.sample@outreach.example.com",
+        "synthia.sample%40outreach.example.com",
+        f"Key (name)=(Ms {NAME}) already exists.",
+        f"Failing row contains (Acme (old). Zq7x, Zq7x {NAME}).",
+        f"[parameters: ('x]', '{NAME} Zq7x')]"])
+    def test_no_part_of_a_secret_is_left_at_the_cut(self, secret):
+        """Cut at every place in it: half an address or half a token has no
+        shape that a pattern knows."""
+        limit = app_logging.MAX_TEXT
+        before = "- " * limit
+        for start in range(limit - len(secret) - 60, limit):
+            said = app_logging.redact(before[:start] + secret + " more" * 1000).lower()
+            for part in ("synth", "sampl", "zq7x", "acme", "outr"):
+                assert part not in said, (start, said[-120:])
+
+    def test_a_rendered_line_has_more_room_than_one_field(self, json_log):
+        """A long traceback must not cost the fields that stand behind it."""
+        said = json_log("x", a="word " * 50_000, b="word " * 50_000, z="kept")
+        assert said["z"] == "kept" and said["a"].endswith("...[cut, 250000 characters]")
 
 
 # --------------------------------------------------------------------------

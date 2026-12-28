@@ -54,6 +54,11 @@ OK, MISSING, INVALID, EXPIRED = "ok", "missing", "invalid", "expired"
 
 INPUTS = frozenset({"mouse", "touch", "pen", "keyboard"})
 
+#: Characters. A link for the longest address we store (320) has 632, and mail
+#: programs add a few. Whatever is longer is not ours and is refused before
+#: anything reads it: these routes are open to everybody.
+MAX_TOKEN = 1000
+
 # How the reader confirmed.
 HOLD, CLICK, NO_SCRIPT = "hold", "click", "no_script"
 #: The reason stored with an opt-out that was not made by holding the button.

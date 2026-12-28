@@ -69,6 +69,22 @@ a LinkedIn profile id. In the same two places:
 
 A value that is an email address keeps the more telling `[email]`.
 
+A value may hold line breaks and brackets, and the column can be an expression
+(`Key (lower(name))=`). It is hidden up to the first ending that is surely one
+(followed by nothing, or by the line PostgreSQL, SQLAlchemy or Python writes
+next), else up to the last ending before the next error, and with no ending at
+all up to the end of the text. In a rendered JSON line it never reaches past its
+own string, so the other fields stay.
+
+## Very long text
+
+A text of more than 60,000 characters is cut before any pattern reads it, and a
+rendered line at 480,000 (`app/core/logging.py` (MAX_TEXT)). It then ends in
+`...[cut, <n> characters]`. The word at the cut goes too, because half an
+address or half a token has no shape that a pattern knows; a database value that
+was cut is hidden to its end. The database patterns read a text once from left
+to right: 104,000 characters of repeated `Key (a)=(` took 23 seconds before.
+
 ## Decisions
 
 - **The stored row is unchanged.** `task_errors.error_message` and `.traceback`
@@ -86,6 +102,8 @@ A value that is an email address keeps the more telling `[email]`.
   company names, subjects, message bodies, tokens that are not sealed link
   tokens, postal addresses. Those rely on the
   call-site rule and `tests/test_no_mail_in_logs.py`.
+- **A database value that itself holds the text of another database error**
+  (`Key (x)=(` inside a name): a part of it can stay.
 - **Output that does not go through a logger:** `print()`, an uncaught
   exception's traceback written by the interpreter, a `warnings` message.
   (In the Celery worker, stdout and stderr are redirected into logging, so

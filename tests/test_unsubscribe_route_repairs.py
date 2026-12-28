@@ -101,6 +101,86 @@ def test_what_cannot_be_repaired_offers_the_reply_and_changes_nothing(web, db_se
 # --------------------------------------------------------------------------
 
 
+#: Every public way to hand us a token, with what each answers to a bad one.
+WAYS_IN = {
+    "open": lambda web, token: web.get(f"/unsubscribe/{token}"),
+    "head": lambda web, token: web.head(f"/unsubscribe/{token}"),
+    "one click": lambda web, token: web.post(f"/unsubscribe/{token}", data=ONE_CLICK),
+    "button": lambda web, token: web.post(f"/unsubscribe/{token}/confirm", json={"how": "click"}),
+    "plain form": lambda web, token: web.post(f"/unsubscribe/{token}/confirm",
+                                              data={"challenge": "x"}),
+    "check": lambda web, token: web.get(f"/unsubscribe-check/{token}"),
+}
+
+
+@pytest.mark.parametrize("way", WAYS_IN.values(), ids=WAYS_IN)
+@pytest.mark.parametrize("long", ["!" * 16_000 + "a", "a" * 1001, "real link"],
+                         ids=["marks", "letters", "real link and marks"])
+def test_a_link_longer_than_any_of_ours_is_refused_unread(web, db_session, lead, monkeypatch,
+                                                          way, long):
+    """Review of release 2B, item 1: "!" 16,000 times and an "a" held the whole
+    API for two seconds, with no sign-in. Nothing may read it at all."""
+    read = []
+    real = engine.parse_unsubscribe_payload
+    monkeypatch.setattr(engine, "parse_unsubscribe_payload",
+                        lambda token: read.append(token) or real(token))
+    token = _token(lead) + "." * 1000 if long == "real link" else long
+    r = way(web, token)
+    assert r.status_code == 400 and read == []
+    said = r.text.lower()
+    assert "you're unsubscribed" not in said and '"ok":true' not in said
+    assert '"unsubscribed":true' not in said
+    if way in (WAYS_IN["open"], WAYS_IN["one click"], WAYS_IN["plain form"]):
+        assert "this unsubscribe link is not valid" in said and "reply" in said
+    assert _suppressed(db_session, lead.email) == 0
+
+
+def test_the_longest_address_we_can_store_makes_a_link_that_is_read(web, db_session, lead):
+    """leads.email holds 320 characters. Its link, damaged on the way, still opens."""
+    lead.email = "a" * 64 + "@" + "b" * 243 + ".example.com"
+    db_session.commit()
+    assert len(lead.email) == m.Lead.__table__.c.email.type.length
+    token = _token(lead)
+    damaged = "=%0D%0A".join(token[i:i + 70] for i in range(0, len(token), 70)) + ")."
+    assert web.get(f"/unsubscribe/{damaged}").status_code == 200
+    assert _suppressed(db_session, lead.email) == 1
+
+
+def test_no_pattern_on_a_link_looks_for_the_end_from_every_start():
+    """`[^x]+$` is tried from each character and reads to the end each time."""
+    import re
+
+    patterns = {name: value.pattern for name, value in vars(route).items()
+                if isinstance(value, re.Pattern)}
+    assert patterns and not {n: p for n, p in patterns.items() if re.search(r"[+*]\)*\$$", p)}
+
+
+@pytest.mark.parametrize("body,yes", [
+    ("List-Unsubscribe=One-Click", True),
+    ("list%2Dunsubscribe=one-click&x=1", True),
+    ('--b\r\nContent-Disposition: form-data; name="List-Unsubscribe"\r\n\r\nOne-Click\r\n--b--',
+     True),
+    ("--b\nContent-Disposition: form-data; name=List-Unsubscribe\nContent-Type: text/plain\n\n"
+     "\n  One-Click\n--b--", True),
+    ('--b\r\nname="List-Unsubscribe"\r\n\r\nno\r\n--b\r\n'
+     'name="List-Unsubscribe"\r\n\r\nOne-Click', True),
+    ('--b\r\nname="List-Unsubscribe"\r\nOne-Click\r\n--b--', False),
+    ('--b\r\nname="other"\r\n\r\nOne-Click\r\n--b--', False),
+    ("name=list-unsubscribe\r\n" * 700, False), ("", False),
+])
+def test_what_counts_as_a_mail_app_s_one_click(body, yes):
+    assert route._is_one_click(body.encode()) is yes
+
+
+def test_a_one_click_body_is_read_line_by_line_once(monkeypatch):
+    """The same review: headers repeated 700 times were read 700 x 700 times."""
+    seen = []
+    real = route._names_the_field
+    monkeypatch.setattr(route, "_names_the_field", lambda line: seen.append(line) or real(line))
+    assert not route._is_one_click(b"name=list-unsubscribe\r\n" * 700)
+    assert len(seen) <= 701
+
+
 def test_head_answers_200_and_unsubscribes_nobody_with_the_page_off(web, db_session, lead):
     r = web.head(f"/unsubscribe/{_token(lead)}")
     assert r.status_code == 200 and r.content == b""

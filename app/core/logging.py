@@ -80,29 +80,73 @@ _MAX_DEPTH = 8
 
 # A database error quotes the row it refused, whatever the column holds (a
 # LinkedIn profile, a name, a phone number): PostgreSQL's
-#   DETAIL:  Key (profile)=(jane-doe) already exists.
-#   DETAIL:  Failing row contains (41, jane-doe, null).
+#   DETAIL:  Key (lower(name))=(jane doe) already exists.
+#   DETAIL:  Failing row contains (41, jane doe, null).
 # and SQLAlchemy's own [parameters: ...] on an engine without hide_parameters.
-# The column names stay, because they say what went wrong. A value may hold
-# brackets, so each pattern runs to the LAST ending on the line. A line is
-# cleaned twice, so one that holds placeholders only is left alone.
+# The column names stay, because they say what went wrong.
 VALUE_PLACEHOLDER = "[value]"
-_REST = r"((?:(?!\\n)[^\n])*)"       # of the line, also when "\n" was already escaped
-_DB_VALUES = (
-    ("Key (", re.compile(
-        r"(Key \([^)\n]{1,200}\)=\()" + _REST
-        + r"(\) (?:already exists|is not present|is still referenced|conflicts with))")),
-    ("Failing row contains (", re.compile(r"(Failing row contains \()" + _REST + r"(\)\.)")),
-    ("[parameters: ", re.compile(r"(\[parameters: )" + _REST + r"(\])")),
-)
+_QUOTED = re.compile(r"(?P<key>Key \([^\n]{1,500}?\)=\()"
+                     r"|(?P<row>Failing row contains \()|(?P<parameters>\[parameters: )")
+#: What each value ends with, the bracket that closes it, and whether the ending
+#: says so itself. A bare ")." or "]" can just as well stand inside the value.
+_ENDINGS = {
+    "key": (re.compile(r"\) (?:already exists|is not present|is still referenced"
+                       r"|conflicts with)"), ")", True),
+    "row": (re.compile(r"\)\."), ")", False),
+    "parameters": (re.compile(r"\]"), "]", False),
+}
+#: What follows a value that is over: nothing, a line that PostgreSQL, SQLAlchemy
+#: or Python writes next, or the quote after a line break that a repr() escaped.
+_GOES_ON = re.compile(
+    r"\s*\Z|(?:\\+n)+\\*['\"]\)(?=[\s\"]|\Z)"
+    r"|(?:[^\S\n]*(?:\n|\\+n))+[^\S\n]*(?:\[SQL|\[parameters: |\(Background on |(?:CONTEXT|HINT|QUERY|STATEMENT|SCHEMA NAME):|The above exception"
+    r"|During handling of|Traceback \(most)")
+#: The quote that ends a string in JSON: one with no backslash of its own.
+_STRING_END = re.compile(r'(?<!\\)(?:\\\\)*"')
 #: What a cleaned value may still hold: placeholders and the marks around them.
 _CLEANED = re.compile(r"(?:\[(?:email|token|value)\]|[\s,'\"(){}:]|null)*", re.ASCII)
 
 
-def _hide_value(match: re.Match) -> str:
-    if _CLEANED.fullmatch(match.group(2)):
-        return match.group(0)
-    return f"{match.group(1)}{VALUE_PLACEHOLDER}{match.group(3)}"
+def _hide_values(text: str, *, cut: bool, in_json: bool) -> str:
+    """`text` without the values a database error quotes.
+
+    A value may hold anything, line breaks and brackets too, so it runs to the
+    first ending that is surely one, else to the last one before the next error,
+    and with none it runs to the end of the text (in JSON: of the string).
+    Hiding too much costs a word of the log; too little prints a person's data.
+    `text` is read once from left to right, however many errors it holds."""
+    marks = list(_QUOTED.finditer(text))
+    parts, done, string_end = [], 0, -1
+    for at, mark in enumerate(marks):
+        start = mark.end()
+        ending, bracket, sure = _ENDINGS[mark.lastgroup]
+        if mark.start() < done or text.startswith(VALUE_PLACEHOLDER + bracket, start):
+            continue                       # inside the last value, or cleaned before
+        end = len(text)
+        if in_json:
+            if string_end < start:
+                quote = _STRING_END.search(text, start)
+                string_end = quote.end() - 1 if quote else end
+            end = string_end
+        look, over = start, None
+        for following in range(at + 1, len(marks) + 1):
+            edge = min(marks[following].start(), end) if following < len(marks) else end
+            for found in ending.finditer(text, look, edge):
+                over = found
+                if not sure and _GOES_ON.match(text, found.end(), end):
+                    break
+            else:
+                if cut and not sure and edge == end:
+                    over = None            # the real ending may have been cut off
+            if over is not None or edge == end:
+                break
+            look = edge
+        stop = over.start() if over else end
+        if over and _CLEANED.fullmatch(text, start, stop):
+            continue                       # every line is cleaned twice
+        parts += text[done:start], VALUE_PLACEHOLDER, "" if over else bracket
+        done = stop
+    return "".join(parts) + text[done:]
 
 
 # A sealed link token (app/core/crypto.py) is the reader's right to act: anyone
@@ -111,15 +155,37 @@ TOKEN_PLACEHOLDER = "[token]"
 _TOKEN = re.compile(r"gAAAA[\w-]{20,}(?:=|%3D){0,2}")
 
 
-def _redact_str(value: str) -> str:
+# Characters. A longer text is cut before any pattern reads it: whoever can make
+# us log a megabyte must not be able to keep the process busy with it. A rendered
+# line may be longer, so that one long field does not cost the ones behind it.
+MAX_TEXT = 60_000
+MAX_LINE = 8 * MAX_TEXT
+
+
+def _redact_str(value: str, *, limit: int = MAX_TEXT, in_json: bool = False) -> str:
+    note = ""
+    if len(value) > limit:
+        note = f" ...[cut, {len(value)} characters]"
+        # The unbroken run at the cut goes too: half an address or half a token
+        # has no shape left that a pattern knows.
+        kept = value[:limit - len(note)].rsplit(None, 1)
+        value = kept[0] if len(kept) == 2 else ""
     if "@" in value or "%40" in value:
         value = _EMAIL_STR.sub(EMAIL_PLACEHOLDER, value)
     if "gAAAA" in value:
         value = _TOKEN.sub(TOKEN_PLACEHOLDER, value)
-    for sign, pattern in _DB_VALUES:
-        if sign in value:
-            value = pattern.sub(_hide_value, value)
-    return value
+    if "Key (" in value or "Failing row" in value or "[parameters: " in value:
+        value = _hide_values(value, cut=bool(note), in_json=in_json)
+    return value + note
+
+
+def _redact_line(line: str) -> str:
+    """One rendered line. Its strings were cleaned before; this is for what the
+    renderer made into text itself. Never raises, like `redact`."""
+    try:
+        return _redact_str(line, limit=MAX_LINE, in_json=line[:2] == '{"' and line[-1:] == "}")
+    except Exception:  # noqa: BLE001 - see `redact`
+        return line
 
 
 def _redact(value: Any, depth: int) -> Any:
@@ -145,6 +211,7 @@ def _redact(value: Any, depth: int) -> Any:
 def redact(value: Any) -> Any:
     """`value` with every email address replaced by `[email]`, every link token
     by `[token]` and every value a database error quotes by `[value]`.
+    Text over MAX_TEXT characters is cut, and says so.
 
     Text and bytes are cleaned; a dict, list or tuple is copied with its
     strings cleaned (keys too), eight levels deep; anything else -- None, a
@@ -181,13 +248,14 @@ class RedactedLogRecord(logging.LogRecord):
             self.args = redact(self.args)
         elif type(self.msg) is str:
             # No arguments means no %-formatting will happen: safe to clean.
-            self.msg = _redact_str(self.msg)
+            self.msg = redact(self.msg)
 
     def getMessage(self) -> str:
         message = super().getMessage()
         if self.name in UNREDACTED_LOGGERS:
             return message
-        return redact(message)
+        # Our JSON formatter hands its finished line through here as well.
+        return _redact_line(message)
 
     @property
     def exc_text(self) -> str | None:
@@ -212,7 +280,8 @@ class RedactingRenderer:
         self.renderer = renderer
 
     def __call__(self, logger: Any, method: str, event_dict: Any) -> Any:
-        return redact(self.renderer(logger, method, redact(event_dict)))
+        line = self.renderer(logger, method, redact(event_dict))
+        return _redact_line(line) if type(line) is str else redact(line)
 
 
 def redact_event(logger: Any, method: str, event_dict: Any) -> Any:

@@ -210,6 +210,20 @@ _OVER = (r"(?=(?:[^\S\n]*,)?(?:[^\S\n]+(?:bitte|danke|vielen dank|merci|svp|por 
 _SEND_IT_ES = (r"[^\S\n]*(?:[,.;:][^\S\n]*)?"
                r"(?:(?:pero|mejor|s[óo]lo|por favor)(?:,|[^\S\n])+){0,2}"
                r"(?:m[áa]nd|env[íi]|escr[íi]b|p[áa]s)[ea]n?(?:me|nos)")
+#: The same turn in German and French, or what they want in its place:
+#: "Wir wollen keine Anrufe mehr. Wir suchen echte Aufträge."
+_INSTEAD_DE = (r"[^\S\n]*(?:[,.;:!][^\S\n]*)?"
+               r"(?:(?:aber|sondern|lieber|besser|bitte|nur)(?:,|[^\S\n])+){0,2}"
+               r"(?:(?:schick|send|schreib|mail)(?:en sie|e?) (?:mir|uns)\b"
+               r"|(?:ich|wir) (?:will|wollen|m(?:ö|oe)chten?|suchen?|brauchen?) "
+               r"(?!(?:auch |bitte )?(?:kein|nicht|in ruhe)))")
+_INSTEAD_FR = (r"[^\S\n]*(?:[,.;:!][^\S\n]*)?"
+               r"(?:(?:mais|plut[ôo]t|par contre)(?:,|[^\S\n])+){0,2}"
+               r"(?:(?:r?appelez|t[ée]l[ée]phonez|[ée]crivez|envoyez|contactez)"
+               r"[- ](?:moi|nous)\b"
+               r"|(?:je|nous) (?:veux|voulons|cherch\w+|pr[ée]f[èée]r\w+) "
+               r"(?:d'|des? |du |la |les? |une? ))")
+_FROM_YOU_DE = r"(?: von (?:ihnen|euch|dir))"
 _NOT_MISSED_DE = r"(?![^.!?\n]{0,30}\b(?:verpass|verlier|verlor|untergeh))"
 _OPT_OUT_DE_FR_ES = re.compile(
     r"(?:^" + _BLANKS + r"(?:(?:stopp|abmelden|abmeldung|abbestellen|austragen|arr[êe]tez|"
@@ -217,7 +231,8 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"dar(?:me)? de baja"
     r"|keine?n? (?:weiteren? kontakt|kontakt mehr)"
     r"|no (?:quiero|deseo) publicidad"
-    r"|keine (?:weiteren (?:" + _MAIL_DE + r"|anrufe)|(?:" + _MAIL_DE + r"|anrufe) mehr)"
+    r"|keine (?:weiteren (?:" + _MAIL_DE + r"|anrufe)|(?:" + _MAIL_DE + r"|anrufe) mehr)" +
+    _FROM_YOU_DE + r"?"
     r"|nicht mehr (?:anschreiben|kontaktieren|anrufen)|no m[áa]s (?:" + _MAIL_ES + r"|llamadas)"
     r"|cancelar (?:mi )?suscripci[óo]n|stop (?:aux |mails?|e-?mails?|correos?)[^.!?\n]{0,15})"
     r"(?:[ ,]{1,3}(?:bitte|svp|merci|por favor))?)" + _LINE_END +
@@ -229,6 +244,10 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"(?:m(?:ö|oe)chten?|will|wollen|w(?:ü|ue)nschen?)|bitte)\b[^.!?\n]{0,20}"
     r"\bkein(?:en|erlei) (?:weiteren kontakt|kontakt mehr)"
     r"(?: (?:mit|zu|von) (?:ihnen|euch|dir))?(?: haben)?" + _OVER +
+    r"|\b(?:ich|wir) (?:m(?:ö|oe)chten?|will|wollen|w(?:ü|ue)nschen?) (?:bitte )?"
+    r"(?:keine (?:weiteren anrufe|anrufe mehr)" + _FROM_YOU_DE + r"?(?: erhalten| bekommen)?"
+    r"|nichts mehr" + _FROM_YOU_DE + r" (?:h(?:ö|oe)ren|lesen|erhalten|bekommen|wissen))"
+    r"(?!" + _INSTEAD_DE + r")" + _OVER +
     r"|\b(?:schreiben|kontaktieren|mailen|rufen) sie (?:mich|mir|uns)\b[^.!?\n]{0,20}"
     r"\bnicht (?:mehr|wieder)\b(?! (?:vor|nach|am|so)\b)"
     r"|\b(?:schreib|kontaktier|ruf)e? (?:mich|mir|uns)\b[^.!?\n]{0,20}"
@@ -265,6 +284,11 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"|plus recevoir (?:de )?(?:vos|ces) (?:offres|propositions|sollicitations|communications)"
     r"(?: (?:commercial|promotionnel)\w*)?" + _OVER +
     r"|(?:me|nous) d[ée](?:sabonner|sinscrire))\b"
+    # Without "ne" it can mean "more emails": left to the model.
+    r"|\b(?:je|nous) ne (?:veux|voulons|souhait\w+|d[ée]sir\w+) plus "
+    r"(?:(?:d'|de (?:vos |ces )?)(?:" + _MAIL_FR + r"|appels?)"
+    r"(?: (?:commercia\w+|promotionnel\w*|publicitaires?))?(?: de (?:votre part|vous))?"
+    r"|rien de (?:votre part|vous))(?!" + _INSTEAD_FR + r")" + _OVER +
     r"|\barr[êe]tez (?:de (?:me |nous |m')|(?:ces|vos|les) (?:" + _MAIL_FR + r"|appels)\b)"
     r"|\b(?:supprim|effac)e[rz] (?:mes|nos|mon|notre) "
     r"(?:donn[ée]es|coordonn[ée]es|adresse|e-?mail)\b"
@@ -285,6 +309,9 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"|\bno (?:quiero|deseo|queremos|deseamos) (?:recibir " + _MAIL_ES +
     r"|(?!publicidad)" + _MAIL_ES + r"|(?:recibir )?(?:m[áa]s|sus) llamadas)"
     r"(?: suy[oa]s?| de ustedes)?(?!" + _SEND_IT_ES + r")" + _OVER +
+    r"|\bno (?:quiero|deseo|queremos|deseamos) (?:recibir nada(?: m[áa]s)?|(?:(?:recibir|saber) )?"
+    r"nada(?: m[áa]s)? de (?:ustedes|usted|vosotros|su (?:empresa|compa[ñn][íi]a|parte)))"
+    r"(?!" + _SEND_IT_ES + r")" + _OVER +
     # "Elimíneme la duda" is a question; "elimíneme los datos" is not
     r"|\b(?:elim[íi]n[ea]n?|b[óo]rr[ea]n?)(?:me|nos)\b(?![^\S\n]+(?:el|l[oa]s?|un[oa]s?|"
     r"est[ea]s?|es[ea]s?)[^\S\n]+(?!datos|correo|e-?mail|direcci|suscripci|cuenta|registro|"

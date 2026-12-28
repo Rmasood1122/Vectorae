@@ -901,6 +901,18 @@ class TestARealOptOutIsNeverLost:
         "Je ne souhaite plus recevoir vos offres", "Je ne veux plus recevoir vos offres commerciales.",
         "Nous ne souhaitons plus recevoir vos sollicitations, merci.",
         "Elimíneme", "Bórreme de su base de datos.", "Elimíneme los datos, por favor.",
+        # review of release 2B, item 2
+        "Ich möchte keine Anrufe mehr von Ihnen", "Wir wollen keine Anrufe mehr von euch, danke.",
+        "Ich will keine weiteren Anrufe von Ihnen erhalten.", "Ich möchte keine Anrufe mehr.",
+        "Ich möchte keine Anrufe mehr von Ihnen. Ich möchte auch keine Briefe.",
+        "Keine Anrufe mehr von Ihnen, bitte", "Ich will nichts mehr von Ihnen hören.",
+        "Je ne veux plus d'emails", "Je ne veux plus d’e-mails, merci.",
+        "Nous ne voulons plus de messages de votre part.", "Je ne souhaite plus de vos mails",
+        "Je ne veux plus d'appels.", "Je ne veux plus d'emails commerciaux, svp",
+        "Je ne veux plus d'emails. Je veux être retiré du fichier.",
+        "Je ne veux plus rien de votre part.",
+        "No quiero recibir nada de ustedes", "No deseo recibir nada más de su empresa, gracias.",
+        "No queremos nada de ustedes.", "No quiero recibir nada.", "No quiero saber nada de ustedes!",
     ])
     @pytest.mark.parametrize("answer", ["not_interested", RuntimeError("model down")])
     def test_a_stop_in_german_french_or_spanish(self, model, words, answer):
@@ -951,6 +963,22 @@ class TestARealOptOutIsNeverLost:
         "Wir wollen keinen Kontakt mehr, der nicht passt. Erzählen Sie mehr.",
         "Nous ne voulons plus recevoir d'offres sans suite, dites-m'en plus.",
         "Nous ne voulons plus recevoir des offres de faux clients.",
+        # review of release 2B, item 2: the same words from somebody who is interested
+        "Ich möchte keine Anrufe mehr verlieren.", "Wir wollen keine Anrufe mehr von Kunden verpassen",
+        "Wir wollen keine Anrufe mehr von Werbeagenturen, sondern von Kunden.",
+        "Ich möchte keine Anrufe mehr, schreiben Sie mir lieber.",
+        "Ich möchte keine Anrufe mehr von Ihnen. Bitte schicken Sie mir das Angebot per Mail.",
+        "Wir wollen keine Anrufe mehr. Wir suchen echte Aufträge.",
+        "Ich möchte nichts mehr von Ihnen verpassen!", "Wir wollen nichts mehr dem Zufall überlassen.",
+        "Je ne veux plus d'emails perdus, comment ça marche ?", "Je veux plus d'emails",
+        "Nous ne voulons plus d'appels manqués.", "Je ne veux plus d'emails. Appelez-moi plutôt.",
+        "Je ne veux plus d'appels, envoyez-moi le devis.",
+        "Nous ne voulons plus de publicité. Nous voulons des clients.",
+        "Je ne veux plus d'emails qui rebondissent.", "Je ne veux plus rien rater de votre part",
+        "No quiero perderme nada de ustedes", "No quiero recibir nada de ustedes por teléfono, sí por correo",
+        "No quiero recibir nada de ustedes hasta enero.", "No quiero nada complicado, ¿cuánto cuesta?",
+        "No quiero recibir nada. Mándeme solo la propuesta.", "No quiero saber nada de anuncios, solo de citas.",
+        "No quiero nada, gracias.",
     ])
     def test_ordinary_german_french_or_spanish_is_not_one(self, model, words):
         model.answer = "question"

@@ -45,6 +45,14 @@ of those is undone and the link is checked again (`app/api/unsubscribe.py` (_rea
 The seal is still checked, so this cannot open a link we did not make. A changed letter or a
 missing end cannot be undone: that page says to reply with "unsubscribe".
 
+These routes are open to everybody, so a link of more than 1,000 characters is refused
+before anything reads it, with the same page (`app/services/unsubscribe_page.py`
+(MAX_TOKEN)). Ours have 548 for an address of 254 characters and 632 for 320, the most a
+lead can hold. Before, 16,000 exclamation marks held the whole API for 2 seconds. The
+repair and the reader of the mail app's one-click body now go over their text once. An
+address with more than about 100 letters outside a-z makes a longer link; the check before
+a send asks this same route, so such an email is held and never sent with a dead link.
+
 ### Two opt-outs at once
 
 A person who clicks twice, or a mail app and a scanner together, used to get a 500 on the
@@ -59,7 +67,12 @@ The first use of a link writes one `UNSUBSCRIBED` outcome. Every later use is st
 (it stops a sequence that was started since) and writes none. Rows from before 2026-12-28
 hold one per click (79 for 11 people on one account), so every report counts people:
 Analytics, the campaign page, weekly send health, mailbox health, the audit panel and
-strategy evolution. Two first clicks at the same moment can still write two rows.
+strategy evolution.
+
+First clicks at the same moment can still write one row each (8 clicks, 8 rows). That is
+left as it is. The opt-out is committed first and the outcome after it, so a lock on the
+lead is gone before the row it should protect is written; and waiting for a lock that a
+worker holds would delay an opt-out. No figure changes, because reports count people.
 
 ### When the database does not answer
 

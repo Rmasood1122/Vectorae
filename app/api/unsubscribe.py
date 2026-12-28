@@ -89,14 +89,17 @@ _T = TypeVar("_T")
 # ("=3D", and "=" at the end of a line), and the punctuation or bracket that
 # followed it in the text. A changed letter or a missing end cannot be repaired.
 _SOFT_BREAK = re.compile(r"=?\s+")
-_AFTER_LINK = re.compile(r"[^\w=-]+$", re.ASCII)
+_UP_TO_THE_END = re.compile(r".*[\w=-]", re.ASCII | re.DOTALL)
 
 
 def _read_link(token: str) -> tuple[str, uuid.UUID, str | None]:
     """(token as it was sent, lead id, address). ValueError when it is no link
     of ours, also after undoing what mail programs do to one. Undoing it can
     never open a link that was not sealed by us: the seal is checked again."""
-    repaired = _AFTER_LINK.sub("", _SOFT_BREAK.sub("", token)).replace("=3D", "=")
+    if len(token) > page.MAX_TOKEN:
+        raise ValueError("longer than any link of ours")
+    link = _UP_TO_THE_END.match(_SOFT_BREAK.sub("", token))
+    repaired = link.group().replace("=3D", "=") if link else ""
     body = repaired.replace("=", "")
     for candidate in dict.fromkeys((token, repaired, body + "=" * (-len(body) % 4))):
         try:
@@ -268,8 +271,8 @@ async def _raw_body(request: Request) -> bytes:
     return body[:_MAX_BODY]
 
 
-_ONE_CLICK_PART = re.compile(
-    r'name="?list-unsubscribe"?[^\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n\s*one-click')
+def _names_the_field(line: str) -> bool:
+    return 'name="list-unsubscribe' in line or "name=list-unsubscribe" in line
 
 
 def _is_one_click(body: bytes) -> bool:
@@ -277,8 +280,20 @@ def _is_one_click(body: bytes) -> bool:
     multipart. Read whatever the content type says, because reading it
     generously only ever honours an opt-out."""
     text = body.decode("latin-1").lower()
-    return ("list-unsubscribe=one-click" in unquote_plus(text)
-            or _ONE_CLICK_PART.search(text) is not None)
+    if "list-unsubscribe=one-click" in unquote_plus(text):
+        return True
+    # Multipart: the part that names the field, a blank line, then its value.
+    in_headers = in_value = False
+    for line in text.splitlines():
+        if in_value and line.strip():
+            if line.lstrip().startswith("one-click"):
+                return True
+            in_value = False
+        if _names_the_field(line):
+            in_headers = True
+        elif in_headers and not line:
+            in_headers, in_value = False, True
+    return False
 
 
 def _agent(request: Request) -> tuple[str | None, str | None]:

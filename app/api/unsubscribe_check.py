@@ -13,6 +13,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from app.services import sequence_engine as engine
+from app.services import unsubscribe_page as page
 
 router = APIRouter(tags=["unsubscribe"])
 
@@ -22,6 +23,8 @@ _HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
 @router.get("/unsubscribe-check/{token}")
 def check_unsubscribe_link(token: str) -> JSONResponse:
     try:
+        if len(token) > page.MAX_TOKEN:       # the link itself would be refused too
+            raise ValueError("longer than any link of ours")
         engine.parse_unsubscribe_payload(token)
     except Exception:  # noqa: BLE001 -- unreadable for any reason is one answer
         return JSONResponse({"ok": False}, status_code=400, headers=_HEADERS)

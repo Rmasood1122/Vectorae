@@ -51,6 +51,12 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
   it has to be the stop word alone. A footer ("Wenn Sie keine E-Mails mehr
   erhalten möchten ...") is not a request, and neither is somebody who says why
   they are interested ("No quiero más llamadas perdidas").
+- Read as stops too since the review of release 2B: "Ich möchte keine Anrufe mehr von
+  Ihnen", "Ich will nichts mehr von Ihnen hören", "Je ne veux plus d'emails", "Je ne veux
+  plus rien de votre part", "No quiero recibir nada de ustedes". The sentence has to end
+  there, and what follows may not ask for something in its place ("Wir wollen keine Anrufe
+  mehr. Wir suchen echte Aufträge."). "Je veux plus d'emails" can mean more of them: the
+  model reads that one.
 - "No me llame, mándeme la propuesta por correo" asks for an email and is not one. The
   same words in English ("Don't call me, email me the proposal") still are, as before.
   **Owner decision:** should the English rule change too?
