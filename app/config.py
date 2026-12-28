@@ -958,6 +958,10 @@ class Settings(BaseSettings):
     """Max Vectorae agent runs (POST /agents/{name}/run) per user per hour.
     No model call, but a run reads up to a few thousand rows."""
 
+    RATE_LIMIT_MAILBOX_PLAN: int = 20
+    """Mailbox plan saves (PUT /mailbox-plan) per user per hour: every change
+    emails the owner and the administrators."""
+
     RATE_LIMIT_CRM_WRITE: int = 600
     """Max CRM write calls per user per hour (M9). Default: 600.
 

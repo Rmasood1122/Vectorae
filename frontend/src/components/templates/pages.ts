@@ -54,7 +54,7 @@ export function sectionOf(pathname: string): MainPage | undefined {
 /** Everything that is not one of the five, grouped. A page added to nav.ts and
  *  not placed here still appears, under "Other". */
 const GROUPS: { title: string; hrefs: string[] }[] = [
-  { title: "Your outreach", hrefs: ["/strategies", "/pending", "/pipeline", "/crm", "/calendar", "/network"] },
+  { title: "Your outreach", hrefs: ["/strategies", "/pending", "/mailboxes", "/pipeline", "/crm", "/calendar", "/network"] },
   { title: "Results", hrefs: ["/analytics", "/commissions"] },
   { title: "Your account", hrefs: ["/team", "/clients", "/usage", "/profile", "/settings"] },
   { title: "Help", hrefs: ["/learn", "/doctor"] },

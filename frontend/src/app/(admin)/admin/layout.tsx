@@ -11,7 +11,7 @@ import { currentPath, rememberReturnTo } from "@/lib/returnTo";
 import {
   Users, AlertCircle, Shield, BookOpen, Heart, Zap, List,
   GraduationCap, LifeBuoy, KeyRound, SlidersHorizontal, ShieldAlert, ShieldCheck, UserPlus, TrendingUp, Briefcase,
-  Database, Stethoscope, HandCoins
+  Database, Stethoscope, HandCoins, Megaphone
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -29,6 +29,8 @@ const NAV_ITEMS = [
   { href: "/admin/datasets",         label: "Datasets",          icon: Database   },
   { href: "/admin/playbook",         label: "Playbook Scores",   icon: BookOpen   },
   { href: "/admin/support-tickets",  label: "Support Tickets",   icon: LifeBuoy   },
+  // What changed in Vectorae, emailed to every user (docs/features/product-updates.md).
+  { href: "/admin/product-updates",  label: "Product Updates",   icon: Megaphone  },
   { href: "/admin/tutorials",        label: "Tutorials",         icon: GraduationCap },
   { href: "/admin/health",           label: "System Health",     icon: Heart      },
   // Doctor: everything stopping the deployment, in plain words with the fix.

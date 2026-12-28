@@ -40,7 +40,9 @@ PERSONAL_PREFIXES = ("/auth", "/me", "/devices", "/support", "/tutorials", "/onb
 # Writes an SDR may not make: account plumbing and money. F09: starting or
 # ending a 30-day pilot is a commercial evaluation decision (a manager's).
 SDR_BLOCKED_PREFIXES = ("/integrations", "/webhooks/outbound", "/webhooks/targets", "/costs",
-                        "/admin", "/playbook", "/pilots")
+                        "/admin", "/playbook", "/pilots",
+                        # Asks for paid mailboxes on the owner's account.
+                        "/mailbox-plan")
 
 # docs/features/sequence-permissions.md: /sequences, /sequences/<anything>,
 # and the one route nested under its strategy (creation).
