@@ -17,6 +17,7 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
+import fakeredis
 import httpx
 import pytest
 from cryptography.fernet import Fernet
@@ -576,14 +577,15 @@ class TestTheHold:
         assert (str(user_id), event) == (str(test_user.id), "deliverability_warning")
         assert "not working (HTTP 503)" in said["body"] and "waiting" in said["title"]
         assert len(rows) == 3
-        # It ends, and a second outage is told again.
+        # It ends and starts again. Changed 2026-12-28: a page that comes and goes
+        # told the owner each time; now it is one notice in six hours.
         live.answers = [YES]
         assert _send(db_session, rows[0], now=_at(rows[0].scheduled_at)) == "sent"
         assert outage.current() is None
         live.answers = [(503, b"")]
         for row in rows[1:]:
             assert _send(db_session, row, now=_at(row.scheduled_at)) == gate.HELD
-        assert len(queued_jobs["events"]) == 2
+        assert len(queued_jobs["events"]) == 1
 
     def test_an_outage_is_asked_about_once_a_minute_not_once_per_email(
             self, db_session, queued, monkeypatch):
@@ -669,9 +671,42 @@ class TestTheOutage:
         assert outage.tell(first) is False
         outage.clear()
         assert outage.tell(first) is False
+        assert len(queued_jobs["events"]) == 2
+
+    def _later(self, monkeypatch, fake_redis, hours):
+        """Let `hours` pass for the one notice's mark, in Redis and here."""
+        for key in fake_redis.scan_iter(f"{outage.NOTICED}:*"):
+            left = fake_redis.ttl(key) - int(hours * 3600)
+            fake_redis.expire(key, left) if left > 0 else fake_redis.delete(key)
+        real = outage._now()
+        monkeypatch.setattr(outage, "_now", lambda: real + timedelta(hours=hours))
+
+    @pytest.mark.parametrize("redis_up", [True, False])
+    def test_a_page_that_comes_and_goes_is_one_notice_in_six_hours(
+            self, queued_jobs, monkeypatch, redis_up):
+        store = fakeredis.FakeRedis(decode_responses=True)
+
+        def connect():
+            if not redis_up:
+                raise ConnectionError("redis")
+            return store
+
+        monkeypatch.setattr(outage, "get_sync_redis", connect)
+        monkeypatch.setattr(outage, "_local", {})
+        user, other = uuid.uuid4(), uuid.uuid4()
+        told = []
+        for _ in range(3):
+            self._down()
+            told.append(outage.tell(user))
+            outage.clear()
+        assert told == [True, False, False]
         self._down()
-        assert outage.tell(first) is True
-        assert len(queued_jobs["events"]) == 3
+        assert outage.tell(other) is True               # each account has its own
+        self._later(monkeypatch, store, 5.9)
+        assert outage.tell(user) is False
+        self._later(monkeypatch, store, 0.2)
+        assert outage.tell(user) is True                # it is still down: say so once
+        assert outage.tell(user) is False
 
     def test_with_redis_gone_the_hold_and_the_one_notice_still_work(
             self, db_session, queued, queued_jobs, monkeypatch):
@@ -817,6 +852,55 @@ class TestApprovedText:
             f"Hi,\n\nShorter.\n\nUnsubscribe instantly: {API}/unsubscribe/{other}"))
         assert _send(db_session, queued) == gate.HELD
         assert "another contact" in queued.error and smtp.opened == 0
+
+    def _with_another_link(self, db, review, now=NOW):
+        other = engine.make_unsubscribe_token(uuid.uuid4(), "kim@example.com")
+        send_review.approve(db, review, now=now, subject="Edited", body=(
+            f"Hi,\n\nShorter.\n\nUnsubscribe instantly: {API}/unsubscribe/{other}"))
+
+    def test_text_with_another_leads_link_goes_back_to_its_reviewer(
+            self, db_session, queued, held, smtp, queued_jobs):
+        """It was held for ever: approved text could not be edited again and
+        nobody was told."""
+        self._with_another_link(db_session, held)
+        queued_jobs["events"].clear()
+        assert _send(db_session, queued) == gate.HELD
+        db_session.refresh(held)
+        assert (held.status, held.decided_at, held.edited_body) == ("pending", None, None)
+        assert queued.status is m.MessageStatus.AWAITING_REVIEW
+        # The reviewer sees the words they last approved, and why it came back.
+        assert held.subject_snapshot == "Edited" and "Shorter." in held.body_snapshot
+        assert "belongs to another contact" in str(held.triggers_json)
+        (_user, event, said), = queued_jobs["events"]
+        assert event == "send_needs_review" and said["deep_link"] == "/campaigns?tab=review"
+        # Approved again without the link: our footer, one link, and it leaves.
+        send_review.approve(db_session, held, now=NOW, body="Hi,\n\nShorter.")
+        assert _send(db_session, queued) == "sent"
+        assert _parsed(smtp.wire[0]).get_content().count("/unsubscribe/") == 1
+
+    def test_the_owner_is_told_once_even_when_it_comes_back_again(
+            self, db_session, queued, held, smtp, queued_jobs):
+        queued_jobs["events"].clear()
+        for _ in range(3):
+            self._with_another_link(db_session, held)
+            assert _send(db_session, queued) == gate.HELD
+        assert len(queued_jobs["events"]) == 1 and smtp.opened == 0
+
+    @pytest.mark.parametrize("cut", ["the link", "the last line", "the line, not the space"])
+    def test_the_postal_address_is_not_doubled_when_only_the_link_was_deleted(
+            self, db_session, queued, held, smtp, cut):
+        body = held.body_snapshot
+        link = next(w for w in body.split() if "/unsubscribe/" in w)
+        address = body.rsplit("\n--\n", 1)[1].splitlines()[0]
+        shorter = {"the link": body.replace(link, ""),
+                   "the last line": body[:body.rindex("Don't want")],
+                   "the line, not the space": body[:body.rindex("Don't want")] + "\n \n"}[cut]
+        send_review.approve(db_session, held, now=NOW, body=shorter)
+        assert _send(db_session, queued) == "sent"
+        text = _parsed(smtp.wire[0]).get_content()
+        assert text.count(address) == 1 and text.count("/unsubscribe/") == 1
+        assert text.count("Don't want these emails?") == 1
+        assert text.split("\n--\n")[0].strip() == body.split("\n--\n")[0].strip()
 
     def test_a_link_on_an_address_that_has_since_moved_is_brought_up_to_date(
             self, db_session, queued, held, smtp, monkeypatch):
@@ -1151,7 +1235,10 @@ SYSTEM_MAIL = {
     "app/services/billing_notifications.py", "app/services/call_sheet.py",
     "app/services/daily_send_approval.py", "app/services/email_verification.py",
     "app/services/feedback_email.py",
-    "app/services/mailbox_plan.py", "app/services/onboarding_email.py",
+    "app/services/mailbox_plan.py",
+    # To the account's owner only: a connected mailbox cannot be read, how to repair it.
+    "app/services/mailbox_unreadable.py",
+    "app/services/onboarding_email.py",
     "app/services/password_reset.py", "app/services/pilot_mode.py",
     "app/services/product_updates.py", "app/services/run_notice.py",
     "app/services/signup_watch.py", "app/services/spend_guard.py",

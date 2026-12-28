@@ -3,6 +3,7 @@
  *  Every number is an aggregate the server computed; nothing here sums a
  *  paginated list (MEMORY M-97). Definitions: docs/features/analytics-overview.md. */
 
+import type { QueueFields } from "@/lib/sendQueue";
 import { api } from "./client";
 
 export const PERIODS = [7, 30, 90] as const;
@@ -103,11 +104,12 @@ export type SendingState =
   | "sending"
   | "queued"
   | "waiting_for_approval"
+  | "held"
   | "scheduled"
   | "paused"
   | "idle";
 
-export interface SendingCampaign {
+export interface SendingCampaign extends QueueFields {
   strategy_id: string;
   name: string;
   state: SendingState;
@@ -120,10 +122,8 @@ export interface SendingCampaign {
   last_sent_at: string | null;
   sent_today: number;
   sent_recently: number;
-  due_now: number;
   queued_next_sweep: number;
   waiting_for_approval: number;
-  next_send_at: string | null;
 }
 
 export interface SendingNow {

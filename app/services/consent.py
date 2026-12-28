@@ -38,6 +38,7 @@ import logging
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -216,6 +217,23 @@ def record(db: Session, *, lead: Lead | None, kind: str, channel: str, source: s
 # --------------------------------------------------------------------------
 
 
+def insert_suppression(db: Session, column, value: str, *, reason: str) -> bool:
+    """Suppress one address, number or profile (`column` says which). False when
+    it is suppressed already, also by a request that finished between our look
+    and our write: two clicks of one link arrive together and both must succeed.
+
+    In a savepoint, so losing that race costs only this row and not the rest of
+    the opt-out. Any other refusal of the row is raised."""
+    try:
+        with db.begin_nested():
+            db.add(column.class_(**{column.key: value, "reason": reason}))
+    except IntegrityError:
+        if db.execute(select(column).where(column == value).limit(1)).first() is None:
+            raise
+        return False
+    return True
+
+
 def suppress_everywhere(db: Session, lead: Lead, *, source: str, reason: str,
                         actor: User | None = None, detail: str | None = None) -> dict:
     """"Stop contacting me", applied to the whole person at once.
@@ -226,7 +244,8 @@ def suppress_everywhere(db: Session, lead: Lead, *, source: str, reason: str,
     True -- so the next WhatsApp step went out anyway.
 
     RETURNS {channel: "suppressed" | "already" | "no_identifier"} plus the
-    events written. Idempotent: suppressing twice adds no duplicate rows.
+    events written. Idempotent: suppressing twice, or twice at once, adds no
+    duplicate rows and is not an error.
     """
     from app.workers.lead_tasks import is_suppressed, suppression_phone  # noqa: PLC0415
 
@@ -235,10 +254,10 @@ def suppress_everywhere(db: Session, lead: Lead, *, source: str, reason: str,
 
     # --- email -----------------------------------------------------------
     if lead.email:
-        if is_suppressed(db, email=lead.email):
+        if is_suppressed(db, email=lead.email) or not insert_suppression(
+                db, SuppressionEntry.email, lead.email.lower().strip(), reason=reason):
             result[EMAIL] = "already"
         else:
-            db.add(SuppressionEntry(email=lead.email.lower().strip(), reason=reason))
             events.append(record(db, lead=lead, kind=SUPPRESSED, channel=EMAIL,
                                  source=source, identifier=lead.email, detail=detail,
                                  actor=actor, commit=False))
@@ -248,10 +267,10 @@ def suppress_everywhere(db: Session, lead: Lead, *, source: str, reason: str,
 
     # --- phone -----------------------------------------------------------
     if lead.phone:
-        if is_suppressed(db, phone=lead.phone):
+        if is_suppressed(db, phone=lead.phone) or not insert_suppression(
+                db, SuppressionEntry.phone, suppression_phone(lead.phone), reason=reason):
             result[PHONE] = "already"
         else:
-            db.add(SuppressionEntry(phone=suppression_phone(lead.phone), reason=reason))
             events.append(record(db, lead=lead, kind=SUPPRESSED, channel=PHONE,
                                  source=source, identifier=lead.phone, detail=detail,
                                  actor=actor, commit=False))
@@ -272,10 +291,10 @@ def suppress_everywhere(db: Session, lead: Lead, *, source: str, reason: str,
             cancel_for_profile(db, profile)
         if not profile:
             result[LINKEDIN] = "no_identifier"
-        elif is_suppressed(db, linkedin=lead.linkedin_url):
+        elif is_suppressed(db, linkedin=lead.linkedin_url) or not insert_suppression(
+                db, LinkedInSuppression.profile, profile, reason=reason):
             result[LINKEDIN] = "already"
         else:
-            db.add(LinkedInSuppression(profile=profile, reason=reason))
             events.append(record(db, lead=lead, kind=SUPPRESSED, channel=LINKEDIN,
                                  source=source, identifier=profile, detail=detail,
                                  actor=actor, commit=False))

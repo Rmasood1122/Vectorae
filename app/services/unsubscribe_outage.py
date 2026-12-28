@@ -2,7 +2,8 @@
 
 While it does, unsubscribe_gate holds EVERY email, so somebody has to be told:
 the owner of each account whose mail is waiting, once per outage and not once per
-email, and whoever watches GET /health. The record is written by the check that
+email, and whoever watches GET /health. A page that comes and goes is many outages,
+so an account also hears at most one notice in NOTICE_EVERY. The record is written by the check that
 failed and removed by the next one that works.
 
 Kept in Redis, because the worker finds out and the API answers /health. When
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core.logging import get_logger
 from app.core.redis_client import get_sync_redis
@@ -25,9 +26,17 @@ KEY = "unsubscribe:outage"
 #: Longer than any gap between two checks; it only keeps a record from staying
 #: for ever on a deployment that stopped sending.
 TTL_SECONDS = 7 * 24 * 3600
+#: One notice per account in this long, whatever the number of outages. It
+#: outlives `clear`.
+NOTICED = "unsubscribe:noticed"
+NOTICE_EVERY = timedelta(hours=6)
 
-#: The copy: {"outage": {...}, "told": {account, ...}}.
+#: The copy: {"outage": {...}, "told": {account, ...}, "noticed": {account: when}}.
 _local: dict = {}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def parse(raw: str | None) -> dict | None:
@@ -51,7 +60,7 @@ def record(code: str, reason: str) -> None:
     one with another cause updates it and does not start a new one."""
     earlier = current()
     entry = {**(earlier or {"id": uuid.uuid4().hex,
-                            "since": datetime.now(timezone.utc).isoformat()}),
+                            "since": _now().isoformat()}),
              "code": code, "reason": reason}
     _local["outage"] = entry
     try:
@@ -76,19 +85,32 @@ def clear() -> None:
         logger.info("unsubscribe_page_back")
 
 
-def tell(user_id: uuid.UUID | None) -> bool:
-    """Tell this account's owner, once per outage. True when it was sent now."""
-    entry = current()
-    if entry is None or user_id is None:
-        return False
+def _may_tell(outage_id: str, user_id: uuid.UUID) -> bool:
+    """Claim the one notice. An outage that starts too soon after the last
+    notice is not marked as told: if it lasts, it is told when the time is up."""
+    told = f"{KEY}:told:{outage_id}:{user_id}"
     try:
-        first = bool(get_sync_redis().set(f"{KEY}:told:{entry['id']}:{user_id}", "1",
-                                          nx=True, ex=TTL_SECONDS))
-    except Exception:  # noqa: BLE001
-        told = _local.setdefault("told", set())
-        first = user_id not in told
-        told.add(user_id)
-    if not first:
+        store = get_sync_redis()
+        if store.get(told) or not store.set(f"{NOTICED}:{user_id}", "1", nx=True,
+                                            ex=int(NOTICE_EVERY.total_seconds())):
+            return False
+        store.set(told, "1", ex=TTL_SECONDS)
+        return True
+    except Exception:  # noqa: BLE001 -- Redis is down: what this process knows
+        here, noticed = _local.setdefault("told", set()), _local.setdefault("noticed", {})
+        last = noticed.get(user_id)
+        if user_id in here or (last is not None and _now() - last < NOTICE_EVERY):
+            return False
+        here.add(user_id)
+        noticed[user_id] = _now()
+        return True
+
+
+def tell(user_id: uuid.UUID | None) -> bool:
+    """Tell this account's owner, once per outage and at most once in
+    NOTICE_EVERY. True when it was sent now."""
+    entry = current()
+    if entry is None or user_id is None or not _may_tell(entry["id"], user_id):
         return False
     from app.workers.notification_tasks import enqueue_event  # noqa: PLC0415
 

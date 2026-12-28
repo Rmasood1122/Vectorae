@@ -229,6 +229,13 @@ class TestSending:
 
     def test_a_running_campaign_with_nothing_wrong_has_no_sending_finding(
             self, db_session, test_user, enrolled, no_redis):
+        # Changed 2026-12-28: emails that are late are something wrong
+        # (queue_overdue). The fixture's are due at a fixed past date, so they
+        # are given a time that has not come (M-69).
+        soon = datetime.now(timezone.utc) + timedelta(hours=2)
+        for message in db_session.execute(select(m.Message)).scalars():
+            message.scheduled_at = soon
+        db_session.commit()
         report = doctor.examine_account(db_session, test_user.id)
         assert not [f for f in report["findings"] if f["category"] == "sending"]
 

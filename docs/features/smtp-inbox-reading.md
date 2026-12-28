@@ -134,18 +134,22 @@ mailboxes that actually send.
 | Column | Meaning |
 |---|---|
 | `imap_uidvalidity` | the UIDVALIDITY the UID below was taken under |
-| `imap_last_uid` | the highest UID routed |
+| `imap_last_uid` | the highest UID looked at, ours or not |
 | `last_poll_at` | when a poll last ran |
 | `last_read_at` | when a poll last stored something |
 | `imap_last_error` | the last failure, as a **coarse** reason only |
 
 The watermark is used only while the server's UIDVALIDITY still matches: a
 UID means nothing under a new one (RFC 3501 2.3.1.1), so the poll falls back
-to a `SINCE` date window. It advances **per message**, after that message is
-routed and committed, so a failure part-way through loses nothing and
-re-reads nothing — M-92's shape: the stored cursor is what a stage has
-settled, not what it set out to do. At most `MAX_UIDS_PER_POLL` (200) UIDs are
-considered in one poll; a busier mailbox catches up over the following polls.
+to a `SINCE` date window. It advances **per message**, after that message was
+looked at, so a failure part-way through loses nothing — M-92's shape: the
+stored cursor is what a stage has settled, not what it set out to do. It never
+passes a message that failed. At most `MAX_UIDS_PER_POLL` UIDs and
+`POLL_SECONDS` seconds go to one mailbox in one poll; the next poll reads on.
+
+Until 2026-12-28 the cursor moved only for a message of ours and a poll took
+200 UIDs, so 200 unrelated emails hid everything behind them for good
+(GAP-OUT-40). `docs/features/reply-and-bounce-reading.md` has the present rules.
 
 ## 8. Failure handling
 
@@ -156,6 +160,10 @@ returns 0. **It is never deactivated.** A *send* failure is what retires a
 mailbox (M-71); a wrong or unreachable IMAP host must not stop the mailbox
 sending, and deactivating every mailbox would send from Gmail again (M-70,
 M-71). `poll_replies` logs and moves to the next mailbox either way.
+
+Since 2026-12-28 the owner is told, once for each outage, in the app, in Slack
+and by email, and the Doctor lists the mailbox for as long as it lasts
+(`docs/features/doctor-mail-health.md`).
 
 ## 9. Where it runs
 

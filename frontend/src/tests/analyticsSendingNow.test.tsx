@@ -21,7 +21,8 @@ function row(over: Partial<SendingCampaign>): SendingCampaign {
   return {
     strategy_id: "s1", name: "Roofing audit", state: "idle", campaign_state: "active",
     last_sent_at: null, sent_today: 0, sent_recently: 0, due_now: 0, queued_next_sweep: 0,
-    waiting_for_approval: 0, next_send_at: null, ...over,
+    waiting_for_approval: 0, next_send_at: null, overdue: 0, oldest_overdue_at: null, put_off: 0,
+    put_off_reasons: [], held: 0, held_reasons: [], paused: 0, planned: 0, next_send_reason: null, ...over,
   };
 }
 

@@ -10,12 +10,14 @@ import { AllClear, DecisionCard, MeetingList, useSending, useUpcoming, whenText 
 
 const LIST = 6;
 
-function campaignLine(c: SendingNow["campaigns"][number]): string {
+export function campaignLine(c: SendingNow["campaigns"][number]): string {
   if (c.state === "paused") return "Paused";
   if (c.waiting_for_approval > 0) return `${c.waiting_for_approval} waiting for approval`;
   const parts = [];
   if (c.sent_today > 0) parts.push(`${c.sent_today} sent today`);
-  if (c.next_send_at) parts.push(`next ${whenText(c.next_send_at).replace(/^T/, "t")}`);
+  if (c.overdue) parts.push(`${c.overdue} late`);
+  if (c.next_send_at) parts.push(`next ${c.overdue ? "try " : ""}${whenText(c.next_send_at).replace(/^T/, "t")}`);
+  else if (c.next_send_reason) parts.push(c.next_send_reason.title);
   return parts.join(", ") || "Nothing queued";
 }
 

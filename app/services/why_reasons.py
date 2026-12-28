@@ -371,9 +371,10 @@ _CATALOGUE: tuple[Reason, ...] = (
     Reason("click_confirm", "They unsubscribed with the ordinary button",
            "The person confirmed it on the unsubscribe page with the button for people who "
            "cannot press and hold, such as those using a screen reader or voice control."),
-    Reason("no_script", "They unsubscribed without JavaScript",
-           "The person confirmed it on the unsubscribe page in a browser with JavaScript "
-           "switched off, so we could check less than usual."),
+    Reason("no_script", "Unsubscribed without JavaScript, not confirmed",
+           "The plain form on the unsubscribe page was used, which is shown when JavaScript is "
+           "switched off. It cannot tell us whether a person or a program pressed it. The "
+           "opt-out still stands."),
     Reason("mail_app", "They used their mail app's unsubscribe button",
            "The request came from the button Gmail, Outlook and others show next to an email."),
     Reason("automation_suspected", "Unsubscribed, but it may have been a program",

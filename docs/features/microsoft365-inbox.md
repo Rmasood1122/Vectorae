@@ -133,9 +133,15 @@ in `tests/test_microsoft365_oauth.py`. On a diff that touches
 
 ## The watermark, and the clock bug it caught
 
-`poll_account` advances `last_read_at` **per message, after that message is
-routed and committed** (M-92), so a failure part-way through loses nothing
-and re-reads nothing.
+`poll_account` advances `last_read_at` **per message, after that message was
+looked at** (M-92), ours or not, and never past one that failed. Folders are read
+page by page, `MAX_PAGES_PER_FOLDER` pages of `MAX_PER_FOLDER` at most in one
+poll. The four folders share one watermark, so it stops at the folder that was
+read least far; a message that is read twice is recognised and not handled twice.
+
+Until 2026-12-28 it moved only for a message of ours and a poll read one page of
+50 for each folder, so 50 unrelated emails hid everything behind them for good
+(GAP-OUT-40). `docs/features/reply-and-bounce-reading.md` has the present rules.
 
 The received time is taken from **Graph's `receivedDateTime`**, not from the
 MIME `Date:` header. The first version used `Date:`, and a test caught what
@@ -157,6 +163,10 @@ missing `Mail.Read` consent must not stop this mailbox sending. A folder
 this tenant does not have (Archive is absent in some tenants) answers 404
 and the remaining folders are still read.
 
+Since 2026-12-28 the owner is told, once for each outage, in the app, in Slack
+and by email, also when `Mail.Read` was never granted, and the Doctor lists the
+mailbox for as long as it lasts (`docs/features/doctor-mail-health.md`).
+
 ## Compliance
 
 No send-path and no compliance code changed (R-L1). Every message is handed
@@ -175,8 +185,8 @@ Additive, so an existing row is untouched; a NULL `last_read_at` means
 
 ## What this does NOT do
 
-* **It does not act on a tenant-wide block.** A 5.7.708 is now *visible* and
-  recorded as a bounce; nothing yet reads "every recipient is failing with
+* **It does not act on a tenant-wide block.** A 5.7.708 is *visible* and since
+  GAP-OUT-25 it no longer counts as a bounce of the person; nothing yet reads "every recipient is failing with
   5.7.x" and switches the mailbox off, so a resumed campaign can still burn
   sends against a blocked tenant. That is the next change, and it must be
   driven off the **notice**, not off the send response.

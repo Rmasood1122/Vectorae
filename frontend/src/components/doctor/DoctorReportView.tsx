@@ -83,7 +83,7 @@ export function DoctorReportView({ report }: { report: DoctorReport }) {
           </h2>
           <ul className="space-y-2 text-sm">
             {items.map((f, i) => (
-              <Finding key={`${f.code}-${f.strategy_id ?? i}`} f={f} canFix={canFix} />
+              <Finding key={`${f.code}-${i}`} f={f} canFix={canFix} />
             ))}
           </ul>
         </section>

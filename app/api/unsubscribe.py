@@ -14,23 +14,37 @@ once, with no confirmation.
 
 Either way the opt-out is committed BEFORE anything about it is recorded, no
 opt-out is ever rate limited, and invalid or tampered tokens are rejected
-safely with no information leak.
+safely with no information leak. A link that a mail program damaged is repaired
+when it can be, and a database that does not answer is asked once more before
+the reader is told, in words, that nothing has changed yet.
 """
 
 import json
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 from urllib.parse import parse_qs, unquote_plus
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.base import get_db
-from app.db.models import Lead, Message, SuppressionEntry, UnsubscribeEvent
+from app.db.models import (
+    EnrollmentStatus,
+    Lead,
+    Message,
+    Outcome,
+    OutcomeEvent,
+    SequenceEnrollment,
+    SuppressionEntry,
+    UnsubscribeEvent,
+)
 from app.services import sequence_engine as engine
 from app.services import system_settings
 from app.services import unsubscribe_events as events
@@ -56,6 +70,74 @@ _INVALID_HTML = """<!doctype html>
 reply with "unsubscribe" and you will be removed immediately.</p>
 </body></html>"""
 
+_UNAVAILABLE_HTML = """<!doctype html>
+<html><head><title>Please try again</title></head>
+<body style="font-family: sans-serif; max-width: 480px; margin: 80px auto;">
+<h2>You have not been unsubscribed yet.</h2>
+<p>We could not save your request just now. Please open this link again in a few
+minutes, or reply with "unsubscribe" to the email and you will be removed.</p>
+</body></html>"""
+_UNAVAILABLE_MESSAGE = ("We could not save your request just now, so nothing has changed. Please "
+                        "wait a minute and try again, or reply to the email with the word "
+                        '"unsubscribe".')
+#: Seconds. A mail app's one-click POST may be sent again by the mail service.
+_RETRY_AFTER = {"Retry-After": "60"}
+
+_T = TypeVar("_T")
+
+# What mail programs do to a link: quoted-printable that was never decoded
+# ("=3D", and "=" at the end of a line), and the punctuation or bracket that
+# followed it in the text. A changed letter or a missing end cannot be repaired.
+_SOFT_BREAK = re.compile(r"=?\s+")
+_UP_TO_THE_END = re.compile(r".*[\w=-]", re.ASCII | re.DOTALL)
+
+
+def _read_link(token: str) -> tuple[str, uuid.UUID, str | None]:
+    """(token as it was sent, lead id, address). ValueError when it is no link
+    of ours, also after undoing what mail programs do to one. Undoing it can
+    never open a link that was not sealed by us: the seal is checked again."""
+    if len(token) > page.MAX_TOKEN:
+        raise ValueError("longer than any link of ours")
+    link = _UP_TO_THE_END.match(_SOFT_BREAK.sub("", token))
+    repaired = link.group().replace("=3D", "=") if link else ""
+    body = repaired.replace("=", "")
+    for candidate in dict.fromkeys((token, repaired, body + "=" * (-len(body) % 4))):
+        try:
+            return candidate, *engine.parse_unsubscribe_payload(candidate)
+        except Exception:  # noqa: BLE001 -- whatever is wrong with it, it is not a link
+            continue
+    raise ValueError("not an unsubscribe link")
+
+
+class _Unavailable(Exception):
+    """The database failed twice."""
+
+
+def _with_database(db: Session, act: Callable[[], _T]) -> _T:
+    """Run `act`, and once more when the database fails: a connection that a
+    restart closed is replaced by the pool, so the second try has a live one.
+    Every `act` here may run twice; an opt-out already saved is saved once.
+    Logs the kind of failure only, because its text can quote the reader."""
+    for attempt in (1, 2):
+        try:
+            return act()
+        except SQLAlchemyError as exc:
+            logger.error("unsubscribe: database error on attempt %d: %s", attempt,
+                         type(exc).__name__)
+            try:
+                db.rollback()
+            except SQLAlchemyError as undo:
+                logger.error("unsubscribe: rollback failed: %s", type(undo).__name__)
+    raise _Unavailable
+
+
+def _page_or_sorry(db: Session, act: Callable[[], HTMLResponse]) -> HTMLResponse:
+    try:
+        return _with_database(db, act)
+    except _Unavailable:
+        return HTMLResponse(_UNAVAILABLE_HTML, status_code=503,
+                            headers={**_RETRY_AFTER, "Cache-Control": "no-store"})
+
 
 _ERASED = "unsubscribed via link after the sender's records were erased"
 _CHANGED = "unsubscribed via link sent to this address, which the lead record has since changed"
@@ -73,9 +155,8 @@ def _suppress_address(db: Session, email: str, detail: str = _ERASED) -> bool:
     from app.workers.lead_tasks import is_suppressed  # noqa: PLC0415
 
     address = email.strip().lower()
-    new = not is_suppressed(db, email=address)
-    if new:
-        db.add(SuppressionEntry(email=address, reason="unsubscribed_link"))
+    new = not is_suppressed(db, email=address) and consent.insert_suppression(
+        db, SuppressionEntry.email, address, reason="unsubscribed_link")
     consent.record(db, lead=None, kind=consent.SUPPRESSED, channel=consent.EMAIL,
                    source="unsubscribe_link", identifier=address, detail=detail, commit=False)
     db.commit()
@@ -83,6 +164,27 @@ def _suppress_address(db: Session, email: str, detail: str = _ERASED) -> bool:
 
     email_network.purge_address(db, address)    # never raises
     return new
+
+
+def _unsubscribe(db: Session, lead: Lead) -> None:
+    """Honour a link for this lead. The first time is one UNSUBSCRIBED outcome;
+    every later one is still applied to the whole person (a lead that came back
+    into a sequence is stopped again) and is not a second opt-out."""
+    from app.services import consent, email_network  # noqa: PLC0415
+
+    if db.execute(select(Outcome.id).where(
+            Outcome.lead_id == lead.id, Outcome.event == OutcomeEvent.UNSUBSCRIBED)
+            .limit(1)).first() is None:
+        engine.unsubscribe_lead(db, lead, source="link")
+        return
+    consent.suppress_everywhere(db, lead, source="link", reason="unsubscribed_link",
+                                detail="unsubscribed via link again")
+    for enrollment in db.execute(select(SequenceEnrollment).where(
+            SequenceEnrollment.lead_id == lead.id,
+            SequenceEnrollment.status != EnrollmentStatus.STOPPED)).scalars().all():
+        engine.stop_enrollment(db, enrollment, reason="unsubscribed")
+    db.commit()
+    email_network.purge_address(db, lead.email)    # never raises
 
 
 def _opt_out(db: Session, lead_id: uuid.UUID, email: str | None, token: str, *,
@@ -93,7 +195,7 @@ def _opt_out(db: Session, lead_id: uuid.UUID, email: str | None, token: str, *,
     new = True
     if lead is not None and lead.email:
         current = lead.email.strip().lower()
-        engine.unsubscribe_lead(db, lead, source="link")
+        _unsubscribe(db, lead)
         if email and email.strip().lower() != current:
             # The person who asked is the one at the address that got the email.
             _suppress_address(db, email, _CHANGED)
@@ -102,7 +204,7 @@ def _opt_out(db: Session, lead_id: uuid.UUID, email: str | None, token: str, *,
         # in the token is the only copy left -- suppress it.
         new = _suppress_address(db, email)
     elif lead is not None:
-        engine.unsubscribe_lead(db, lead, source="link")
+        _unsubscribe(db, lead)
     else:
         # A token minted before the address was carried, whose lead is gone.
         # Nothing can be recorded; the account that sent it no longer exists and
@@ -169,8 +271,8 @@ async def _raw_body(request: Request) -> bytes:
     return body[:_MAX_BODY]
 
 
-_ONE_CLICK_PART = re.compile(
-    r'name="?list-unsubscribe"?[^\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n\s*one-click')
+def _names_the_field(line: str) -> bool:
+    return 'name="list-unsubscribe' in line or "name=list-unsubscribe" in line
 
 
 def _is_one_click(body: bytes) -> bool:
@@ -178,8 +280,20 @@ def _is_one_click(body: bytes) -> bool:
     multipart. Read whatever the content type says, because reading it
     generously only ever honours an opt-out."""
     text = body.decode("latin-1").lower()
-    return ("list-unsubscribe=one-click" in unquote_plus(text)
-            or _ONE_CLICK_PART.search(text) is not None)
+    if "list-unsubscribe=one-click" in unquote_plus(text):
+        return True
+    # Multipart: the part that names the field, a blank line, then its value.
+    in_headers = in_value = False
+    for line in text.splitlines():
+        if in_value and line.strip():
+            if line.lstrip().startswith("one-click"):
+                return True
+            in_value = False
+        if _names_the_field(line):
+            in_headers = True
+        elif in_headers and not line:
+            in_headers, in_value = False, True
+    return False
 
 
 def _agent(request: Request) -> tuple[str | None, str | None]:
@@ -204,29 +318,30 @@ def _hold_page(token: str, status_code: int = 200, *, action: str | None = None,
 def unsubscribe_get(token: str, request: Request, db: Session = Depends(get_db)) -> HTMLResponse:
     """The footer link. With the page on, this NEVER unsubscribes."""
     try:
-        lead_id, email = engine.parse_unsubscribe_payload(token)
-    except Exception:
+        token, lead_id, email = _read_link(token)
+    except ValueError:
         return HTMLResponse(_INVALID_HTML, status_code=400)
     family = page.agent_family(*_agent(request))
-    if _page_on(db):
-        events.record(db, lead=db.get(Lead, lead_id), verdict=events.PAGE_VIEWED,
-                      method=events.PAGE, agent_family=family, commit=True)
-        return _hold_page(token)
-    _opt_out(db, lead_id, email, token, verdict=events.UNVERIFIED, method=events.LEGACY_LINK,
-             agent_family=family)
-    return HTMLResponse(_CONFIRM_HTML, status_code=200)
+
+    def act() -> HTMLResponse:
+        if _page_on(db):
+            events.record(db, lead=db.get(Lead, lead_id), verdict=events.PAGE_VIEWED,
+                          method=events.PAGE, agent_family=family, commit=True)
+            return _hold_page(token)
+        _opt_out(db, lead_id, email, token, verdict=events.UNVERIFIED,
+                 method=events.LEGACY_LINK, agent_family=family)
+        return HTMLResponse(_CONFIRM_HTML, status_code=200)
+
+    return _page_or_sorry(db, act)
 
 
 @router.head("/unsubscribe/{token}", include_in_schema=False)
-def unsubscribe_head(token: str, db: Session = Depends(get_db)) -> HTMLResponse:
-    """A link checker asking whether the page is there. Changes nothing. With the
-    page off it is refused, as it always was."""
-    if not _page_on(db):
-        raise HTTPException(status_code=405, detail="Method Not Allowed",
-                            headers={"Allow": "GET, POST"})
+def unsubscribe_head(token: str) -> HTMLResponse:
+    """A link checker asking whether the link works. It does, and asking changes
+    nothing, whatever the setting: only GET, POST and the page unsubscribe."""
     try:
-        engine.parse_unsubscribe_payload(token)
-    except Exception:
+        token, _, _ = _read_link(token)
+    except ValueError:
         return HTMLResponse(_INVALID_HTML, status_code=400)
     return _hold_page(token)
 
@@ -236,25 +351,29 @@ def unsubscribe_post(token: str, request: Request, body: bytes = Depends(_raw_bo
                      db: Session = Depends(get_db)) -> HTMLResponse:
     """RFC 8058 one-click target (mail clients POST here)."""
     try:
-        lead_id, email = engine.parse_unsubscribe_payload(token)
-    except Exception:
+        token, lead_id, email = _read_link(token)
+    except ValueError:
         return HTMLResponse(_INVALID_HTML, status_code=400)
     family = page.agent_family(*_agent(request))
-    if _is_one_click(body):
-        # Whatever sent it: this is the mail app's own button, and RFC 8058
-        # allows no further question.
-        _opt_out(db, lead_id, email, token, verdict=events.MAIL_APP, method=events.ONE_CLICK,
-                 agent_family=family)
-    elif _page_on(db):
-        # Not a mail app's one-click. 400, so no caller reads it as done, with
-        # the button for a person who somehow got here.
-        _record_blocked(db, lead_id, token, method=events.ONE_CLICK,
-                        reasons=["one_click_body_missing"], agent_family=family)
-        return _hold_page(token, status_code=400)
-    else:
-        _opt_out(db, lead_id, email, token, verdict=events.UNVERIFIED,
-                 method=events.LEGACY_LINK, agent_family=family)
-    return HTMLResponse(_CONFIRM_HTML, status_code=200)
+
+    def act() -> HTMLResponse:
+        if _is_one_click(body):
+            # Whatever sent it: this is the mail app's own button, and RFC 8058
+            # allows no further question.
+            _opt_out(db, lead_id, email, token, verdict=events.MAIL_APP,
+                     method=events.ONE_CLICK, agent_family=family)
+        elif _page_on(db):
+            # Not a mail app's one-click. 400, so no caller reads it as done, with
+            # the button for a person who somehow got here.
+            _record_blocked(db, lead_id, token, method=events.ONE_CLICK,
+                            reasons=["one_click_body_missing"], agent_family=family)
+            return _hold_page(token, status_code=400)
+        else:
+            _opt_out(db, lead_id, email, token, verdict=events.UNVERIFIED,
+                     method=events.LEGACY_LINK, agent_family=family)
+        return HTMLResponse(_CONFIRM_HTML, status_code=200)
+
+    return _page_or_sorry(db, act)
 
 
 def _report(body: bytes) -> dict:
@@ -280,12 +399,27 @@ def unsubscribe_confirm(token: str, request: Request, body: bytes = Depends(_raw
         "application/x-www-form-urlencoded")
     no_store = {"Cache-Control": "no-store"}
     try:
-        lead_id, email = engine.parse_unsubscribe_payload(token)
-    except Exception:
+        token, lead_id, email = _read_link(token)
+    except ValueError:
         if form:
             return HTMLResponse(_INVALID_HTML, status_code=400, headers=no_store)
         return JSONResponse({"unsubscribed": False, "message": page.INVALID_MESSAGE},
                             status_code=400, headers=no_store)
+    try:
+        return _with_database(
+            db, lambda: _answer_confirm(db, request, body, token, lead_id, email, form=form))
+    except _Unavailable:
+        if form:
+            return HTMLResponse(_UNAVAILABLE_HTML, status_code=503,
+                                headers={**_RETRY_AFTER, **no_store})
+        return JSONResponse({"unsubscribed": False, "message": _UNAVAILABLE_MESSAGE},
+                            status_code=503, headers={**_RETRY_AFTER, **no_store})
+
+
+def _answer_confirm(db: Session, request: Request, body: bytes, token: str, lead_id: uuid.UUID,
+                    email: str | None, *, form: bool) -> Response:
+    """Decide one confirmation, honour it, and answer as a page or as JSON."""
+    no_store = {"Cache-Control": "no-store"}
     if form:
         how = page.NO_SCRIPT
         try:

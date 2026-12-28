@@ -349,7 +349,9 @@ def _event_verdicts(user_id: uuid.UUID):
                    _flag(e.method == events.MANUAL).label("manual"),
                    _flag(and_(page, ~clicked, ~no_script)).label("human"),
                    _flag(and_(page, clicked)).label("clicked"),
-                   _flag(and_(page, no_script)).label("no_script"),
+                   # `human` on rows from before the form was recorded as unverified.
+                   _flag(and_(e.method == events.PAGE, no_script,
+                              e.verdict.in_((events.UNVERIFIED, events.HUMAN)))).label("no_script"),
                    _flag(e.verdict == events.MAIL_APP).label("mail_app"),
                    _flag(e.verdict == events.AUTOMATION_SUSPECTED).label("suspected"),
                    _flag(e.verdict == events.UNVERIFIED).label("unverified"))
@@ -365,9 +367,9 @@ def _unsubscribed(user_id: uuid.UUID, since: datetime | None, now: datetime):
         (or_(out.c.reply == 1, seen.c.reply == 1), "reply"),
         (seen.c.human == 1, "human"),
         (seen.c.clicked == 1, "click_confirm"),
-        (seen.c.no_script == 1, "no_script"),
         (seen.c.mail_app == 1, "mail_app"),
         (or_(out.c.manual == 1, seen.c.manual == 1), "manual"),
+        (seen.c.no_script == 1, "no_script"),
         (seen.c.suspected == 1, "automation_suspected"),
         (and_(out.c.link == 1, out.c.later == 0), "unverified_scanner"),
         (or_(out.c.link == 1, seen.c.unverified == 1), "unverified"),

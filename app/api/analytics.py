@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -81,9 +81,11 @@ def analytics(
     # pricing page advertises. Totals elsewhere are not windowed.
     history_days = get_plan(getattr(current_user, "plan", "free") or "free").get(
         "analytics_history_days", -1)
+    # An opt-out is counted once per person, however often the link was opened.
+    counted = func.count(func.distinct(case(
+        (Outcome.event == OutcomeEvent.UNSUBSCRIBED, Outcome.lead_id), else_=Outcome.id)))
     series_query = (
-        select(bucket.label("bucket"), Outcome.channel, Outcome.event,
-               func.count(Outcome.id))
+        select(bucket.label("bucket"), Outcome.channel, Outcome.event, counted)
         .join(Lead, Lead.id == Outcome.lead_id)
         .where(Lead.strategy_id == strategy_id)
     )
@@ -95,7 +97,7 @@ def analytics(
     ).all()
 
     variant_rows = db.execute(
-        select(Message.variant, Outcome.event, func.count(Outcome.id))
+        select(Message.variant, Outcome.event, counted)
         .join(Message, Message.id == Outcome.message_id)
         .join(Lead, Lead.id == Outcome.lead_id)
         .where(Lead.strategy_id == strategy_id)

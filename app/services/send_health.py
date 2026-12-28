@@ -160,7 +160,9 @@ def weekly(db: Session, *, strategy_id: uuid.UUID, owner_user_id: uuid.UUID,
     rejected = db.execute(
         _left(strategy.id, start, end, MessageStatus.REJECTED_DOWNSTREAM)).scalar_one()
     unsubscribed = db.execute(
-        select(func.count(Outcome.id)).join(Lead, Lead.id == Outcome.lead_id)
+        # People, not clicks of their link.
+        select(func.count(func.distinct(Outcome.lead_id)))
+        .join(Lead, Lead.id == Outcome.lead_id)
         .where(Lead.strategy_id == strategy.id,
                Outcome.event == OutcomeEvent.UNSUBSCRIBED,
                Outcome.channel == ChannelType.EMAIL.value,

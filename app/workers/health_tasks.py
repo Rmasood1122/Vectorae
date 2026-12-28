@@ -100,3 +100,16 @@ def doctor_sweep() -> dict:
         return result
     finally:
         session.close()
+
+
+@celery_app.task(name="app.workers.health_tasks.queue_overdue_notices")
+def queue_overdue_notices() -> dict:
+    """Tell each owner whose emails are late, at most once a day
+    (app/services/queue_overdue.py). Sends no outreach. Safe to retry."""
+    from app.services import queue_overdue  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        return {"told": queue_overdue.tell_owners(session)}
+    finally:
+        session.close()

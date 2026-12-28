@@ -403,6 +403,35 @@ class TestABusyMicrosoftInbox:
         assert is_suppressed(db_session, email=emailed_lead.email)
         assert not channel.breaker.is_open()
 
+    def test_a_stop_behind_five_emails_that_time_out_is_applied_in_the_end(
+            self, db_session, readable, emailed_lead, model, fake_redis, monkeypatch):
+        """Third review of release 2A, item 2. The fifth timeout opens the
+        breaker, so the stop behind it was never asked for. It was counted as
+        failed all the same, and after a day it was passed unread."""
+        from app.services import mailbox_unreadable
+
+        counted = []
+        real = mailbox_unreadable.give_up
+        monkeypatch.setattr(mailbox_unreadable, "give_up",
+                            lambda kind, account, ref: counted.append(ref) or real(kind, account, ref))
+        order = ["r1", "b0", "b1", "b2", "b3", "b4", "stop"]
+        items = [_item(g, sender=emailed_lead.email, received=NOW - timedelta(hours=20 - i))
+                 for i, g in enumerate(order)]
+        graph = PagedGraph(items, {g: _reply_mime(
+            g, emailed_lead.email, body="Please stop emailing me." if g == "stop" else f"note {g}")
+            for g in order})
+        channel = self._real_client(db_session, readable, fake_redis, graph, {
+            g: httpx.ReadTimeout("no answer") for g in order if g.startswith("b")})
+        for _ in range(48):
+            self._poll(db_session, readable, channel)
+            assert channel.breaker.is_open()
+            assert readable.read_last_error == ms365_inbox.ERROR_GRAPH
+            fake_redis.delete(channel.breaker._open_key)         # its pause is over
+        assert "stop" not in counted and set(counted) == {"b0", "b1", "b2", "b3", "b4"}
+        assert not is_suppressed(db_session, email=emailed_lead.email)
+        self._poll(db_session, readable, channel)
+        assert is_suppressed(db_session, email=emailed_lead.email)
+
     @pytest.mark.parametrize("broken", ["list", "timeout"])
     def test_a_real_outage_still_opens_the_circuit_breaker(
             self, db_session, readable, fake_redis, broken):
@@ -859,6 +888,31 @@ class TestARealOptOutIsNeverLost:
         "No me envíen nada más", "Bórrenme, por favor", "No más llamadas",
         "No más correos, por favor", "No quiero recibir más correos",
         "Elimínenme de su lista", "Baja",
+        # third review of release 2A: plain stops that only the model caught
+        "No quiero recibir más correos electrónicos", "No deseo recibir publicidad",
+        "No deseo recibir publicidad, gracias.", "No quiero correos.", "No quiero publicidad.",
+        "No más correos electrónicos, por favor", "No me envíen más correos electrónicos.",
+        "No quiero más llamadas", "No quiero recibir más llamadas suyas.",
+        "No deseo recibir mensajes suyos.",
+        "No quiero más llamadas, por favor.", "No me llame más, por favor.", "No me llamen.",
+        "Ich möchte keinen Kontakt mehr", "Wir wünschen keinen weiteren Kontakt.",
+        "Ich möchte keinen Kontakt mehr mit Ihnen haben.", "Ich will keinen Kontakt mehr, danke.",
+        "Bitte keinen Kontakt mehr.", "Kein Kontakt mehr bitte",
+        "Je ne souhaite plus recevoir vos offres", "Je ne veux plus recevoir vos offres commerciales.",
+        "Nous ne souhaitons plus recevoir vos sollicitations, merci.",
+        "Elimíneme", "Bórreme de su base de datos.", "Elimíneme los datos, por favor.",
+        # review of release 2B, item 2
+        "Ich möchte keine Anrufe mehr von Ihnen", "Wir wollen keine Anrufe mehr von euch, danke.",
+        "Ich will keine weiteren Anrufe von Ihnen erhalten.", "Ich möchte keine Anrufe mehr.",
+        "Ich möchte keine Anrufe mehr von Ihnen. Ich möchte auch keine Briefe.",
+        "Keine Anrufe mehr von Ihnen, bitte", "Ich will nichts mehr von Ihnen hören.",
+        "Je ne veux plus d'emails", "Je ne veux plus d’e-mails, merci.",
+        "Nous ne voulons plus de messages de votre part.", "Je ne souhaite plus de vos mails",
+        "Je ne veux plus d'appels.", "Je ne veux plus d'emails commerciaux, svp",
+        "Je ne veux plus d'emails. Je veux être retiré du fichier.",
+        "Je ne veux plus rien de votre part.",
+        "No quiero recibir nada de ustedes", "No deseo recibir nada más de su empresa, gracias.",
+        "No queremos nada de ustedes.", "No quiero recibir nada.", "No quiero saber nada de ustedes!",
     ])
     @pytest.mark.parametrize("answer", ["not_interested", RuntimeError("model down")])
     def test_a_stop_in_german_french_or_spanish(self, model, words, answer):
@@ -898,6 +952,33 @@ class TestARealOptOutIsNeverLost:
         "Nous ne voulons plus être dépendants des plateformes.",
         "Nous ne voulons plus recevoir de faux leads.", "Nous ne voulons plus manquer d'appels.",
         "Enlevez-moi un doute : combien ça coûte ?",
+        # third review of release 2A
+        "No me llame, mándeme la propuesta por correo", "No me llame. Mejor envíeme los precios.",
+        "No me llamen, por favor escríbanme por correo.", "Elimíneme la duda: cuánto cuesta?",
+        "Elimíneme una duda, ¿cuánto cuesta?", "Bórreme la cita del viernes, mejor el lunes.",
+        "No quiero más llamadas. Mándeme la propuesta por correo.",
+        "No quiero publicidad. Quiero clientes.", "No quiero recibir publicidad engañosa, ¿y ustedes?",
+        "No quiero correos rebotados.", "No quiero mensajes, llámeme mañana.",
+        "Wir wollen keinen Kontakt mehr verpassen.", "Wir möchten keinen Kontakt mehr verlieren!",
+        "Wir wollen keinen Kontakt mehr, der nicht passt. Erzählen Sie mehr.",
+        "Nous ne voulons plus recevoir d'offres sans suite, dites-m'en plus.",
+        "Nous ne voulons plus recevoir des offres de faux clients.",
+        # review of release 2B, item 2: the same words from somebody who is interested
+        "Ich möchte keine Anrufe mehr verlieren.", "Wir wollen keine Anrufe mehr von Kunden verpassen",
+        "Wir wollen keine Anrufe mehr von Werbeagenturen, sondern von Kunden.",
+        "Ich möchte keine Anrufe mehr, schreiben Sie mir lieber.",
+        "Ich möchte keine Anrufe mehr von Ihnen. Bitte schicken Sie mir das Angebot per Mail.",
+        "Wir wollen keine Anrufe mehr. Wir suchen echte Aufträge.",
+        "Ich möchte nichts mehr von Ihnen verpassen!", "Wir wollen nichts mehr dem Zufall überlassen.",
+        "Je ne veux plus d'emails perdus, comment ça marche ?", "Je veux plus d'emails",
+        "Nous ne voulons plus d'appels manqués.", "Je ne veux plus d'emails. Appelez-moi plutôt.",
+        "Je ne veux plus d'appels, envoyez-moi le devis.",
+        "Nous ne voulons plus de publicité. Nous voulons des clients.",
+        "Je ne veux plus d'emails qui rebondissent.", "Je ne veux plus rien rater de votre part",
+        "No quiero perderme nada de ustedes", "No quiero recibir nada de ustedes por teléfono, sí por correo",
+        "No quiero recibir nada de ustedes hasta enero.", "No quiero nada complicado, ¿cuánto cuesta?",
+        "No quiero recibir nada. Mándeme solo la propuesta.", "No quiero saber nada de anuncios, solo de citas.",
+        "No quiero nada, gracias.",
     ])
     def test_ordinary_german_french_or_spanish_is_not_one(self, model, words):
         model.answer = "question"
@@ -927,6 +1008,15 @@ class TestARealOptOutIsNeverLost:
         assert not re.search(r"\^\\s[*+]", pattern.pattern)
         assert not re.search(r"\\s\*\[[^\]]*\]\*\\s\*\$", pattern.pattern), \
             "two runs of blanks side by side are tried in every split"
+
+    def test_no_two_runs_of_blanks_stand_side_by_side(self):
+        """With only an optional comma between them every split is tried: 16
+        seconds for "no me llame" and 20,000 blanks."""
+        from app.services.reply_copilot import _OPT_OUT_DE_FR_ES
+
+        blanks = r"[^\S\n]*"
+        for optional in ("[,.;:]?", ",?", "(?:,)?", ""):
+            assert blanks + optional + blanks not in _OPT_OUT_DE_FR_ES.pattern
 
     @pytest.mark.parametrize("newline", ["\n", "\r\n"])
     def test_a_stop_among_very_many_blank_lines(self, model, newline):

@@ -1,6 +1,6 @@
 # Reading replies and bounces without losing one
 
-**Status:** built, verified offline only (R-G6). No live Gmail, Microsoft 365 or
+**Status:** merged #511 (`3e104a9a`), 2026-12-28; verified offline only (R-G6). No live Gmail, Microsoft 365 or
 IMAP mailbox was read. No migration, no new dependency.
 
 This page is about RECEIVING mail in the three kinds of mailbox a user can
@@ -51,6 +51,15 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
   it has to be the stop word alone. A footer ("Wenn Sie keine E-Mails mehr
   erhalten möchten ...") is not a request, and neither is somebody who says why
   they are interested ("No quiero más llamadas perdidas").
+- Read as stops too since the review of release 2B: "Ich möchte keine Anrufe mehr von
+  Ihnen", "Ich will nichts mehr von Ihnen hören", "Je ne veux plus d'emails", "Je ne veux
+  plus rien de votre part", "No quiero recibir nada de ustedes". The sentence has to end
+  there, and what follows may not ask for something in its place ("Wir wollen keine Anrufe
+  mehr. Wir suchen echte Aufträge."). "Je veux plus d'emails" can mean more of them: the
+  model reads that one.
+- "No me llame, mándeme la propuesta por correo" asks for an email and is not one. The
+  same words in English ("Don't call me, email me the proposal") still are, as before.
+  **Owner decision:** should the English rule change too?
 - The status counts only when the email IS a notice. A person who attaches,
   forwards or pastes one has written their own email, and their words count.
 - An ordinary sender is never judged by bounce wording before the model was
@@ -73,7 +82,9 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
   nothing at all could be opened (three or more) is the mailbox reported as
   unreadable, and then those messages are not counted as failed. A refused
   message does not count against the circuit breaker of the Microsoft client; a
-  listing that fails and a request with no answer do.
+  listing that fails and a request with no answer do. When the breaker opens, the
+  poll ends there: an email that was never asked for is not counted as failed, so a
+  stop behind five emails with no answer is read once those five were passed.
 - Microsoft folders are read page by page. The four folders share one cursor, so
   it stops at the folder that was read least far, and stays five minutes behind
   the clock because Graph can list a message late.
@@ -85,14 +96,15 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
 
 ## Telling the owner
 
-`app/services/mailbox_unreadable.py`. One notice per mailbox and outage, by push
-and Slack. It says which mailbox, that replies and stop requests there are being
-missed, why, how to repair it, and to unsubscribe by hand until it works.
+`app/services/mailbox_unreadable.py`. One notice per mailbox and outage, in the app,
+in Slack and by email. It says which mailbox, that replies and stop requests there are
+being missed, why, how to repair it, and to unsubscribe by hand until it works.
 
-**Open decision: also by email?** An owner with neither the app nor Slack gets
-nothing today. Only a reviewed list of modules may use the system mail gateway,
-because it checks no unsubscribe link (`tests/test_unsubscribe_gate.py`,
-SYSTEM_MAIL). Adding this module there is a decision for whoever owns that guard.
+By email since 2026-12-28: an owner with neither the app nor Slack got nothing. The mail
+goes to the account's own proven address through the system mail gateway, whose users are a
+reviewed list (`tests/test_unsubscribe_gate.py`, SYSTEM_MAIL). It is a service mail about
+the account and holds no marketing. The Doctor lists the same mailboxes for as long as the
+outage lasts (`docs/features/doctor-mail-health.md`).
 
 - A refused sign-in is reported at once. A server that does not answer is
   reported at the third poll in a row.

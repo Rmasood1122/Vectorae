@@ -10,12 +10,13 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, CircleDashed, Hourglass, MailX, PauseCircle, Send, ShieldQuestion } from "lucide-react";
+import { CalendarClock, CircleDashed, Hand, Hourglass, MailX, PauseCircle, Send, ShieldQuestion } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import {
   getSendingNow, SENDING_NOW_REFRESH_MS, type SendingCampaign, type SendingNow, type SendingState,
 } from "@/lib/api/analyticsOverview";
+import { LateText, NextSendText, WaitingReasons } from "@/components/analytics/QueueFacts";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -35,6 +36,8 @@ export const SENDING_STATES: Record<SendingState, { label: string; tone: Tone; i
               + "daily limit, the send window or a missing sender can still hold them." },
   waiting_for_approval: { label: "Waiting for approval", tone: "warning", icon: ShieldQuestion,
                           help: "Messages are due and held until today's sending is approved." },
+  held: { label: "On hold", tone: "warning", icon: Hand,
+          help: "Every message left waits for you to do something first." },
   scheduled: { label: "Scheduled", tone: "accent", icon: CalendarClock,
                help: "Messages are scheduled, none before the next sending round." },
   paused: { label: "Paused", tone: "warning", icon: PauseCircle,
@@ -62,8 +65,9 @@ function StateBadge({ state, blocked }: { state: SendingState; blocked?: string 
 }
 
 function Row({ campaign, name, data }: { campaign: SendingCampaign; name: string; data: SendingNow }) {
+  const format = (iso: string) => formatInstant(iso, data.timezone);
   return (
-    <tr className="border-b border-border/40">
+    <tr className="border-b border-border/40 align-top">
       <th scope="row" className="py-2 pr-3 text-left font-medium">{name}</th>
       <td className="py-2 pr-3"><StateBadge state={campaign.state} blocked={campaign.blocked} /></td>
       <td className="py-2 pr-3">
@@ -73,11 +77,11 @@ function Row({ campaign, name, data }: { campaign: SendingCampaign; name: string
       </td>
       <td className="py-2 pr-3 text-right tabular-nums">{campaign.sent_today}</td>
       <td className="py-2 pr-3 text-right tabular-nums">{campaign.due_now}</td>
-      <td className="py-2 pr-3">
-        {campaign.next_send_at
-          ? formatInstant(campaign.next_send_at, data.timezone)
-          : <span className="text-muted-foreground">Nothing scheduled</span>}
+      <td className="min-w-40 py-2 pr-3">
+        <NextSendText queue={campaign} format={format} />
+        <LateText queue={campaign} format={format} />
       </td>
+      <td className="min-w-48 py-2 pr-3"><WaitingReasons queue={campaign} /></td>
     </tr>
   );
 }
@@ -156,6 +160,7 @@ export function SendingNowPanel() {
                     <th scope="col" className="pb-2 pr-3 text-right font-medium">Sent today</th>
                     <th scope="col" className="pb-2 pr-3 text-right font-medium">Due now</th>
                     <th scope="col" className="pb-2 pr-3 font-medium">Next send</th>
+                    <th scope="col" className="pb-2 pr-3 font-medium">Also waiting</th>
                   </tr>
                 </thead>
                 <tbody>

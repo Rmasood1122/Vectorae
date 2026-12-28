@@ -30,7 +30,7 @@ HUMAN = "human"
 MAIL_APP = "mail_app"                          # RFC 8058 one-click, from the mail app
 AUTOMATION_SUSPECTED = "automation_suspected"  # honoured, but it looked automatic
 AUTOMATION_BLOCKED = "automation_blocked"      # NOT honoured: clearly automatic
-UNVERIFIED = "unverified"                      # honoured with no check (page setting off)
+UNVERIFIED = "unverified"        # honoured, nothing to check (page off, or its plain form)
 PAGE_VIEWED = "page_viewed"                    # the page was opened; nothing decided
 VERDICTS = frozenset({HUMAN, MAIL_APP, AUTOMATION_SUSPECTED, AUTOMATION_BLOCKED,
                       UNVERIFIED, PAGE_VIEWED})

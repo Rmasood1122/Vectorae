@@ -84,15 +84,20 @@ The tiles above the charts include **Reply rate**: replies divided by messages s
 
 ## What does the "Sending now" panel mean?
 
-**Sending now**, at the top of **Analytics**, lists each campaign with its state, when it last sent, how many messages it sent today, how many are due now and when its next message is scheduled. Mail goes out in rounds, and the panel refreshes by itself. Each campaign shows a state:
+**Sending now**, at the top of **Analytics**, lists each campaign with its state, when it last sent, how many messages it sent today, how many are due now, when it sends next and what else is waiting. Mail goes out in rounds, and the panel refreshes by itself. Each campaign shows a state:
 
 - **Sending:** a message of this campaign left within the last sending round. It does not mean a message is leaving this second.
 - **Queued:** messages are due and the next sending round will try them. Queued is not a promise to send: a mailbox's daily limit, the send window or a missing sender can still hold each message.
 - **Waiting for approval:** messages are due and are held until today's sending is approved (see [Daily send approval and notifications](39-daily-send-approval-and-notifications.md)).
+- **On hold:** every message left waits for you to do something. **Also waiting** says what.
 - **Scheduled:** messages are scheduled, none before the next sending round.
 - **Paused:** the campaign is paused or stopped, so nothing is sent.
 - **Idle:** nothing is scheduled.
 - **No sender** is shown instead of Queued when email is due but the account has no mailbox that can send it. Connect a mailbox to send those messages.
+
+**Next send** is never a past date. When messages are due it shows the next sending round. When nothing goes out by itself, it shows the reason. **Late** counts messages that missed more than two rounds, with how long the oldest has waited. You get one notice a day while messages are late.
+
+**Also waiting** has two parts. **Needs you** stays until you act, for example an approval or a name to sign with. **Moved to later, goes by itself** needs nothing: the message is outside the person's sending hours, a mailbox is full for today, or another email to the same person was too recent.
 
 ## How does attribution decide which message earned a meeting?
 

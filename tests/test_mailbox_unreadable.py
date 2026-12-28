@@ -16,6 +16,7 @@ import structlog
 from celery.exceptions import SoftTimeLimitExceeded
 
 from app.core import redis_client
+from app.db import models as m
 from app.integrations import gmail
 from app.integrations import microsoft365 as ms365
 from app.services import mailbox_unreadable, ms365_inbox, smtp_inbox
@@ -325,3 +326,80 @@ class TestNothingPrivateIsLogged:
                        gmail_account.token_ciphertext):
             assert secret not in written
         assert ms365.can_read(microsoft365_account)
+
+
+# --------------------------------------------------------------------------
+# By email too: an owner with no app and no Slack heard nothing
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def mail(monkeypatch):
+    """Every service mail handed over. `mail.down` makes the next ones fail."""
+    from app.services import email_sender
+
+    class Mail(list):
+        down = False
+
+    sent = Mail()
+
+    def send_email(**kw):
+        if sent.down:
+            raise email_sender.EmailSendError("refused owner@example.com")
+        sent.append(kw)
+        return "id"
+
+    monkeypatch.setattr(email_sender, "send_email", send_email)
+    return sent
+
+
+@pytest.fixture()
+def owned(db_session, mailbox):  # noqa: F811
+    owner = db_session.get(m.User, mailbox.user_id)
+    owner.email_verified = True
+    db_session.commit()
+    return owner
+
+
+def test_the_owner_is_mailed_once_with_the_same_words(db_session, mailbox, owned, mail,  # noqa: F811
+                                                      notices):
+    for _ in range(3):
+        _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    message, = mail
+    assert message["to"] == owned.email
+    (_user, notice), = notices()
+    for part in ("Replies and stop requests", "IMAP is switched on", mailbox.email_address):
+        assert part in message["text"] and part in message["html"]
+        assert part in notice["body"]
+    assert "/settings?tab=integrations" in message["text"]
+
+
+def test_a_later_outage_is_mailed_again(db_session, mailbox, owned, mail):  # noqa: F811
+    _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    _smtp(db_session, mailbox, lambda _account: FakeImap([]))
+    _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    assert len(mail) == 2
+
+
+def test_a_mail_that_fails_is_tried_again_and_the_app_is_not_told_twice(
+        db_session, mailbox, owned, mail, notices, caplog):  # noqa: F811
+    mail.down = True
+    with caplog.at_level("INFO"), structlog.testing.capture_logs() as logs:
+        _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    assert owned.email not in caplog.text + str(logs)
+    assert len(notices()) == 1 and not mail
+    mail.down = False
+    _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    assert len(mail) == 1 and len(notices()) == 1
+
+
+@pytest.mark.parametrize("change", [{"email_verified": False}, {"is_suspended": True}])
+def test_nobody_is_mailed_at_an_address_that_is_not_proven_or_is_suspended(
+        db_session, mailbox, owned, mail, notices, change):  # noqa: F811
+    for key, value in change.items():
+        setattr(owned, key, value)
+    db_session.commit()
+    for _ in range(2):
+        _smtp(db_session, mailbox, _refuse(smtp_inbox.ERROR_LOGIN))
+    assert not mail and len(notices()) == 1

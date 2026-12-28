@@ -55,7 +55,7 @@ export function sectionOf(pathname: string): MainPage | undefined {
  *  not placed here still appears, under "Other". */
 const GROUPS: { title: string; hrefs: string[] }[] = [
   { title: "Your outreach", hrefs: ["/strategies", "/pending", "/mailboxes", "/pipeline", "/crm", "/calendar", "/network"] },
-  { title: "Results", hrefs: ["/analytics", "/why", "/commissions"] },
+  { title: "Results", hrefs: ["/analytics", "/why", "/interrupted", "/commissions"] },
   { title: "Your account", hrefs: ["/team", "/clients", "/usage", "/profile", "/settings"] },
   { title: "Help", hrefs: ["/learn", "/doctor"] },
 ];

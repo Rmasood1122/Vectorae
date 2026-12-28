@@ -20,10 +20,10 @@ recorded, with the verdict `unverified`.
 
 | Request | Result | Recorded as |
 |---|---|---|
-| `GET` or `HEAD` on the link | changes nothing, shows the page | `page_viewed`, at most once an hour per lead |
+| `GET` on the link | changes nothing, shows the page | `page_viewed`, at most once an hour per lead |
 | The page's button, held about 1 second | unsubscribed | `human` |
 | "Can't press and hold?", then "Confirm unsubscribe" | unsubscribed | `human` + reason `click_confirm` |
-| The form shown when JavaScript is off | unsubscribed | `human` + reason `no_script` |
+| The form shown when JavaScript is off | unsubscribed | `unverified` + reason `no_script` (before 2026-12-28: `human`) |
 | Any of the three with something odd about it | unsubscribed | `automation_suspected` |
 | Clear automation | **not** unsubscribed, page says how to do it | `automation_blocked` |
 | `POST` with `List-Unsubscribe=One-Click` (the mail app's own button) | unsubscribed at once, no page | `mail_app` |
@@ -31,6 +31,54 @@ recorded, with the verdict `unverified`.
 
 Every opt-out is committed before anything about it is recorded, and none is ever rate
 limited. A failure to record cannot undo one.
+
+The form reports nothing about who sent it, so it is honoured and never called a person's.
+
+**With either setting**, `HEAD` on a valid link answers 200 and changes nothing. It used to
+be 405 with the page off, which a link checker reads as a broken unsubscribe link.
+
+### Links that arrive damaged
+
+Mail programs break links: quoted-printable that was never decoded (`=3D`, a line that ends
+in `=`), a full stop, comma, bracket or quote stuck to the end, the last `=` left off. Each
+of those is undone and the link is checked again (`app/api/unsubscribe.py` (_read_link)).
+The seal is still checked, so this cannot open a link we did not make. A changed letter or a
+missing end cannot be undone: that page says to reply with "unsubscribe".
+
+These routes are open to everybody, so a link of more than 1,000 characters is refused
+before anything reads it, with the same page (`app/services/unsubscribe_page.py`
+(MAX_TOKEN)). Ours have 548 for an address of 254 characters and 632 for 320, the most a
+lead can hold. Before, 16,000 exclamation marks held the whole API for 2 seconds. The
+repair and the reader of the mail app's one-click body now go over their text once. An
+address with more than about 100 letters outside a-z makes a longer link; the check before
+a send asks this same route, so such an email is held and never sent with a dead link.
+
+### Two opt-outs at once
+
+A person who clicks twice, or a mail app and a scanner together, used to get a 500 on the
+second request: both looked, neither was suppressed yet, and the second insert was refused.
+`app/services/consent.py` (insert_suppression) writes each row in a savepoint and reads a
+refusal as "suppressed already". This covers replies, STOP messages and requests on calls
+too, because they use the same function.
+
+### One person is one opt-out
+
+The first use of a link writes one `UNSUBSCRIBED` outcome. Every later use is still applied
+(it stops a sequence that was started since) and writes none. Rows from before 2026-12-28
+hold one per click (79 for 11 people on one account), so every report counts people:
+Analytics, the campaign page, weekly send health, mailbox health, the audit panel and
+strategy evolution.
+
+First clicks at the same moment can still write one row each (8 clicks, 8 rows). That is
+left as it is. The opt-out is committed first and the outcome after it, so a lock on the
+lead is gone before the row it should protect is written; and waiting for a lock that a
+worker holds would delay an opt-out. No figure changes, because reports count people.
+
+### When the database does not answer
+
+The request is tried once more on a live connection. If that fails too, the reader gets a
+page that says they have not been unsubscribed yet and can reply instead, with status 503
+and `Retry-After`. It used to be a JSON 500. The log line names the kind of error only.
 
 ### Clear and odd
 
@@ -93,6 +141,8 @@ setting. Changing the default is a gate PR (GAP-GATE-10).
 
 ```
 python3 -m pytest tests/test_unsubscribe_page.py tests/test_unsubscribe_foundation.py -q
+python3 -m pytest tests/test_unsubscribe_route_repairs.py -q
+python3 -m pytest tests/integration/test_opt_out_race_pg.py -q                    # needs PostgreSQL
 python3 -m pytest tests/test_compliance.py tests/test_account_erasure.py -q      # sealed, unchanged
 ```
 A browser run against a local API on PostgreSQL 16 unsubscribed by holding, by the ordinary

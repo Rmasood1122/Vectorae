@@ -305,7 +305,9 @@ def test_an_item_says_what_state_its_email_is_in(client, db_session, test_user):
 
 @pytest.mark.parametrize("reasons,verdict,code", [
     (["click_confirm"], events.HUMAN, "click_confirm"),
-    (["no_script"], events.HUMAN, "no_script"),
+    (["no_script"], events.UNVERIFIED, "no_script"),
+    (["no_script"], events.HUMAN, "no_script"),          # recorded before 2026-12-28
+    ([], events.UNVERIFIED, "unverified"),
     ([], events.HUMAN, "human"),
     (["click_confirm", "untrusted_event"], events.AUTOMATION_SUSPECTED, "automation_suspected"),
 ])

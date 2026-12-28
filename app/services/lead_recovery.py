@@ -23,6 +23,14 @@ WHAT IT NEVER DOES. A lead dropped because of a PERSON'S decision or an
 operator's is left alone -- suppression, an exclusion list, a data-subject
 objection, a duplicate. Those are not failures to retry.
 
+ASKED AGAIN TOO SOON. A lead that was recovered, looked up again and answered
+the same way is not offered again for RETRY_AFTER: the answer was clean, so a
+third lookup is paid for and changes nothing. Naming its reason in `reasons`
+retries it anyway (after changing provider, for instance).
+
+Counted and picked in SQL, by column. Whole leads are 30 KB each, and this
+runs in the web process (docs/features/dashboard-queue-truth.md section 5).
+
 The caller passes a strategy it has ALREADY ownership-checked (R-C4).
 """
 
@@ -30,7 +38,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -78,14 +86,21 @@ TERMINAL: dict[str, str] = {
 #: which was never written anywhere and so protected nothing.)
 ERASED_FLAG = "gdpr_deleted"
 
-
-def is_erased(lead: Lead) -> bool:
-    """Has this lead been GDPR-erased? Such a row is never recovered."""
-    return bool((lead.enrichment_json or {}).get(ERASED_FLAG))
-
 #: Where the previous drop reason is kept once a lead is recovered.
 RECOVERED_FROM = "recovered_from"
 RECOVERY_COUNT = "recovery_count"
+RECOVERED_AT = "recovered_at"
+
+#: How long a retried lead with the same clean answer is left alone.
+RETRY_AFTER = timedelta(days=30)
+
+#: The provider failed, so a retry has told us nothing yet. Every other
+#: recoverable reason is an answer.
+FAILED_NOT_ANSWERED = frozenset({"domain_lookup_error", "email_provider_rejected"})
+
+_ERASED = "erased"
+_RETRIED = "retried_recently"
+_CHUNK = 100
 
 _RUNNING_STAGES = (BatchStage.SOURCING, BatchStage.ENRICHING, BatchStage.QUALIFYING,
                    BatchStage.FINDING_EMAILS, BatchStage.VERIFYING)
@@ -151,35 +166,75 @@ def classify(reason: str | None) -> str:
     return "unknown"
 
 
+def _stored(key: str):
+    return Lead.enrichment_json[key].as_string()
+
+
+def _erased():
+    return func.coalesce(Lead.enrichment_json[ERASED_FLAG].as_boolean(), False).is_(True)
+
+
+def _retried_recently(now: datetime):
+    """SQL: this lead was recovered in the last RETRY_AFTER, looked up again,
+    and answered the same. Leads recovered before the time was stored count
+    from their last change, which is the second answer being written."""
+    since = now - RETRY_AFTER
+    reason, at = _stored("dropped_reason"), _stored(RECOVERED_AT)
+    return and_(reason == _stored(RECOVERED_FROM), reason.not_in(sorted(FAILED_NOT_ANSWERED)),
+                # The stamp is always UTC and written one way, so it compares as text.
+                or_(at >= _stamp(since), and_(at.is_(None), Lead.updated_at >= since)))
+
+
+def _stamp(at: datetime) -> str:
+    return _aware(at).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def survey(db: Session, strategy: Strategy, *, now: datetime | None = None) -> dict:
     """What could be recovered, by reason. Reads only -- no writes, no spend.
 
     This is what makes the operation answerable before it is run: the 83%
     figure was only ever visible by querying production by hand.
     """
-    rows = db.execute(
-        select(Lead).where(Lead.strategy_id == strategy.id,
-                           Lead.status == LeadStatus.DROPPED)
-    ).scalars().all()
+    now = now or datetime.now(timezone.utc)
+    kind = case((_erased(), _ERASED), (_retried_recently(now), _RETRIED), else_="").label("kind")
     counts: dict[str, dict[str, int]] = {"recoverable": {}, "terminal": {}, "unknown": {}}
-    erased = 0
-    for lead in rows:
-        if is_erased(lead):
-            erased += 1
-            continue
-        reason = (lead.enrichment_json or {}).get("dropped_reason")
-        bucket = counts[classify(reason)]
-        key = str(reason)
-        bucket[key] = bucket.get(key, 0) + 1
+    total, by_kind = 0, {_ERASED: 0, _RETRIED: 0}
+    for what, reason, count in db.execute(
+            select(kind, _stored("dropped_reason").label("reason"), func.count(Lead.id))
+            .where(Lead.strategy_id == strategy.id, Lead.status == LeadStatus.DROPPED)
+            .group_by("kind", "reason")).all():
+        total += count
+        if what == _ERASED or (what == _RETRIED and classify(reason) == "recoverable"):
+            by_kind[what] += count
+        else:
+            bucket = counts[classify(reason)]
+            bucket[str(reason)] = bucket.get(str(reason), 0) + count
     return {
-        "dropped_total": len(rows),
+        "dropped_total": total,
         "recoverable_total": sum(counts["recoverable"].values()),
-        "erased": erased,
+        # Looked up again within RETRY_AFTER with the same answer: not offered.
+        "retried_recently": by_kind[_RETRIED],
+        "erased": by_kind[_ERASED],
         "by_reason": counts,
         # Not dropped at all: `enriched`, no email, and no chain running.
-        "stranded": sum(_stranded(db, strategy, now or datetime.now(timezone.utc))[0]
-                        .values()),
+        "stranded": sum(_stranded(db, strategy, now)[0].values()),
     }
+
+
+def _return_to_enriched(db: Session, lead_ids: list, now: datetime) -> None:
+    """Re-open these leads. Flushed and let go, a chunk at a time, inside the
+    caller's one transaction."""
+    for lead in db.execute(select(Lead).where(Lead.id.in_(lead_ids))).scalars():
+        stored = dict(lead.enrichment_json or {})
+        stored[RECOVERED_FROM] = stored.pop("dropped_reason", None)
+        stored[RECOVERY_COUNT] = int(stored.get(RECOVERY_COUNT) or 0) + 1
+        stored[RECOVERED_AT] = _stamp(now)
+        # The domain verdict is re-decided by the next pass; leaving the
+        # old one would make _no_domain_reason report a stale failure.
+        stored.pop("domain_lookup", None)
+        lead.enrichment_json = stored
+        lead.status = LeadStatus.ENRICHED
+    db.flush()
 
 
 def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
@@ -188,7 +243,9 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
     """Return recoverable dropped leads to ENRICHED and re-run their batches.
 
     `reasons` narrows to specific drop reasons (each must be in RECOVERABLE;
-    an unknown one raises rather than silently recovering nothing).
+    an unknown one raises rather than silently recovering nothing). Named
+    reasons also include leads retried in the last RETRY_AFTER, which are
+    otherwise left alone and counted as `retried_recently`.
     `dry_run=True` (the default) reports what it would do and writes nothing.
     Commits once, then dispatches one chain per batch.
 
@@ -206,28 +263,17 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
             raise ValueError(f"not recoverable drop reason(s): {', '.join(unknown)}")
     wanted = set(reasons) if reasons else set(RECOVERABLE)
 
-    # Bounded on purpose: a strategy with tens of thousands of drops must not
-    # load them all to pick `limit` of them. The reason lives in a JSON column
-    # so it cannot be filtered in SQL portably (SQLite in tests, Postgres in
-    # production), but the row count can be, and a generous multiple of
-    # `limit` is enough to fill it while staying bounded.
-    leads = db.execute(
-        select(Lead).where(Lead.strategy_id == strategy.id,
-                           Lead.status == LeadStatus.DROPPED)
-        .order_by(Lead.created_at)
-        .limit(max(limit * 10, 1000))
-    ).scalars().all()
-
-    candidates: list[Lead] = []
-    for lead in leads:
-        if len(candidates) >= limit:
-            break
-        if is_erased(lead):
-            continue
-        reason = (lead.enrichment_json or {}).get("dropped_reason")
-        if reason not in wanted or classify(reason) != "recoverable":
-            continue
-        candidates.append(lead)
+    dropped = (Lead.strategy_id == strategy.id, Lead.status == LeadStatus.DROPPED,
+               _stored("dropped_reason").in_(sorted(wanted)), _erased().is_(False))
+    too_soon = 0
+    if reasons is None:
+        too_soon = int(db.execute(select(func.count(Lead.id)).where(
+            *dropped, _retried_recently(now))).scalar_one())
+        # NULL (a lead never recovered) is not "true", so it stays in.
+        dropped += (func.coalesce(_retried_recently(now), False).is_(False),)
+    candidates = db.execute(
+        select(Lead.id, Lead.batch_id, _stored("dropped_reason").label("reason"))
+        .where(*dropped).order_by(Lead.created_at, Lead.id).limit(limit)).all()
 
     # DECIDE THE BATCHES FIRST, THEN MOVE THE LEADS. The other order strands
     # them: a lead flipped DROPPED -> ENRICHED whose batch is then skipped as
@@ -263,21 +309,12 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
         stranded += count
     by_reason: dict[str, int] = {}
     for lead in picked:
-        reason = str((lead.enrichment_json or {}).get("dropped_reason"))
-        by_reason[reason] = by_reason.get(reason, 0) + 1
+        by_reason[lead.reason] = by_reason.get(lead.reason, 0) + 1
 
     batches: list[str] = []
     if not dry_run:
-        for lead in picked:
-            stored = dict(lead.enrichment_json or {})
-            previous = stored.pop("dropped_reason", None)
-            stored[RECOVERED_FROM] = previous
-            stored[RECOVERY_COUNT] = int(stored.get(RECOVERY_COUNT) or 0) + 1
-            # The domain verdict is re-decided by the next pass; leaving the
-            # old one would make _no_domain_reason report a stale failure.
-            stored.pop("domain_lookup", None)
-            lead.enrichment_json = stored
-            lead.status = LeadStatus.ENRICHED
+        for start in range(0, len(picked), _CHUNK):
+            _return_to_enriched(db, [lead.id for lead in picked[start:start + _CHUNK]], now)
         for batch_id in runnable:
             batch = db.get(LeadBatch, batch_id)
             batch.stage = BatchStage.QUALIFYING   # next step is find_emails
@@ -297,7 +334,7 @@ def recover(db: Session, strategy: Strategy, *, reasons: set[str] | None = None,
               # Left DROPPED on purpose: their batch is still running, or
               # they have no batch to re-run. Reported so they are visible
               # rather than silently absent from `recovered`.
-              "held": len(held)}
+              "held": len(held), "retried_recently": too_soon}
     logger.info("lead_recovery strategy=%s dry_run=%s recovered=%d stranded=%d held=%d "
                 "by_reason=%s batches=%d skipped_running=%d", strategy.id, dry_run,
                 len(picked), stranded, len(held), by_reason, len(batches),

@@ -137,7 +137,10 @@ class TestStates:
         assert row["state"] == "queued"
         assert row["due_now"] == 3
         assert row["queued_next_sweep"] == 3
-        assert row["next_send_at"] == (NOW - timedelta(minutes=1)).isoformat()
+        # Changed 2026-12-28 (ROOT_CAUSES finding 19): it was the time that had
+        # passed. This account has no mailbox, so nothing goes out next.
+        assert row["next_send_at"] is None
+        assert row["next_send_reason"]["code"] == "no_mailbox"
 
     def test_queued_due_before_the_next_sweep(self, db_session, owner):
         """18:10 -> the next dispatch sweep is 18:34. A message scheduled for
@@ -171,7 +174,10 @@ class TestStates:
         row = _row(_now(db_session, owner), s)
         assert row["state"] == "paused"
         assert row["campaign_state"] == state
-        assert row["due_now"] == 2          # still reported: they are waiting
+        # Changed 2026-12-28 (finding 18): still reported, as paused and not as
+        # due. The next sending round will not try them.
+        assert (row["due_now"], row["paused"]) == (0, 2)
+        assert row["next_send_at"] is None and row["next_send_reason"]["title"]
 
     def test_sending_wins_over_queued(self, db_session, owner):
         s = _campaign(db_session, owner, "Both")

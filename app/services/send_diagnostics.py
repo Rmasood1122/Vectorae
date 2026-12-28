@@ -35,8 +35,8 @@ import re
 
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import Session, load_only
 
 from app.db.models import (
     ChannelType,
@@ -56,6 +56,8 @@ from app.db.models import (
     WhatsAppTemplateCategory,
     WhatsAppTemplateStatus,
 )
+
+from app.services import send_queue_state
 
 CHANNELS: tuple[str, ...] = ("email", "linkedin", "whatsapp", "phone")
 CHANNEL_LABELS = {"email": "Email", "linkedin": "LinkedIn", "whatsapp": "WhatsApp",
@@ -290,8 +292,65 @@ def _channel_messages(strategy_id, channel: str):
     return _strategy_messages(strategy_id).where(Message.channel == ChannelType(channel))
 
 
+#: Prospects read to decide whether consent is missing, newest wait last.
+_CONSENT_SAMPLE = 200
+
+
+def _scheduled_with(session: Session, base, prefix: str) -> int:
+    """Scheduled messages a gate marked with `prefix`."""
+    return _count(session, base.where(
+        Message.status == MessageStatus.SCHEDULED,
+        Message.error.startswith(prefix, autoescape=True)).with_only_columns(Message.id))
+
+
+def _next_lead_id(session: Session, base, now: datetime):
+    """The prospect whose message goes next: due first, then what the daily
+    approval did not park, then the parked ones."""
+    from app.services import daily_send_approval as dsa  # noqa: PLC0415
+
+    parked = Message.error.startswith(dsa.ERROR_PREFIX, autoescape=True)
+    return session.execute(
+        base.where(Message.status == MessageStatus.SCHEDULED)
+        .with_only_columns(Message.lead_id)
+        .order_by(case((Message.scheduled_at <= now, 0), (parked, 2), else_=1),
+                  Message.scheduled_at, Message.id).limit(1)
+    ).scalar_one_or_none()
+
+
+def _consent_lacking(session: Session, base, strategy: Strategy, channel: str
+                     ) -> tuple[int, int]:
+    """(prospects checked, how many need consent and have none), over the
+    first _CONSENT_SAMPLE that are waiting. Only the columns the rules read:
+    a lead's region comes from its enrichment, its rule from that region."""
+    from app.services import compliance_region, compliance_rules  # noqa: PLC0415
+
+    waiting = (base.where(Message.status == MessageStatus.SCHEDULED)
+               .with_only_columns(Message.lead_id, func.min(Message.scheduled_at).label("at"))
+               .group_by(Message.lead_id).order_by("at", Message.lead_id)
+               .limit(_CONSENT_SAMPLE).subquery())
+    rows = session.execute(
+        select(Lead.id, Lead.enrichment_json).join(waiting, waiting.c.lead_id == Lead.id),
+        execution_options={"yield_per": 20})
+    checked, by_region = 0, {}
+    for row in rows:
+        checked += 1
+        region = compliance_region.lead_region(row) or "unknown"
+        by_region.setdefault(region, []).append(row.id)
+    workspace = compliance_rules.workspace_id_for_strategy(session, strategy)
+    needs = [lead_id for region, ids in by_region.items()
+             if compliance_rules.resolve_for(session, workspace, region, channel).consent_required
+             for lead_id in ids]
+    if not needs:
+        return checked, 0
+    leads = session.execute(
+        select(Lead).where(Lead.id.in_(needs))
+        .options(load_only(Lead.id, Lead.source, Lead.phone_consent_at))).scalars()
+    return checked, sum(not compliance_rules.has_consent(session, lead, ChannelType(channel))
+                        for lead in leads)
+
+
 def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: str,
-                      now: datetime) -> dict:
+                      now: datetime, queue: send_queue_state.Queue) -> dict:
     from app.services import daily_send_approval as dsa  # noqa: PLC0415
     from app.services import send_holds  # noqa: PLC0415
     from app.services import sequence_engine as engine  # noqa: PLC0415
@@ -314,10 +373,11 @@ def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: s
                            Message.channel == ChannelType(channel),
                            SequenceEnrollment.status == EnrollmentStatus.ACTIVE)
                     .distinct())
-    scheduled = session.execute(
-        base.where(Message.status == MessageStatus.SCHEDULED)
-        .order_by(Message.scheduled_at)
-    ).scalars().all()
+    # What is waiting, counted in SQL by the definition every panel shares. The
+    # messages themselves are never loaded: 2,500 of them took 150 MB of a
+    # 512 MB server (docs/features/dashboard-queue-truth.md section 5).
+    scheduled = _count(session, base.where(Message.status == MessageStatus.SCHEDULED)
+                       .with_only_columns(Message.id))
     if enrolled == 0:
         reasons.append(_reason("not_launched", f"No {CHANNEL_LABELS[channel]} outreach has "
                                "been launched for this strategy.",
@@ -328,12 +388,6 @@ def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: s
                                "stopped this sequence.", "Find more leads to contact.",
                                strategy_link(strategy.id), blocking=False))
 
-    # Held markers written by the real gates.
-    approval_held = [m for m in scheduled
-                     if (m.error or "").startswith(dsa.ERROR_PREFIX)]
-    due = [m for m in scheduled if _aware(m.scheduled_at) <= now]
-    upcoming = [m for m in scheduled if not (m.error or "").startswith(dsa.ERROR_PREFIX)]
-
     # Daily send approval: the gate's own decision for this owner + channel.
     if (owner_id is not None and dsa.enabled(session)
             and channel in dsa.gated_channels(session)):
@@ -343,17 +397,18 @@ def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: s
                 "send_approval_missing",
                 f"Today's automatic {CHANNEL_LABELS[channel]} sending is not approved.",
                 "Approve today's automatic sending.", APPROVAL_LINK,
-                count=len(approval_held), detail=hold.error.removeprefix(dsa.ERROR_PREFIX)))
+                count=_scheduled_with(session, base, dsa.ERROR_PREFIX),
+                detail=hold.error.removeprefix(dsa.ERROR_PREFIX)))
 
     # The compliance rules the send path resolves for the NEXT due lead
     # (compliance_rules.resolve): an empty window, consent required, the
     # resolved window and daily cap.
     from app.services import compliance_rules  # noqa: PLC0415
 
-    head = (due or upcoming or scheduled or [None])[0]
+    head = _next_lead_id(session, base, now)
     rules = None
     if head is not None:
-        lead = session.get(Lead, head.lead_id)
+        lead = session.get(Lead, head)
         tz = engine.lead_timezone(lead)
         rules = compliance_rules.resolve(session, lead, channel, strategy)
         if rules.window_empty:
@@ -367,32 +422,22 @@ def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: s
                                    "It is outside sending hours for the next prospect.",
                                    f"Sending resumes at {nxt.isoformat()} ({tz}).",
                                    blocking=False))
-        lacking = 0
-        considered = {}
-        for msg in scheduled[:200]:
-            if msg.lead_id in considered:
-                continue
-            msg_lead = lead if msg.lead_id == head.lead_id else session.get(Lead, msg.lead_id)
-            msg_rules = compliance_rules.resolve(session, msg_lead, channel, strategy)
-            considered[msg.lead_id] = (msg_rules.consent_required and not
-                                       compliance_rules.has_consent(session, msg_lead,
-                                                                    ChannelType(channel)))
-            lacking += int(considered[msg.lead_id])
+        checked, lacking = _consent_lacking(session, base, strategy, channel)
         if lacking:
             reasons.append(_reason(
                 "consent_required",
                 f"{lacking} prospect(s) need recorded consent on this channel under the "
                 "compliance rules; their messages are skipped.",
                 "Record consent, or use another channel for them.",
-                blocking=lacking == len(considered), count=lacking))
-    held_autopilot = [m for m in scheduled if (m.error or "").startswith("autopilot: ")]
+                blocking=lacking == checked, count=lacking))
+    held_autopilot = _scheduled_with(session, base, "autopilot: ")
     if held_autopilot:
         reasons.append(_reason(
             "autopilot_approval_hold",
-            f"{len(held_autopilot)} Autopilot message(s) wait because daily send approval "
+            f"{held_autopilot} Autopilot message(s) wait because daily send approval "
             "does not cover this channel any more.",
             "An admin must turn daily send approval back on for this channel.",
-            count=len(held_autopilot)))
+            count=held_autopilot))
     rule_cap = rules.daily_cap if rules is not None else None
 
     # Daily caps (email: the mailbox's allowance with health cap + F03 ramp;
@@ -452,13 +497,13 @@ def _diagnose_channel(session: Session, strategy: Strategy, owner_id, channel: s
                                "because the person is on the suppression list.",
                                blocking=False, count=suppressed))
 
-    next_send = _aware(upcoming[0].scheduled_at) if upcoming else None
     return {
         "channel": channel,
         "label": CHANNEL_LABELS[channel],
         "sending": not any(r["blocking"] for r in reasons),
-        "scheduled": len(scheduled),
-        "next_send_at": next_send.isoformat() if next_send else None,
+        "scheduled": scheduled,
+        **queue.out(now, stopped=send_queue_state.campaign_reason(
+            strategy.campaign_state, strategy.campaign_pause_reason)),
         "reasons": reasons,
     }
 
@@ -525,7 +570,11 @@ def diagnose(session: Session, strategy: Strategy, now: datetime | None = None) 
             "state; set your calendar timezone to change the fallback.",
             "/calendar", blocking=False, count=guessed))
     channels = _channels_in_use(session, strategy) or ["email"]
-    per_channel = [_diagnose_channel(session, strategy, owner_id, ch, now) for ch in channels]
+    waiting = (send_queue_state.read(session, owner_id, now, strategy_id=strategy.id)
+               .get(strategy.id, {}) if owner_id is not None else {})
+    per_channel = [_diagnose_channel(session, strategy, owner_id, ch, now,
+                                     waiting.get(ch, send_queue_state.Queue()))
+                   for ch in channels]
     blocking_general = any(r["blocking"] for r in general)
     return {
         "strategy_id": str(strategy.id),

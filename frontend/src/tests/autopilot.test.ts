@@ -153,7 +153,9 @@ describe("diagnostics", () => {
     sending, verified_leads_not_enrolled: 0,
     general: [reason("campaign_paused", true)],
     channels: [{ channel: "email", label: "Email", sending: false, scheduled: 1,
-                 next_send_at: null,
+                 next_send_at: null, next_send_reason: null, due_now: 0, overdue: 0,
+                 oldest_overdue_at: null, put_off: 0, put_off_reasons: [], held: 0,
+                 held_reasons: [], paused: 0, planned: 0,
                  reasons: [reason("send_approval_missing", true), reason("suppressed", false)] }],
   });
 

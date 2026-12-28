@@ -1,6 +1,6 @@
 # One person, one sequence at a time, and a queue that never sends twice
 
-Status: built 2026-12-28 on branch `wip/send-queue`. Not deployed. No migration, no new dependency.
+Status: merged #511 (`3e104a9a`), 2026-12-28; whether it is live was not checked here. No migration, no new dependency.
 
 ## What was wrong
 
@@ -88,7 +88,8 @@ An email that may have gone out is never sent again by itself.
 | It stopped while sending and had text | Stays in "sending"; the owner decides after 30 minutes |
 | It was sent, and the database dropped | The result is stored on a new connection |
 
-For the owner, in `app/services/interrupted_sends.py`:
+For the owner, in `app/services/interrupted_sends.py` (the page `/interrupted` and its routes:
+`docs/features/interrupted-emails.md`):
 
 - `list_interrupted(db, user_id)` lists them with a `state` (`interrupted`, `unconfirmed`,
   `retries_used_up`) and one sentence that explains it.
@@ -121,5 +122,5 @@ there is nothing to decide, a copy has gone out, or it changed in the meantime.
 - WhatsApp: a send that times out is still retried, so it can arrive twice.
 - These moves of `scheduled_at` outside the send path still give no reason: re-engagement, conversion
   probability, send-time re-slotting, send windows, the admin route and the connector's reschedule tool.
-- No screen or route uses `interrupted_sends` yet.
+-
 - Not run against a live mail provider.

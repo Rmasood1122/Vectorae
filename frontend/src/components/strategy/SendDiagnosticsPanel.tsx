@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { getSendDiagnostics } from "@/lib/api/autopilot";
 import { diagnosticsHeadline, type DiagnosticReason } from "@/lib/autopilot";
+import { LateText, NextSendText, WaitingReasons } from "@/components/analytics/QueueFacts";
+import { whenText } from "@/components/why/parts";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -50,12 +52,10 @@ export function SendDiagnosticsPanel({ strategyId }: { strategyId: string }) {
             <div key={ch.channel} className="space-y-1">
               <p className="font-medium">
                 {ch.label}: {ch.sending ? "nothing is stopping it" : "stopped"}
-                {ch.next_send_at && (
-                  <span className="text-xs text-muted-foreground">
-                    {" "}(next message due {new Date(ch.next_send_at).toLocaleString()})
-                  </span>
-                )}
               </p>
+              <p className="text-xs">Next send: <NextSendText queue={ch} format={whenText} /></p>
+              <LateText queue={ch} format={whenText} />
+              <WaitingReasons queue={ch} />
               {ch.reasons.length > 0 && (
                 <ul className="space-y-1">{ch.reasons.map((r) => <Reason key={r.code} r={r} />)}</ul>
               )}

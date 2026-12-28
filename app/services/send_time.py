@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -1048,14 +1048,31 @@ def timezone_coverage(session: Session, strategy: Strategy) -> dict:
     (recorded or resolved), and which fallback the rest use."""
     from app.services import lead_timezone as lead_tz  # noqa: PLC0415
 
-    leads = session.execute(select(Lead).where(Lead.strategy_id == strategy.id)).scalars().all()
+    # A few columns, a few rows at a time: whole leads took 75 MB for 2,500 of
+    # them. Most have their zone recorded, and those are counted in SQL.
+    recorded = Lead.enrichment_json["timezone"].as_string()
     sources: dict[str, int] = {}
+    unknown, total = [], 0
+    for zone, count in session.execute(
+            select(recorded.label("zone"), func.count(Lead.id))
+            .where(Lead.strategy_id == strategy.id).group_by("zone")).all():
+        total += int(count)
+        if lead_tz.valid_zone(zone):
+            sources[lead_tz.SOURCE_RECORDED] = (
+                sources.get(lead_tz.SOURCE_RECORDED, 0) + int(count))
+        else:
+            unknown.append(zone)
     fallback = None
-    for lead in leads:
+    rows = session.execute(
+        select(Lead.strategy_id, Lead.enrichment_json).where(
+            Lead.strategy_id == strategy.id,
+            or_(recorded.is_(None), recorded.in_([z for z in unknown if z is not None]))),
+        execution_options={"yield_per": 20}) if unknown else ()
+    for lead in rows:
         zone, source = lead_tz.resolve(lead, session)
         sources[source] = sources.get(source, 0) + 1
         if source not in (lead_tz.SOURCE_RECORDED, lead_tz.SOURCE_LOCATION):
             fallback = {"zone": zone, "source": source}
     own = sources.get(lead_tz.SOURCE_RECORDED, 0) + sources.get(lead_tz.SOURCE_LOCATION, 0)
-    return {"leads": len(leads), "with_timezone": own, "sources": sources,
+    return {"leads": total, "with_timezone": own, "sources": sources,
             "fallback": fallback}

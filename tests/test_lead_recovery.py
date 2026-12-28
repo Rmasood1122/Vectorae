@@ -183,8 +183,10 @@ class TestApply:
         batch.updated_at = NOW
         db_session.commit()
         later = NOW + timedelta(days=1)
+        # Changed 2026-12-28: a second try within 30 days that would only ask
+        # the same question again has to be asked for by its reason.
         lead_recovery.recover(db_session, verified_strategy, dry_run=False,
-                              now=later, start_chain=Chain())
+                              reasons={"no_email_found"}, now=later, start_chain=Chain())
 
         db_session.refresh(lead)
         assert lead.enrichment_json[lead_recovery.RECOVERY_COUNT] == 2
@@ -499,3 +501,61 @@ class TestTheRoutes:
                           headers=headers).status_code == 404
         assert client.post(f"/strategies/{theirs.id}/leads/recovery",
                            headers=headers).status_code == 404
+
+
+class TestRetriedRecently:
+    """282 leads were looked up again and 0 emails were found, and 281 were
+    offered for a third, paid, try the same day."""
+
+    def _retried(self, db, strategy, *, was="no_email_found", now_is="no_email_found",
+                 at: datetime | None = NOW, ext="R1"):
+        batch = _batch(db, strategy)
+        batch.updated_at = NOW - timedelta(days=2)
+        lead = _dropped(db, strategy, batch, reason=now_is, ext=ext)
+        lead.enrichment_json = {**lead.enrichment_json, lead_recovery.RECOVERED_FROM: was,
+                                lead_recovery.RECOVERY_COUNT: 1,
+                                **({lead_recovery.RECOVERED_AT: at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+                                   if at else {})}
+        db.commit()
+        return lead
+
+    def _offered(self, db, strategy, now):
+        survey = lead_recovery.survey(db, strategy, now=now)
+        dry = lead_recovery.recover(db, strategy, now=now, start_chain=Chain())
+        assert survey["recoverable_total"] == dry["recovered"]          # they never disagree
+        assert survey["retried_recently"] == dry["retried_recently"]
+        return survey["recoverable_total"], survey["retried_recently"]
+
+    @pytest.mark.parametrize("days,offered", [(0, 0), (29, 0), (31, 1)])
+    def test_the_same_clean_answer_is_left_alone_for_thirty_days(
+            self, db_session, verified_strategy, days, offered):
+        self._retried(db_session, verified_strategy)
+        now = NOW + timedelta(days=days)
+        assert self._offered(db_session, verified_strategy, now) == (offered, 1 - offered)
+
+    @pytest.mark.parametrize("was,now_is", [
+        ("no_domain", "no_email_found"),                    # a different answer
+        ("domain_lookup_error", "domain_lookup_error"),     # no answer: the provider failed
+        ("email_provider_rejected", "email_provider_rejected"),
+    ])
+    def test_anything_else_is_still_offered(self, db_session, verified_strategy, was, now_is):
+        self._retried(db_session, verified_strategy, was=was, now_is=now_is)
+        assert self._offered(db_session, verified_strategy, NOW + timedelta(days=1)) == (1, 0)
+
+    def test_leads_recovered_before_the_time_was_stored_count_from_their_last_change(
+            self, db_session, verified_strategy):
+        lead = self._retried(db_session, verified_strategy, at=None)
+        lead.updated_at = NOW
+        db_session.commit()
+        assert self._offered(db_session, verified_strategy, NOW + timedelta(days=5)) == (0, 1)
+        assert self._offered(db_session, verified_strategy, NOW + timedelta(days=40)) == (1, 0)
+
+    def test_a_named_reason_retries_it_anyway_and_stamps_the_time(self, db_session,
+                                                                  verified_strategy):
+        lead = self._retried(db_session, verified_strategy)
+        out = lead_recovery.recover(db_session, verified_strategy, dry_run=False,
+                                    reasons={"no_email_found"}, now=NOW + timedelta(days=1),
+                                    start_chain=Chain())
+        assert (out["recovered"], out["retried_recently"]) == (1, 0)
+        db_session.refresh(lead)
+        assert lead.enrichment_json[lead_recovery.RECOVERED_AT].startswith("2026-11-2")

@@ -70,10 +70,26 @@ was.
 lead.enrichment_json = {
   "recovered_from": "domain_lookup_error",   # the reason it was dropped
   "recovery_count": 1,                        # how many passes it has had
+  "recovered_at": "2026-12-28T09:00:00Z",     # when (since 2026-12-28)
   # "dropped_reason" is removed; "domain_lookup" is cleared so the next
   # pass does not report a verdict that already happened
 }
 ```
+
+## Asked again too soon
+
+Since 2026-12-28. A lead that was recovered within the last 30 days and then dropped for
+the **same** reason is not offered again. The survey, the dry run, the run itself, the
+connector tool and the Doctor all leave it out and count it as `retried_recently`. The live
+case: 282 leads were looked up a second time, no email was found, and the Doctor still
+called 281 of them recoverable.
+
+- A provider failure (`domain_lookup_error`, `email_provider_rejected`) is not an answer,
+  so those are always offered.
+- A different reason than last time is a new answer, so it is offered.
+- Naming the reason (`reasons=no_email_found`) retries them anyway, for example after
+  changing the email finder.
+- Leads recovered before `recovered_at` was stored count from their last change.
 
 ## Order of operations: batches first, then leads
 

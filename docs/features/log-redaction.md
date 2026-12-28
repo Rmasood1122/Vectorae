@@ -57,6 +57,34 @@ the search quadratic on a long run of letters.
 - The step never raises. On any surprise the value is passed through and the
   rendered line is cleaned again as text.
 
+## Two more things a database error prints
+
+Added 2026-12-28, after an error in production printed an unsubscribe token and
+a LinkedIn profile id. In the same two places:
+
+| In the text | Becomes |
+|---|---|
+| the values in `Key (profile)=(...) already exists.`, `Failing row contains (...).` and `[parameters: ...]` | `[value]`; the column names stay |
+| a sealed link token (`gAAAA...`), which lets whoever holds it unsubscribe that person | `[token]` |
+
+A value that is an email address keeps the more telling `[email]`.
+
+A value may hold line breaks and brackets, and the column can be an expression
+(`Key (lower(name))=`). It is hidden up to the first ending that is surely one
+(followed by nothing, or by the line PostgreSQL, SQLAlchemy or Python writes
+next), else up to the last ending before the next error, and with no ending at
+all up to the end of the text. In a rendered JSON line it never reaches past its
+own string, so the other fields stay.
+
+## Very long text
+
+A text of more than 60,000 characters is cut before any pattern reads it, and a
+rendered line at 480,000 (`app/core/logging.py` (MAX_TEXT)). It then ends in
+`...[cut, <n> characters]`. The word at the cut goes too, because half an
+address or half a token has no shape that a pattern knows; a database value that
+was cut is hidden to its end. The database patterns read a text once from left
+to right: 104,000 characters of repeated `Key (a)=(` took 23 seconds before.
+
 ## Decisions
 
 - **The stored row is unchanged.** `task_errors.error_message` and `.traceback`
@@ -70,9 +98,12 @@ the search quadratic on a long run of letters.
 
 ## What this does not cover
 
-- **Anything that is not an address:** phone numbers, people's names, company
-  names, subjects, message bodies, tokens, postal addresses. Those rely on the
+- **Anything else outside a database error:** phone numbers, people's names,
+  company names, subjects, message bodies, tokens that are not sealed link
+  tokens, postal addresses. Those rely on the
   call-site rule and `tests/test_no_mail_in_logs.py`.
+- **A database value that itself holds the text of another database error**
+  (`Key (x)=(` inside a name): a part of it can stay.
 - **Output that does not go through a logger:** `print()`, an uncaught
   exception's traceback written by the interpreter, a `warnings` message.
   (In the Celery worker, stdout and stderr are redirected into logging, so
