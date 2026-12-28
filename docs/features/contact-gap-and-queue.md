@@ -1,6 +1,6 @@
 # One person, one sequence at a time, and a queue that never sends twice
 
-Status: built 2026-12-28 on branch `wip/send-queue`. Not deployed. No migration, no new dependency.
+Status: merged #511 (`3e104a9a`), 2026-12-28; whether it is live was not checked here. No migration, no new dependency.
 
 ## What was wrong
 

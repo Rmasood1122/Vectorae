@@ -1,6 +1,6 @@
 # Reading replies and bounces without losing one
 
-**Status:** built, verified offline only (R-G6). No live Gmail, Microsoft 365 or
+**Status:** merged #511 (`3e104a9a`), 2026-12-28; verified offline only (R-G6). No live Gmail, Microsoft 365 or
 IMAP mailbox was read. No migration, no new dependency.
 
 This page is about RECEIVING mail in the three kinds of mailbox a user can
