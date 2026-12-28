@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import ComplianceError, ResourceNotFoundError, ForbiddenError
 from app.core.logging import get_logger, get_request_id, redact
+from app.core.request_paths import loggable_path
 
 logger = get_logger("core.errors")
 
@@ -41,7 +42,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
             "compliance_error",
             compliance_code=exc.compliance_code,
             message=redact(str(exc)),
-            path=str(request.url.path),
+            path=loggable_path(request.url.path),
             request_id=request_id,
         )
         return JSONResponse(
@@ -76,7 +77,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         "unhandled_exception",
         error=redact(str(exc)),
         error_type=type(exc).__name__,
-        path=str(request.url.path),
+        path=loggable_path(request.url.path),
         method=request.method,
         traceback=tb,
         request_id=request_id,
@@ -100,7 +101,7 @@ async def validation_exception_handler(request: Request, exc: Exception) -> JSON
         logger.warning(
             "validation_error",
             errors=redact(exc.errors()),
-            path=str(request.url.path),
+            path=loggable_path(request.url.path),
             request_id=request_id,
         )
         return JSONResponse(

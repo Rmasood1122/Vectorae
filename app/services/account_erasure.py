@@ -181,6 +181,11 @@ DELETED: frozenset[str] = frozenset({
     "custom_smtp_accounts",
     "mailbox_plan_changes",
     "product_update_deliveries",
+    # Migration 0148. unsubscribe_events is evidence for a report, so it goes
+    # with the account; the proof that an opt-out was honoured is
+    # consent_events, KEPT as E2. An event written after the erasure (a link in
+    # delivered mail) names no account, lead or address.
+    "unsubscribe_events", "delivery_notices", "delivery_notice_messages", "link_domains",
     "integration_tokens", "lead_batches", "lead_signals", "leads", "linkedin_accounts",
     # Run Pipeline v2: the run records and the dated evidence recorded about
     # each prospect (docs/features/run-pipeline-v2-orchestrator.md,

@@ -129,6 +129,11 @@ OWNERSHIP: dict[str, list[str]] = {
     "mailbox_plan_changes": ["user_id"],
     # Which product updates this person was emailed (product-updates.md).
     "product_update_deliveries": ["user_id"],
+    # The owner's explanations for undelivered email, the emails each covers,
+    # and the link host chosen per sending domain (migration 0148).
+    "delivery_notices": ["user_id"],
+    "delivery_notice_messages": ["notice_id", "user_id"],
+    "link_domains": ["user_id"],
     "guardrail_exclusions": ["user_id"],
     "guardrail_library": ["user_id"],
     "integration_tokens": ["user_id"],
@@ -202,6 +207,8 @@ OWNERSHIP: dict[str, list[str]] = {
     "reengagement_plans": ["lead_id", "strategy_id", "product_id", "user_id"],
     "sequence_enrollments": ["lead_id", "strategy_id", "product_id", "user_id"],
     "whatsapp_optins": ["lead_id", "strategy_id", "product_id", "user_id"],
+    # Uses of an unsubscribe link: a verdict and short codes, no address or IP.
+    "unsubscribe_events": ["lead_id", "strategy_id", "product_id", "user_id"],
     # --- through a sequence / message -------------------------------------
     "sequence_steps": ["sequence_id", "strategy_id", "product_id", "user_id"],
     "sequence_reviews": ["sequence_id", "strategy_id", "product_id", "user_id"],
@@ -277,9 +284,11 @@ REDACTED_BY_TABLE: dict[str, frozenset[str]] = {
 
 # Rows whose FIRST ownership hop is NULL but which name their owner directly:
 # an inbound call from a number that is no lead of the account (voice twin)
-# has lead_id NULL and user_id = the account. table -> (first hop, owner column).
+# has lead_id NULL and user_id = the account; so has an unsubscribe event whose
+# lead was deleted. table -> (first hop, owner column).
 DIRECT_OWNER_FALLBACK: dict[str, tuple[str, str]] = {
     "calls": ("lead_id", "user_id"),
+    "unsubscribe_events": ("lead_id", "user_id"),
 }
 REDACTED = "[redacted]"
 
