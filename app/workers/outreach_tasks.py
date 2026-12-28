@@ -2107,19 +2107,81 @@ def _thread_ref_for_followup(session: Session, message: Message,
 # --------------------------------------------------------------------------
 
 
+#: What the router answers for mail it handled before. A poll reads some mail
+#: twice on purpose (it never moves its cursor past anything unread), so this is
+#: normal and changes nothing.
+ALREADY_ROUTED = "already_routed"
+#: Gmail can index a message a little after it arrived.
+GMAIL_POLL_OVERLAP = timedelta(minutes=10)
+#: At most this long for one Gmail mailbox in one poll. One that needs longer
+#: keeps its old `last_poll_at` and so stays first in line: without a limit it
+#: would use up the whole task every time and no other mailbox would be read.
+GMAIL_POLL_SECONDS = 90
+
+
 def poll_account_replies_impl(session: Session, account: GmailAccount,
                               channel: OutreachChannel | None = None,
                               now: datetime | None = None) -> int:
+    """Read one Gmail mailbox and route what it holds, one message at a time.
+
+    `last_poll_at` moves only when everything was read and routed. After a poll
+    that failed half-way the next one covers the same window again, and the
+    router recognises what it has handled. A mailbox that cannot be read tells
+    its owner; it is not switched off."""
+    import time  # noqa: PLC0415
+
+    from celery.exceptions import SoftTimeLimitExceeded  # noqa: PLC0415
+
+    from app.integrations.gmail import UnreadMessage  # noqa: PLC0415
+    from app.services import mailbox_unreadable  # noqa: PLC0415
+
     now = now or _now()
-    channel = channel or _get_channel(session, account)
-    since = account.last_poll_at or (now - timedelta(days=2))
-    inbound = channel.fetch_replies(since=since)
+    account_id = account.id
+    since = (account.last_poll_at - GMAIL_POLL_OVERLAP if account.last_poll_at
+             else now - timedelta(days=2))
     handled = 0
-    for msg in inbound:
-        route_inbound_impl(session, msg, account)
-        handled += 1
-    account.last_poll_at = now
+    complete = True
+    deadline = time.monotonic() + GMAIL_POLL_SECONDS
+    try:
+        channel = channel or _get_channel(session, account)
+        for msg in getattr(channel, "iter_replies", channel.fetch_replies)(since=since):
+            if time.monotonic() > deadline:
+                logger.warning("gmail mailbox not read to its end account=%s handled=%s; "
+                               "the next poll goes on", account_id, handled)
+                complete = False
+                break
+            if isinstance(msg, UnreadMessage):
+                # Gmail would not hand this one over; the others are still read.
+                error_type = msg.error_type
+            else:
+                try:
+                    if route_inbound_impl(session, msg, account) != ALREADY_ROUTED:
+                        handled += 1
+                    continue
+                except SoftTimeLimitExceeded:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- one message, not the mailbox
+                    session.rollback()
+                    error_type = type(exc).__name__
+            logger.error("gmail message could not be handled account=%s error=%s",
+                         account_id, error_type)
+            if not mailbox_unreadable.give_up("gmail", account,
+                                              msg.provider_message_id):
+                complete = False
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the mailbox itself
+        session.rollback()
+        reason = (mailbox_unreadable.GMAIL_REFUSED if mailbox_unreadable.refused_sign_in(exc)
+                  else mailbox_unreadable.GMAIL_UNAVAILABLE)
+        logger.warning("gmail mailbox could not be read account=%s reason=%s error=%s",
+                       account_id, reason, type(exc).__name__)
+        mailbox_unreadable.failed("gmail", account, reason)
+        return handled
+    if complete:
+        account.last_poll_at = now
     session.commit()
+    mailbox_unreadable.recovered("gmail", account_id)
     return handled
 
 
@@ -2193,7 +2255,45 @@ def route_inbound_impl(session: Session, inbound, account: GmailAccount) -> str:
         return _route_inbound(session, inbound, account)
 
 
+def _storable(value: str | None, limit: int | None = None) -> str | None:
+    """Text PostgreSQL accepts: no NUL, no half character, not too long. One
+    mail it refuses would otherwise fail on every poll."""
+    if value is None:
+        return None
+    text = str(value).replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    return text[:limit]
+
+
+def _already_routed(session: Session, account, inbound, body: str) -> bool:
+    """Whether this very mail is stored: same mailbox, same Message-ID (or same
+    arrival time when it has none), same sender, same subject, same words.
+
+    Everything is compared, because the cost is lopsided: a repeat handled twice
+    is a duplicate row, a "stop" taken for a repeat is a person written to again."""
+    rfc_id = getattr(inbound, "rfc_message_id", None)
+    if not rfc_id and inbound.received_at is None:
+        return False
+    same_mail = ((InboundReply.rfc_message_id == rfc_id,) if rfc_id else
+                 (InboundReply.rfc_message_id.is_(None),
+                  InboundReply.received_at == inbound.received_at))
+    return any(
+        (row.subject or "") == (_storable(inbound.subject, 500) or "") and row.body == body
+        for row in session.execute(
+            select(InboundReply.subject, InboundReply.body)
+            .where(*same_mail, InboundReply.account_ref == str(account.id),
+                   InboundReply.channel == "email",
+                   InboundReply.from_address == _storable(inbound.from_address, 320))))
+
+
 def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
+    from app.services import delivery_status  # noqa: PLC0415
+
+    body = _storable(inbound.body) or ""
+    if _already_routed(session, account, inbound, body):
+        return ALREADY_ROUTED
+    raw = inbound.raw if isinstance(getattr(inbound, "raw", None), dict) else {}
+    notice = raw.get("bounce") or {}
+
     # Every lookup below is scoped to the leads owned by the user whose Gmail
     # account received this message. Both used to be global: an inbound reply
     # was matched to the FIRST lead anywhere in the database with that address
@@ -2211,7 +2311,16 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
     )
 
     matched_message: Message | None = None
-    if inbound.thread_ref:
+    returned_id = notice.get("original_message_id")
+    if returned_id:
+        # A notice returns the exact email it is about; a thread only says which
+        # conversation, and its newest step need not be the one that bounced.
+        matched_message = session.execute(
+            select(Message).where(Message.rfc_message_id == returned_id,
+                                  Message.lead_id.in_(owned_lead_ids))
+        ).scalars().first()
+    returned_ours = matched_message is not None
+    if matched_message is None and inbound.thread_ref:
         matched_message = session.execute(
             select(Message)
             .where(Message.thread_ref == inbound.thread_ref,
@@ -2255,30 +2364,34 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
     if lead is None:
         # GAP-OUT-19: a bounce notice comes FROM a mail daemon, so neither
         # branch above can match it. Who it is ABOUT is in the notice's own
-        # delivery-status part, parsed by smtp_inbox into raw["bounce"]. Only
-        # an address the notice itself NAMES is looked up, and only among this
-        # owner's leads (R-C4) -- nothing is guessed. Gmail never sets this
-        # key, so its routing is unchanged.
-        bounced_for = ((inbound.raw or {}).get("bounce") or {}).get("recipient") \
-            if isinstance(getattr(inbound, "raw", None), dict) else None
+        # delivery-status part, parsed by delivery_status into raw["bounce"].
+        # Only an address the notice itself NAMES is looked up, and only among
+        # this owner's leads (R-C4) -- nothing is guessed.
+        bounced_for = notice.get("recipient")
         if bounced_for:
             lead = session.execute(
                 select(Lead).where(Lead.email == str(bounced_for).strip().lower(),
                                    Lead.id.in_(owned_lead_ids))
             ).scalars().first()
 
-    classification = classify_reply(inbound.from_address, inbound.subject, inbound.body,
-                                    session=session)
+    classification = classify_reply(inbound.from_address, inbound.subject, body,
+                                    session=session, bounce=notice or None)
+    if (classification == delivery_status.BOUNCE and lead is not None
+            and returned_id and not returned_ours and notice.get("recipients")
+            and (lead.email or "").strip().lower() not in notice["recipients"]):
+        # The owner answered by hand in this thread and copied somebody else:
+        # another email, to another address, bounced. Not this lead's.
+        classification = delivery_status.AUTOMATED
 
     reply_row = InboundReply(
         lead_id=lead.id if lead else None,
         message_id=matched_message.id if matched_message else None,
         account_ref=str(account.id),
         channel="email",
-        thread_ref=inbound.thread_ref,
-        from_address=inbound.from_address,
-        subject=inbound.subject,
-        body=inbound.body,
+        thread_ref=_storable(inbound.thread_ref, 128),
+        from_address=_storable(inbound.from_address, 320),
+        subject=_storable(inbound.subject, 500),
+        body=body,
         classification=classification,
         received_at=inbound.received_at,
         # gaps-sweep-2 #6: what an answer needs for In-Reply-To / References.
@@ -2294,16 +2407,26 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         headers=reply_authenticity.headers_from_raw(getattr(inbound, "raw", None)),
         sent_at=matched_message.sent_at if matched_message else None)
     session.add(reply_row)
+    # Flushed, not committed: the row becomes permanent in the SAME commit as
+    # the first action below. Stored on its own, a crash in between would make
+    # the next poll take a stop request nobody applied for one already handled.
+    session.flush()
+    outcome = _apply_inbound(session, inbound, lead, matched_message, classification, notice)
     session.commit()
 
     # Feature 2: classify what the HUMAN should do next. Dispatched AFTER the
     # commit so the task can never look up a row that is not there yet, and
-    # before the routing below so a slow model call cannot delay the hard
-    # stop / suppression that routing performs. enqueue() never raises.
+    # after the routing so a slow model call cannot delay the hard stop /
+    # suppression. enqueue() never raises.
     from app.workers import reply_tasks  # noqa: PLC0415
 
     reply_tasks.enqueue(reply_row.id)
+    return outcome
 
+
+def _apply_inbound(session: Session, inbound, lead: Lead | None,
+                   matched_message: Message | None, classification: str, notice: dict) -> str:
+    """What a stored reply changes. Its first commit also stores the reply."""
     if lead is None:
         return f"unmatched_{classification}"
     # Feature Group 9: a machine's "reply" is stored (above) but is not a
@@ -2329,12 +2452,10 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
         # say the REFUSAL was ours, not the recipient's. Only that evidence
         # -- never the absence of a status code -- is reason enough to spare
         # the lead a drop and the campaign a bounce-rate hit it did not earn.
-        bounce_meta = ((inbound.raw or {}).get("bounce") or {}) \
-            if isinstance(getattr(inbound, "raw", None), dict) else {}
-        if engine.is_policy_class_bounce(bounce_meta.get("status")):
+        if engine.is_policy_class_bounce(notice.get("status")):
             engine.record_policy_rejection(
                 session, lead, matched_message,
-                meta={"from": inbound.from_address, **bounce_meta})
+                meta={"from": inbound.from_address, **notice})
             return "policy_bounce"
         engine.record_bounce(session, lead, matched_message,
                              meta={"from": inbound.from_address})
@@ -2352,7 +2473,8 @@ def _route_inbound(session: Session, inbound, account: GmailAccount) -> str:
     # interested / question / objection / not_interested → stop + record
     for e in enrollments:
         if e.status is not EnrollmentStatus.STOPPED:
-            engine.stop_enrollment(session, e, reason=f"replied_{classification}")
+            engine.stop_enrollment(session, e, reason=f"replied_{classification}",
+                                   commit=False)       # one commit, with the reply
     lead.status = LeadStatus.REPLIED
     session.add(Outcome(lead_id=lead.id,
                         message_id=matched_message.id if matched_message else None,
@@ -2574,31 +2696,42 @@ def poll_replies() -> int:
     One beat entry (`poll-gmail-replies`), one task, because beat runs in
     exactly one container (M-37) and a second schedule entry would be a
     second place to get that wrong. A failure on one mailbox is logged and
-    the next mailbox is still read.
+    the next mailbox is still read. The one that has waited longest goes
+    first, whatever its kind: when the task runs out of time, the mailboxes
+    it did not reach are the first of the next run.
     """
-    from app.services import ms365_inbox, smtp_inbox  # noqa: PLC0415
+    from celery.exceptions import SoftTimeLimitExceeded  # noqa: PLC0415
+
+    from app.services import mailbox_unreadable, ms365_inbox, smtp_inbox  # noqa: PLC0415
 
     session = SessionLocal()
     try:
+        waiting = [("gmail", poll_account_replies_impl, a)
+                   for a in session.execute(select(GmailAccount)).scalars()]
+        waiting += [("smtp", smtp_inbox.poll_account, a) for a in smtp_inbox.pollable(session)]
+        waiting += [("ms365", ms365_inbox.poll_account, a)
+                    for a in ms365_inbox.pollable(session)]
+        # str(): SQLite hands back times without a zone. "" sorts a mailbox that
+        # was never read first.
+        waiting.sort(key=lambda entry: str(entry[2].last_poll_at or ""))
+        waiting = [(kind, poll, account, account.id) for kind, poll, account in waiting]
         total = 0
-        for account in session.execute(select(GmailAccount)).scalars().all():
+        for kind, poll, account, account_id in waiting:
             try:
-                total += poll_account_replies_impl(session, account)
-            except Exception:
-                logger.exception("reply polling failed for account %s", account.id)
-        for mailbox in smtp_inbox.pollable(session):
-            try:
-                total += smtp_inbox.poll_account(session, mailbox)
-            except Exception:
+                total += poll(session, account)
+            except SoftTimeLimitExceeded:
                 session.rollback()
-                logger.exception("reply polling failed for SMTP mailbox %s", mailbox.id)
-        for ms_mailbox in ms365_inbox.pollable(session):
-            try:
-                total += ms365_inbox.poll_account(session, ms_mailbox)
-            except Exception:
-                session.rollback()
-                logger.exception("reply polling failed for Microsoft mailbox %s",
-                                 ms_mailbox.id)
+                logger.warning("reply polling ran out of time at %s mailbox %s; the rest is "
+                               "read by the next run", kind, account_id)
+                return total
+            except Exception as exc:  # noqa: BLE001 -- the next mailbox is still read
+                session.rollback()       # or every mailbox after this one fails too
+                # The type only: a database error quotes its parameters, which
+                # are a person's address and words.
+                logger.error("reply polling failed for %s mailbox %s error=%s", kind,
+                             account_id, type(exc).__name__)
+        for account in ms365_inbox.unreadable(session):
+            mailbox_unreadable.failed("ms365", account, ms365_inbox.ERROR_NO_CONSENT)
         return total
     finally:
         session.close()
