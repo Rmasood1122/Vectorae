@@ -18,6 +18,7 @@ import { SendApprovalBanner } from "@/components/campaigns/SendApprovalBanner";
 import { LiveCallBanner } from "@/components/calls/LiveCallBanner";
 import { InboxBadge } from "@/components/shell/InboxBadge";
 import { NAV, type NavItem } from "@/components/shell/nav";
+import { NavLabel } from "@/components/shell/NavLabel";
 import { WorkspaceSwitcher } from "@/components/shell/WorkspaceSwitcher";
 import { ChatWidget } from "@/components/support/ChatWidget";
 import { useBranding } from "@/lib/branding";
@@ -73,9 +74,10 @@ function MoreMenu({ nav, onSignOut, label }: { nav: NavItem[]; onSignOut: () => 
           {moreGroups(nav).map((group) => (
             <div key={group.title}>
               <p>{group.title}</p>
-              {group.items.map(({ href, label: name, icon: Icon }) => (
+              {group.items.map(({ href, label: name, icon: Icon, hint }) => (
                 <Link key={href} href={href} aria-current={pathname.startsWith(href) ? "page" : undefined}>
-                  <Icon size={18} aria-hidden="true" />{name}
+                  <Icon size={18} aria-hidden="true" />
+                  <NavLabel label={name} hint={hint} />
                 </Link>
               ))}
             </div>

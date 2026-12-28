@@ -2,6 +2,7 @@ import {
   BarChart3,
   Building2,
   CalendarDays,
+  CircleHelp,
   ClipboardList,
   DollarSign,
   GraduationCap,
@@ -26,6 +27,8 @@ export interface NavItem {
   href: string;
   label: string;
   icon: LucideIcon;
+  /** A few words under the label, where the menu has room for them. */
+  hint?: string;
 }
 
 /** Nav sections per project knowledge section H. */
@@ -62,6 +65,9 @@ export const NAV: NavItem[] = [
   { href: "/meetings", label: "Meetings", icon: Video },
   { href: "/strategies", label: "Strategies", icon: Route },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  // Every bounce, unsent email, dropped lead and unsubscribe, with the reason
+  // (app/services/why_report.py). After Analytics: that says how many, this why.
+  { href: "/why", label: "Why", icon: CircleHelp, hint: "What failed, and the reason" },
   // Private LinkedIn network (Growth+ and Pay per meeting). The page itself explains the upgrade.
   { href: "/network", label: "Network", icon: Network },
   // Feature 2. Sits before Settings, not after: Settings is the conventional

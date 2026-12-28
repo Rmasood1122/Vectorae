@@ -69,8 +69,16 @@ def parse_token(token: str) -> uuid.UUID | None:
     return uuid.UUID(bytes=raw)
 
 
+def _link_base() -> str:
+    """The sender's own verified link host for the email being built, else the
+    deployment's (app/services/link_domains.py)."""
+    from app.services import link_domains  # noqa: PLC0415
+
+    return link_domains.current_base() or settings.recipient_link_base
+
+
 def pixel_url(message_id) -> str:
-    return f"{settings.recipient_link_base}/t/o/{make_token(message_id)}.gif"
+    return f"{_link_base()}/t/o/{make_token(message_id)}.gif"
 
 
 def tracking_enabled(session: Session, lead: Lead) -> bool:
@@ -93,8 +101,10 @@ def _linkify(escaped: str, click_url=None) -> str:
             url = url[:-1]
         # Feature A2: the href may point at the click redirect; the visible
         # text is always the real destination, so the reader sees where the
-        # link goes.
-        href = html.escape(click_url(html.unescape(url))) if click_url else url
+        # link goes. An unsubscribe link is never redirected: it must open the
+        # same page as the List-Unsubscribe header, whatever tracking does.
+        tracked = click_url and "/unsubscribe/" not in url
+        href = html.escape(click_url(html.unescape(url))) if tracked else url
         return f'<a href="{href}">{url}</a>{tail}'
     return _URL.sub(repl, escaped)
 
@@ -194,7 +204,7 @@ def parse_click_token(token: str, url: str) -> uuid.UUID | None:
 def click_url(message_id, url: str) -> str:
     from urllib.parse import quote  # noqa: PLC0415
 
-    return (f"{settings.recipient_link_base}/t/c/{make_click_token(message_id, url)}"
+    return (f"{_link_base()}/t/c/{make_click_token(message_id, url)}"
             f"?u={quote(url, safe='')}")
 
 

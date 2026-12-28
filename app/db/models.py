@@ -7902,6 +7902,113 @@ class ProductUpdateDelivery(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class UnsubscribeEvent(Base):
+    """One use of an unsubscribe link and how sure we are a person made it
+    (migration 0148, app/services/unsubscribe_events.py). Evidence only: who is
+    suppressed is decided elsewhere. Never an address, an IP or a user agent."""
+
+    __tablename__ = "unsubscribe_events"
+    __table_args__ = (
+        Index("ix_unsubscribe_events_user_created", "user_id", "created_at"),
+        Index("ix_unsubscribe_events_lead_id", "lead_id"),
+        Index("ix_unsubscribe_events_message_id", "message_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("leads.id", ondelete="SET NULL"), nullable=True
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+    )
+    # unsubscribe_events.VERDICTS / METHODS.
+    verdict: Mapped[str] = mapped_column(String(30), nullable=False)
+    method: Mapped[str] = mapped_column(String(30), nullable=False)
+    reasons_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    # A coarse name such as "HeadlessChrome", never the raw user agent.
+    agent_family: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(), nullable=False
+    )
+
+
+class DeliveryNotice(TimestampMixin, Base):
+    """An owner's own explanation for a group of emails that did not arrive
+    (migration 0148). It changes reporting only: the bounce-rate pause, the
+    leads and the suppression list never read it."""
+
+    __tablename__ = "delivery_notices"
+    __table_args__ = (
+        Index("ix_delivery_notices_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    # sender_blocked | wrong_address | provider_limit | content_blocked | other
+    cause: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class DeliveryNoticeMessage(Base):
+    """One email covered by a DeliveryNotice. `message_id` is unique, so an
+    email is explained, and counted, once."""
+
+    __tablename__ = "delivery_notice_messages"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_delivery_notice_messages_message"),
+        Index("ix_delivery_notice_messages_notice_id", "notice_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    notice_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("delivery_notices.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LinkDomain(TimestampMixin, Base):
+    """The host that links in mail from `sending_domain` should use (migration
+    0148). Used only while `verified_at` is set and it has not failed a few
+    checks in a row; otherwise links keep the deployment's own host."""
+
+    __tablename__ = "link_domains"
+    __table_args__ = (
+        UniqueConstraint("user_id", "sending_domain", name="uq_link_domains_user_sending"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    sending_domain: Mapped[str] = mapped_column(String(255), nullable=False)
+    link_host: Mapped[str] = mapped_column(String(255), nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    #: In a row, since it last answered (link_domains.FAILURES_BEFORE_FALLBACK).
+    failed_checks: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False)
+    #: The last check asked for a TXT record that shows whose domain it is.
+    proof_needed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False)
+
+
 # Product defect #2: fill outcomes.strategy_id / outcomes.variant on every new
 # Outcome (the learning loop and A/B promotion read those columns). Imported
 # last so the listener module can import the classes above.

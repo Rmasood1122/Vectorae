@@ -431,13 +431,23 @@ class TestEveryRenderPathPrintsTheAddress:
         assert _footer(sent.body).splitlines()[0] == CLIENT_LINE
         assert ACCOUNT_LINE not in sent.body
 
-    def test_there_are_exactly_four_call_sites_and_each_sets_the_address(self):
-        """A fifth render path must be added to this class."""
+    def test_the_footer_put_back_under_approved_text_prints_it_too(
+            self, db_session, with_address, enrolled, verified_strategy):
+        """The fifth call site (docs/features/unsubscribe-send-gate.md): approved
+        text whose footer a reviewer deleted."""
+        from app.workers import outreach_tasks
+
+        lead = db_session.get(m.Lead, _first_pending(db_session, enrolled).lead_id)
+        footer = outreach_tasks._compliance_footer(db_session, verified_strategy, lead)
+        assert _footer(footer).splitlines()[0] == ACCOUNT_LINE
+
+    def test_there_are_exactly_five_call_sites_and_each_sets_the_address(self):
+        """A sixth render path must be added to this class."""
         source = Path(engine.__file__).parents[1].joinpath(
             "workers", "outreach_tasks.py").read_text()
         builds = [i for i, line in enumerate(source.splitlines())
                   if "engine.build_compliant_email(" in line]
-        assert len(builds) == 4
+        assert len(builds) == 5
         lines = source.splitlines()
         for index in builds:
             assert "account_profile.footer_address(session, strategy)" in lines[index - 1]

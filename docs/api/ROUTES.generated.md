@@ -262,6 +262,12 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/deliverability/mailboxes/refresh` | user | `app.api.trust` | `refresh_mailbox_health` |
 | POST | `/deliverability/mailboxes/{mailbox_ref}/resume` | user | `app.api.trust` | `resume_mailbox` |
 | GET | `/deliverability/preflight` | user | `app.api.trust` | `deliverability_preflight` |
+| GET | `/delivery-notices` | user | `app.api.delivery_notices` | `list_notices` |
+| POST | `/delivery-notices` | user | `app.api.delivery_notices` | `create_notice` |
+| GET | `/delivery-notices/candidates` | user | `app.api.delivery_notices` | `candidates` |
+| DELETE | `/delivery-notices/{notice_id}` | user | `app.api.delivery_notices` | `delete_notice` |
+| PATCH | `/delivery-notices/{notice_id}` | user | `app.api.delivery_notices` | `change_notice` |
+| DELETE | `/delivery-notices/{notice_id}/messages/{message_id}` | user | `app.api.delivery_notices` | `remove_message` |
 | POST | `/devices/register` | user | `app.api.devices` | `register_device` |
 | DELETE | `/devices/{token}` | user | `app.api.devices` | `deregister_device` |
 | GET | `/doctor` | user | `app.api.doctor` | `get_doctor` |
@@ -389,6 +395,10 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | DELETE | `/leads/{lead_id}/whatsapp-optin` | user | `app.api.whatsapp_optin` | `revoke_optin` |
 | GET | `/leads/{lead_id}/whatsapp-optin` | user | `app.api.whatsapp_optin` | `get_optin` |
 | POST | `/leads/{lead_id}/whatsapp-optin` | user | `app.api.whatsapp_optin` | `record_optin` |
+| GET | `/link-domains` | user | `app.api.link_domains` | `list_link_domains` |
+| PUT | `/link-domains` | user | `app.api.link_domains` | `set_link_domain` |
+| DELETE | `/link-domains/{link_domain_id}` | user | `app.api.link_domains` | `delete_link_domain` |
+| POST | `/link-domains/{link_domain_id}/verify` | user | `app.api.link_domains` | `verify_link_domain` |
 | DELETE | `/linkedin-network` | user | `app.api.linkedin_network` | `erase` |
 | POST | `/linkedin-network/analyze` | user | `app.api.linkedin_network` | `analyze` |
 | POST | `/linkedin-network/import` | user | `app.api.linkedin_network` | `import_export` |
@@ -667,8 +677,10 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/tutorials/{slug}/complete` | user | `app.api.tutorials` | `complete_tutorial` |
 | DELETE | `/tutorials/{slug}/progress` | user | `app.api.tutorials` | `reset_progress` |
 | PUT | `/tutorials/{slug}/progress` | user | `app.api.tutorials` | `update_progress` |
+| GET | `/unsubscribe-check/{token}` | token | `app.api.unsubscribe_check` | `check_unsubscribe_link` |
 | GET | `/unsubscribe/{token}` | token | `app.api.unsubscribe` | `unsubscribe_get` |
 | POST | `/unsubscribe/{token}` | token | `app.api.unsubscribe` | `unsubscribe_post` |
+| POST | `/unsubscribe/{token}/confirm` | token | `app.api.unsubscribe` | `unsubscribe_confirm` |
 | GET | `/voice-twin/inbound-calls` | user | `app.api.voice_twin` | `inbound_calls` |
 | GET | `/voice-twin/live-calls` | user | `app.api.voice_twin` | `live_calls` |
 | POST | `/voice-twin/resume` | user | `app.api.voice_twin` | `resume` |
@@ -701,6 +713,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | PUT | `/whatsapp/templates/{template_id}` | admin | `app.api.whatsapp_templates` | `update_template` |
 | POST | `/whatsapp/templates/{template_id}/submit` | admin | `app.api.whatsapp_templates` | `submit_template` |
 | POST | `/whatsapp/templates/{template_id}/sync` | admin | `app.api.whatsapp_templates` | `sync_template` |
+| GET | `/why` | user | `app.api.why` | `why` |
+| GET | `/why/items` | user | `app.api.why` | `why_items` |
+| POST | `/why/unsubscribe-attempts/{lead_id}/honour` | user | `app.api.why` | `honour_attempt` |
 | GET | `/workspaces` | user | `app.api.workspaces` | `my_workspaces` |
 | GET | `/workspaces/current` | user | `app.api.workspaces` | `current_workspace` |
 | PATCH | `/workspaces/current` | user | `app.api.workspaces` | `update_workspace` |

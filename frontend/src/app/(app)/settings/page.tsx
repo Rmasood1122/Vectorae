@@ -34,6 +34,7 @@ import { UiTemplateCard } from "@/components/settings/UiTemplateCard";
 import { NavLayoutCard } from "@/components/settings/NavLayoutCard";
 import { PagesCard } from "@/components/settings/PagesCard";
 import { SmtpAccountsCard } from "@/components/settings/SmtpAccountsCard";
+import { LinkDomainCard } from "@/components/settings/LinkDomainCard";
 import { BulkSmtpConnect } from "@/components/settings/BulkSmtpConnect";
 import { MailboxHealthCard } from "@/components/settings/MailboxHealthCard";
 import { AuditTrailCard } from "@/components/settings/AuditTrailCard";
@@ -453,6 +454,9 @@ function IntegrationsSettings() {
 
           {/* Custom SMTP accounts — multi-account round-robin sending */}
           <SmtpAccountsCard />
+
+          {/* Whether the links in those mailboxes' emails match their domain */}
+          <LinkDomainCard />
 
           {/* Calendly */}
           <Card>

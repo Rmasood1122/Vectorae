@@ -1055,6 +1055,60 @@ def no_external_network(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def unsubscribe_link_answers_offline(monkeypatch):
+    """Answer the send path's live unsubscribe check without a network.
+
+    Before every email `unsubscribe_gate` opens the link it carries over https
+    (GET /unsubscribe-check/<token>). This stands in for that ONE call and
+    answers as the endpoint does: yes to a token this process can read, 400 to
+    any other. Tests of the check itself replace it, or restore the real one.
+    """
+    from app.services import sequence_engine, unsubscribe_gate, unsubscribe_outage
+
+    def _answer(url, *, public_only):
+        try:
+            sequence_engine.parse_unsubscribe_payload(url.rsplit("/", 1)[-1])
+        except Exception:
+            return 400, b'{"ok":false}'
+        return 200, b'{"ok":true}'
+
+    monkeypatch.setattr(unsubscribe_gate, "http_get", _answer)
+    monkeypatch.setattr(unsubscribe_gate, "_down", None)
+    monkeypatch.setattr(unsubscribe_outage, "_local", {})
+
+
+#: Test modules about ONE channel's transport: how it posts, what a provider's
+#: answer means, which bytes build_mime makes. They hand it a bare message on
+#: purpose. The first three are sealed (R-G1) and predate the check.
+BARE_MAIL_TESTS = frozenset({
+    "test_deliverability_autopilot", "test_gmail_send_once_guards",
+    "test_unsubscribe_headers_raw",
+    "test_custom_smtp_accounts", "test_gmail_threading", "test_microsoft365_send",
+    "test_revenue_analytics", "test_sender_account_priority", "test_smtp_sent_folder",
+})
+
+
+@pytest.fixture(autouse=True)
+def bare_mail_in_channel_tests(request, monkeypatch):
+    """Let BARE_MAIL_TESTS send a message that carries no clearance.
+
+    In the product `check_wire` refuses one (tests/test_unsubscribe_gate.py
+    TestNotCleared proves it). A message that HAS a clearance is checked here
+    too, so the sends these modules drive through the send task keep the gate."""
+    if request.module.__name__.rsplit(".", 1)[-1] not in BARE_MAIL_TESTS:
+        return
+    from app.services import unsubscribe_gate
+
+    real = unsubscribe_gate.check_wire
+
+    def _check(raw, outbound):
+        if unsubscribe_gate.CLEARANCE_KEY in (outbound.metadata or {}):
+            real(raw, outbound)
+
+    monkeypatch.setattr(unsubscribe_gate, "check_wire", _check)
+
+
+@pytest.fixture(autouse=True)
 def no_sent_copy_imap(monkeypatch):
     """Stub the sent-copy client, as the network guard above asks callers to.
 

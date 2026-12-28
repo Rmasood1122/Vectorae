@@ -116,3 +116,114 @@ class TestRequestMonitoringIntegration:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# --------------------------------------------------------------------------
+# A link in an email carries a token that acts for its recipient: whoever reads
+# it in a log can unsubscribe them (R-S1, R-S5). Only the route is logged.
+# --------------------------------------------------------------------------
+
+SECRET = "gAAAAABsecretTokenValue-_.0123456789"
+TOKEN_PATHS = {
+    f"/unsubscribe/{SECRET}": "/unsubscribe/{token}",
+    f"/unsubscribe/{SECRET}/": "/unsubscribe/{token}",
+    f"/unsubscribe/{SECRET}/confirm": "/unsubscribe/{token}/confirm",
+    f"/unsubscribe-check/{SECRET}": "/unsubscribe-check/{token}",
+    f"/t/o/{SECRET}.gif": "/t/o/{token}.gif",
+    f"/t/c/{SECRET}": "/t/c/{token}",
+    f"/optin/whatsapp/{SECRET}": "/optin/whatsapp/{token}",
+    f"/product-mail/unsubscribe/{SECRET}": "/product-mail/unsubscribe/{token}",
+    f"/public/roi/{SECRET}": "/public/roi/{token}",
+}
+
+
+@pytest.mark.parametrize("path,shown", TOKEN_PATHS.items())
+def test_a_recipient_token_is_never_part_of_a_logged_path(path, shown):
+    from app.core.request_paths import loggable_path
+    assert loggable_path(path) == shown
+
+
+@pytest.mark.parametrize("path", ["/", "/health", "/strategies/7/leads", "/unsubscribe",
+                                  "/workspaces/ws_1/members", "/t/x/1", "/optin/whatsapp"])
+def test_every_other_path_is_logged_as_it_is(path):
+    from app.core.request_paths import loggable_path
+    assert loggable_path(path) == path
+
+
+def test_every_public_route_with_a_token_in_its_path_is_covered():
+    """A new link route must be added to the list, or its token is logged."""
+    from app.core.request_paths import loggable_path
+    from app.main import app
+
+    paths = {r.path for r in app.routes if "{token" in getattr(r, "path", "")}
+    # The signed-in user's own device, named by the push service.
+    missed = {p for p in paths - {"/devices/{token}"}
+              if SECRET in loggable_path(p.replace("{token}", SECRET))}
+    assert len(paths) >= 8 and missed == set()
+
+
+@pytest.mark.parametrize("path,shown", TOKEN_PATHS.items())
+def test_the_monitor_logs_the_route_and_not_the_token(monkeypatch, path, shown):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from structlog.testing import capture_logs
+
+    from app.services import request_monitoring
+
+    app = FastAPI()
+    app.add_middleware(request_monitoring.RequestMonitoringMiddleware)
+    monkeypatch.setattr(request_monitoring, "SLOW_REQUEST_THRESHOLD_SECONDS", -1.0)
+    monkeypatch.setattr(request_monitoring, "logger",
+                        __import__("structlog").get_logger("test.monitoring"))
+
+    @app.get("/{rest:path}", status_code=500)
+    def broken(rest: str):
+        return {}
+
+    with capture_logs() as logs:
+        TestClient(app).get(path)
+    assert logs and SECRET not in str(logs)
+    assert {e["path"] for e in logs if "path" in e} == {shown}
+
+
+def test_an_unhandled_error_logs_the_route_and_not_the_token(monkeypatch):
+    import structlog
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from structlog.testing import capture_logs
+
+    from app.core import errors
+
+    app = FastAPI()
+    app.add_exception_handler(Exception, errors.global_exception_handler)
+    monkeypatch.setattr(errors, "logger", structlog.get_logger("test.errors"))
+
+    @app.get("/unsubscribe/{token}")
+    def broken(token: str):
+        raise RuntimeError("no database")
+
+    with capture_logs() as logs:
+        TestClient(app, raise_server_exceptions=False).get(f"/unsubscribe/{SECRET}")
+    event, = [e for e in logs if e["event"] == "unhandled_exception"]
+    assert event["path"] == "/unsubscribe/{token}"
+
+
+def test_the_servers_own_access_log_shows_the_route(caplog):
+    """uvicorn.access logs every request line with the whole path and query."""
+    import logging
+
+    import app.main  # noqa: F401 -- installs the filter
+
+    log = logging.getLogger("uvicorn.access")
+    monkey = log.propagate, log.level
+    log.propagate = True
+    try:
+        with caplog.at_level(logging.INFO, logger="uvicorn.access"):
+            log.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "POST",
+                     f"/unsubscribe/{SECRET}/confirm?x={SECRET}", "1.1", 200)
+            log.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/health?a=1", "1.1", 200)
+    finally:
+        log.propagate = monkey[0]
+        log.setLevel(monkey[1])
+    assert SECRET not in caplog.text
+    assert "/unsubscribe/{token}/confirm" in caplog.text and "/health?a=1" in caplog.text

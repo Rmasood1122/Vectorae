@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.core.logging import get_logger, get_request_id
+from app.core.request_paths import loggable_path
 
 logger = get_logger("api.monitoring")
 
@@ -35,6 +36,7 @@ class RequestMonitoringMiddleware(BaseHTTPMiddleware):
         """Monitor each request."""
         request_id = get_request_id()
         path = request.url.path
+        shown_path = loggable_path(path)
         method = request.method
         start_time = time.time()
 
@@ -67,7 +69,7 @@ class RequestMonitoringMiddleware(BaseHTTPMiddleware):
         if duration_seconds > SLOW_REQUEST_THRESHOLD_SECONDS:
             logger.warning(
                 "slow_request_detected",
-                path=path,
+                path=shown_path,
                 method=method,
                 duration_seconds=round(duration_seconds, 2),
                 status_code=response.status_code,
@@ -80,7 +82,7 @@ class RequestMonitoringMiddleware(BaseHTTPMiddleware):
         if response.status_code in (401, 403):
             logger.warning(
                 "auth_failure",
-                path=path,
+                path=shown_path,
                 method=method,
                 status_code=response.status_code,
                 workspace_id=workspace_id,
@@ -92,7 +94,7 @@ class RequestMonitoringMiddleware(BaseHTTPMiddleware):
         if response.status_code >= 500:
             logger.error(
                 "server_error_in_request",
-                path=path,
+                path=shown_path,
                 method=method,
                 status_code=response.status_code,
                 duration_seconds=round(duration_seconds, 2),

@@ -42,7 +42,9 @@ PERSONAL_PREFIXES = ("/auth", "/me", "/devices", "/support", "/tutorials", "/onb
 SDR_BLOCKED_PREFIXES = ("/integrations", "/webhooks/outbound", "/webhooks/targets", "/costs",
                         "/admin", "/playbook", "/pilots",
                         # Asks for paid mailboxes on the owner's account.
-                        "/mailbox-plan")
+                        "/mailbox-plan",
+                        # The host in every email's unsubscribe link.
+                        "/link-domains")
 
 # docs/features/sequence-permissions.md: /sequences, /sequences/<anything>,
 # and the one route nested under its strategy (creation).

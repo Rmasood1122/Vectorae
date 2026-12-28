@@ -756,11 +756,16 @@ def build_compliant_email(lead: Lead, subject: str, body: str, *,
     The send path does not pass it -- it sets the campaign's address with
     account_profile.footer_address around this call (see compliance_footer
     for the order); with neither, both use the deployment string."""
-    token = make_unsubscribe_token(lead.id, lead.email)
+    from app.services import link_domains  # noqa: PLC0415
+
+    # In the send path the token was minted, and its link opened, before this
+    # render (unsubscribe_gate.preflight); anywhere else it is minted here.
+    token = link_domains.current_token(lead) or make_unsubscribe_token(lead.id, lead.email)
     # settings.recipient_link_base, NOT public_base_url: recipient links move
     # to the deployment's own domain independently of the OAuth redirect URIs
-    # public_base_url pins (app/config.py (link_base_url)).
-    url = f"{settings.recipient_link_base}/unsubscribe/{token}"
+    # public_base_url pins (app/config.py (link_base_url)). The sender's own
+    # link host, when it has a verified one, comes first.
+    url = f"{link_domains.current_base() or settings.recipient_link_base}/unsubscribe/{token}"
     headers = {
         "List-Unsubscribe": f"<{url}>",
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
@@ -863,6 +868,15 @@ def unsubscribe_lead(session: Session, lead: Lead, source: str,
     from app.services import email_network  # noqa: PLC0415
 
     email_network.purge_address(session, lead.email)
+    if source != "link":        # app/api/unsubscribe.py records those, with its verdict
+        from app.services import unsubscribe_events as events  # noqa: PLC0415
+
+        # A person's own words (a reply, a STOP, a request on a call) or the
+        # owner acting for them. After the commits above; never raises.
+        spoken = source.endswith(("reply", "_stop", "_request"))
+        events.record(session, lead=lead, message_id=message_id, verdict=events.HUMAN,
+                      method=events.REPLY if spoken else events.MANUAL,
+                      reasons=[f"source_{source}"], commit=True)
 
 
 def is_policy_class_bounce(status: str | None) -> bool:

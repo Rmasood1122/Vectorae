@@ -93,6 +93,15 @@ User message: what the UI may show. Log event: the structlog event to search for
 | `sender_mailbox_unavailable` | 422 | `detail={error,message}` | no | `message` (choose an active mailbox) | none | backend | `app/services/send_review.py` (sender_mailbox_unavailable) |
 | `call_sheet_not_configured` | 409 | `detail={error,message}` | no, set `CALL_SHEET_OWNER_EMAIL` to an existing, not suspended account on the API first | `message` (names the variable and which of the three is wrong: not set, no such account, suspended; the configured address is not echoed) | none | backend | `app/services/call_sheet.py` (call_sheet_not_configured) via `app/api/admin.py` (call_sheet_preview) |
 | `lead_has_no_phone` | 422 | `detail={error,message}` | no | `message` (the lead has no usable phone number on record, so nothing was recorded) | none | backend | `app/services/do_not_call.py` (lead_has_no_phone) |
+| `why_selection_invalid` | 422 | `detail={error,message}` | no, send exactly one of `group` and `notice_id` | `message` (or `reason` is not a code from `GET /why`) | none | backend | `app/api/why.py` (why_selection_invalid) |
+| `why_lead_not_found` | 404 | `detail={error,message}` | no | `message` (no such lead in this account) | none | backend | `app/api/why.py` (why_lead_not_found) |
+| `delivery_notice_not_found` | 404 | `detail={error,message}` | no | `message` (no such notice in this account) | none | backend | `app/services/delivery_notices.py` (delivery_notice_not_found) |
+| `delivery_notice_message_not_found` | 404 | `detail={error,message}` | no | `message` (an email that is not this account's, or is not in the notice; no id is echoed) | none | backend | `app/services/delivery_notices.py` (delivery_notice_message_not_found) |
+| `delivery_notice_selection_invalid` | 422 | `detail={error,message}` | no, correct the selection | `message` (not exactly one of `message_ids` and `filter`; a date that cannot be read or a start after the end; an email that is still waiting or was cancelled; or more emails than one notice covers) | none | backend | `app/api/delivery_notices.py` (delivery_notice_selection_invalid), `app/services/delivery_notices.py` (delivery_notice_selection_invalid) |
+| `delivery_notice_limit` | 409 | `detail={error,message}` | no, delete an old notice first | `message` (the most notices an account can keep) | none | backend | `app/services/delivery_notices.py` (delivery_notice_limit) |
+| `delivery_notice_conflict` | 409 | `detail={error,message}` | yes | `message` (another notice took some of the same emails at the same moment) | none | backend | `app/services/delivery_notices.py` (delivery_notice_conflict) |
+| `link_domain_invalid` | 422 | `detail={error,message}` | no, correct the names | `message` (not a plain host name, an IP address, a shared or consumer domain, no mailbox of yours on it, or a link host that is not inside the sending domain) | none | backend | `app/services/link_domains.py` (link_domain_invalid) |
+| `link_domain_not_found` | 404 | `detail={error,message}` | no | `message` (no such link domain in this account) | none | backend | `app/services/link_domains.py` (link_domain_not_found) |
 | `lead_not_flagged` | 409 | `detail={error,message}` | no | `message` (only a flagged lead, or one of the account's own bulk-imported leads still awaiting verification, can be approved; names the lead's current status) | none | backend | `app/services/lead_approval.py` (lead_not_flagged) |
 | `lead_is_call_only` | 409 | `detail={error,message}` | no | `message` (the lead has a phone number and no email address, so it is kept for calling only and cannot be approved) | none | backend | `app/services/lead_approval.py` (lead_is_call_only) |
 | `approval_reason_required` | 422 | `detail={error,message}` | no, send a non-blank reason | `message` (say why the lead is being approved) | none | backend | `app/services/lead_approval.py` (approval_reason_required) |
@@ -148,6 +157,7 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 | Code | Meaning | Remedy shown to user | Raised at |
 |---|---|---|---|
 | `SUPPRESSED` | Recipient unsubscribed, bounced or was suppressed | none; do not contact | `app/integrations/whatsapp.py:174`, `phone_channel.py:71`, `linkedin_channel.py:68`, `app/api/debug.py:281` |
+| `UNSUBSCRIBE_CHECK_FAILED` | The email has no unsubscribe link or one-click header for this lead, or the link did not answer just now. The message is held, never failed: `messages.error` starts `unsubscribe_check_failed: ` | clears by itself once the page answers. While our own page is what fails, the owner is told once per outage and `/health` shows `unsubscribe_page` (`docs/features/unsubscribe-send-gate.md`) | `app/services/unsubscribe_gate.py` (UNSUBSCRIBE_CHECK_FAILED) |
 | `WHATSAPP_NO_OPTIN` | No recorded WhatsApp opt-in | collect opt-in via `/optin/whatsapp/{token}` | `app/integrations/whatsapp.py:187,198` |
 | `WHATSAPP_TEMPLATE_NOT_APPROVED` | Template not approved by Meta | wait for approval | `app/integrations/whatsapp.py:216` |
 | `WHATSAPP_WINDOW_CLOSED` | Outside the 24 h service window, free-form text | use an approved template | `app/integrations/whatsapp.py:227` |
@@ -171,30 +181,12 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 
 1. Get `request_id` from the response body or the `X-Request-ID` header (exposed by CORS).
 2. Search API logs on Render for that `request_id`; the structlog event is in the table above.
-3. 500 → event `unhandled_exception` carries `error_type`, `path`, `traceback`.
-   Reproduce with an offline test first (`.claude/prompts/bug-report-template.md`).
-4. 429 storms with no `rate_limit.exceeded` events but `rate_limit.check_failed` → Redis is
-   failing and limits are **not** being enforced (ERR-D5). Treat as an incident.
+3. 500 → event `unhandled_exception` carries `error_type`, `path`, `traceback`. Reproduce with an offline test first (`.claude/prompts/bug-report-template.md`).
+4. 429 storms with no `rate_limit.exceeded` events but `rate_limit.check_failed` → Redis is failing and limits are **not** being enforced (ERR-D5). Treat as an incident.
 5. `/health` `degraded` + `celery: no heartbeat key found` → worker asleep (ARCHITECTURE §9).
 6. Compliance codes in volume → check consent/suppression data, never the guard.
 7. Record a recurring cause in `MEMORY.md` (recurring bug patterns).
-8. A message that stays `scheduled` and never sends is not an API error: read the prefix of its
-   `messages.error`. `no sending account: ` and `daily sending limit: ` are sender deferrals
-   (`app/services/send_holds.py` (SENDER_DEFERRAL_PREFIXES)); `copy_claims_attachment: `,
-   `copy_claims_research: `, `copy_signoff_placeholder: ` and `copy_unrendered_placeholder: ` are copy-guard holds
-   (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `daily_send_approval: ` waits for the owner
-   (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.
-9. "No new leads" with a batch listed as running: read `lead_batches.error` and `updated_at`. An
-   `error` that starts `stalled lead search cleared` on a `FAILED` batch is a person's clear
-   (`app/services/lead_search_recovery.py` (CLEARED_PREFIX)), not a failure, and a stage task that
-   arrives later returns `{"skipped": "cleared"}`. 409 `lead_search_in_flight` with
-   `action: "clear_stalled"` names a batch silent for longer than `pipeline_run.stalled_after()`;
-   check `/health` reads `celery: ok` before clearing it (`docs/features/stuck-lead-search.md`).
-10. 429 `two_step_locked` is a database lock, not the Redis limiter: `two_step_settings.locked_until`
-   pauses the sign-in second step and `step_up_locked_until` pauses step-ups on signed-in devices,
-   separately, and each ends by itself (`app/services/two_step.py` (lock_scope)). A person locked
-   out with no working method uses a recovery code or `POST /admin/users/{id}/two-step/reset`.
-11. 409 `smtp_account_removed` is final for that mailbox id: the password was erased
-   (`app/services/custom_smtp_service.py` (remove_account)). Add the mailbox again as a new one.
-   A plain 403 `account suspended` from `POST /auth/login` means the password was right and the
-   account is suspended (`app/api/auth.py` (login)); it is free text, not a registered code.
+8. A message that stays `scheduled` and never sends is not an API error: read the prefix of its `messages.error`. `no sending account: ` and `daily sending limit: ` are sender deferrals (`app/services/send_holds.py` (SENDER_DEFERRAL_PREFIXES)); `copy_claims_attachment: `, `copy_claims_research: `, `copy_signoff_placeholder: ` and `copy_unrendered_placeholder: ` are copy-guard holds (`app/services/generated_copy_guard.py` (SIGNOFF_ERROR_PREFIX)); `unsubscribe_check_failed: ` is the unsubscribe check (`app/services/unsubscribe_gate.py` (ERROR_PREFIX)), and in it "different encryption keys" means the API and the worker do not hold the same link keys, and "has not been updated" means the worker was deployed before the API; `daily_send_approval: ` waits for the owner (`app/services/send_holds.py` (DAILY_APPROVAL_PREFIX)). Fix the cause named after the prefix, never the guard.
+9. "No new leads" with a batch listed as running: read `lead_batches.error` and `updated_at`. An `error` that starts `stalled lead search cleared` on a `FAILED` batch is a person's clear (`app/services/lead_search_recovery.py` (CLEARED_PREFIX)), not a failure, and a stage task that arrives later returns `{"skipped": "cleared"}`. 409 `lead_search_in_flight` with `action: "clear_stalled"` names a batch silent for longer than `pipeline_run.stalled_after()`; check `/health` reads `celery: ok` before clearing it (`docs/features/stuck-lead-search.md`).
+10. 429 `two_step_locked` is a database lock, not the Redis limiter: `two_step_settings.locked_until` pauses the sign-in second step and `step_up_locked_until` pauses step-ups on signed-in devices, separately, and each ends by itself (`app/services/two_step.py` (lock_scope)). A person locked out with no working method uses a recovery code or `POST /admin/users/{id}/two-step/reset`.
+11. 409 `smtp_account_removed` is final for that mailbox id: the password was erased (`app/services/custom_smtp_service.py` (remove_account)). Add the mailbox again as a new one. A plain 403 `account suspended` from `POST /auth/login` means the password was right and the account is suspended (`app/api/auth.py` (login)); it is free text, not a registered code.

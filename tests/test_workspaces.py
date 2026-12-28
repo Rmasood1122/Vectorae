@@ -299,9 +299,15 @@ def test_rbac_rules():
     assert not rbac.is_personal("/meetings") and not rbac.is_personal("/deals")
     rbac.enforce("viewer", "GET", "/deals")
     rbac.enforce("sdr", "POST", "/sequences/x/enroll")
+    rbac.enforce("sdr", "GET", "/link-domains")
+    rbac.enforce("manager", "PUT", "/link-domains")
     for role, method, path in (("viewer", "POST", "/deals"), ("sdr", "DELETE", "/deals/1"),
                                ("sdr", "PUT", "/integrations/hubspot/settings"),
-                               ("sdr", "POST", "/webhooks/outbound/register")):
+                               ("sdr", "POST", "/webhooks/outbound/register"),
+                               # The address in the unsubscribe link of every email.
+                               ("sdr", "PUT", "/link-domains"),
+                               ("sdr", "POST", "/link-domains/example.com/verify"),
+                               ("sdr", "DELETE", "/link-domains/example.com")):
         with pytest.raises(Exception) as exc:
             rbac.enforce(role, method, path)
         assert exc.value.status_code == 403

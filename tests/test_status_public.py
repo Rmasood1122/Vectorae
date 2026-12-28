@@ -16,6 +16,7 @@ gateway, so nothing reaches api.anthropic.com.
 
 from __future__ import annotations
 
+import json
 import time
 
 import fakeredis
@@ -148,6 +149,23 @@ class TestHealthUnchanged:
         assert r.json()["components"]["celery"] == {
             "status": "degraded", "error": "heartbeat check failed"}
         assert "could not convert" not in r.text
+
+    def test_an_unsubscribe_outage_is_shown_only_while_there_is_one(self, make_client,
+                                                                    async_redis, monkeypatch):
+        """Every email waits meanwhile (docs/features/unsubscribe-send-gate.md).
+        Shown only then, so the healthy bytes a monitor matches stay the same."""
+        from app.services import unsubscribe_outage
+
+        _run(async_redis.set(HEARTBEAT_KEY, str(time.time())))
+        _run(async_redis.set(unsubscribe_outage.KEY, json.dumps(
+            {"id": "x", "since": "2026-12-28T10:00:00+00:00", "code": "key_mismatch",
+             "reason": "api.example.com could not read this link"})))
+        body = make_client(redis=async_redis).get("/health").json()
+        assert body["status"] == "degraded"
+        assert body["components"]["unsubscribe_page"] == {
+            "status": "degraded", "reason": "key_mismatch", "since": "2026-12-28T10:00:00+00:00"}
+        _run(async_redis.set(unsubscribe_outage.KEY, "not json"))
+        assert "unsubscribe_page" not in make_client(redis=async_redis).get("/health").text
 
     def test_database_down_is_503_exact_bytes(self, make_client, async_redis):
         _run(async_redis.set(HEARTBEAT_KEY, str(time.time())))

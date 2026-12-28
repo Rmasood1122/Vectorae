@@ -379,6 +379,21 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
     # docs/features/product-updates.md
     "feedback_email_enabled": (True, "Ask every account for feedback once, by email, "
                                "one month after its address was verified."),
+    # Unsubscribe links. The page is OFF by default because the sealed
+    # tests/test_compliance.py and tests/test_account_erasure.py require
+    # opening the link to unsubscribe at once; flipping it is a gate PR
+    # (MEMORY M-81).
+    "unsubscribe_confirm_page_enabled": (False, "Ask people to press and hold a button "
+                                         "to unsubscribe, so mail scanners and bots that "
+                                         "open every link no longer unsubscribe them. "
+                                         "The unsubscribe button inside mail apps still "
+                                         "works at once. Off = opening the link "
+                                         "unsubscribes immediately."),
+    "unsubscribe_live_check_enabled": (True, "Before each email is sent, open its "
+                                       "unsubscribe address to confirm it really works. "
+                                       "An email whose link does not answer waits and "
+                                       "is tried again later; it is never sent without "
+                                       "a working link."),
     "waterfall_enrichment_enabled": (True, "Find each lead's email through "
                                      "Hunter for verification. Apollo has been "
                                      "removed — the system now uses open sources "

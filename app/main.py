@@ -29,6 +29,7 @@ from app.api.integrations import router as integrations_router
 from app.api.integrations_microsoft365 import router as microsoft365_router
 from app.api.sequences import router as sequences_router
 from app.api.unsubscribe import router as unsubscribe_router
+from app.api.unsubscribe_check import router as unsubscribe_check_router
 from app.api.webhooks import router as webhooks_router                    # Calendly inbound (M3)
 from app.api.webhooks_whatsapp import router as whatsapp_webhooks_router  # WhatsApp inbound (M4)
 from app.api.whatsapp_templates import router as whatsapp_templates_router
@@ -120,6 +121,9 @@ from app.api.oauth import router as oauth_router                         # conne
 from app.api.agents import router as agents_router
 from app.api.mailbox_plan import router as mailbox_plan_router
 from app.api.product_updates import router as product_updates_router
+from app.api.why import router as why_router
+from app.api.delivery_notices import router as delivery_notices_router
+from app.api.link_domains import router as link_domains_router
 from app.api.smtp_accounts import router as smtp_accounts_router                       # Vectorae agents + master
 from app.api.pending import router as pending_router                                    # pending tab: user-only actions
 
@@ -271,6 +275,7 @@ app.include_router(integrations_router)
 app.include_router(microsoft365_router)         # /integrations/microsoft365/* (connect-only)
 app.include_router(sequences_router)
 app.include_router(unsubscribe_router)
+app.include_router(unsubscribe_check_router)     # GET /unsubscribe-check/{token} (public, read only)
 app.include_router(webhooks_router)              # POST /webhooks/calendly (M3)
 app.include_router(whatsapp_webhooks_router)     # GET/POST /webhooks/whatsapp (M4)
 app.include_router(webhook_targets_router)       # /webhooks/targets (M8-C5)
@@ -402,9 +407,12 @@ app.include_router(voice_twin_router)            # voice twin: /me/voice-clone*,
 app.include_router(oauth_router)                 # connector OAuth: /oauth/*, /.well-known/oauth-authorization-server
 app.include_router(agents_router)                # Vectorae agents: /agents, /agents/{name}/run
 app.include_router(smtp_accounts_router)         # /smtp-accounts — custom outbound email accounts
+app.include_router(link_domains_router)          # /link-domains — links on the sender's own domain
 app.include_router(pending_router)               # /pending — user-only action queue
 app.include_router(mailbox_plan_router)          # /mailbox-plan — how many mailboxes, at what price
 app.include_router(product_updates_router)       # /admin/product-updates, /product-mail/unsubscribe
+app.include_router(why_router)                   # /why — why emails came back, did not go out, leads are gone
+app.include_router(delivery_notices_router)      # /delivery-notices — explain a group of undelivered emails
 
 # Remote MCP server for the Claude / ChatGPT connector: the MCP path and its
 # RFC 9728 metadata (app/mcp/server.py). Plain routes, not a Mount, so the
