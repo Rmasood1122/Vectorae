@@ -115,11 +115,14 @@ class TestClassify:
         assert _classify(_report(**change), **kwargs) == (
             events.AUTOMATION_SUSPECTED, [reason])
 
-    @pytest.mark.parametrize("how,reason", [("click", "click_confirm"),
-                                            ("no_script", "no_script")])
-    def test_an_ordinary_button_is_a_person_and_says_so(self, how, reason):
-        report = _report(hold_ms=None, input=None) if how == "click" else {}
-        assert _classify(report, how=how) == (events.HUMAN, [reason])
+    def test_an_ordinary_button_is_a_person_and_says_so(self):
+        assert _classify(_report(hold_ms=None, input=None), how="click") == (
+            events.HUMAN, ["click_confirm"])
+
+    def test_the_plain_form_is_honoured_and_not_called_a_person(self):
+        """Changed 2026-12-28: it was HUMAN. A form reports nothing about who
+        sent it, so counting it as a person's was a claim we could not make."""
+        assert _classify({}, how="no_script") == (events.UNVERIFIED, ["no_script"])
 
     @pytest.mark.parametrize("change,kwargs,reason", [
         ({"webdriver": True}, {}, "webdriver"),
@@ -543,7 +546,7 @@ class TestWithoutHolding:
         assert "unsubscribed" in r.text and "<form" not in r.text
         assert r.headers["referrer-policy"] == "no-referrer"
         assert _suppressed(db_session, lead.email)
-        row, = _events(db_session, events.HUMAN)
+        row, = _events(db_session, events.UNVERIFIED)      # was HUMAN, see TestClassify
         assert (row.method, row.reasons_json) == (events.PAGE, ["no_script"])
 
     @pytest.mark.parametrize("over", [{"after_ms": 0}, {"challenge": "forged"},
@@ -653,8 +656,10 @@ class TestSettingOff:
         row, = _events(db_session)
         assert (row.verdict, row.method) == (events.UNVERIFIED, events.LEGACY_LINK)
 
-    def test_a_head_request_is_still_refused_and_changes_nothing(self, web, db_session, lead):
-        assert web.head(f"/unsubscribe/{_token(lead)}").status_code == 405
+    def test_a_head_request_is_answered_and_changes_nothing(self, web, db_session, lead):
+        """Changed 2026-12-28: it was 405, which a link checker reads as a broken
+        unsubscribe link in the email (ROOT_CAUSES finding 28)."""
+        assert web.head(f"/unsubscribe/{_token(lead)}").status_code == 200
         assert not _suppressed(db_session, lead.email)
 
 

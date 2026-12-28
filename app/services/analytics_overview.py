@@ -314,8 +314,9 @@ def _metrics(db: Session, uid: uuid.UUID, strategy_id: uuid.UUID | None, *,
     # (OVERVIEW_STATEMENT_CEILING) is shared with the rest of this report.
     outcome_counts = db.execute(
         select(
-            func.coalesce(func.sum(case((Outcome.event == OutcomeEvent.UNSUBSCRIBED, 1),
-                                        else_=0)), 0),
+            # People, not clicks: rows from before 2026-12-28 hold one per click.
+            func.count(func.distinct(case((Outcome.event == OutcomeEvent.UNSUBSCRIBED,
+                                           Outcome.lead_id)))),
             func.coalesce(func.sum(case((Outcome.event == OutcomeEvent.CLICKED, 1),
                                         else_=0)), 0),
         )

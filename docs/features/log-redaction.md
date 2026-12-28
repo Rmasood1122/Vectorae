@@ -57,6 +57,18 @@ the search quadratic on a long run of letters.
 - The step never raises. On any surprise the value is passed through and the
   rendered line is cleaned again as text.
 
+## Two more things a database error prints
+
+Added 2026-12-28, after an error in production printed an unsubscribe token and
+a LinkedIn profile id. In the same two places:
+
+| In the text | Becomes |
+|---|---|
+| the values in `Key (profile)=(...) already exists.`, `Failing row contains (...).` and `[parameters: ...]` | `[value]`; the column names stay |
+| a sealed link token (`gAAAA...`), which lets whoever holds it unsubscribe that person | `[token]` |
+
+A value that is an email address keeps the more telling `[email]`.
+
 ## Decisions
 
 - **The stored row is unchanged.** `task_errors.error_message` and `.traceback`
@@ -70,8 +82,9 @@ the search quadratic on a long run of letters.
 
 ## What this does not cover
 
-- **Anything that is not an address:** phone numbers, people's names, company
-  names, subjects, message bodies, tokens, postal addresses. Those rely on the
+- **Anything else outside a database error:** phone numbers, people's names,
+  company names, subjects, message bodies, tokens that are not sealed link
+  tokens, postal addresses. Those rely on the
   call-site rule and `tests/test_no_mail_in_logs.py`.
 - **Output that does not go through a logger:** `print()`, an uncaught
   exception's traceback written by the interpreter, a `warnings` message.

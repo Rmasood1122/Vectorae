@@ -39,8 +39,8 @@ def run(db: Session, user: User, params: dict) -> AgentResult:
                            Message.status.in_([MessageStatus.SENT, MessageStatus.BOUNCED])))
         sent = db.execute(select(func.count()).select_from(sent_ids.subquery())).scalar_one()
 
-        def outcomes(*events):
-            return db.execute(select(func.count(Outcome.id)).where(
+        def outcomes(*events):          # people: one may click the link twice
+            return db.execute(select(func.count(func.distinct(Outcome.lead_id))).where(
                 Outcome.message_id.in_(sent_ids), Outcome.event.in_(events))).scalar_one()
 
         bounced = outcomes(OutcomeEvent.BOUNCED)

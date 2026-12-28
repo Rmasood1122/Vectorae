@@ -209,7 +209,10 @@ def classify(report: Mapping[str, Any], *, challenge_state: str, age_ms: int,
         odd.append("very_fast")
     if how != NO_SCRIPT:
         odd += _odd_signals(report, how)
-    verdict = events.AUTOMATION_SUSPECTED if odd else events.HUMAN
+    # A form reports nothing about who submitted it, so it is honoured and never
+    # counted as a person's.
+    sure = events.UNVERIFIED if how == NO_SCRIPT else events.HUMAN
+    verdict = events.AUTOMATION_SUSPECTED if odd else sure
     return verdict, [_HOW_REASON[how], *odd] if how in _HOW_REASON else odd
 
 

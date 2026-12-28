@@ -148,7 +148,10 @@ def outcome_snapshot(session: Session, strategy: Strategy,
         "opened": _count(OutcomeEvent.OPENED),
         "replied": _count(OutcomeEvent.REPLIED),
         "bounced": _count(OutcomeEvent.BOUNCED),
-        "unsubscribed": _count(OutcomeEvent.UNSUBSCRIBED),
+        "unsubscribed": session.execute(        # people, not clicks of their link
+            select(func.count(func.distinct(Outcome.lead_id))).where(
+                Outcome.lead_id.in_(lead_ids), Outcome.event == OutcomeEvent.UNSUBSCRIBED)
+        ).scalar_one(),
         "booked": _count(OutcomeEvent.BOOKED),
         "first_sent_at": first_sent.isoformat() if first_sent else None,
         "days_active": (now - first_sent).days if first_sent else 0,

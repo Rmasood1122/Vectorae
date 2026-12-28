@@ -189,7 +189,7 @@ def complaint_rate(db: Session, user_id, mailbox_ref: str, now: datetime,
         return None, "proxy"
 
     unsubscribes = db.execute(
-        select(func.count(Outcome.id))
+        select(func.count(func.distinct(Outcome.lead_id)))     # people, not clicks
         .join(Message, Message.id == Outcome.message_id)
         .where(Message.sender_ref == mailbox_ref,
                Outcome.event.in_([OutcomeEvent.UNSUBSCRIBED, OutcomeEvent.OPTED_OUT]),

@@ -78,11 +78,48 @@ _EMAIL_BYTES = re.compile(_EMAIL.encode("ascii"))
 _PLACEHOLDER_BYTES = EMAIL_PLACEHOLDER.encode("ascii")
 _MAX_DEPTH = 8
 
+# A database error quotes the row it refused, whatever the column holds (a
+# LinkedIn profile, a name, a phone number): PostgreSQL's
+#   DETAIL:  Key (profile)=(jane-doe) already exists.
+#   DETAIL:  Failing row contains (41, jane-doe, null).
+# and SQLAlchemy's own [parameters: ...] on an engine without hide_parameters.
+# The column names stay, because they say what went wrong. A value may hold
+# brackets, so each pattern runs to the LAST ending on the line. A line is
+# cleaned twice, so one that holds placeholders only is left alone.
+VALUE_PLACEHOLDER = "[value]"
+_REST = r"((?:(?!\\n)[^\n])*)"       # of the line, also when "\n" was already escaped
+_DB_VALUES = (
+    ("Key (", re.compile(
+        r"(Key \([^)\n]{1,200}\)=\()" + _REST
+        + r"(\) (?:already exists|is not present|is still referenced|conflicts with))")),
+    ("Failing row contains (", re.compile(r"(Failing row contains \()" + _REST + r"(\)\.)")),
+    ("[parameters: ", re.compile(r"(\[parameters: )" + _REST + r"(\])")),
+)
+#: What a cleaned value may still hold: placeholders and the marks around them.
+_CLEANED = re.compile(r"(?:\[(?:email|token|value)\]|[\s,'\"(){}:]|null)*", re.ASCII)
+
+
+def _hide_value(match: re.Match) -> str:
+    if _CLEANED.fullmatch(match.group(2)):
+        return match.group(0)
+    return f"{match.group(1)}{VALUE_PLACEHOLDER}{match.group(3)}"
+
+
+# A sealed link token (app/core/crypto.py) is the reader's right to act: anyone
+# who has it can unsubscribe that person. Fernet starts every one with "gAAAA".
+TOKEN_PLACEHOLDER = "[token]"
+_TOKEN = re.compile(r"gAAAA[\w-]{20,}(?:=|%3D){0,2}")
+
 
 def _redact_str(value: str) -> str:
-    if "@" not in value and "%40" not in value:
-        return value
-    return _EMAIL_STR.sub(EMAIL_PLACEHOLDER, value)
+    if "@" in value or "%40" in value:
+        value = _EMAIL_STR.sub(EMAIL_PLACEHOLDER, value)
+    if "gAAAA" in value:
+        value = _TOKEN.sub(TOKEN_PLACEHOLDER, value)
+    for sign, pattern in _DB_VALUES:
+        if sign in value:
+            value = pattern.sub(_hide_value, value)
+    return value
 
 
 def _redact(value: Any, depth: int) -> Any:
@@ -106,7 +143,8 @@ def _redact(value: Any, depth: int) -> Any:
 
 
 def redact(value: Any) -> Any:
-    """`value` with every email address replaced by `[email]`.
+    """`value` with every email address replaced by `[email]`, every link token
+    by `[token]` and every value a database error quotes by `[value]`.
 
     Text and bytes are cleaned; a dict, list or tuple is copied with its
     strings cleaned (keys too), eight levels deep; anything else -- None, a

@@ -35,11 +35,12 @@ def messages_of(mine):
             .where(Sequence.strategy_id.in_(mine)))
 
 
-def outcomes_of(mine, events, since=None):
-    """SELECT count(*) of outcome events for this strategy's leads. Joined
-    through Lead, not Outcome.strategy_id, which is a nullable denormalised
-    copy."""
-    q = (select(func.count()).select_from(Outcome)
+def outcomes_of(mine, events, since=None, *, people: bool = False):
+    """SELECT count(*) of outcome events for this strategy's leads, or with
+    `people` of the leads they are about. Joined through Lead, not
+    Outcome.strategy_id, which is a nullable denormalised copy."""
+    counted = func.count(func.distinct(Outcome.lead_id)) if people else func.count()
+    q = (select(counted).select_from(Outcome)
          .join(Lead, Lead.id == Outcome.lead_id)
          .where(Lead.strategy_id.in_(mine), Outcome.event.in_(events)))
     return q.where(Outcome.ts >= since) if since is not None else q

@@ -876,7 +876,10 @@ def campaign_overview(
     replied = _outcome_count(OutcomeEvent.REPLIED)
     bounced = _outcome_count(OutcomeEvent.BOUNCED)
     booked = _outcome_count(OutcomeEvent.BOOKED)
-    unsubscribed = _outcome_count(OutcomeEvent.UNSUBSCRIBED)
+    unsubscribed = db.execute(                  # people, not clicks of their link
+        select(func.count(func.distinct(Outcome.lead_id))).join(Lead, Lead.id == Outcome.lead_id)
+        .where(Lead.strategy_id == strategy_id, Outcome.event == OutcomeEvent.UNSUBSCRIBED)
+    ).scalar_one()
 
     now = datetime.now(timezone.utc)
     sends_today = cap_today = None

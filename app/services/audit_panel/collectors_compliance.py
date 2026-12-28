@@ -52,8 +52,8 @@ def collect(db: Session, strategy_id, owner_id, *, now: datetime,
         return int(db.execute(q).scalar_one() or 0)
 
     numbers: dict = {
-        "unsubscribes_in_window": count(outcomes_of(mine, UNSUBSCRIBE_EVENTS, since)),
-        "unsubscribes_total": count(outcomes_of(mine, UNSUBSCRIBE_EVENTS)),
+        "unsubscribes_in_window": count(outcomes_of(mine, UNSUBSCRIBE_EVENTS, since, people=True)),
+        "unsubscribes_total": count(outcomes_of(mine, UNSUBSCRIBE_EVENTS, people=True)),
         "suppressed_leads": count(
             select(func.count()).select_from(_suppressed_lead_ids(mine).subquery())),
         "queued_to_suppressed": count(messages_of(mine).where(

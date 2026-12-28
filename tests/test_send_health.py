@@ -243,10 +243,12 @@ def test_the_complaint_figure_is_a_named_proxy_not_a_complaint_feed(world):
     db = world["db"]
     _messages(db, world["seq"], world["lead"], 10)
     other = _strategy(db, world["owner"])
-    other_lead = _lead(db, other)
+    other_lead, second = _lead(db, other), _lead(db, world["strategy"])
     for lead, event_, ts in [
         (world["lead"], m.OutcomeEvent.UNSUBSCRIBED, IN_WEEK),
+        # Changed 2026-12-28: people are counted, not clicks of one link.
         (world["lead"], m.OutcomeEvent.UNSUBSCRIBED, IN_WEEK),
+        (second, m.OutcomeEvent.UNSUBSCRIBED, IN_WEEK),
         (world["lead"], m.OutcomeEvent.UNSUBSCRIBED, NOW - timedelta(days=8)),   # last week
         (world["lead"], m.OutcomeEvent.REPLIED, IN_WEEK),                        # not an opt-out
         (other_lead, m.OutcomeEvent.UNSUBSCRIBED, IN_WEEK),                      # other strategy
