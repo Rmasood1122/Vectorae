@@ -1,4 +1,4 @@
-"""Migration 0146 against the models, up, down and up again (SQLite)."""
+"""Migration 0148 against the models, up, down and up again (SQLite)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ def _module():
     from pathlib import Path
 
     path = (Path(__file__).resolve().parents[1]
-            / "alembic/versions/0146_spam_gate_reply_patterns.py")
-    spec = spec_from_file_location("m0146", path)
+            / "alembic/versions/0148_spam_gate_reply_patterns.py")
+    spec = spec_from_file_location("m0148", path)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

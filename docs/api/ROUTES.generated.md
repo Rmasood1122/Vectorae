@@ -44,6 +44,10 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | PUT | `/admin/integrations/{provider}` | admin | `app.api.admin_integrations` | `set_system_integration` |
 | POST | `/admin/playbook/recompute` | admin | `app.api.admin` | `recompute_playbook` |
 | GET | `/admin/playbook/scores` | admin | `app.api.admin` | `list_playbook_scores` |
+| GET | `/admin/product-updates` | admin | `app.api.product_updates` | `list_product_updates` |
+| POST | `/admin/product-updates` | admin | `app.api.product_updates` | `create_product_update` |
+| DELETE | `/admin/product-updates/{update_id}` | admin | `app.api.product_updates` | `delete_product_update` |
+| POST | `/admin/product-updates/{update_id}/publish` | admin | `app.api.product_updates` | `publish_product_update` |
 | GET | `/admin/quickstart/timing` | admin | `app.api.quickstart` | `quickstart_timing` |
 | POST | `/admin/rate-limits/reset/{user_id}` | admin | `app.api.admin` | `reset_rate_limits` |
 | GET | `/admin/rate-limits/{user_id}` | admin | `app.api.admin` | `get_rate_limits` |
@@ -403,6 +407,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/linkedin-tasks/{task_id}/complete` | user | `app.api.linkedin_tasks` | `complete_task` |
 | POST | `/linkedin-tasks/{task_id}/open` | user | `app.api.linkedin_tasks` | `open_task` |
 | GET | `/local-business/types` | user | `app.api.local_business` | `list_types` |
+| GET | `/mailbox-plan` | user | `app.api.mailbox_plan` | `get_mailbox_plan` |
+| PUT | `/mailbox-plan` | user | `app.api.mailbox_plan` | `save_mailbox_plan` |
+| GET | `/mailbox-plan/quote` | user | `app.api.mailbox_plan` | `quote_mailbox_plan` |
 | DELETE | `/me` | user | `app.api.account_data` | `delete_my_account` |
 | GET | `/me/api-keys` | user | `app.api.api_keys` | `list_keys` |
 | POST | `/me/api-keys` | user | `app.api.api_keys` | `create_key` |
@@ -414,6 +421,7 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/me/theme` | user | `app.api.auth` | `get_theme` |
 | PUT | `/me/theme` | user | `app.api.auth` | `put_theme` |
 | POST | `/me/theme/background` | user | `app.api.auth` | `upload_background` |
+| PUT | `/me/theme/template` | user | `app.api.auth` | `put_ui_template` |
 | DELETE | `/me/voice-clone` | user | `app.api.voice_twin` | `revoke` |
 | GET | `/me/voice-clone` | user | `app.api.voice_twin` | `get_voice_clone` |
 | POST | `/me/voice-clone/consent` | user | `app.api.voice_twin` | `consent` |
@@ -486,6 +494,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/practice/sessions/{session_id}` | user | `app.api.practice` | `get_session` |
 | POST | `/practice/sessions/{session_id}/finish` | user | `app.api.practice` | `finish_session` |
 | POST | `/practice/sessions/{session_id}/reply` | user | `app.api.practice` | `post_reply` |
+| GET | `/product-mail/unsubscribe/{token}` | token | `app.api.product_updates` | `show_product_mail_opt_out` |
+| POST | `/product-mail/unsubscribe/{token}` | token | `app.api.product_updates` | `product_mail_opt_out` |
 | POST | `/products` | user | `app.api.products` | `create_product` |
 | GET | `/products/{product_id}` | user | `app.api.products` | `get_product` |
 | PUT | `/products/{product_id}/local-business` | user | `app.api.products` | `set_business_type` |

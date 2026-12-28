@@ -123,4 +123,5 @@ scripts/gate/install_hooks.sh    # pre-push runs the quick gate
 scripts/gate/quick_gate.sh       # before every push
 scripts/gate/full_gate.sh        # before marking a PR ready
 scripts/gate/safe_merge.sh <PR>  # the only way to merge
+scripts/gate/local_ci.sh         # only if GitHub cannot start jobs; then safe_merge.sh <PR> --local-ci
 ```

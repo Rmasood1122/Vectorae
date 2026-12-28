@@ -3,16 +3,16 @@
 Every new column is nullable and NULL on every existing row ("never checked").
 Specs: docs/features/spam-gate.md, docs/features/reply-patterns.md.
 
-Revision ID: 0146_spam_gate_reply_patterns
-Revises: 0145_growth_cold_callers
+Revision ID: 0148_spam_gate_reply_patterns
+Revises: 0147_product_updates
 Create Date: 2026-12-24
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0146_spam_gate_reply_patterns"
-down_revision = "0145_growth_cold_callers"
+revision = "0148_spam_gate_reply_patterns"
+down_revision = "0147_product_updates"
 branch_labels = None
 depends_on = None
 

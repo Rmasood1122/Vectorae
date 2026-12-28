@@ -15,7 +15,10 @@ from app.db import models as m
 from app.services import generated_copy_guard as guard
 from app.services import sequence_admin
 
-NOW = datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)
+# Far in the future on purpose: the route tests below reach release_copy_holds
+# with the real clock, and it only moves messages due LATER than that. With a
+# near date LATER fell into the past the next day and one of them failed (M-69).
+NOW = datetime(2099, 12, 22, 15, 0, tzinfo=timezone.utc)
 LATER = NOW + timedelta(hours=20)
 MISMATCH = guard.SENDER_MATCH_ERROR_PREFIX + "signed with another name"
 

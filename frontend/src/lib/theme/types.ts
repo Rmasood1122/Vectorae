@@ -11,6 +11,9 @@ export interface Theme {
   radius_px: number; // 0..24
   density: "comfortable" | "compact";
   contrast_warnings: string[];
+  /** Saved by PUT /me/theme/template, returned with the theme, ignored by
+   *  PUT /me/theme. Read it through lib/uiTemplate.ts. */
+  ui_template?: string;
 }
 
 export const DEFAULT_THEME: Theme = {

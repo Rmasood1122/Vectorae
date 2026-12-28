@@ -42,7 +42,7 @@ SPF/DKIM and the sender's standing are separate checks that already run before t
 
 Stored on `messages`: `spam_tagged` (the first check tagged it), `spam_verdict`
 (`clean` / `fixed` / `tagged`), `spam_score`, `spam_reasons_json` (codes only),
-`spam_checked_at`. NULL on mail sent before this. Migration `0146_spam_gate_reply_patterns`.
+`spam_checked_at`. NULL on mail sent before this. Migration `0148_spam_gate_reply_patterns`.
 
 Switch: `spam_gate_enabled` in /admin/settings, **on by default**.
 
