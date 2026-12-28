@@ -46,6 +46,10 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
 
 - A plain stop ("stop", "unsubscribe", "remove me") is an unsubscribe whatever
   the model says and whoever writes, `postmaster@` and `no-reply@` included.
+- "STOP" in the subject of an empty email is one too, and so are the common
+  German, French and Spanish requests. After "Re:" the subject is ours, so there
+  it has to be the stop word alone. A footer ("Wenn Sie keine E-Mails mehr
+  erhalten möchten ...") is not a request.
 - The status counts only when the email IS a notice. A person who attaches,
   forwards or pastes one has written their own email, and their words count.
 - An ordinary sender is never judged by bounce wording before the model was
@@ -64,6 +68,9 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
 - Messages are handled one at a time, oldest first on IMAP and Microsoft, and
   the cursor is saved after each. It never passes a message that failed; the ones
   behind it are still handled in the same poll.
+- On Microsoft, messages that cannot be opened do not end the poll. Only when
+  nothing at all could be opened (three or more) is the mailbox reported as
+  unreadable, and then those messages are not counted as failed.
 - Microsoft folders are read page by page. The four folders share one cursor, so
   it stops at the folder that was read least far, and stays five minutes behind
   the clock because Graph can list a message late.

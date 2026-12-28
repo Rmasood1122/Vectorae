@@ -319,6 +319,42 @@ class TestABusyMicrosoftInbox:
         assert self._poll(db_session, readable, graph) == 1
         assert sorted(r.body.strip() for r in _replies(db_session)) == ["note 0", "note 1", "note 2"]
 
+    def _five(self, lead):
+        """Three emails, then a request to stop, then one more."""
+        ids = ["g0", "g1", "g2", "stop", "g4"]
+        items = [_item(g, sender=lead.email, received=NOW - timedelta(hours=9 - i))
+                 for i, g in enumerate(ids)]
+        return items, {g: _reply_mime(g, lead.email, body="Please stop emailing me."
+                                      if g == "stop" else f"note {g}") for g in ids}
+
+    def test_three_unreadable_emails_do_not_hide_a_stop_request(
+            self, db_session, readable, emailed_lead, model):
+        """Review of release 2A, item 4: the third one in a row ended the poll."""
+        items, mime = self._five(emailed_lead)
+        graph = PagedGraph(items, mime,
+                           mime_errors={g: _err(500) for g in ("g0", "g1", "g2")})
+        self._poll(db_session, readable, graph)
+        assert is_suppressed(db_session, email=emailed_lead.email)
+        assert readable.read_last_error is None
+        assert readable.last_read_at is None or readable.last_read_at <= NOW - timedelta(hours=9), \
+            "and the three are read again"
+
+    def test_when_nothing_can_be_opened_the_mailbox_is_unreadable_and_no_email_is_given_up(
+            self, db_session, readable, emailed_lead, model, monkeypatch):
+        from app.services import mailbox_unreadable
+
+        given_up = []
+        monkeypatch.setattr(mailbox_unreadable, "give_up",
+                            lambda *a: given_up.append(a) or False)
+        items, mime = self._five(emailed_lead)
+        graph = PagedGraph(items, mime, mime_errors={g: _err(500) for g in mime})
+        self._poll(db_session, readable, graph)
+        assert readable.read_last_error == ms365_inbox.ERROR_GRAPH
+        assert given_up == [], "an outage of a day would otherwise pass all of them"
+        graph.mime_errors.clear()
+        self._poll(db_session, readable, graph)
+        assert is_suppressed(db_session, email=emailed_lead.email)
+
     def test_mail_that_shows_up_late_in_the_listing_is_still_read(
             self, db_session, readable, emailed_lead, model):
         """Graph can list a message seconds after a newer one."""
@@ -717,6 +753,83 @@ class TestARealOptOutIsNeverLost:
         model.answer = answer
         assert reply_classification.classify_reply(
             sender, "Re: Quick question", words + QUOTED_NOTICE) == "unsubscribe_request"
+
+    @pytest.mark.parametrize("body", [
+        "", "  \n", "Sent from my iPhone", f"{FOOTER}",
+        "On Mon, 3 Aug 2026 at 10:00, Sales <s@example.com> wrote:\n> Quick question"])
+    @pytest.mark.parametrize("subject", [
+        "STOP", "stop.", "Re: STOP", "Unsubscribe", "Remove me", "Please stop emailing me",
+        "Abmelden", "AW: Stopp", "Désabonnement", "BAJA"])
+    def test_a_stop_in_the_subject_of_an_empty_email(self, model, subject, body):
+        """Review of release 2A, item 5. The model is not asked."""
+        assert reply_classification.classify_reply(LEAD, subject, body) == "unsubscribe_request"
+        assert model.calls == 0
+
+    @pytest.mark.parametrize("subject,body", [
+        ("Re: Stop losing leads", ""), ("Re: Unsubscribe rates in your market", ""),
+        ("Stop by our office", ""), ("Re: Quick question", ""),
+        ("Re: Quick question", "Sent from my iPhone"), ("Stop", "Yes, let us talk on Friday.")])
+    def test_an_ordinary_subject_is_not_one(self, model, subject, body):
+        model.answer = "question"
+        assert reply_classification.classify_reply(LEAD, subject, body) == "question"
+
+    @pytest.mark.parametrize("words", [
+        "Bitte keine E-Mails mehr.", "Bitte senden Sie mir keine weiteren Nachrichten.",
+        "Schreiben Sie mir nicht mehr", "Kontaktieren Sie uns bitte nicht mehr.",
+        "Bitte nehmen Sie mich aus dem Verteiler", "Löschen Sie meine Daten.",
+        "Keine E-Mails mehr!", "Keine weiteren Emails bitte",
+        "Ich möchte keine E-Mails mehr erhalten", "Ich möchte mich abmelden", "Abmelden",
+        "Ne me contactez plus.", "Merci de ne plus m’écrire", "Désabonnez-moi",
+        "Je ne souhaite plus recevoir vos emails", "Arrêtez de m'envoyer des mails",
+        "Merci de me désinscrire", "Veuillez nous retirer de votre liste", "Stop aux emails svp",
+        "Veuillez supprimer mes données", "Retirez-moi de votre liste",
+        "No me escriban más", "Por favor, no me envíen más correos",
+        "Denme de baja", "Quiero darme de baja", "Dejen de escribirme",
+        "No más correos, por favor", "No quiero recibir más correos",
+        "Elimínenme de su lista", "Baja",
+    ])
+    @pytest.mark.parametrize("answer", ["not_interested", RuntimeError("model down")])
+    def test_a_stop_in_german_french_or_spanish(self, model, words, answer):
+        model.answer = answer
+        assert reply_classification.classify_reply(
+            LEAD, "Re: Quick question", f"Hallo,\n{words}\nM. Example") == "unsubscribe_request"
+
+    @pytest.mark.parametrize("words", [
+        # a newsletter or company footer
+        "Wenn Sie keine E-Mails mehr erhalten möchten, klicken Sie hier.",
+        "Bitte klicken Sie hier, falls Sie keine weiteren E-Mails wünschen.",
+        "Hier können Sie sich vom Newsletter abmelden.",
+        "Si vous ne souhaitez plus recevoir nos emails, cliquez ici.",
+        "Pour vous désabonner, cliquez ici.",
+        "Si no desea recibir más correos, puede darse de baja aquí.",
+        # ordinary answers
+        "Hören Sie auf uns, das klappt.", "Tragen Sie mich bitte für Freitag ein.",
+        "Je veux plus de détails.", "Merci de ne pas nous envoyer de pièces jointes.",
+        "Wir haben keine E-Mails mehr von Ihnen erhalten.", "Löschen Sie bitte den Termin.",
+        "No me llamen antes de las 9.", "No me envíe el contrato todavía.",
+        "La tarifa más baja, por favor.",
+        "Ich möchte mehr erfahren.", "Le bus s'arrête ici.",
+    ])
+    def test_ordinary_german_french_or_spanish_is_not_one(self, model, words):
+        model.answer = "question"
+        assert reply_classification.classify_reply(LEAD, "Re: Quick question", words) == "question"
+
+    @pytest.mark.parametrize("header", [
+        "Von: Sales <s@example.com>\nGesendet: Montag, 3. August 2026 10:00\nAn: L\nBetreff: Hi",
+        "De : Sales <s@example.com>\nEnvoyé : lundi 3 août 2026 10:00\nÀ : L\nObjet : Hi",
+        "De: Sales <s@example.com>\nEnviado: lunes, 3 de agosto de 2026\nPara: L\nAsunto: Hi",
+        "El lun, 3 ago 2026 a las 10:00, Sales (<s@example.com>) escribió:"])
+    def test_the_email_they_quote_is_not_their_words(self, model, header):
+        model.answer = "interested"
+        body = f"Ja, gern!\n\n{header}\n\nReply no more emails and I will stop.\nAbmelden\n"
+        assert reply_classification.classify_reply(LEAD, "AW: Hi", body) == "interested"
+
+    def test_a_foreign_bounce_notice_that_quotes_a_footer_stays_a_bounce(self, model):
+        model.answer = "bounce"
+        body = ("Ihre Nachricht konnte nicht zugestellt werden.\n\nQuick question\n"
+                "Bitte keine E-Mails mehr? Einfach antworten.\nAbmelden\n")
+        assert reply_classification.classify_reply(
+            "postmaster@example.com", "Nachricht unzustellbar", body) == "bounce"
 
     @pytest.mark.parametrize("words", STOPS)
     @pytest.mark.parametrize("sender", [LEAD, "postmaster@co0.com"])

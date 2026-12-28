@@ -3639,7 +3639,7 @@ def _hold_other_country(session: Session, strategy: Strategy, lead: Lead, messag
     message_id = message.id
     try:
         other = domain_lookup.other_country(
-            lead, domain_lookup.countries_for_lead(session, lead))
+            lead, domain_lookup.countries_for_lead(session, lead), email_only=True)
     except Exception:
         logger.exception("country check failed for message %s -- deferred", message_id)
         session.rollback()
@@ -3739,8 +3739,10 @@ def _steps_given_up(session: Session, enrollment: SequenceEnrollment) -> set[int
     return {step_no for step_no, weight in failed.items() if weight >= 2}
 
 
-#: Start of SmtpChannel's text for an address the server would not take.
-RECIPIENT_REFUSED = "recipient refused"
+#: Start of SmtpChannel's text for an address the server would not take, with
+#: the code it gave. A row without a code was stored before the reason was, and
+#: may have been our own quota, so it counts as one ordinary failure.
+RECIPIENT_REFUSED = "recipient refused: "
 
 
 def _give_up_transaction(session: Session) -> None:

@@ -210,6 +210,33 @@ def _code_countries(code: str) -> set[str]:
     return {c for c in (region, (countries.normalize_country(code) or "").lower()) if c}
 
 
+#: "United States / Canada", "US and Canada". Not the state in "Portland OR 97201".
+_BETWEEN_PLACES = re.compile(r"\s*[/&;]\s*|\s+(?:and|or)\s+(?!\d)")
+#: A part of the world, not the country "America".
+_WIDER_THAN_A_COUNTRY = re.compile(r"\b(?:north|south|latin|central) america\b")
+
+
+def _places(entry: object) -> list[str]:
+    """The places one entry names. A country with an "and" in its own name
+    stays whole ("Trinidad and Tobago"), and a comma separates only when a
+    country stands on each side of it: "US, Canada", not "Paris, Texas"."""
+    from app.services import business_dataset  # noqa: PLC0415
+
+    by_name = _countries_by_name()
+    text = _fold(entry).replace(" & ", " and ")
+    for name in (*by_name, *_regions_outside_us()):
+        if " and " in name:
+            text = text.replace(name, name.replace(" and ", "\0"))
+    places = []
+    for piece in _BETWEEN_PLACES.split(text):
+        piece = piece.replace("\0", " and ")
+        parts = [part.strip() for part in piece.split(",") if part.strip()]
+        listed = all(part in by_name and part not in business_dataset._US_STATES
+                     for part in parts)
+        places += parts if listed else [piece]
+    return places
+
+
 def _place_countries(entry: object) -> set[str]:
     """The countries one place a person typed can be in; empty when it names
     none ("Houston").
@@ -221,6 +248,8 @@ def _place_countries(entry: object) -> set[str]:
     """
     from app.services import business_dataset, countries  # noqa: PLC0415
 
+    if _WIDER_THAN_A_COUNTRY.search(_fold(entry)):
+        return set()
     by_name, states = _countries_by_name(), business_dataset._US_STATES
     parts = [p for p in (re.sub(r"[\d\s-]+$", "", _fold(part))
                          for part in str(entry).split(",")) if p]
@@ -257,7 +286,8 @@ def strategy_countries(icp: dict | None) -> set[str]:
     list of cities alone declares no country, so nothing is refused for it
     (M-57).
     """
-    places = [_place_countries(entry) for entry in (icp or {}).get("locations") or []]
+    places = [_place_countries(place) for entry in (icp or {}).get("locations") or []
+              for place in _places(entry)]
     certain = {code for place in places if len(place) == 1 for code in place}
     found = set(certain)
     for place in places:
@@ -335,17 +365,19 @@ class OtherCountry:
                 "so it is probably another company. Remove the lead if it is")
 
 
-def other_country(lead: Lead, allowed: set[str] | None) -> OtherCountry | None:
+def other_country(lead: Lead, allowed: set[str] | None, *,
+                  email_only: bool = False) -> OtherCountry | None:
     """The lead's email domain, or the company domain on file, when it is on
-    another country's suffix; None when there is nothing against it.
+    another country's suffix; None when there is nothing against it. A send
+    asks about the email only: that is the address that is written to.
 
     The same rule that decides which domain a lead may be GIVEN
     (geography_allows), read for the address it already has: an address found
     before that rule, imported or typed in never went through it.
     """
     country = lead_country(lead)
-    for domain in ((lead.email or "").rpartition("@")[2],
-                   str((lead.enrichment_json or {}).get("company_domain") or "")):
+    company = "" if email_only else (lead.enrichment_json or {}).get("company_domain")
+    for domain in ((lead.email or "").rpartition("@")[2], str(company or "")):
         if domain and not geography_allows(lead, domain, allowed)[0]:
             return OtherCountry(
                 domain.strip().lower(), from_strategy=country is None,

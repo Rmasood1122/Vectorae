@@ -225,17 +225,28 @@ class TestRefusedRecipient:
         (550, b"5.1.1 user unknown", "5.1.1"),
         (550, b"5.2.1 mailbox disabled", "5.2.1"),
         (550, b"no such user here", "550"),
-        (550, b"5.7.1 relay access denied", None),
-        (550, b"5.7.708 poor reputation", None),
         (552, b"5.2.2 mailbox full", None),
-        (550, b"rejected, your address is on a blocklist", None),
-        (554, b"5.1.8 bad sender address", None),
+        (552, b"5.2.2 user is over quota", None),
     ])
     def test_only_an_answer_about_the_address_makes_it_a_dead_address(
             self, db_session, verified_strategy, code, text, dead):
         result = _smtp_answer(db_session, verified_strategy, _refusal(code, text))
         assert result.permanent_failure and (result.raw or {}).get("dead_address") == dead
         assert result.error.startswith("recipient refused: ") and "@" not in result.error
+
+    @pytest.mark.parametrize("code,text", [
+        (550, b"5.7.1 sending quota exceeded"), (550, b"5.7.708 poor reputation"),
+        (554, b"5.7.0 policy violation"), (550, b"5.7.1 relay access denied"),
+        (550, b"5.4.5 daily sending limit exceeded"), (554, b"5.1.8 bad sender address"),
+        (550, b"sending quota exceeded"), (550, b"rejected, your address is on a blocklist"),
+    ])
+    def test_a_refusal_because_of_our_own_mailbox_is_tried_again(
+            self, db_session, verified_strategy, code, text):
+        """It says nothing about the person, so it must not end their sequence
+        (review of release 2A, item 1)."""
+        result = _smtp_answer(db_session, verified_strategy, _refusal(code, text))
+        assert not result.permanent_failure and "dead_address" not in (result.raw or {})
+        assert result.error.startswith("mailbox refused by its own server: ")
 
     def test_a_temporary_answer_is_tried_again(self, db_session, verified_strategy):
         result = _smtp_answer(db_session, verified_strategy, _refusal(450, b"4.2.1 greylisted"))
@@ -267,7 +278,7 @@ class TestRefusedRecipient:
         return (str(enrollment.id), 2) in due, enrollment
 
     @pytest.mark.parametrize("error,copies", [
-        ("recipient refused: 550 5.7.1", 1), ("recipient refused", 1),
+        ("recipient refused: 552 5.2.2", 1),
         ("the SMTP server did not confirm this send", 1), ("[400] bad request", 2)])
     def test_a_step_that_failed_for_good_is_not_written_again(
             self, db_session, enrolled, monkeypatch, error, copies):
@@ -276,10 +287,84 @@ class TestRefusedRecipient:
         assert tasks.send_followup_impl(db_session, enrollment.id, 2,
                                         now=NOW) == "skipped_failed_for_good"
 
-    def test_one_other_failure_is_still_recovered(self, db_session, enrolled, monkeypatch):
-        again, _enrollment_row = self._follow_up_due(db_session, enrolled, monkeypatch,
-                                                     "[400] bad request")
+    @pytest.mark.parametrize("error", [
+        "[400] bad request",
+        "recipient refused",      # stored before the reason was: it may have been our quota
+    ])
+    def test_one_other_failure_is_still_recovered(self, db_session, enrolled, monkeypatch, error):
+        again, _enrollment_row = self._follow_up_due(db_session, enrolled, monkeypatch, error)
         assert again
+
+
+class TestOurMailboxIsRefused:
+    """Review of release 2A, item 1: "sending quota exceeded" ended the sequence
+    of everybody it was answered for, and nothing listed them."""
+
+    @pytest.fixture()
+    def quota(self, monkeypatch):
+        """Every mailbox named in `full` answers RCPT TO with a quota refusal."""
+        from tests.test_unsubscribe_gate import Smtp
+
+        server = Smtp(monkeypatch)
+        server.full, take = set(), server.send_message
+
+        def send_message(message):
+            if any(address in str(message["From"]) for address in server.full):
+                raise smtplib.SMTPRecipientsRefused(
+                    {str(message["To"]): (550, b"5.7.1 sending quota exceeded")})
+            take(message)
+
+        server.send_message = send_message
+        return server
+
+    def _follow_ups(self, db, sequence):
+        """Three people whose second email is due now."""
+        rows = _queue(db, sequence)
+        for row in rows:
+            row.status, row.sent_at = m.MessageStatus.SENT, NOW - timedelta(days=9)
+        db.commit()
+        return [engine.schedule_next_step(db, row, now=NOW - timedelta(days=5)) for row in rows]
+
+    def test_the_next_emails_take_another_mailbox_and_nobody_is_lost(
+            self, db_session, fake_claude, enrolled, verified_strategy, quota):
+        from tests.test_sender_account_priority import _smtp
+
+        full = _smtp(db_session, verified_strategy, "full")
+        _smtp(db_session, verified_strategy, "healthy")
+        quota.full = {full.email_address}
+        for row in self._follow_ups(db_session, enrolled):
+            row.scheduled_at = NOW
+        db_session.commit()
+        waiting = [row for row in _queue(db_session, enrolled) if row.step_no == 2]
+        assert len(waiting) == 3
+        first, *others = waiting
+        assert _go(db_session, first, None) == "failed_transient"
+        assert first.sender_ref == f"smtp:{full.id}" and _why(first) == "send_retry"
+        assert [_go(db_session, row, None) for row in others] == ["sent", "sent"], \
+            "the refused mailbox is not picked for the next emails"
+        assert _go(db_session, first, None, now=_due(first)) == "sent"
+        assert all(_enrollment(db_session, row).status is m.EnrollmentStatus.ACTIVE
+                   for row in waiting)
+
+    def test_when_no_mailbox_can_send_it_is_held_and_listed(
+            self, db_session, fake_claude, enrolled, verified_strategy, quota):
+        from app.services import interrupted_sends
+        from tests.test_sender_account_priority import _smtp
+
+        full = _smtp(db_session, verified_strategy, "full")
+        quota.full = {full.email_address}
+        message, now = _queue(db_session, enrolled)[0], NOW
+        for _ in range(interrupted_sends.TRIES):
+            assert _go(db_session, message, None, now=now) == "failed_transient"
+            now = _due(message)
+        assert _why(message) == "send_gave_up"
+        (row,) = interrupted_sends.list_interrupted(db_session, full.user_id, now=now)
+        assert (row["message_id"], row["state"]) == (str(message.id), "retries_used_up")
+        assert db_session.get(m.Lead, message.lead_id).status is not m.LeadStatus.DROPPED
+
+        quota.full = set()
+        interrupted_sends.send_again(db_session, full.user_id, message.id, now=now)
+        assert _go(db_session, message, None, now=now) == "sent"
 
 
 class TestAddressThatBounced:
