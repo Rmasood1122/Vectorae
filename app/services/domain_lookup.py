@@ -35,8 +35,11 @@ behaves exactly as before.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
+import unicodedata
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -101,31 +104,81 @@ _GENERIC_CCTLDS = frozenset({"io", "ai", "co", "me", "tv", "fm", "ly", "sh", "gg
 #: British lead a British domain.
 _CCTLD_FOR = {"gb": "uk"}
 
-#: Country names a source may write instead of a code (business_dataset keeps
-#: its own copy for normalisation; this one answers "is this the US").
-_US_WORDS = frozenset({"us", "usa", "united states", "united states of america"})
+#: Every member of the EU and the EEA uses `.eu` as its own suffix.
+_EU_SUFFIX = "eu"
+
+#: Country names people and registries write that ISO's English list spells
+#: differently. Read after dots are removed ("U.S.A." -> "usa").
+_COUNTRY_ALIASES = {
+    "us": "us", "usa": "us", "united states of america": "us", "america": "us",
+    "uk": "gb", "great britain": "gb", "britain": "gb", "england": "gb",
+    "scotland": "gb", "wales": "gb", "northern ireland": "gb",
+    "uae": "ae", "czech republic": "cz", "holland": "nl", "the netherlands": "nl",
+    "republic of ireland": "ie", "deutschland": "de", "espana": "es", "brasil": "br",
+    "ivory coast": "ci",
+}
+
+#: State codes that are also words ("Cities in Ohio"): a state only at the end of a place.
+_WORD_CODES = frozenset({"al", "de", "hi", "id", "in", "la", "ma", "me", "oh", "ok", "or", "pa"})
+
+
+def _fold(text: object) -> str:
+    """Lower case, no accents, no dots, single spaces: "U.S.A." -> "usa",
+    "Montréal" -> "montreal"."""
+    plain = unicodedata.normalize("NFKD", str(text or ""))
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", plain.lower().replace(".", "")).strip()
+
+
+@functools.lru_cache(maxsize=1)
+def _countries_by_name() -> dict[str, str]:
+    from app.services import countries  # noqa: PLC0415
+
+    return {**{_fold(name): code.lower() for code, name in countries.COUNTRIES.items()},
+            **_COUNTRY_ALIASES}
+
+
+@functools.lru_cache(maxsize=1)
+def _regions_outside_us() -> dict[str, str]:
+    """Canadian provinces and Australian states, name and code -> country. A
+    code both countries use ("nt") names neither, and "Victoria" is as often
+    a city."""
+    from app.services import lead_timezone  # noqa: PLC0415
+
+    found: dict[str, str] = {}
+    for table, country in ((lead_timezone._CA_PROVINCES, "ca"),
+                           (lead_timezone._AU_STATES, "au")):
+        for names in table:
+            for name in names:
+                found[_fold(name)] = "" if _fold(name) in found else country
+    return {name: country for name, country in found.items() if country and name != "victoria"}
+
+
+def _region_country(text: str) -> str | None:
+    """The country a state or province belongs to, by its code or full name."""
+    from app.services import business_dataset  # noqa: PLC0415
+
+    if text in business_dataset._STATE_CODES or text in business_dataset._US_STATES:
+        return "us"
+    return _regions_outside_us().get(text)
 
 
 def lead_country(lead: Lead) -> str | None:
     """The lead's country as a lower-case two-letter code, or None.
 
-    Read from the record's own stored source row: an explicit country first,
-    then a recognised US state code, which is the only place most registry
-    rows carry geography at all. None means UNPLACEABLE, not "probably local".
+    Read from the record's own stored source row: an explicit country first
+    (a code or a name), then a state or province, which is the only place most
+    registry rows carry geography at all. None means UNPLACEABLE, not
+    "probably local".
     """
-    from app.services import business_dataset  # noqa: PLC0415
-
     raw = (lead.enrichment_json or {}).get("raw")
     raw = raw if isinstance(raw, dict) else {}
-    country = str(raw.get("country") or "").strip().lower()
+    country = _fold(raw.get("country"))
     if country:
-        if country in _US_WORDS:
-            return "us"
-        return country[:2] if len(country) == 2 else None
-    state = str(raw.get("state") or "").strip().lower()
-    if state and state in business_dataset._STATE_CODES:
-        return "us"
-    return None
+        # An unlisted two-letter code is kept as it is, as before.
+        return _countries_by_name().get(country) or (country if len(country) == 2 else None)
+    state = _fold(raw.get("state"))
+    return _region_country(state) if state else None
 
 
 def _suffix_country(domain: str | None) -> str | None:
@@ -143,34 +196,73 @@ def _suffix_country(domain: str | None) -> str | None:
     return None
 
 
+def _code_countries(code: str) -> set[str]:
+    """What a short code at the end of a place can mean. "TX" is the US and
+    "QC" is Canada. A US state code means the state even where a country has
+    the same one ("Chicago, IL"), because that is how US places are written;
+    "DE" is the exception, as German cities are written "Hamburg, DE". "NL"
+    and "SK" are a Canadian province or a European country."""
+    from app.services import countries  # noqa: PLC0415
+
+    region = _region_country(code)
+    if region == "us" and code != "de":
+        return {"us"}
+    return {c for c in (region, (countries.normalize_country(code) or "").lower()) if c}
+
+
+def _place_countries(entry: object) -> set[str]:
+    """The countries one place a person typed can be in; empty when it names
+    none ("Houston").
+
+    Read from the end, because that is where a country or a state stands:
+    "Paris, Texas" is in the US and "Hamburg, Germany" is not. More than one
+    answer means the text does not say which; `strategy_countries` settles
+    those from the rest of the list.
+    """
+    from app.services import business_dataset, countries  # noqa: PLC0415
+
+    by_name, states = _countries_by_name(), business_dataset._US_STATES
+    parts = [p for p in (re.sub(r"[\d\s-]+$", "", _fold(part))
+                         for part in str(entry).split(",")) if p]
+    for part in reversed(parts):
+        if part in states and len(parts) > 1:                   # "Atlanta, Georgia"
+            return {"us"}
+        if part in by_name:                                     # "Georgia" alone is both
+            return {by_name[part], "us"} if part in states else {by_name[part]}
+        words = re.findall(r"[a-z]+", part)
+        if len(parts) == 1 and len(words) == 1 and countries.normalize_country(part):
+            return {part}                                       # the whole entry is a code
+        if words and len(words[-1]) <= 3 and _code_countries(words[-1]):
+            return _code_countries(words[-1])
+        spans = [" ".join(words[i:j]) for i in range(len(words))
+                 for j in range(i + 1, len(words) + 1)]
+        if any(span in states for span in spans):               # "New York City"
+            return {"us"}
+        for span in spans:                                      # "Paris France"
+            if span in by_name and (part.endswith(span) or " " in span):
+                return {by_name[span]}
+            if len(span) > 3 and span in _regions_outside_us():  # "Greater Ontario"
+                return {_regions_outside_us()[span]}
+        if any(w in business_dataset._STATE_CODES - _WORD_CODES for w in words):
+            return {"us"}                                       # "TX metro area"
+    return set()
+
+
 def strategy_countries(icp: dict | None) -> set[str]:
     """The countries a strategy's ICP declares, as lower-case codes.
 
     Read from `locations`, which is free text a person typed ("Dallas TX",
-    "Houston", "United Kingdom"), so a US state name or code anywhere in an
-    entry means the US. A strategy that spans countries yields all of them:
-    inheriting only the first would refuse the others' own domains.
+    "Montréal, QC", "U.S."). A strategy that spans countries yields all of
+    them: inheriting only the first would refuse the others' own domains. A
+    list of cities alone declares no country, so nothing is refused for it
+    (M-57).
     """
-    from app.services import business_dataset, countries  # noqa: PLC0415
-
-    found: set[str] = set()
-    by_name = {name.lower(): code.lower() for code, name in countries.COUNTRIES.items()}
-    for entry in (icp or {}).get("locations") or []:
-        text = re.sub(r"\s+", " ", str(entry)).strip().lower()
-        if not text:
-            continue
-        if text in by_name:
-            found.add(by_name[text])
-            continue
-        code = countries.normalize_country(text)
-        if code:
-            found.add(code.lower())
-            continue
-        words = re.findall(r"[a-z]+", text)
-        if any(w in business_dataset._STATE_CODES for w in words) or \
-                any(" ".join(words[i:j]) in business_dataset._US_STATES
-                    for i in range(len(words)) for j in range(i + 1, len(words) + 1)):
-            found.add("us")
+    places = [_place_countries(entry) for entry in (icp or {}).get("locations") or []]
+    certain = {code for place in places if len(place) == 1 for code in place}
+    found = set(certain)
+    for place in places:
+        if len(place) > 1:
+            found |= (place & certain) or place
     return found
 
 
@@ -203,15 +295,76 @@ def geography_allows(lead: Lead, domain: str | None,
     if suffix is None:
         return True, None
     country = lead_country(lead)
-    if country is not None:
-        if suffix != _CCTLD_FOR.get(country, country):
-            return False, "geography_mismatch"
-        return True, None
-    if allowed:
-        if suffix not in {_CCTLD_FOR.get(c, c) for c in allowed}:
-            return False, "geography_mismatch"
-        return True, None
+    known = {country} if country is not None else set(allowed or ())
+    if known and suffix not in _own_suffixes(known):
+        return False, "geography_mismatch"
     return True, None
+
+
+def _own_suffixes(known: set[str]) -> set[str]:
+    """The domain suffixes of these countries. `.eu` belongs to every EU and
+    EEA country, so it is foreign to none of them."""
+    from app.services import compliance_region  # noqa: PLC0415
+
+    suffixes = {_CCTLD_FOR.get(code, code) for code in known}
+    if any(compliance_region.region_for_country(code) == "eu" for code in known):
+        suffixes.add(_EU_SUFFIX)
+    return suffixes
+
+
+@dataclass(frozen=True)
+class OtherCountry:
+    """An address that belongs to another country than its lead."""
+
+    domain: str
+    known: tuple[str, ...]      # the lead's country, or the strategy's
+    from_strategy: bool
+
+    def text(self) -> str:
+        """What is wrong, and what a person can really do about it: a
+        strategy's locations can be edited, a lead's country cannot."""
+        from app.services import countries  # noqa: PLC0415
+
+        names = " or ".join(countries.COUNTRIES.get(code.upper(), code.upper())
+                            for code in self.known)
+        if self.from_strategy:
+            return (f"{self.domain} is an address in another country and this strategy is for "
+                    f"{names}. Add that country to the strategy's locations if you do want to "
+                    "write to it, or remove the lead")
+        return (f"{self.domain} is an address in another country and this contact is in {names}, "
+                "so it is probably another company. Remove the lead if it is")
+
+
+def other_country(lead: Lead, allowed: set[str] | None) -> OtherCountry | None:
+    """The lead's email domain, or the company domain on file, when it is on
+    another country's suffix; None when there is nothing against it.
+
+    The same rule that decides which domain a lead may be GIVEN
+    (geography_allows), read for the address it already has: an address found
+    before that rule, imported or typed in never went through it.
+    """
+    country = lead_country(lead)
+    for domain in ((lead.email or "").rpartition("@")[2],
+                   str((lead.enrichment_json or {}).get("company_domain") or "")):
+        if domain and not geography_allows(lead, domain, allowed)[0]:
+            return OtherCountry(
+                domain.strip().lower(), from_strategy=country is None,
+                known=(country,) if country is not None else tuple(sorted(allowed or ())))
+    return None
+
+
+def countries_for_lead(session: Session, lead: Lead) -> set[str]:
+    """The countries an address of this lead may be in: the ones its batch was
+    sourced against, and any a person has since added to the strategy."""
+    from app.db.models import Strategy  # noqa: PLC0415
+    from app.services.icp_extraction import icp_override  # noqa: PLC0415
+
+    strategy = session.get(Strategy, lead.strategy_id)
+    batch = session.get(LeadBatch, lead.batch_id) if lead.batch_id else None
+    if batch is None:
+        return _declared_countries(strategy)
+    declared = _allowed_countries(session, batch)
+    return declared | strategy_countries(icp_override(strategy)) if declared else declared
 
 
 def geography_basis(lead: Lead, allowed: set[str] | None) -> dict:
@@ -420,12 +573,18 @@ def _allowed_countries(session: Session, batch: LeadBatch) -> set[str]:
     countries_found = strategy_countries(batch.icp_criteria_json)
     if countries_found:
         return countries_found
-    strategy = session.get(Strategy, batch.strategy_id) if batch.strategy_id else None
+    return _declared_countries(
+        session.get(Strategy, batch.strategy_id) if batch.strategy_id else None)
+
+
+def _declared_countries(strategy) -> set[str]:
+    """The countries in the locations a person set by hand, else in the ones
+    the strategy was written with."""
+    from app.services.icp_extraction import icp_override, stored_icp  # noqa: PLC0415
+
     if strategy is None:
         return set()
-    from app.services.icp_extraction import stored_icp  # noqa: PLC0415
-
-    return strategy_countries(stored_icp(strategy))
+    return strategy_countries(icp_override(strategy)) or strategy_countries(stored_icp(strategy))
 
 
 def resolve_domains(session: Session, batch: LeadBatch, verifier, *,

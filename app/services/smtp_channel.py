@@ -8,6 +8,7 @@ so we never leak an idle SMTP socket across Celery task boundaries.
 from __future__ import annotations
 
 import logging
+import re
 import smtplib
 import ssl
 import uuid
@@ -167,7 +168,7 @@ class SmtpChannel(OutreachChannel):
             # The refusal's text IS the recipient address (a dict keyed by it).
             logger.warning("smtp: recipient refused by the server for account %s",
                            self._account.id)
-            return SendResult(ok=False, error="recipient refused", permanent_failure=True)
+            return _recipient_refused(exc.recipients)
         logger.warning("smtp: send failed for account %s: %s", self._account.id,
                        _log_reason(exc))
         if phase == "data" and not isinstance(exc, smtplib.SMTPResponseException) \
@@ -230,3 +231,35 @@ class SmtpChannel(OutreachChannel):
             # _log_reason never includes the exception's own text (R-S5).
             logger.warning("smtp health_check failed: %s", _log_reason(exc))
             return False
+
+
+_ENHANCED_STATUS = re.compile(r"\b([245]\.\d{1,3}\.\d{1,3})\b")
+#: Addresses that do not exist (5.1.x) or are switched off (5.2.1). 5.1.7 and
+#: 5.1.8 are about the SENDER's address.
+_DEAD_ADDRESS = re.compile(r"5\.(?:1\.(?![78]$)\d+|2\.1)$")
+#: Replies that say "no such mailbox" when a server gives no enhanced code,
+#: unless their text is about us.
+_DEAD_ADDRESS_CODES = (550, 551, 553)
+_ABOUT_THE_SENDER = re.compile(
+    r"spam|block|black ?list|blocklist|policy|reputation|denied|relay|authenticat|spf|dkim|"
+    r"dmarc|sender", re.IGNORECASE)
+
+
+def _recipient_refused(recipients: dict) -> SendResult:
+    """The server refused the address before it took the email, so nothing was
+    sent. A 4xx answer is temporary. A 5xx answer is final, and
+    raw["dead_address"] says so when it is about the address itself and not
+    about our standing or a full mailbox. The address is never in the text."""
+    answer = next(iter((recipients or {}).values()), None)
+    code, text = answer if isinstance(answer, tuple) and len(answer) == 2 else (None, b"")
+    text = text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text or "")
+    found = _ENHANCED_STATUS.search(text)
+    status = found.group(1) if found else None
+    said = " ".join(str(part) for part in (code, status) if part)
+    if isinstance(code, int) and 400 <= code < 500:
+        return SendResult(ok=False, error=f"recipient not accepted for now: {said}")
+    dead = (bool(_DEAD_ADDRESS.fullmatch(status)) if status
+            else code in _DEAD_ADDRESS_CODES and not _ABOUT_THE_SENDER.search(text))
+    return SendResult(ok=False, permanent_failure=True,
+                      error=f"recipient refused: {said}" if said else "recipient refused",
+                      raw={"dead_address": status or str(code)} if dead else {})

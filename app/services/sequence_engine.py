@@ -37,6 +37,7 @@ from app.db.models import (
     MessageStatus,
     Outcome,
     OutcomeEvent,
+    Product,
     Sequence,
     SequenceEnrollment,
     SequenceStatus,
@@ -492,9 +493,14 @@ def _cancel_pending(session: Session, enrollment: SequenceEnrollment, note: str,
     return len(pending)
 
 
+#: On a waiting message whose person is out of office or has a meeting coming.
+PAUSED_ERROR_PREFIX = "paused for this person: "
+
+
 def pause_enrollment(session: Session, enrollment: SequenceEnrollment,
                      until: datetime) -> None:
-    """Soft pause (out-of-office): pending messages move past `until`."""
+    """Soft pause (out-of-office): pending messages move past `until`, and
+    say so."""
     enrollment.status = EnrollmentStatus.PAUSED
     enrollment.paused_until = until
     lead = session.get(Lead, enrollment.lead_id)
@@ -507,7 +513,20 @@ def pause_enrollment(session: Session, enrollment: SequenceEnrollment,
     ).scalars().all()
     for msg in pending:
         msg.scheduled_at = next_window_slot(until, lead_timezone(lead))
+        msg.error = (f"{PAUSED_ERROR_PREFIX}they are out of office or have a meeting coming "
+                     f"up; waits until {until.date().isoformat()}")
     session.commit()
+
+
+def _clear_pause_reason(session: Session, enrollment: SequenceEnrollment) -> None:
+    """The pause is over, so its text must not outlive it. Does not commit."""
+    session.execute(
+        update(Message)
+        .where(Message.sequence_id == enrollment.sequence_id,
+               Message.lead_id == enrollment.lead_id,
+               Message.status == MessageStatus.SCHEDULED,
+               Message.error.startswith(PAUSED_ERROR_PREFIX, autoescape=True))
+        .values(error=None))
 
 
 def resume_due_enrollments(session: Session, now: datetime | None = None) -> int:
@@ -521,6 +540,7 @@ def resume_due_enrollments(session: Session, now: datetime | None = None) -> int
     for e in due:
         e.status = EnrollmentStatus.ACTIVE
         e.paused_until = None
+        _clear_pause_reason(session, e)
     session.commit()
     return len(due)
 
@@ -904,6 +924,58 @@ def is_policy_class_bounce(status: str | None) -> bool:
     return parts[1].strip() == "7"
 
 
+#: Why a message to an address that already bounced is cancelled, and why its
+#: enrollment stops ("bounced..." is counted as a bounce by sequence_completion).
+BOUNCED_BEFORE_ERROR_PREFIX = "address bounced before: "
+STOP_BOUNCED_BEFORE = "bounced_address"
+
+
+def bounced_before(session: Session, owner_id: uuid.UUID | None, lead: Lead) -> bool:
+    """Has an email this account sent to this ADDRESS come back for good?
+
+    `record_bounce` drops the lead it was about and nothing else, so the same
+    address held as another lead, in another strategy, was written to again
+    (finding 8). Owner-scoped (R-C4) and NOT a suppression: the person asked
+    for nothing, and another account may hold a better record of them.
+
+    A refusal about OUR standing (record_policy_rejection) is a different
+    event and does not count; nor does a notice whose own code says the
+    failure is temporary (4.x.x), nor a bounce of an address the lead has
+    since had corrected.
+    """
+    address = (lead.email or "").strip().lower()
+    if owner_id is None or not address:
+        return False
+    rows = session.execute(
+        select(Outcome.meta_json, Message.unsubscribe_token)
+        .join(Lead, Lead.id == Outcome.lead_id)
+        .join(Strategy, Strategy.id == Lead.strategy_id)
+        .join(Product, Product.id == Strategy.product_id)
+        .outerjoin(Message, Message.id == Outcome.message_id)
+        .where(Product.user_id == owner_id,
+               Outcome.event == OutcomeEvent.BOUNCED, Outcome.channel == "email",
+               func.lower(func.trim(Lead.email)) == address)
+    ).all()
+    for meta, token in rows:
+        status = str((meta or {}).get("status") or "")
+        if status.startswith("4.") or is_policy_class_bounce(status):
+            continue
+        if _token_address(token) in (None, address):
+            return True
+    return False
+
+
+def _token_address(token: str | None) -> str | None:
+    """The address an email was really sent to, read from its own unsubscribe
+    link; None when it has none or it cannot be read any more."""
+    if not token:
+        return None
+    try:
+        return parse_unsubscribe_payload(token)[1]
+    except Exception:  # noqa: BLE001 -- an unreadable token says nothing
+        return None
+
+
 def record_bounce(session: Session, lead: Lead, message: Message | None = None,
                   meta: dict | None = None, channel: str = "email") -> None:
     """Bounce: outcome + stop + drop lead + campaign bounce-rate check."""
@@ -1095,6 +1167,7 @@ def resume_after_meeting_cancelled(session: Session, lead: Lead,
         ).scalars().all()
         for msg in pending:
             msg.scheduled_at = next_window_slot(now, lead_timezone(lead))
+        _clear_pause_reason(session, enrollment)
         resumed += 1
     session.commit()
     return resumed
