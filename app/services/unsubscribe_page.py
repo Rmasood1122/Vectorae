@@ -59,13 +59,14 @@ HOLD, CLICK, NO_SCRIPT = "hold", "click", "no_script"
 #: The reason stored with an opt-out that was not made by holding the button.
 _HOW_REASON = {CLICK: "click_confirm", NO_SCRIPT: "no_script"}
 
-# Programs that say what they are. (pattern, coarse name to store.)
+# Programs that say what they are. (pattern, coarse name to store.) A tool that
+# drives a normal browser sends that browser's user agent, so most are caught by
+# "HeadlessChrome" or by navigator.webdriver and not by a name here.
 _DECLARED: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), name) for pattern, name in (
         (r"HeadlessChrome|HeadlessEdg|HeadlessShell", "HeadlessChrome"),
         (r"PhantomJS", "PhantomJS"),
-        (r"Selenium|WebDriver", "Selenium"),
-        (r"Puppeteer", "Puppeteer"),
+        (r"WebDriver", "WebDriver"),
         (r"Playwright", "Playwright"),
         (r"ClaudeBot", "ClaudeBot"),
         (r"Claude-(?:User|Web|SearchBot)|anthropic-ai", "Claude"),
