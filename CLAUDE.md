@@ -65,6 +65,7 @@ python3 evals/fixtures/verify_block_fixtures.py            # every hard gate pro
 scripts/gate/quick_gate.sh                                 # before every push; writes the stamp hooks require
 scripts/gate/full_gate.sh                                  # before marking a PR ready
 scripts/gate/safe_merge.sh <PR> --dry-run                  # the only merge route (MERGE-B)
+scripts/gate/local_ci.sh                                   # Actions blocked: run CI here, then safe_merge.sh <PR> --local-ci
 # lint / types / schema
 ruff check --select E9,F63,F7,F82 app scripts tests        # the critical set quick_gate enforces
 alembic heads                                              # must print exactly one head
