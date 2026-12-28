@@ -88,7 +88,8 @@ An email that may have gone out is never sent again by itself.
 | It stopped while sending and had text | Stays in "sending"; the owner decides after 30 minutes |
 | It was sent, and the database dropped | The result is stored on a new connection |
 
-For the owner, in `app/services/interrupted_sends.py`:
+For the owner, in `app/services/interrupted_sends.py` (the page `/interrupted` and its routes:
+`docs/features/interrupted-emails.md`):
 
 - `list_interrupted(db, user_id)` lists them with a `state` (`interrupted`, `unconfirmed`,
   `retries_used_up`) and one sentence that explains it.
