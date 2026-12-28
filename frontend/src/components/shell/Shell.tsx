@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
 import { NAV } from "./nav";
+import { NavLabel } from "./NavLabel";
 import { NAV_VISIBILITY_EVENT, visibleNav } from "@/lib/navPreferences";
 import { NAV_LAYOUT_EVENT, navLayout, type NavLayout } from "@/lib/navLayout";
 import { cn } from "@/lib/utils";
@@ -235,7 +236,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {!iconsOnly && <span className="font-semibold">{brand.brand_name}</span>}
         </div>
         <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2">
-          {nav.map(({ href, label, icon: Icon }) => (
+          {nav.map(({ href, label, icon: Icon, hint }) => (
             <Link
               key={href}
               href={href}
@@ -249,7 +250,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               )}
             >
               <Icon size={18} aria-hidden="true" />
-              {iconsOnly ? <span className="sr-only">{label}</span> : label}
+              {iconsOnly ? <span className="sr-only">{label}</span> : <NavLabel label={label} hint={hint} />}
               {!iconsOnly && href === "/inbox" && <InboxBadge />}
             </Link>
           ))}
@@ -293,7 +294,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
-            {nav.map(({ href, label, icon: Icon }) => (
+            {nav.map(({ href, label, icon: Icon, hint }) => (
               <Link
                 key={href}
                 href={href}
@@ -307,7 +308,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <Icon size={18} aria-hidden="true" />
-                {label}
+                <NavLabel label={label} hint={hint} />
               </Link>
             ))}
           </nav>
