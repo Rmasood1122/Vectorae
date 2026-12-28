@@ -51,6 +51,9 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
   it has to be the stop word alone. A footer ("Wenn Sie keine E-Mails mehr
   erhalten möchten ...") is not a request, and neither is somebody who says why
   they are interested ("No quiero más llamadas perdidas").
+- "No me llame, mándeme la propuesta por correo" asks for an email and is not one. The
+  same words in English ("Don't call me, email me the proposal") still are, as before.
+  **Owner decision:** should the English rule change too?
 - The status counts only when the email IS a notice. A person who attaches,
   forwards or pastes one has written their own email, and their words count.
 - An ordinary sender is never judged by bounce wording before the model was
@@ -73,7 +76,9 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
   nothing at all could be opened (three or more) is the mailbox reported as
   unreadable, and then those messages are not counted as failed. A refused
   message does not count against the circuit breaker of the Microsoft client; a
-  listing that fails and a request with no answer do.
+  listing that fails and a request with no answer do. When the breaker opens, the
+  poll ends there: an email that was never asked for is not counted as failed, so a
+  stop behind five emails with no answer is read once those five were passed.
 - Microsoft folders are read page by page. The four folders share one cursor, so
   it stops at the folder that was read least far, and stays five minutes behind
   the clock because Graph can list a message late.

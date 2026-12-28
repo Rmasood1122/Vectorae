@@ -197,16 +197,26 @@ _OPT_OUT = re.compile(
 #: receiving it. An opt-out is permanent; a missed one is still read by the model.
 _MAIL_DE = r"(?:e-?mails?|mails?|nachrichten|werbung|newsletter)"
 _MAIL_FR = r"(?:e-?mails?|mails?|messages?|courriels?|publicit\w*|newsletters?)"
-_MAIL_ES = r"(?:correos|e-?mails|mails|mensajes|publicidad)"
+_MAIL_ES = r"(?:correos(?: electr[óo]nicos)?|e-?mails|mails|mensajes|publicidad)"
 _LIST_DE = (r"(?:(?:mailing|e-?mail-?|adress|kontakt|verteiler|versand)?-?listen?|"
             r"(?:e-?mail-?)?verteilern?|newsletter|datenbank|kartei)")
 _GET_DE = (r"(?=[^\S\n]*(?:[.!,;)]|$)|[^\S\n]+(?:bitte\b|von (?:ihnen|euch|dir)\b|"
            r"(?:\w+[^\S\n]+){0,3}(?:erhalten|bekommen|empfangen|haben)\b))")
+#: The sentence is over, but for a "please" or "thank you". A comma is not the end
+#: here: "No quiero mensajes, llámeme" wants to talk.
+_OVER = (r"(?=(?:[^\S\n]*,)?(?:[^\S\n]+(?:bitte|danke|vielen dank|merci|svp|por favor|gracias))?"
+         r"[^\S\n]*(?:[.!]|$))")
+#: "No me llame, mándeme la propuesta": they want it in writing.
+_SEND_IT_ES = (r"[^\S\n]*(?:[,.;:][^\S\n]*)?"
+               r"(?:(?:pero|mejor|s[óo]lo|por favor)(?:,|[^\S\n])+){0,2}"
+               r"(?:m[áa]nd|env[íi]|escr[íi]b|p[áa]s)[ea]n?(?:me|nos)")
 _NOT_MISSED_DE = r"(?![^.!?\n]{0,30}\b(?:verpass|verlier|verlor|untergeh))"
 _OPT_OUT_DE_FR_ES = re.compile(
     r"(?:^" + _BLANKS + r"(?:(?:stopp|abmelden|abmeldung|abbestellen|austragen|arr[êe]tez|"
     r"d[ée]sabonnement|d[ée]sinscription|(?:me )?d[ée]sabonner|(?:me )?d[ée]sinscrire|baja|"
     r"dar(?:me)? de baja"
+    r"|keine?n? (?:weiteren? kontakt|kontakt mehr)"
+    r"|no (?:quiero|deseo) publicidad"
     r"|keine (?:weiteren (?:" + _MAIL_DE + r"|anrufe)|(?:" + _MAIL_DE + r"|anrufe) mehr)"
     r"|nicht mehr (?:anschreiben|kontaktieren|anrufen)|no m[áa]s (?:" + _MAIL_ES + r"|llamadas)"
     r"|cancelar (?:mi )?suscripci[óo]n|stop (?:aux |mails?|e-?mails?|correos?)[^.!?\n]{0,15})"
@@ -215,6 +225,10 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"|\bbitte\b(?:(?!\b(?:wenn|falls|sollten)\b)[^.!?\n]){0,60}\bkeine\b"
     r"(?:\s+weiteren?\s+(?:" + _MAIL_DE + r"|anrufe)|[^.!?\n]{0,30}\b(?:" + _MAIL_DE +
     r"|anrufe)\s+mehr)\b" + _NOT_MISSED_DE +
+    r"|\b(?:(?:ich|wir)\b[^.!?\n]{0,15}\b"
+    r"(?:m(?:ö|oe)chten?|will|wollen|w(?:ü|ue)nschen?)|bitte)\b[^.!?\n]{0,20}"
+    r"\bkein(?:en|erlei) (?:weiteren kontakt|kontakt mehr)"
+    r"(?: (?:mit|zu|von) (?:ihnen|euch|dir))?(?: haben)?" + _OVER +
     r"|\b(?:schreiben|kontaktieren|mailen|rufen) sie (?:mich|mir|uns)\b[^.!?\n]{0,20}"
     r"\bnicht (?:mehr|wieder)\b(?! (?:vor|nach|am|so)\b)"
     r"|\b(?:schreib|kontaktier|ruf)e? (?:mich|mir|uns)\b[^.!?\n]{0,20}"
@@ -248,6 +262,8 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"|\b(?:je|nous)\b[^.!?\n]{0,15}\b(?:souhait\w+|veux|voulons|d[ée]sir\w+|voudrais)\b"
     r"[^.!?\n]{0,15}\b(?:plus [êe]tre (?:re)?(?:contact|sollicit|d[ée]rang|d[ée]march|relanc)\w*"
     r"|plus rien recevoir|plus recevoir (?:[^\s.!?]+ ){0,3}(?:d')?" + _MAIL_FR +
+    r"|plus recevoir (?:de )?(?:vos|ces) (?:offres|propositions|sollicitations|communications)"
+    r"(?: (?:commercial|promotionnel)\w*)?" + _OVER +
     r"|(?:me|nous) d[ée](?:sabonner|sinscrire))\b"
     r"|\barr[êe]tez (?:de (?:me |nous |m')|(?:ces|vos|les) (?:" + _MAIL_FR + r"|appels)\b)"
     r"|\b(?:supprim|effac)e[rz] (?:mes|nos|mon|notre) "
@@ -255,8 +271,9 @@ _OPT_OUT_DE_FR_ES = re.compile(
     # Spanish
     r"|\b(?:d[ée]n?(?:me|nos)|dar(?:me|nos)) de baja\b"
     r"(?![^.!?\n]{0,20}\b(?:cuando|en cualquier momento)\b)"
-    r"|\bno (?:me|nos) (?:vuelvan? a )?(?:contact(?:en?|ar)|escrib(?:an?|ir)|llam(?:en?|ar)|"
-    r"molest(?:en?|ar))\b(?! (?:antes|despu[ée]s|hasta|hoy|ma[ñn]ana|al?|el|los)\b)"
+    r"|\bno (?:me|nos) (?:vuelvan? a )?(?:contact(?:en?|ar)|escrib(?:an?|ir)|"
+    r"llam(?:en?|ar)(?!" + _SEND_IT_ES + r")|molest(?:en?|ar))\b"
+    r"(?! (?:antes|despu[ée]s|hasta|hoy|ma[ñn]ana|al?|el|los)\b)"
     r"|\bno (?:me|nos) (?:vuelvan? a )?(?:env[íi](?:en?|ar)|mand(?:en?|ar))\b[^.!?\n]{0,10}"
     r"\b(?:m[áa]s|nada|" + _MAIL_ES + r")\b"
     r"|\b(?:dejen?|deja|paren?|cesen?) de "
@@ -265,7 +282,13 @@ _OPT_OUT_DE_FR_ES = re.compile(
     r"(?:" + _MAIL_ES + r"|informaci[óo]n))(?=[^\S\n]*(?:[.!,;)]|$)|"
     r"[^\S\n]+(?:suy[oa]s?|de (?:ustedes|usted|su)|por favor|comercial\w*|publicitari\w*|"
     r"gracias)\b)"
-    r"|\b(?:elim[íi]n[ea]n?|b[óo]rr[ea]n?)(?:me|nos)\b"
+    r"|\bno (?:quiero|deseo|queremos|deseamos) (?:recibir " + _MAIL_ES +
+    r"|(?!publicidad)" + _MAIL_ES + r"|(?:recibir )?(?:m[áa]s|sus) llamadas)"
+    r"(?: suy[oa]s?| de ustedes)?(?!" + _SEND_IT_ES + r")" + _OVER +
+    # "Elimíneme la duda" is a question; "elimíneme los datos" is not
+    r"|\b(?:elim[íi]n[ea]n?|b[óo]rr[ea]n?)(?:me|nos)\b(?![^\S\n]+(?:el|l[oa]s?|un[oa]s?|"
+    r"est[ea]s?|es[ea]s?)[^\S\n]+(?!datos|correo|e-?mail|direcci|suscripci|cuenta|registro|"
+    r"informaci))"
     r"|\b(?:qu[íi]t[ea]n?|s[áa][cq]u?[ea]n?)(?:me|nos)\b[^.!?\n]{0,15}\b(?:listas?|base)\b"
     r"|\b(?:elimin(?:en?|ar)|borr(?:en?|ar)|suprim(?:an?|ir)) mis? "
     r"(?:datos|correo|direcci[óo]n)\b)",

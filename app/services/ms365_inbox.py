@@ -75,6 +75,7 @@ from sqlalchemy.orm import Session
 from app.core.logging import get_logger
 from app.db.models import Microsoft365Account
 from app.integrations.outreach_base import InboundMessage
+from app.integrations.plumbing import CircuitOpenError
 from app.services import smtp_inbox
 
 logger = get_logger(__name__)
@@ -417,6 +418,11 @@ def poll_account(session: Session, account: Microsoft365Account, *,
                 raise
             except Exception as exc:  # noqa: BLE001 -- one message, not the mailbox
                 session.rollback()
+                if isinstance(exc.__cause__, CircuitOpenError):
+                    # Never asked for: earlier emails had no answer and paused
+                    # Microsoft. Counted as failed, a stop behind them would be
+                    # passed unread after a day.
+                    raise
                 failed, answered = True, not isinstance(exc, GraphUnavailable)
                 if not answered and exc.reason != ERROR_GRAPH:
                     raise
