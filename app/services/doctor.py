@@ -36,6 +36,10 @@ emails, leads with no F-P-T-A score, overlapping sequences on one strategy,
 a diverged send-approval state, and an exhausted SMTP mailbox pool. None of
 them carries a `fix`/`auto_fix` yet -- report-only in this PR.
 
+MAIL-HEALTH CHECKS (app/services/doctor_mail_health.py,
+docs/features/doctor-mail-health.md): late mail, a mailbox that cannot be read,
+a bounce rate over the limit in a running campaign, a sequence named like a test.
+
 WHAT IT REPAIRS ON ITS OWN (apply_safe_fixes; system setting
 doctor_autofix_enabled, default on)
   resume_stuck_pipeline  A strategy researching/verifying with no progress
@@ -116,6 +120,7 @@ RECENT_ACTIONS = 20
 
 PRICING_LINK = "/pricing"
 USAGE_LINK = "/usage"
+INTERRUPTED_LINK = "/interrupted"
 INTEGRATIONS_LINK = "/settings?tab=integrations"
 TASK_ERRORS_LINK = "/admin/task-errors"
 SETTINGS_LINK = "/admin/system-settings"
@@ -536,8 +541,10 @@ def _sending_findings(session: Session, user_id, strategies, now: datetime,
         out.append(finding(
             "messages_stuck_sending", "sending", CRITICAL,
             f"{stuck} message(s) were interrupted mid-send.",
-            "Check your Gmail Sent folder to see whether they went out. Vectorae never "
-            "resends these automatically, so nothing is sent twice.", count=stuck))
+            "Look in the Sent folder of the mailbox each one was sent from, then say on the "
+            "Interrupted emails page whether it went out or should be sent again. Vectorae "
+            "never resends these by itself, so nothing is sent twice.",
+            INTERRUPTED_LINK, count=stuck))
     return out
 
 
@@ -649,9 +656,10 @@ def examine_account(session: Session, user_id, *, now: datetime | None = None,
     except Exception:  # noqa: BLE001 -- Redis down is a system finding, not an owner's
         logger.warning("doctor: could not read circuit-breaker state", exc_info=True)
         failed_checks.append("provider_pauses")
-    from app.services import doctor_pipeline_health  # noqa: PLC0415
+    from app.services import doctor_mail_health, doctor_pipeline_health  # noqa: PLC0415
 
     findings += doctor_pipeline_health.account_findings(session, user_id, strategies, now)
+    findings += doctor_mail_health.findings(session, user_id, strategies, now)
     return _report(findings, now, autofix_enabled=autofix_on,
                    actions=recent_actions(session, user_id),
                    checks_failed=sorted(set(failed_checks)))

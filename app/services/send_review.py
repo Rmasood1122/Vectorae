@@ -484,6 +484,33 @@ def _apply_approval(db: Session, review: SendReview, *, actor_user_id=None,
         message.error = None
 
 
+def reopen(db: Session, message: Message, *, code: str, label: str, detail: str) -> bool:
+    """Put an APPROVED email back in front of its reviewer, because a check on
+    the final text refused the words they approved. False when nobody approved
+    it. Does NOT commit.
+
+    The reviewer sees the words they last approved and can edit them. They are
+    told once for each reason: a second refusal for the same one only puts the
+    email back."""
+    review = review_for(db, message.id)
+    if review is None or review.status != APPROVED:
+        return False
+    known = [t for t in (review.triggers_json or []) if t.get("code") != code]
+    told = len(known) != len(review.triggers_json or [])
+    review.triggers_json = [*known, {"code": code, "label": label, "detail": detail}]
+    subject = review.edited_subject or review.subject_snapshot
+    body = review.edited_body or review.body_snapshot
+    _snapshot(review, subject, body, content_hash(subject, body))
+    review.edited_subject = review.edited_body = None
+    review.status = PENDING
+    review.decided_at = review.decided_by_user_id = review.decision_note = None
+    message.status = MessageStatus.AWAITING_REVIEW
+    lead = db.get(Lead, message.lead_id)
+    if not told and lead is not None:
+        _notify(db, review, lead)
+    return True
+
+
 def approve(db: Session, review: SendReview, *, actor_user_id=None, note: str | None = None,
             subject: str | None = None, body: str | None = None,
             sender_account_id=None, now: datetime | None = None) -> SendReview:

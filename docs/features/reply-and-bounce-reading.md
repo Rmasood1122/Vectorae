@@ -75,14 +75,15 @@ This is the legal side (R-L2), so the rules lean towards "unsubscribe":
 
 ## Telling the owner
 
-`app/services/mailbox_unreadable.py`. One notice per mailbox and outage, by push
-and Slack. It says which mailbox, that replies and stop requests there are being
-missed, why, how to repair it, and to unsubscribe by hand until it works.
+`app/services/mailbox_unreadable.py`. One notice per mailbox and outage, in the app,
+in Slack and by email. It says which mailbox, that replies and stop requests there are
+being missed, why, how to repair it, and to unsubscribe by hand until it works.
 
-**Open decision: also by email?** An owner with neither the app nor Slack gets
-nothing today. Only a reviewed list of modules may use the system mail gateway,
-because it checks no unsubscribe link (`tests/test_unsubscribe_gate.py`,
-SYSTEM_MAIL). Adding this module there is a decision for whoever owns that guard.
+By email since 2026-12-28: an owner with neither the app nor Slack got nothing. The mail
+goes to the account's own proven address through the system mail gateway, whose users are a
+reviewed list (`tests/test_unsubscribe_gate.py`, SYSTEM_MAIL). It is a service mail about
+the account and holds no marketing. The Doctor lists the same mailboxes for as long as the
+outage lasts (`docs/features/doctor-mail-health.md`).
 
 - A refused sign-in is reported at once. A server that does not answer is
   reported at the third poll in a row.

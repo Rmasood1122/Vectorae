@@ -347,6 +347,9 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | PUT | `/integrations/tools/signalforge` | admin | `app.api.tool_integrations` | `signalforge_save` |
 | POST | `/integrations/tools/signalforge/test` | admin | `app.api.tool_integrations` | `signalforge_test` |
 | POST | `/integrations/{provider}/test` | user | `app.api.ui_support` | `test_integration` |
+| GET | `/interrupted-sends` | user | `app.api.interrupted_sends` | `list_interrupted_sends` |
+| POST | `/interrupted-sends/{message_id}/send-again` | user | `app.api.interrupted_sends` | `interrupted_send_again` |
+| POST | `/interrupted-sends/{message_id}/went-out` | user | `app.api.interrupted_sends` | `interrupted_send_went_out` |
 | GET | `/launch/lawful-basis` | user | `app.api.sequences` | `launch_lawful_basis` |
 | GET | `/launch/standing-lawful-basis` | user | `app.api.sequences` | `standing_lawful_basis` |
 | GET | `/leads` | user | `app.api.leads` | `list_all_leads` |

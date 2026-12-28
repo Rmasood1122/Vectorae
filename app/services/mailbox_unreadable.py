@@ -3,8 +3,9 @@
 While it cannot, a reply, a stop request and a bounce in that mailbox are not
 seen: the sequence goes on writing to somebody who asked it to stop. Until this
 existed the reason went to a column and a log line that nobody reads. Now the
-owner gets ONE notice per mailbox and outage (push and Slack, event_bus): it says
-what is being missed and how to repair it. The next successful read ends the
+owner gets ONE notice per mailbox and outage, in the app and Slack (event_bus) and
+by email, because an owner with neither would hear nothing. It says what is being
+missed and how to repair it. The next successful read ends the
 outage, so a later one is reported again.
 
 A refused sign-in is reported at once, because waiting does not repair it. A
@@ -19,11 +20,15 @@ Spec: docs/features/reply-and-bounce-reading.md
 from __future__ import annotations
 
 import json
+from html import escape
 
 import httpx
+from sqlalchemy.orm import object_session
 
+from app.config import settings
 from app.core import redis_client
 from app.core.logging import get_logger
+from app.db.models import User
 
 logger = get_logger("services.mailbox_unreadable")
 
@@ -68,6 +73,14 @@ def _count(key: str) -> int:
     except Exception:  # noqa: BLE001 -- Redis is down: what this process knows
         _local[key] = _local.get(key, 0) + 1
         return _local[key]
+
+
+def _known(key: str) -> int:
+    """How often this was counted since the last success, without counting."""
+    try:
+        return int(redis_client.get_sync_redis().get(key) or 0)
+    except Exception:  # noqa: BLE001
+        return _local.get(key, 0)
 
 
 def _forget(*keys: str) -> None:
@@ -135,29 +148,53 @@ def failed(kind: str, account, reason: str) -> bool:
     """One poll could not read this mailbox. True when the owner was told now."""
     why, repair, may_pass = _remedy(kind, account, reason)
     failures = _count(_key(kind, account.id, "failures"))
+    if reason == GMAIL_REFUSED:
+        _count(_key(kind, account.id, "refused"))     # GmailAccount has no error column
     if may_pass and failures < PATIENCE:
         return False
-    told = _key(kind, account.id, "told")
-    if _count(told) > 1:
+    # Two marks, so an email that fails is tried again and the app is not.
+    told, mailed = _key(kind, account.id, "told"), _key(kind, account.id, "mailed")
+    in_app, by_mail = _count(told) == 1, _count(mailed) == 1
+    if not in_app and not by_mail:
         return False
-    sent = _tell(account, "Replies are being missed", [
+    title, lines = "Replies are being missed", [
         f"Vectorae cannot read the inbox of {account.email_address or 'a connected mailbox'}: "
         f"{why}.",
         "Replies and stop requests that arrive there are being missed, and people who asked "
         "you to stop may be written to again.",
         repair,
-        "Until it works, read that inbox yourself and unsubscribe everyone who asks to stop."],
-        {"mailbox": kind, "accountId": str(account.id)})
-    if not sent:
-        _forget(told)             # nobody heard it: the next poll tries again
-    logger.warning("mailbox_unreadable_notice", kind=kind, account_id=str(account.id),
-                   reason=reason, delivered=sent)
-    return sent
+        "Until it works, read that inbox yourself and unsubscribe everyone who asks to stop."]
+    if in_app:
+        in_app = _tell(account, title, lines, {"mailbox": kind, "accountId": str(account.id)})
+        if not in_app:
+            _forget(told)             # nobody heard it: the next poll tries again
+    if by_mail:
+        by_mail = _mail(account, title, lines)
+        if by_mail is None:
+            _forget(mailed)
+    if in_app or by_mail:
+        logger.warning("mailbox_unreadable_notice", kind=kind, account_id=str(account.id),
+                       reason=reason, in_app=in_app, by_mail=bool(by_mail))
+    return bool(in_app or by_mail)
+
+
+def outage(kind: str, account, reason: str | None) -> tuple[str, str] | None:
+    """(why, how to repair it) while this mailbox cannot be read, else None.
+    `reason` is what its row stores; Gmail's row stores none. For the Doctor."""
+    failures = _known(_key(kind, account.id, "failures"))
+    if kind == "gmail" and failures:
+        refused = _known(_key(kind, account.id, "refused"))
+        reason = GMAIL_REFUSED if refused else GMAIL_UNAVAILABLE
+    if not reason:
+        return None
+    why, repair, may_pass = _remedy(kind, account, reason)
+    return None if may_pass and failures < PATIENCE else (why, repair)
 
 
 def recovered(kind: str, account_id) -> None:
     """The mailbox was read: the outage, if there was one, is over."""
-    _forget(_key(kind, account_id, "failures"), _key(kind, account_id, "told"))
+    _forget(*(_key(kind, account_id, what)
+              for what in ("failures", "refused", "told", "mailed")))
 
 
 def give_up(kind: str, account, message_ref) -> bool:
@@ -166,12 +203,13 @@ def give_up(kind: str, account, message_ref) -> bool:
     key = _key(kind, account.id, f"message:{message_ref}")
     if _count(key) < GIVE_UP_AFTER:
         return False
-    _tell(account, "One email could not be read", [
+    title, lines = "One email could not be read", [
         f"An email in the inbox of {account.email_address or 'a connected mailbox'} could not "
         "be processed, and Vectorae has stopped trying.",
         "Open that inbox and look at the emails of the last two days. If somebody replied or "
-        "asked you to stop, handle it by hand."],
-        {"mailbox": kind, "accountId": str(account.id)})
+        "asked you to stop, handle it by hand."]
+    _tell(account, title, lines, {"mailbox": kind, "accountId": str(account.id)})
+    _mail(account, title, lines)
     logger.error("mailbox_message_given_up", kind=kind, account_id=str(account.id))
     _forget(key)
     return True
@@ -190,3 +228,27 @@ def _tell(account, title: str, lines: list[str], data: dict) -> bool:
         logger.warning("mailbox_notice_not_sent", account_id=str(account.id),
                        error_type=type(exc).__name__)
         return False
+
+
+def _mail(account, title: str, lines: list[str]) -> bool | None:
+    """The same words by email to the account's owner. True when sent, False
+    when there is nobody to mail (suspended, address not proven), None when it
+    failed and is worth another try. A service mail: no marketing, no lead."""
+    from app.services import email_sender, run_recipients  # noqa: PLC0415
+
+    try:
+        session = object_session(account)
+        owner = session.get(User, account.user_id) if session is not None else None
+        if not run_recipients.mailable(owner):
+            return False
+        page = f"{settings.frontend_url.rstrip('/')}{LINK}"
+        email_sender.send_email(
+            to=owner.email, subject=f"Vectorae: {title[0].lower()}{title[1:]}",
+            text="\n\n".join([*lines, f"Settings: {page}"]),
+            html="".join(f"<p>{escape(line)}</p>" for line in lines)
+            + f'<p><a href="{escape(page, quote=True)}">Open Settings</a></p>')
+        return True
+    except Exception as exc:  # noqa: BLE001 -- the text of the error can hold an address
+        logger.warning("mailbox_notice_not_mailed", account_id=str(account.id),
+                       error_type=type(exc).__name__)
+        return None

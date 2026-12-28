@@ -49,7 +49,7 @@ from email.message import EmailMessage
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.config import settings
 from app.core.exceptions import ComplianceError
@@ -90,6 +90,10 @@ RETRY_FIRST = timedelta(minutes=15)
 RETRY_MAX = timedelta(hours=6)
 #: ...and of one that needs a person to change the email.
 RETRY_CONTENT = timedelta(hours=24)
+
+
+#: A link in the text is another contact's.
+WRONG_LEAD = "wrong_lead"
 
 
 class UnsubscribeCheckFailed(ComplianceError):
@@ -331,7 +335,7 @@ def _refuse_other_lead(token: str, lead_id: uuid.UUID) -> None:
     read = _read_token(token)
     if read is not None and read[0] != lead_id:
         raise UnsubscribeCheckFailed(
-            "wrong_lead", "the unsubscribe link in this email belongs to another contact")
+            WRONG_LEAD, "the unsubscribe link in this email belongs to another contact")
 
 
 def refresh_links(text: str, context: LinkContext, own_hosts: set[str]) -> str:
@@ -374,8 +378,9 @@ def arm(session: Session, outbound, message: Message, lead: Lead, *,
     email before it is handed over; nothing may change its text afterwards.
 
     `footer`, for words a person approved: builds our compliance footer, with
-    the active link, for text whose link they deleted. An approval cannot be
-    edited again, so holding it would hold it for ever. A fresh render never
+    the active link, for text whose link they deleted, in place of what is left
+    of the old one. The reviewer did nothing wrong, so it is repaired and not
+    sent back to them. A fresh render never
     gets one here: losing its link is a defect of ours, and is refused.
 
     `html_twin(body) -> metadata` rebuilds the HTML part when the text changed,
@@ -391,7 +396,8 @@ def arm(session: Session, outbound, message: Message, lead: Lead, *,
     hosts = own_hosts(session, user_id)
     body = refresh_links(outbound.body, context, hosts)
     if footer is not None and context.url not in _links_in(body):
-        body = body.rstrip() + footer()
+        ours = footer()
+        body = _without_cut_footer(body, ours, context.url) + ours
     header = (outbound.headers or {}).get("List-Unsubscribe")
     if header:
         outbound.headers["List-Unsubscribe"] = refresh_links(header, context, hosts)
@@ -471,7 +477,7 @@ def check_bytes(raw: bytes, need: Clearance) -> None:
             transient=True)
     if read[0] != context.lead_id or (read[1] or "") != context.address:
         raise UnsubscribeCheckFailed(
-            "wrong_lead", "the unsubscribe link in this email belongs to another contact")
+            WRONG_LEAD, "the unsubscribe link in this email belongs to another contact")
 
 
 def check_wire(raw: bytes, outbound) -> None:
@@ -519,8 +525,23 @@ def complete_draft(mime: EmailMessage, footer: str, context: LinkContext,
         mime[name] = value
 
 
+def _without_cut_footer(text: str, footer: str, url: str) -> str:
+    """`text` without the end of it that is our own footer less its link, so the
+    postal address is not printed twice."""
+    def _words(line: str) -> str:
+        return " ".join(line.replace(url, "").split())
+
+    ours = {_words(line) for line in footer.splitlines()} - {""}
+    lines = text.rstrip().splitlines()
+    while lines and (not lines[-1].strip() or _words(lines[-1]) in ours):
+        lines.pop()
+    return "\n".join(lines)
+
+
 def _with_footer(text: str, footer: str, url: str) -> str:
-    return text if url in _links_in(text) else text.rstrip() + footer + "\n"
+    if url in _links_in(text):
+        return text
+    return _without_cut_footer(text, footer, url) + footer + "\n"
 
 
 _BODY_END = re.compile(r"</body\s*>", re.IGNORECASE)
@@ -573,6 +594,15 @@ def hold(message: Message, exc: UnsubscribeCheckFailed, now: datetime) -> None:
     message.status = MessageStatus.SCHEDULED
     message.scheduled_at = now + delay
     message.error = f"{ERROR_PREFIX}{exc.reason} (attempt {attempt})"
+    if exc.code == WRONG_LEAD:
+        # No outage and no retry repairs it: only new words do. Text a person
+        # approved goes back to them; a fresh render is simply written again.
+        from app.services import send_review  # noqa: PLC0415
+
+        send_review.reopen(object_session(message), message, code=WRONG_LEAD,
+                           label="The unsubscribe link belongs to another contact",
+                           detail="Delete that link and approve again. The right one is "
+                                  "added by itself.")
 
 
 def clear_hold(message: Message) -> None:

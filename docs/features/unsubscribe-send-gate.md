@@ -43,8 +43,12 @@ in a `<style>` block are **not** evaluated.
 ### Text that lost its link
 
 - **Approved text** is sent as approved. If a reviewer removed the footer, our legal footer
-  (postal address and checked link) is put back under it and stored. It used to wait for
-  ever, because approved text cannot be edited again.
+  (postal address and checked link) is put back under it and stored. If they deleted only
+  the link, the rest of the old footer is replaced, so the address is printed once.
+- **Approved text with another contact's link** (pasted from another email) goes back to
+  the review queue with the words as approved and the reason, and its owner is told once.
+  They delete the link and approve again; the right one is added. It used to wait for ever,
+  because approved text could not be edited again.
 - **A meeting follow-up draft** used to go out with no unsubscribe link at all. It now gets
   the footer, an anchor when its HTML shows the link as plain text, and a text part when it
   has only HTML.
@@ -69,7 +73,8 @@ after 15 minutes, doubling up to 6 hours. A fault in the text waits 24 hours.
 When **our own** page fails, all email waits, so (`app/services/unsubscribe_outage.py`):
 
 - the owner of each account with waiting email gets **one** notification per outage, not one
-  per email;
+  per email, and at most one in 6 hours when the page comes and goes. An outage that starts
+  sooner and lasts is told when the 6 hours are up;
 - `GET /health` turns `degraded` and shows `unsubscribe_page` with the code and the start.
   The field is there only while an outage lasts;
 - the outage ends with the next check that works. While one is on record every dispatch

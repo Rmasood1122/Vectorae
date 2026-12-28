@@ -64,7 +64,11 @@ FIXABLE = NEEDS_STRATEGY | POINTER_ONLY
 #: The two PR1 findings a fix deliberately does not cover (product decision,
 #: docs/features/pipeline-health-checks.md): no safe existing primitive
 #: resolves either one.
-REPORT_ONLY = frozenset({"sequences_overlap", "send_approval_diverged"})
+#: The other four are app/services/doctor_mail_health.py's: each needs something
+#: only the owner can do or decide (docs/features/doctor-mail-health.md).
+REPORT_ONLY = frozenset({"sequences_overlap", "send_approval_diverged", "queue_overdue",
+                         "mailbox_unreadable", "bounce_rate_over_limit",
+                         "sequence_named_test"})
 
 #: Every finding code PR1's doctor_pipeline_health.account_findings can
 #: produce -- used only to tell "a real finding with no fix" apart from

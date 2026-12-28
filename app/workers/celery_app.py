@@ -504,6 +504,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.health_tasks.doctor_sweep",
         "schedule": _sweep(1),
     },
+    # Emails that should have gone out and did not: one notice a day per owner
+    # (app/services/queue_overdue.py). After the sweep in the same burst.
+    "queue-overdue-notices": {
+        "task": "app.workers.health_tasks.queue_overdue_notices",
+        "schedule": _hourly(),
+    },
     # Feature 4: competitor displacement sweep. Every twelve hours at :20 --
     # offset from the health sweep (:40) and the learning-loop hour so the
     # three never contend for the same worker minute.

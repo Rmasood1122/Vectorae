@@ -115,5 +115,5 @@ there is nothing to decide, a copy has gone out, or it changed in the meantime.
 - WhatsApp: a send that times out is still retried, so it can arrive twice.
 - These moves of `scheduled_at` outside the send path still give no reason: re-engagement, conversion
   probability, send-time re-slotting, send windows, the admin route and the connector's reschedule tool.
-- No screen or route uses `interrupted_sends` yet.
+-
 - Not run against a live mail provider.
