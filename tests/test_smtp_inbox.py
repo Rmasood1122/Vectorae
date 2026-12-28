@@ -437,6 +437,10 @@ class TestChannelAndTask:
         polled: list[uuid.UUID] = []
         monkeypatch.setattr(outreach_tasks, "SessionLocal", lambda: db_session)
         monkeypatch.setattr(db_session, "close", lambda: None, raising=False)
+        # The enrolled fixture also has a Gmail account. Without this stub its poll
+        # reaches for Google whenever a Redis is up, and passes only when none is.
+        monkeypatch.setattr(outreach_tasks, "poll_account_replies_impl",
+                            lambda s, a, **kw: 0)
         monkeypatch.setattr(smtp_inbox, "poll_account",
                             lambda s, a, **kw: polled.append(a.id) or 1)
         assert outreach_tasks.poll_replies() >= 1
