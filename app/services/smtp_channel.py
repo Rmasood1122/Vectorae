@@ -14,12 +14,12 @@ import ssl
 import uuid
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import formataddr
+from email.utils import formataddr, formatdate
 
 from sqlalchemy.orm import Session
 
 from app.core.mime_policy import OUTBOUND_POLICY
-from app.db.models import CustomSmtpAccount
+from app.db.models import CustomSmtpAccount, GmailAccount
 from app.integrations.outreach_base import (
     InboundMessage,
     OutboundMessage,
@@ -136,6 +136,43 @@ class SmtpChannel(OutreachChannel):
             provider_message_id=provider_id,
             rfc_message_id=provider_id,
         )
+
+    def send_to_own_gmail(self, gmail: GmailAccount, *, subject: str, body: str,
+                          headers: dict | None = None) -> None:
+        """One mailbox-test email to the Gmail its owner connected
+        (mailbox_round_trip.py). Raises what smtplib raises.
+
+        Not a commercial email, so it carries no unsubscribe link. That is only
+        safe because the recipient is not an argument: it is the address of a
+        connected Gmail of the SAME owner, never a lead (R-L1, R-L2)."""
+        if gmail.user_id != self._account.user_id or not gmail.email_address:
+            raise SmtpChannelError("a mailbox test only writes to its owner's own Gmail")
+        account = self._account
+        password = decrypt_str(account.smtp_password_ciphertext)
+        msg = EmailMessage(policy=OUTBOUND_POLICY)
+        msg["From"] = (formataddr((account.display_name, account.email_address))
+                       if account.display_name else account.email_address)
+        msg["To"] = gmail.email_address
+        msg["Subject"] = subject
+        msg["Date"] = formatdate()
+        msg["Message-ID"] = f"<{uuid.uuid4()}@{account.smtp_host}>"
+        for name, value in (headers or {}).items():
+            msg[name] = value
+        msg.set_content(body)
+        accepted = False
+        try:
+            with (smtplib.SMTP(account.smtp_host, account.smtp_port, timeout=30)
+                  if account.use_tls
+                  else smtplib.SMTP_SSL(account.smtp_host, account.smtp_port,
+                                        timeout=30)) as conn:
+                if account.use_tls:
+                    conn.starttls(context=ssl.create_default_context())
+                conn.login(account.smtp_username, password)
+                conn.send_message(msg)
+                accepted = True
+        except (smtplib.SMTPException, OSError):
+            if not accepted:      # else only the QUIT failed; the email is on its way
+                raise
 
     def _file_sent_copy(self, msg) -> None:
         """Put the sent bytes in the mailbox's Sent folder, if a session was

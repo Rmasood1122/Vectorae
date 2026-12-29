@@ -12,6 +12,11 @@ PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active,
                                 signature, imap_host, imap_port, smtp_password
                                 (re-encrypted, never returned)
 POST   /smtp-accounts/{id}/test verify SMTP credentials by opening a connection
+POST   /smtp-accounts/{id}/round-trip            start the full test: email the
+                                connected Gmail, read its reply, answer it
+POST   /smtp-accounts/{id}/round-trip/{run_id}   one step of it; call until the
+                                status is passed or failed
+                                (docs/features/mailbox-round-trip-test.md)
 
 `imap_host` / `imap_port` are the optional IMAP endpoint the reply poll reads
 from (docs/features/smtp-inbox-reading.md); left unset, the host is derived
@@ -35,7 +40,7 @@ from app.db.base import get_db
 from app.db.models import CustomSmtpAccount, User
 from app.services.smtp_channel import SmtpChannel
 from app.services import custom_smtp_service as svc
-from app.services import mailbox_signature
+from app.services import mailbox_round_trip, mailbox_signature
 from app.services.custom_smtp_service import SmtpAccountRemoved, SmtpServiceError
 
 router = APIRouter(tags=["smtp-accounts"])
@@ -241,3 +246,57 @@ def test_smtp_account(
             detail="SMTP connection failed — check host, port, credentials and TLS setting",
         )
     return {"ok": True}
+
+
+class RoundTripOut(BaseModel):
+    #: Null when the test ended before an email was sent.
+    run_id: str | None
+    #: running | passed | failed
+    status: str
+    message: str
+    warning: str | None = None
+
+
+def _unavailable() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={
+        "error": "mailbox_test_unavailable",
+        "message": "The mailbox test cannot run just now. Try again in a minute."})
+
+
+@router.post("/smtp-accounts/{account_id}/round-trip", response_model=RoundTripOut)
+def start_round_trip(
+    account_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Start the full test. SENDS one real email, from the mailbox to the Gmail
+    connected in this workspace. A mailbox that fails is a 200 with
+    `status: failed` and the reason in `message`."""
+    enforce_rate_limit(str(current_user.id), "smtp_account_test", TEST_LIMIT_SETTING)
+    account = _usable_account_or_error(account_id, current_user.id, db)
+    try:
+        return mailbox_round_trip.start(db, account)
+    except mailbox_round_trip.RoundTripUnavailable:
+        raise _unavailable() from None
+
+
+@router.post("/smtp-accounts/{account_id}/round-trip/{run_id}", response_model=RoundTripOut)
+def advance_round_trip(
+    account_id: uuid.UUID,
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """One step of a running test: look whether the last email arrived and, if
+    it did, send the next one."""
+    enforce_rate_limit(str(current_user.id), "smtp_account_round_trip", TEST_LIMIT_SETTING)
+    account = _usable_account_or_error(account_id, current_user.id, db)
+    try:
+        return mailbox_round_trip.advance(db, account, run_id)
+    except mailbox_round_trip.RoundTripUnavailable:
+        raise _unavailable() from None
+    except mailbox_round_trip.RoundTripNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={
+            "error": "mailbox_test_not_found",
+            "message": "This test has ended or was replaced by a newer one. Start it again.",
+        }) from None

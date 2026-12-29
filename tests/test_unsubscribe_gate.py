@@ -1223,6 +1223,10 @@ TRANSMITS = {
     ("app/integrations/microsoft365.py", "send"): True,
     # users.drafts.send: carries no bytes, so its one caller checks them.
     ("app/integrations/gmail.py", "send_draft"): False,
+    # The mailbox test: between two mailboxes of ONE owner, enforced by both
+    # functions (tests/test_mailbox_round_trip.py TestWhoseMailboxes).
+    ("app/services/smtp_channel.py", "send_to_own_gmail"): False,
+    ("app/integrations/gmail.py", "reply_to_own_mailbox"): False,
     # Vectorae's own mail to its account holders, never to a lead.
     ("app/services/email_sender.py", "_send_smtp"): False,
 }

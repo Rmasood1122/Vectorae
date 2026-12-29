@@ -517,6 +517,34 @@ def fetch_replies(session: Session, account: CustomSmtpAccount, *,
         _close(conn)
 
 
+def find_test_reply(account: CustomSmtpAccount, *, sender: str, token: str,
+                    connect_fn=None) -> dict | None:
+    """The mailbox-test reply from `sender` with `token` in its subject, or None
+    while it is not in the inbox (app/services/mailbox_round_trip.py).
+
+    Same login, same folder and same readers as the poll, so a yes means the
+    poll can read this mailbox too. The watermark is not touched. Raises
+    ImapUnavailable when the mailbox cannot be read."""
+    conn = (connect_fn or connect)(account)
+    try:
+        found = _command(conn, ERROR_SELECT, "SEARCH", None, "HEADER", "SUBJECT", token)
+        uids = [int(u) for chunk in found
+                for u in (chunk.decode() if isinstance(chunk, bytes) else str(chunk)).split()
+                if u.isdigit()]
+        for uid in sorted(uids, reverse=True)[:5]:
+            headers = email.message_from_bytes(_fetch(conn, uid, "HEADER") or b"")
+            if (token not in header(headers, "Subject")
+                    or parseaddr(header(headers, "From"))[1].lower() != sender.lower()):
+                continue
+            msg = email.message_from_bytes(_fetch(conn, uid, "") or b"")
+            if token in _body_text(msg):
+                return {"message_id": header(msg, "Message-ID"),
+                        "references": header(msg, "References")}
+        return None
+    finally:
+        _close(conn)
+
+
 def _window_start(account: CustomSmtpAccount, now: datetime) -> datetime:
     """Where a poll without a usable watermark starts. A day before the last
     complete read: SINCE compares calendar dates in the SERVER's time zone."""

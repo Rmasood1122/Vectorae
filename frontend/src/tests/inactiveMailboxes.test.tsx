@@ -25,6 +25,7 @@ vi.mock("@/lib/api/smtpAccounts", async (importOriginal) => {
     listSmtpAccounts: vi.fn(),
     patchSmtpAccount: vi.fn(),
     testSmtpAccount: vi.fn(),
+    runMailboxTest: vi.fn(),
     deleteSmtpAccount: vi.fn(),
     createSmtpAccount: vi.fn(),
   };
@@ -35,6 +36,7 @@ import {
   groupMailboxes,
   listSmtpAccounts,
   patchSmtpAccount,
+  runMailboxTest,
   testSmtpAccount,
   type SmtpAccount,
 } from "@/lib/api/smtpAccounts";
@@ -152,28 +154,21 @@ describe("SmtpAccountsCard — inactive mailboxes", () => {
     )).toBeTruthy();
   });
 
-  it("Test login shows the server's message on failure and changes nothing", async () => {
+  // Requirement changed (founder request 2026-12-29, docs/features/
+  // mailbox-round-trip-test.md): Test on ANY mailbox runs the full test, where
+  // it only tried the login. "Switch back on" still tries the login alone.
+  it("Test runs the full test on a switched-off mailbox and leaves it off", async () => {
     mockedList.mockResolvedValue([mailbox("b", "off@example.com", false)]);
-    mockedTest.mockRejectedValue(new ApiError(422, REJECTED));
+    vi.mocked(runMailboxTest).mockResolvedValue({
+      run_id: null, status: "failed", message: "Vectorae cannot read replies", warning: null,
+    });
     renderCard();
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Test login for off@example.com" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Test off@example.com" }));
 
-    expect(await screen.findByText(REJECTED)).toBeTruthy();
-    expect(mockedTest).toHaveBeenCalledWith("b");
-    expect(mockedPatch).not.toHaveBeenCalled();
-  });
-
-  it("Test login reports an accepted login", async () => {
-    mockedList.mockResolvedValue([mailbox("b", "off@example.com", false)]);
-    mockedTest.mockResolvedValue({ ok: true });
-    renderCard();
-
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Test login for off@example.com" }));
-
-    expect(await screen.findByText(/login accepted/i)).toBeTruthy();
+    expect(await screen.findByText("Vectorae cannot read replies")).toBeTruthy();
+    expect(vi.mocked(runMailboxTest).mock.calls[0][0]).toBe("b");
+    expect(mockedTest).not.toHaveBeenCalled();
     expect(mockedPatch).not.toHaveBeenCalled();
   });
 
@@ -231,7 +226,7 @@ describe("SmtpAccountsCard — inactive mailboxes", () => {
     // The non-duplicate keeps its switch; the duplicate can still be tested.
     expect(within(group).getByRole("button", { name: "Switch other@example.com back on" }))
       .toBeTruthy();
-    expect(within(group).getByRole("button", { name: "Test login for same@example.com" }))
+    expect(within(group).getByRole("button", { name: "Test same@example.com" }))
       .toBeTruthy();
   });
 

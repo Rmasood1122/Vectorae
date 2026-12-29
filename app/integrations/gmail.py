@@ -30,7 +30,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db.models import ChannelType, GmailAccount, Lead, Message, Product, Strategy, User
+from app.db.models import (
+    ChannelType, CustomSmtpAccount, GmailAccount, Lead, Message, Product, Strategy, User,
+)
 from app.integrations.outreach_base import (
     InboundMessage, OutboundMessage, OutreachChannel, SendResult, register_channel,
 )
@@ -605,6 +607,62 @@ class GmailChannel(BaseHttpAdapter, OutreachChannel):
             return True
         except Exception:
             return False
+
+
+# --------------------------------------------------------------------------
+# The mailbox test (app/services/mailbox_round_trip.py)
+# --------------------------------------------------------------------------
+#
+# Like drafts, not through GmailChannel: a failing test must not open the
+# breaker the user's campaigns depend on.
+
+
+def find_test_mail(session: Session, account: GmailAccount, *, sender: str,
+                   token: str) -> dict | None:
+    """The mailbox-test email `sender` wrote with `token` in its subject, or
+    None while it has not arrived. Spam is searched too. Gmail does the
+    filtering, so no other mail is listed or opened."""
+    if not _PLAIN_ADDRESS.match(sender):
+        raise ValueError("not a plain email address")
+    access = get_valid_access_token(session, account)
+    with _gmail_http() as http:
+        auth = {"Authorization": f"Bearer {access}"}
+        resp = http.get("/users/me/messages", headers=auth, params={
+            "q": f"from:{sender} subject:{token}", "includeSpamTrash": "true",
+            "maxResults": 5})
+        resp.raise_for_status()
+        for stub in resp.json().get("messages") or []:
+            got = http.get(f"/users/me/messages/{stub['id']}", headers=auth, params={
+                "format": "metadata",
+                "metadataHeaders": ["Message-ID", "References", "Subject"]})
+            got.raise_for_status()
+            data = got.json()
+            headers = {h.get("name", "").lower(): h.get("value", "")
+                       for h in (data.get("payload") or {}).get("headers") or []}
+            if token in headers.get("subject", ""):
+                return {"thread_id": data.get("threadId"),
+                        "message_id": headers.get("message-id"),
+                        "references": headers.get("references"),
+                        "in_spam": "SPAM" in (data.get("labelIds") or [])}
+    return None
+
+
+def reply_to_own_mailbox(session: Session, account: GmailAccount,
+                         mailbox: CustomSmtpAccount, *, subject: str, body: str,
+                         thread_ref: str | None, reply_headers: dict | None) -> None:
+    """The Gmail side of a mailbox test. As in SmtpChannel.send_to_own_gmail the
+    recipient is a mailbox of the SAME owner, never an address passed in."""
+    if mailbox.user_id != account.user_id:
+        raise ValueError("a mailbox test only writes to its owner's own mailbox")
+    payload: dict = {"raw": _raw_message(account.email_address, mailbox.email_address,
+                                         subject, body, reply_headers)}
+    if thread_ref:
+        payload["threadId"] = thread_ref
+    access = get_valid_access_token(session, account)
+    with _gmail_http() as http:
+        resp = http.post("/users/me/messages/send", json=payload,
+                         headers={"Authorization": f"Bearer {access}"})
+        resp.raise_for_status()
 
 
 # --------------------------------------------------------------------------

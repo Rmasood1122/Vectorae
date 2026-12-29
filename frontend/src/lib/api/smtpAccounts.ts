@@ -76,6 +76,46 @@ export async function testSmtpAccount(id: string): Promise<{ ok: boolean; detail
   return apiClient.post<{ ok: boolean; detail?: string }>(`/smtp-accounts/${id}/test`);
 }
 
+export interface MailboxTestState {
+  /** Null when the test ended before an email was sent. */
+  run_id: string | null;
+  status: "running" | "passed" | "failed";
+  message: string;
+  warning: string | null;
+}
+
+/** Starts the full test. It SENDS a real email from the mailbox to the Gmail
+ *  connected in this workspace (docs/features/mailbox-round-trip-test.md). */
+export async function startMailboxTest(id: string): Promise<MailboxTestState> {
+  return apiClient.post<MailboxTestState>(`/smtp-accounts/${id}/round-trip`);
+}
+
+export async function advanceMailboxTest(id: string, runId: string): Promise<MailboxTestState> {
+  return apiClient.post<MailboxTestState>(`/smtp-accounts/${id}/round-trip/${runId}`);
+}
+
+/** Every 5 seconds for the first minute, then every 15: most mail arrives in
+ *  seconds, and slow mail should not use up the request limit. */
+export function mailboxTestDelay(step: number): number {
+  return step < 12 ? 5_000 : 15_000;
+}
+
+/** Drives one test to its end. The server waits for nothing, so the test only
+ *  goes on while this runs; aborting it stops the test and sends no more. */
+export async function runMailboxTest(
+  id: string,
+  opts: { onProgress: (state: MailboxTestState) => void; signal: AbortSignal },
+): Promise<MailboxTestState> {
+  let state = await startMailboxTest(id);
+  for (let step = 0; state.status === "running" && state.run_id; step += 1) {
+    opts.onProgress(state);
+    await new Promise((resolve) => setTimeout(resolve, mailboxTestDelay(step)));
+    if (opts.signal.aborted) break;
+    state = await advanceMailboxTest(id, state.run_id);
+  }
+  return state;
+}
+
 export interface InactiveMailbox {
   account: SmtpAccount;
   /** Another row, active or not, has the same address. */

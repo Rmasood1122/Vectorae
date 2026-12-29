@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, Mail, Plus, Trash2, XCircle, Zap } from "lucide-react";
 import {
@@ -9,6 +9,7 @@ import {
   groupMailboxes,
   listSmtpAccounts,
   patchSmtpAccount,
+  runMailboxTest,
   suggestedDisplayName,
   testSmtpAccount,
   type CreateSmtpAccountPayload,
@@ -260,10 +261,62 @@ function removalQuestion(address: string): string {
 
 const REMOVED_TOAST = "Mailbox removed. Its stored password was erased.";
 
+type RowNote = { tone: "ok" | "error"; text: string };
+
+/** The full mailbox test: the mailbox emails the connected Gmail, that Gmail
+ *  replies, Vectorae reads the reply and answers it. The verdict stays on the
+ *  row, because a toast is gone before a test of a minute or more is read. */
+function useMailboxTest(id: string, setNote: (note: RowNote | null) => void) {
+  const [testing, setTesting] = useState(false);
+  const running = useRef<AbortController | null>(null);
+  useEffect(() => () => running.current?.abort(), []);
+
+  async function test() {
+    const controller = new AbortController();
+    running.current = controller;
+    setTesting(true);
+    setNote({ tone: "ok", text: "Checking the logins, then sending a test email…" });
+    let note: RowNote;
+    try {
+      const end = await runMailboxTest(id, {
+        signal: controller.signal,
+        onProgress: (s) => {
+          if (!controller.signal.aborted) {
+            setNote({ tone: "ok", text: `${s.message} Keep this page open.` });
+          }
+        },
+      });
+      note = {
+        tone: end.status === "passed" ? "ok" : "error",
+        text: [end.message, end.warning].filter(Boolean).join(" "),
+      };
+    } catch (e) {
+      note = { tone: "error", text: (e as Error).message || "The test failed." };
+    }
+    if (controller.signal.aborted) return;
+    setNote(note);
+    setTesting(false);
+  }
+
+  return { testing, test };
+}
+
+function NoteLine({ note }: { note: RowNote | null }) {
+  return (
+    <p
+      role="status"
+      className={`w-full text-xs empty:sr-only ${note?.tone === "error" ? "text-[rgb(var(--destructive))]" : "text-muted-foreground"}`}
+    >
+      {note?.text}
+    </p>
+  );
+}
+
 function AccountRow({ account }: { account: SmtpAccount }) {
   const toast = useToast();
   const qc = useQueryClient();
-  const [testing, setTesting] = useState(false);
+  const [note, setNote] = useState<RowNote | null>(null);
+  const { testing, test } = useMailboxTest(account.id, setNote);
 
   const remove = useMutation({
     mutationFn: () => deleteSmtpAccount(account.id),
@@ -307,18 +360,6 @@ function AccountRow({ account }: { account: SmtpAccount }) {
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
-
-  async function test() {
-    setTesting(true);
-    try {
-      const r = await testSmtpAccount(account.id);
-      toast(r.ok ? "Connection OK ✓" : (r.detail ?? "Connection failed"), r.ok ? "success" : "error");
-    } catch (e) {
-      toast((e as Error).message, "error");
-    } finally {
-      setTesting(false);
-    }
-  }
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-border bg-card p-3">
@@ -435,6 +476,7 @@ function AccountRow({ account }: { account: SmtpAccount }) {
           </div>
         </div>
       )}
+      <NoteLine note={note} />
     </div>
   );
 }
@@ -451,8 +493,6 @@ const OFF_EXPLANATION =
 const NONE_ACTIVE =
   "No custom SMTP mailbox can send. Email will go from your connected Gmail if you have one.";
 
-type RowNote = { tone: "ok" | "error"; text: string };
-
 /** The login test, as a sentence: null when the server accepted the login. */
 async function loginProblem(id: string): Promise<string | null> {
   try {
@@ -468,20 +508,12 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
   const address = account.email_address;
   const qc = useQueryClient();
   const toast = useToast();
-  const [busy, setBusy] = useState<"test" | "switch" | "password" | "remove" | null>(null);
+  const [busy, setBusy] = useState<"switch" | "password" | "remove" | null>(null);
   const [note, setNote] = useState<RowNote | null>(null);
+  const { testing, test } = useMailboxTest(account.id, setNote);
+  const locked = busy !== null || testing;
   const [editing, setEditing] = useState(false);
   const [password, setPassword] = useState("");
-
-  async function testLogin() {
-    setBusy("test");
-    setNote(null);
-    const problem = await loginProblem(account.id);
-    setNote(problem === null
-      ? { tone: "ok", text: "Login accepted. This mailbox is still switched off." }
-      : { tone: "error", text: problem });
-    setBusy(null);
-  }
 
   async function switchOn() {
     setBusy("switch");
@@ -550,19 +582,19 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
           <Button
             size="sm"
             variant="outline"
-            disabled={busy !== null}
-            onClick={testLogin}
-            aria-label={`Test login for ${address}`}
+            disabled={locked}
+            onClick={test}
+            aria-label={`Test ${address}`}
           >
-            {busy === "test"
+            {testing
               ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
               : <Zap className="h-3.5 w-3.5" aria-hidden />}
-            <span className="ml-1">{busy === "test" ? "Testing…" : "Test login"}</span>
+            <span className="ml-1">{testing ? "Testing…" : "Test"}</span>
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={busy !== null}
+            disabled={locked}
             onClick={() => { setEditing((v) => !v); setPassword(""); }}
             aria-expanded={editing}
             aria-label={`Re-enter password for ${address}`}
@@ -572,7 +604,7 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
           {!blockedByActive && (
             <Button
               size="sm"
-              disabled={busy !== null}
+              disabled={locked}
               onClick={switchOn}
               aria-label={`Switch ${address} back on`}
             >
@@ -584,7 +616,7 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
             size="sm"
             variant="ghost"
             className="text-[rgb(var(--destructive))] hover:bg-[rgb(var(--destructive))]/10"
-            disabled={busy !== null}
+            disabled={locked}
             onClick={removeMailbox}
             aria-label={`Remove ${address}`}
           >
@@ -610,17 +642,12 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
-          <Button type="submit" size="sm" disabled={!password || busy !== null}>
+          <Button type="submit" size="sm" disabled={!password || locked}>
             Save password
           </Button>
         </form>
       )}
-      <p
-        role="status"
-        className={`text-xs ${note?.tone === "error" ? "text-[rgb(var(--destructive))]" : "text-muted-foreground"}`}
-      >
-        {note?.text}
-      </p>
+      <NoteLine note={note} />
     </li>
   );
 }
