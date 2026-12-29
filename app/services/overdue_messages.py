@@ -76,7 +76,7 @@ def list_overdue(db: Session, user_id: uuid.UUID, *, strategy_id: uuid.UUID | No
 def reschedule(db: Session, user_id: uuid.UUID, *, start_at: datetime,
                message_ids: list[uuid.UUID] | None = None, all_overdue: bool = False,
                strategy_id: uuid.UUID | None = None, spacing_minutes: int = 2,
-               now: datetime | None = None) -> dict:
+               actor_id: uuid.UUID | None = None, now: datetime | None = None) -> dict:
     """Give overdue messages new times: the longest waiting at `start_at`, each
     next one `spacing_minutes` later. At most MAX_PER_CALL in one call."""
     now = now or datetime.now(timezone.utc)
@@ -100,7 +100,7 @@ def reschedule(db: Session, user_id: uuid.UUID, *, start_at: datetime,
     if slots and max(slots.values()) > now + MAX_AHEAD:
         raise _too_far()
     moved = _move(db, rows, slots, now)
-    _record(db, user_id, [row for row in rows if row.id in moved], slots)
+    _record(db, user_id, actor_id or user_id, [row for row in rows if row.id in moved], slots)
     db.commit()
 
     times = [slots[message_id] for message_id in moved]
@@ -138,7 +138,8 @@ def _move(db: Session, rows, slots: dict[uuid.UUID, datetime], now: datetime) ->
         .execution_options(synchronize_session=False)).scalars())
 
 
-def _record(db: Session, user_id: uuid.UUID, rows, slots: dict[uuid.UUID, datetime]) -> None:
+def _record(db: Session, user_id: uuid.UUID, actor_id: uuid.UUID, rows,
+            slots: dict[uuid.UUID, datetime]) -> None:
     """One audit row for each message. No user_id on the row, as in
     interrupted_sends.back_off: the audit panel counts an account's rows as
     sends refused by a rule, and this is not one."""
@@ -146,7 +147,7 @@ def _record(db: Session, user_id: uuid.UUID, rows, slots: dict[uuid.UUID, dateti
         db.execute(insert(ComplianceAuditLog), [{
             "user_id": None, "lead_id": row.lead_id, "message_id": row.id,
             "channel": row.channel.value, "decision": AUDIT_RESCHEDULED,
-            "checks_json": {"account_id": str(user_id),
+            "checks_json": {"account_id": str(user_id), "actor_id": str(actor_id),
                             "from": _aware(row.scheduled_at).isoformat(),
                             "to": slots[row.id].isoformat()}} for row in rows])
 

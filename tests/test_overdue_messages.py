@@ -203,7 +203,7 @@ class TestMoving:
         assert (audit.decision, audit.message_id) == ("overdue_rescheduled", row.id)
         assert len(audit.decision) <= 30                      # String(30) on PostgreSQL (M-100)
         assert audit.user_id is None, "the audit panel counts an account's rows as refusals"
-        assert audit.checks_json == {"account_id": str(owner.id),
+        assert audit.checks_json == {"account_id": str(owner.id), "actor_id": str(owner.id),
                                      "from": (NOW - LATE).isoformat(), "to": START.isoformat()}
 
     @pytest.mark.parametrize("error,kept", [
@@ -315,18 +315,21 @@ class TestRoutes:
             assert [a.status_code for a in answers] == [404, 404]
             assert {a.json()["detail"]["error"] for a in answers} == {"strategy_not_found"}
 
-    def test_a_viewer_reads_and_cannot_move(self, client, db_session, campaign, owner):
+    def test_a_viewer_cannot_move_and_the_audit_names_the_sdr_who_did(
+            self, client, db_session, campaign, owner):
         row, = _queue(db_session, campaign, at=NOW - LATE)
         ws = workspaces.personal_workspace(db_session, owner)
-        viewer = _account(db_session, "viewer@leadpilot.dev")
-        db_session.add(m.WorkspaceMember(workspace_id=ws.id, user_id=viewer.id, role="viewer"))
-        db_session.commit()
-        headers = {**auth_headers(viewer), "X-Workspace-Id": str(ws.id)}
-        assert client.get("/overdue-messages", headers=headers).json()["total"] == 1
-        refused = client.post("/overdue-messages/reschedule", headers=headers,
-                              json={"all_overdue": True, "start_at": self._start()})
-        assert refused.status_code == 403
-        assert _time(db_session, row) == NOW - LATE
+        body = {"all_overdue": True, "start_at": self._start()}
+        for role, answer in (("viewer", 403), ("sdr", 200)):
+            user = _account(db_session, f"{role}@leadpilot.dev")
+            db_session.add(m.WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=role))
+            db_session.commit()
+            headers = {**auth_headers(user), "X-Workspace-Id": str(ws.id)}
+            assert client.get("/overdue-messages", headers=headers).json()["total"] == 1
+            assert _time(db_session, row) == NOW - LATE
+            assert client.post("/overdue-messages/reschedule", headers=headers,
+                               json=body).status_code == answer
+        assert db_session.query(m.ComplianceAuditLog).one().checks_json["actor_id"] == str(user.id)
 
     def test_signed_out_is_refused(self, anon_client):
         assert anon_client.get("/overdue-messages").status_code == 401
@@ -347,3 +350,35 @@ def test_a_send_task_queued_before_the_move_does_nothing(db_session, owner, camp
     monkeypatch.setattr(tasks, "_now", lambda: NOW)
     monkeypatch.setattr(tasks, "send_message_impl", lambda *_a, **_k: pytest.fail("it was tried"))
     assert tasks.send_message.run(str(row.id)) == "not_due"
+
+
+@pytest.mark.parametrize("ahead,result", [(5, "sent"), (6, "not_due")])
+def test_an_approved_answer_goes_within_its_guard_and_not_once_moved(db_session, campaign,
+                                                                     monkeypatch, ahead, result):
+    from app.workers import outreach_tasks as tasks, reply_tasks
+
+    row, = _queue(db_session, campaign, at=NOW + timedelta(minutes=ahead))
+    row.origin = "reply_copilot"
+    monkeypatch.setattr(tasks, "_now", lambda: NOW)
+    monkeypatch.setattr(tasks, "send_message_impl", lambda *_a, **_k: "sent")
+    assert tasks._moved_later(row) is (result == "not_due")
+    assert reply_tasks.send_reply_draft_impl(db_session, row.id) == result
+
+
+def test_an_email_moved_while_its_checks_run_is_not_sent(db_session, enrolled, fake_channel,
+                                                         monkeypatch):
+    from app.workers import outreach_tasks as tasks
+    from tests.conftest import NOW as TODAY
+
+    row = db_session.query(m.Message).filter_by(sequence_id=enrolled.id).first()
+
+    def _owner_moves_it(*_a):                       # the last check before the claim
+        db_session.execute(m.Message.__table__.update().where(m.Message.id == row.id)
+                           .values(scheduled_at=TODAY + timedelta(hours=2)))
+        db_session.commit()
+
+    monkeypatch.setattr(tasks, "_wait_for_contact_gap", _owner_moves_it)
+    assert tasks.send_message_impl(db_session, row.id, channel=fake_channel,
+                                   now=TODAY) == "lost_claim_race"
+    assert (fake_channel.sent, _time(db_session, row), row.status) == (
+        [], TODAY + timedelta(hours=2), m.MessageStatus.SCHEDULED)

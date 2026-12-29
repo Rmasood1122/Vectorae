@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -46,7 +46,7 @@ def _refusal(exc: overdue_messages.OverdueError) -> HTTPException:
 @router.get("/overdue-messages")
 def list_overdue_messages(strategy_id: uuid.UUID | None = Query(default=None),
                           limit: int = Query(default=50, ge=1, le=200),
-                          offset: int = Query(default=0, ge=0),
+                          offset: int = Query(default=0, ge=0, le=1_000_000),
                           db: Session = Depends(get_db),
                           current_user: User = Depends(get_current_user)) -> dict:
     """This account's emails whose time has passed, the longest waiting first."""
@@ -60,11 +60,14 @@ def list_overdue_messages(strategy_id: uuid.UUID | None = Query(default=None),
 
 
 @router.post("/overdue-messages/reschedule")
-def reschedule_overdue_messages(body: RescheduleOverdue, db: Session = Depends(get_db),
+def reschedule_overdue_messages(body: RescheduleOverdue, request: Request,
+                                db: Session = Depends(get_db),
                                 current_user: User = Depends(get_current_user)) -> dict:
     """Give overdue emails new times, one after another. Sends nothing itself."""
     enforce_rate_limit(str(current_user.id), "overdue_reschedule", "RATE_LIMIT_CRM_WRITE")
     try:
-        return overdue_messages.reschedule(db, current_user.id, **body.model_dump())
+        return overdue_messages.reschedule(
+            db, current_user.id, actor_id=getattr(request.state, "actor", current_user).id,
+            **body.model_dump())
     except overdue_messages.OverdueError as exc:
         raise _refusal(exc) from None

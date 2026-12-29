@@ -46,15 +46,16 @@ sending hours, the mailbox's daily limit or the daily approval. Emails leave in 
 A recorded reason that means "a person must act" is removed, because it is about the try that
 is over; if it still applies, the next try records it again. Other reasons stay.
 
+An email listed under Needs approval for such a reason leaves that list until its new time.
+
 Each moved email gets a row in the audit log (`overdue_rescheduled`, with the old and the new
-time). It carries no user id, so it does not count as a send that a rule refused.
+time and who moved it). It carries no user id, so it does not count as a send that a rule refused.
 
 ## An email that is just being sent
 
 The change is made only if the email is still waiting and still late, so one that the worker
-has taken is skipped. A send task that was already queued looks at the time when it starts and
-does nothing if the email was moved (`_moved_later` in `app/workers/outreach_tasks.py`). This
-now also covers an approved Reply Copilot answer that was moved more than a few minutes.
+has taken is skipped. A send task that was already queued looks at the time when it starts, and
+again when it claims the email after its checks, and does nothing if the email was moved.
 
-One gap is left: a task that has started its checks and not yet claimed the email does not look
-at the time again. If you move the email in those seconds, it goes out now.
+One gap is left: if a check puts the email off in the same seconds in which you move it, the
+check's time can replace yours. The email still waits; it is not sent early.
