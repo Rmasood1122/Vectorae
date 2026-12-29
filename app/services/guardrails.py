@@ -103,7 +103,7 @@ CONSUMER_DOMAINS = frozenset({
 })
 
 #: Trailing legal-form words dropped when normalising a company name.
-_LEGAL_SUFFIXES = frozenset({
+LEGAL_SUFFIXES = frozenset({
     "inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "co",
     "company", "gmbh", "plc", "sa", "ag", "bv", "pty", "llp", "lp",
 })
@@ -172,7 +172,7 @@ def normalize_company(value: str | None) -> str | None:
     text = (value or "").lower().replace("&", " and ")
     text = re.sub(r"[^\w\s]", " ", text).replace("_", " ")
     words = text.split()
-    while len(words) > 1 and words[-1] in _LEGAL_SUFFIXES:
+    while len(words) > 1 and words[-1] in LEGAL_SUFFIXES:
         words.pop()
     result = " ".join(words)[:320]
     return result if len(result) >= 2 else None

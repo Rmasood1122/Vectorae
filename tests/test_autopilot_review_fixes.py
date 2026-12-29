@@ -77,7 +77,7 @@ def _own_batch(db, s, user, emails):
     db.flush()
     for i, email in enumerate(emails):
         db.add(m.Lead(strategy_id=s.id, batch_id=batch.id, source="t", external_id=f"o{i}",
-                      email=email, status=m.LeadStatus.VERIFIED))
+                      company=f"Example {i}", email=email, status=m.LeadStatus.VERIFIED))
     row.batch_id = batch.id
     row.batch_ids_json = [str(batch.id)]
     row.chain_published_at = NOW

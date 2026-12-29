@@ -375,6 +375,7 @@ def _own_batch(db, strategy, user, specs, opt_in=None):
     for i, (email, li) in enumerate(specs):
         db.add(m.Lead(strategy_id=strategy.id, batch_id=batch.id, source="t",
                       external_id=f"e{i}", email=email, linkedin_url=li,
+                      company=f"Example {i}",
                       status=m.LeadStatus.VERIFIED))
     row.batch_id = batch.id
     row.batch_ids_json = [str(batch.id)]

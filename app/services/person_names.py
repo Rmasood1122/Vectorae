@@ -18,7 +18,7 @@ import re
 
 #: Legal forms, as a set of bare word tokens ("L.L.C." -> {l, l, c} is
 #: handled by _tokens collapsing single letters, so spell those out too).
-_LEGAL_FORMS = frozenset({
+LEGAL_FORMS = frozenset({
     "llc", "lc", "inc", "incorporated", "co", "corp", "corporation", "company",
     "ltd", "limited", "lp", "llp", "pllc", "pc", "pa", "dba", "plc",
 })
@@ -58,11 +58,11 @@ def _is_legal_form(part: str) -> bool:
     words = _words(part)
     if not words:
         return False
-    if "".join(words) in _LEGAL_FORMS:
+    if "".join(words) in LEGAL_FORMS:
         return True
     multi = [w for w in words if len(w) > 1]
     return (bool(multi) and len(multi) == len(words)
-            and all(w in _LEGAL_FORMS for w in multi))
+            and all(w in LEGAL_FORMS for w in multi))
 
 
 def looks_like_company(name: str | None) -> bool:
@@ -72,14 +72,14 @@ def looks_like_company(name: str | None) -> bool:
     decide whether a name may be greeted, never to drop or reject a lead.
     """
     words = _words(name)
-    return any(w in _LEGAL_FORMS or w in _COMPANY_WORDS for w in words)
+    return any(w in LEGAL_FORMS or w in _COMPANY_WORDS for w in words)
 
 
 def _capitalise(word: str) -> str:
     # A legal form stays upper ("LLC", not "Llc"): it is an abbreviation, and
     # keeping it is what lets looks_like_company recognise the name later.
     if word.isupper() or word.islower():
-        if re.sub(r"[^a-z0-9]", "", word.lower()) in _LEGAL_FORMS:
+        if re.sub(r"[^a-z0-9]", "", word.lower()) in LEGAL_FORMS:
             return word.upper()
         return "-".join(p[:1].upper() + p[1:].lower() for p in word.split("-"))
     return word  # already mixed case ("McDonald", "Inc."): keep it

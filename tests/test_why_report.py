@@ -624,6 +624,7 @@ DYNAMIC_ERRORS = {
     ("app/services/sequence_engine.py", "note"),         # "enrollment stopped: ..."
     ("app/services/sequence_engine.py", "reason"),       # skip_message, checked below
     ("app/workers/outreach_tasks.py", "ap_hold"),
+    ("app/workers/outreach_tasks.py", "lead_hygiene.ERRORS["),    # tests/test_lead_hygiene.py
     ("app/workers/outreach_tasks.py", "before"),
     ("app/workers/outreach_tasks.py", "approval_hold.error"),
     ("app/workers/outreach_tasks.py", "first_touch_guard.error_text("),

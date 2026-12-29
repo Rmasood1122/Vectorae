@@ -968,12 +968,16 @@ def _mark_unreachable(row: AutopilotLaunch, lead_id, reason: str) -> None:
     flag_modified(row, "unreachable_json")
 
 
-def assign(db: Session, leads: list[Lead], ready: list[str]) -> dict[str, list]:
+def assign(db: Session, leads: list[Lead], ready: list[str],
+           no_email: set | frozenset = frozenset()) -> dict[str, list]:
     """{channel: [lead ids]}: each lead to the FIRST ready channel (in order)
-    it has an address for. Leads with none stay unassigned (they wait)."""
+    it has an address for; those in `no_email` never to email.
+    Leads with none stay unassigned (they wait)."""
     out: dict[str, list] = {ch: [] for ch in ready}
     for lead in leads:
         for channel in ready:
+            if channel == "email" and lead.id in no_email:
+                continue
             if _address_ok(db, lead, channel):
                 out[channel].append(lead.id)
                 break
@@ -1223,8 +1227,12 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     # ("has any lead opted in to WhatsApp"), and a paced segment must not make
     # a channel look unconfigured. Held-back leads are not marked unreachable:
     # pool() excludes the enrolled, so the remainder is the next sweep's pool.
-    from app.services import outreach_segment  # noqa: PLC0415
+    from app.services import lead_hygiene, outreach_segment  # noqa: PLC0415
 
+    # A lead that no ready channel takes would hold a place in every segment.
+    no_email = lead_hygiene.unfit_ids(db, leads)
+    leads = [lead for lead in leads if lead.id not in no_email or any(
+        _address_ok(db, lead, channel) for channel in ready if channel != "email")]
     segment = outreach_segment.select_for(db, leads)
     if len(segment) != len(leads):
         # Logged, not stored: "only 50 of 542 enrolled" is the first question
@@ -1232,7 +1240,7 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
         # mean a migration (R-C5) for a number this line already answers.
         logger.info("autopilot: strategy=%s segment=%s", strategy.id,
                     outreach_segment.explain(db, leads))
-    groups = assign(db, segment, ready)
+    groups = assign(db, segment, ready, no_email)
     launched_now: dict[str, int] = {}
     for channel in ready:
         entry = dict(channels.get(channel) or {})
@@ -1281,6 +1289,9 @@ def _advance(db: Session, row: AutopilotLaunch, token: str, now: datetime,
     unreachable_text = (f" {len(unreachable)} lead(s) cannot be contacted "
                         f"({', '.join(sorted(set(unreachable.values())))})."
                         if unreachable else "")
+    if no_email:
+        unreachable_text += (f" {len(no_email)} lead(s) get no first email: no company, a shared "
+                             "inbox, or an address that is only the company's name.")
     if not launched and not row.eligible_json:
         reason = ("Autopilot's lead search finished but no lead passed email verification. "
                   "Find more leads from the strategy page, or adjust the strategy.")

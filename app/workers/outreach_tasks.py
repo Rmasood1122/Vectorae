@@ -52,7 +52,7 @@ from app.db.models import (
     WhatsAppTemplateStatus,
 )
 from app.integrations.outreach_base import OutboundMessage, OutreachChannel
-from app.services import account_profile, contact_gap, interrupted_sends
+from app.services import account_profile, contact_gap, interrupted_sends, lead_hygiene
 from app.services import sequence_engine as engine
 from app.services import message_personalization as personalization
 from app.services.message_personalization import (
@@ -786,7 +786,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
 
     # ---- the address itself: did it bounce before, is it in this country ----
     refused = (_refuse_bounced_address(session, strategy, lead, message, enrollment, now)
-               or _hold_other_country(session, strategy, lead, message, now))
+               or _hold_other_country(session, strategy, lead, message, now)
+               or _hold_unfit_lead(session, strategy, lead, message, now))
     if refused is not None:
         return refused
 
@@ -3421,8 +3422,8 @@ def _hold_unrendered_placeholder(session: Session, strategy: Strategy, lead: Lea
 
 def _held_last():
     """ORDER BY: messages held by a check of the message itself -- the
-    unsubscribe check, another country, a send that failed -- after every
-    other one.
+    unsubscribe check, another country, an unfit lead, a send that failed --
+    after every other one.
 
     A held message comes due again and again while its cause lasts, and as the
     oldest row it would take a first-touch slot each time to send nothing --
@@ -3430,6 +3431,8 @@ def _held_last():
     line it only uses a slot nobody else wants. Order, not a gate."""
     return case((or_(Message.error.startswith(unsubscribe_gate.ERROR_PREFIX, autoescape=True),
                      Message.error.startswith(COUNTRY_ERROR_PREFIX, autoescape=True),
+                     *(Message.error.startswith(prefix, autoescape=True)
+                       for prefix in lead_hygiene.ERROR_PREFIXES),
                      Message.error.contains(interrupted_sends.RETRY_TEXT)), 1),
                 else_=0)
 
@@ -3566,7 +3569,8 @@ CHECK_AGAIN = timedelta(hours=1)
 _DUE_SLACK = timedelta(seconds=30)
 
 _OLD_REASONS = (WINDOW_ERROR_PREFIX, COUNTRY_ERROR_PREFIX, contact_gap.ERROR_PREFIX,
-                engine.PAUSED_ERROR_PREFIX, send_holds.DAILY_CAP_PREFIX)
+                engine.PAUSED_ERROR_PREFIX, send_holds.DAILY_CAP_PREFIX,
+                *lead_hygiene.ERROR_PREFIXES)
 
 
 def _is_old_reason(error: str | None) -> bool:
@@ -3668,6 +3672,39 @@ def _hold_other_country(session: Session, strategy: Strategy, lead: Lead, messag
            extra={"domain": other.domain, "known": list(other.known)})
     session.commit()
     return "held_other_country"
+
+
+def _hold_unfit_lead(session: Session, strategy: Strategy, lead: Lead, message: Message,
+                     now: datetime) -> str | None:
+    """HOLD a cold, automatic first email to a lead with no company, a shared
+    inbox or an address that is only the company's name
+    (app/services/lead_hygiene.py); None to go on.
+
+    Enrolment skips such a lead; this is for the ones queued before that rule,
+    or changed since. Looked at again every day, so a corrected lead goes out.
+    Text a person approved, or asked to send again, is their decision."""
+    from app.services import first_touch_guard  # noqa: PLC0415
+
+    if message.channel is not ChannelType.EMAIL or not first_touch_guard.is_first_touch(message):
+        return None
+    message_id = message.id
+    try:
+        problem = lead_hygiene.problem(lead) if lead_hygiene.enabled(session) else None
+        if problem is None or _fixed_text(session, message) is not None:
+            return None
+    except Exception:
+        logger.exception("lead check failed for message %s -- deferred", message_id)
+        session.rollback()
+        message = session.get(Message, message_id)
+        message.scheduled_at = now + CHECK_AGAIN
+        message.error = "lead check could not be run -- deferred (fails closed)"
+        session.commit()
+        return "deferred_lead_check_unavailable"
+    message.scheduled_at = now + COUNTRY_RECHECK
+    message.error = lead_hygiene.ERRORS[problem]
+    _audit(session, strategy, lead, message, "held_unfit_lead", extra={"problem": problem})
+    session.commit()
+    return "held_unfit_lead"
 
 
 def _defer_to_window(session: Session, strategy: Strategy, lead: Lead, message: Message,

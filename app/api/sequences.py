@@ -680,14 +680,16 @@ def _note_enrolled(db: Session, sequence: Sequence, enrolled: int) -> None:
 
 
 def _launch(db: Session, sequence: Sequence, lead_statuses, lead_ids=None,
-           campaign_duration_days: int | None = None) -> int:
+           campaign_duration_days: int | None = None,
+           skipped: dict[str, int] | None = None) -> int:
     # Set once, on the first launch that names a duration; a later enroll
     # with a different value never extends or shortens an end date already
     # on the row (sequence-campaign-duration).
     if sequence.campaign_ends_at is None and campaign_duration_days:
         sequence.campaign_ends_at = (
             datetime.now(timezone.utc) + timedelta(days=campaign_duration_days))
-    enrolled = engine.enroll_leads(db, sequence, lead_statuses=lead_statuses, lead_ids=lead_ids)
+    enrolled = engine.enroll_leads(db, sequence, lead_statuses=lead_statuses, lead_ids=lead_ids,
+                                   skipped=skipped)
     if enrolled and sequence.status in (SequenceStatus.DRAFT, SequenceStatus.PENDING_APPROVAL):
         sequence.status = SequenceStatus.ACTIVE
     db.commit()
@@ -735,10 +737,14 @@ def enroll(
         launch_consent.record(db, sequence=sequence, owner_id=current_user.id,
                               actor_id=actor.id, request=request,
                               lead_statuses=body.lead_statuses, outcome="launched")
+        skipped: dict[str, int] = {}
         enrolled = _launch(db, sequence, body.lead_statuses, lead_ids=body.lead_ids,
-                           campaign_duration_days=body.campaign_duration_days)
+                           campaign_duration_days=body.campaign_duration_days,
+                           skipped=skipped)
         _note_enrolled(db, sequence, enrolled)
         result = {"enrolled": enrolled}
+        if skipped:                      # lead_hygiene: {reason: leads}
+            result["skipped"] = skipped
         # Feature Group 9: launching into a sick sending domain is allowed, but
         # never silently.
         from app.services import deliverability  # noqa: PLC0415

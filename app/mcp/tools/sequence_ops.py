@@ -303,7 +303,8 @@ def register(server) -> None:
                 seq = _owned_sequence(call.db, sequence_uuid, call.user)
                 # Same launch gate the REST route applies (sequence-permissions).
                 sequence_launch.launch_checks(call.db, seq)
-                enrolled = sequence_engine.enroll_leads(call.db, seq)
+                skipped: dict[str, int] = {}
+                enrolled = sequence_engine.enroll_leads(call.db, seq, skipped=skipped)
             except (ValueError, HTTPException) as exc:
                 if isinstance(exc, ValueError):
                     raise ToolError(str(exc)) from None
@@ -316,6 +317,7 @@ def register(server) -> None:
             "summary": f"Enrolled {enrolled} lead(s) in sequence {sequence_uuid}.",
             "sequence_id": str(sequence_uuid),
             "enrolled": enrolled,
+            **({"skipped": skipped} if skipped else {}),
         }
 
     @server.tool(

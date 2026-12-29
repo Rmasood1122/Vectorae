@@ -59,6 +59,7 @@ NO_MAILBOX = "no_mailbox"
 HELD_REASONS: frozenset[str] = frozenset({
     APPROVAL, "autopilot_hold", NO_MAILBOX, "mailbox_wrong_client",
     "mailbox_not_authenticated", "mailbox_paused", "no_send_window", "other_country",
+    "lead_no_company", "lead_shared_inbox", "lead_company_address",
     "unsubscribe_check_failed", "copy_attachment", "copy_research", "copy_signoff",
     "copy_placeholder", "copy_sender_mismatch", "copy_not_an_email", "copy_forbidden_phrase",
 })
