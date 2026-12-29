@@ -79,7 +79,7 @@ function Row({ campaign, name, data }: { campaign: SendingCampaign; name: string
       <td className="py-2 pr-3 text-right tabular-nums">{campaign.due_now}</td>
       <td className="min-w-40 py-2 pr-3">
         <NextSendText queue={campaign} format={format} />
-        <LateText queue={campaign} format={format} />
+        <LateText queue={campaign} format={format} strategyId={campaign.strategy_id} />
       </td>
       <td className="min-w-48 py-2 pr-3"><WaitingReasons queue={campaign} /></td>
     </tr>

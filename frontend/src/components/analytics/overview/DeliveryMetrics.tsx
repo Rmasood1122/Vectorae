@@ -7,13 +7,16 @@
  */
 
 import type { OverviewMetrics } from "@/lib/api/analyticsOverview";
+import { RescheduleLink } from "@/components/analytics/QueueFacts";
 import { StatTile, formatCount } from "@/components/crm/dashboard/primitives";
 
 export function ratePct(rate: number | null): string {
   return rate === null ? "—" : `${(rate * 100).toFixed(1)}%`;
 }
 
-export function DeliveryMetrics({ metrics, days }: { metrics: OverviewMetrics; days: number }) {
+export function DeliveryMetrics({ metrics, days, strategyId }: {
+  metrics: OverviewMetrics; days: number; strategyId?: string;
+}) {
   const period = `last ${days} day${days === 1 ? "" : "s"}`;
   return (
     <section aria-labelledby="delivery-metrics-heading" className="space-y-3">
@@ -38,6 +41,12 @@ export function DeliveryMetrics({ metrics, days }: { metrics: OverviewMetrics; d
         <StatTile label="Dropped leads" value={formatCount(metrics.dropped_leads)}
                   sub="removed from the pipeline" />
       </div>
+      {metrics.overdue_scheduled > 0 && (
+        <p className="text-sm">
+          Some emails are overdue. You can give them a new time.{" "}
+          <RescheduleLink strategyId={strategyId} />
+        </p>
+      )}
     </section>
   );
 }

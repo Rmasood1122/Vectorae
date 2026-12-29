@@ -52,7 +52,8 @@ export function AnalyticsOverviewSection({
           ) : (
             <>
               <KpiTiles totals={data.totals} days={data.window.days} />
-              <DeliveryMetrics metrics={data.metrics} days={data.window.days} />
+              <DeliveryMetrics metrics={data.metrics} days={data.window.days}
+                               strategyId={strategyId || undefined} />
               <DailyActivityChart days={data.daily} timezone={data.window.timezone} />
               <CampaignComparisonChart campaigns={data.campaigns.items}
                                        total={data.campaigns.total} />
