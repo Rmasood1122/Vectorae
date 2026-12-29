@@ -368,6 +368,11 @@ DEFAULTS: dict[str, tuple[Any, str]] = {
                          "one sequence before another sequence may write to "
                          "them. The later email waits, it is not dropped. "
                          "0 = no gap."),
+    # app/services/lead_hygiene.py, docs/features/lead-hygiene.md.
+    "lead_hygiene_enabled": (True, "Do not write a first automatic email to a lead "
+                             "with no company, a shared inbox (info@, press@) or an "
+                             "address that is only the company's name. The lead waits, "
+                             "it is not dropped."),
     # F01 -- waterfall enrichment + bounce shield. Both OFF by default; see
     # docs/features/f01-waterfall-enrichment.md. Turn the waterfall on FIRST:
     # the shield blocks every lead that has no waterfall verdict on record.

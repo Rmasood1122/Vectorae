@@ -104,6 +104,7 @@ ROLE_LOCAL_PARTS = frozenset({
     "billing", "contact", "contactus", "team", "office", "help", "helpdesk", "accounts",
     "accounting", "accountspayable", "ap", "ar", "finance", "careers", "jobs", "hr",
     "recruiting", "recruitment", "talent", "marketing", "press", "media", "pr",
+    "newsroom", "editorial", "mediarelations", "publicrelations", "communications",
     "webmaster", "hostmaster", "abuse", "security", "privacy", "legal", "compliance",
     "service", "services", "customerservice", "customercare", "care", "enquiries",
     "enquiry", "inquiries", "inquiry", "orders", "order", "invoices", "invoice",

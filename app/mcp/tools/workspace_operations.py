@@ -442,7 +442,8 @@ def register(server) -> None:
                 sequence_launch.launch_checks(call.db, seq)
 
                 # Enroll verified leads
-                enrolled = sequence_engine.enroll_leads(call.db, seq)
+                skipped: dict[str, int] = {}
+                enrolled = sequence_engine.enroll_leads(call.db, seq, skipped=skipped)
             except (ValueError, HTTPException) as exc:
                 if isinstance(exc, ValueError):
                     raise ToolError(str(exc)) from None
@@ -458,6 +459,7 @@ def register(server) -> None:
             "sequence_id": str(sequence_uuid),
             "workspace_id": workspace_id,
             "enrolled": enrolled,
+            **({"skipped": skipped} if skipped else {}),
         }
 
     @server.tool(

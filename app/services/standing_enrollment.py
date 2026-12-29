@@ -451,6 +451,8 @@ class Candidate:
     fpta_overall: float | None
     ai_booking_likelihood: float | None
     company_domain: str | None
+    source: str | None
+    full_name: str | None
 
     @property
     def enrichment_json(self) -> dict:
@@ -471,7 +473,8 @@ def _candidates(db: Session, strategy: Strategy) -> list[Candidate]:
     return [Candidate(*row) for row in db.execute(
         select(Lead.id, Lead.email, Lead.phone, Lead.linkedin_url, Lead.company,
                Lead.fpta_overall, Lead.ai_booking_likelihood,
-               Lead.enrichment_json["company_domain"].as_string())
+               Lead.enrichment_json["company_domain"].as_string(),
+               Lead.source, Lead.full_name)
         .where(Lead.strategy_id == strategy.id,
                Lead.status.in_(tuple(engine.ENROLLABLE_STATUSES)),
                Lead.source != local_business.CUSTOMER_SOURCE,
@@ -482,15 +485,17 @@ def _candidates(db: Session, strategy: Strategy) -> list[Candidate]:
 
 def unenrolled_verified_leads(db: Session, strategy: Strategy) -> list[Candidate]:
     """The strategy's verified leads in no sequence of the strategy, minus
-    those enrolment would never reach (no email, suppressed, excluded, left
-    the company). Read by Run Pipeline's "verified leads first" option
+    those enrolment would never reach (no email, not fit for a first email,
+    suppressed, excluded, left the company). Read by Run Pipeline's "verified leads first" option
     (pipeline_run.verified_waiting): a lead that can never be enrolled must
     not count as waiting, or it would hold off every new lead search."""
-    from app.services import autopilot, guardrails  # noqa: PLC0415
+    from app.services import autopilot, guardrails, lead_hygiene  # noqa: PLC0415
 
     guard_owner = guardrails.active_owner(db, strategy.id)
-    return [lead for lead in _candidates(db, strategy)
-            if lead.email
+    leads = _candidates(db, strategy)
+    unfit = lead_hygiene.unfit_ids(db, leads)
+    return [lead for lead in leads
+            if lead.email and lead.id not in unfit
             and autopilot._unreachable_reason(db, lead, strategy, guard_owner) is None]
 
 
@@ -503,7 +508,7 @@ def _reachable(db: Session, strategy: Strategy, sequence: Sequence,
     a capped place and is then skipped by `enroll_leads` stays un-enrolled,
     would be chosen again on every run, and would starve everyone behind it.
     Filtering is not enrolling -- `enroll_leads` re-checks each of them."""
-    from app.services import autopilot, guardrails  # noqa: PLC0415
+    from app.services import autopilot, guardrails, lead_hygiene  # noqa: PLC0415
 
     steps = sorted(sequence.steps, key=lambda s: s.step_no)
     first = steps[0].effective_channel(sequence) if steps else sequence.channel
@@ -514,8 +519,10 @@ def _reachable(db: Session, strategy: Strategy, sequence: Sequence,
         def has_address(lead: Candidate) -> bool:
             return bool(lead.phone)
     else:
+        unfit = lead_hygiene.unfit_ids(db, leads)
+
         def has_address(lead: Candidate) -> bool:
-            return bool(lead.email)
+            return bool(lead.email) and lead.id not in unfit
     guard_owner = guardrails.active_owner(db, strategy.id)
     return [lead for lead in leads
             if has_address(lead)

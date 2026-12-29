@@ -306,6 +306,20 @@ _CATALOGUE: tuple[Reason, ...] = (
            "The email or website of this contact belongs to another country than the contact or "
            "the strategy, so it is probably another company.",
            "Remove the lead, or add the country to the strategy's locations if you want it."),
+    Reason("lead_no_company", "The contact has no company",
+           "A first email needs a company to write about. It waits until the contact has one.",
+           "Remove the lead if there is no person to write to. An administrator can switch "
+           "this check off in the admin settings."),
+    Reason("lead_shared_inbox", "The address is a shared inbox",
+           "An address such as info@ or press@ belongs to a team. The first email waits until "
+           "the contact has a person's address.",
+           "Remove the lead if there is no person to write to. An administrator can switch "
+           "this check off in the admin settings."),
+    Reason("lead_company_address", "The address is only the company's name",
+           "The address names the company and not a person. The first email waits until the "
+           "contact has a person's address.",
+           "Remove the lead if there is no person to write to. An administrator can switch "
+           "this check off in the admin settings."),
     Reason("no_send_window", "No allowed time to send",
            "Your sending rules leave no time of day when this message may go out.",
            "Widen the sending hours in the compliance rules."),
@@ -522,6 +536,9 @@ MESSAGE_RULES: tuple[Rule, ...] = (
     Rule("contact_gap", prefixes=("contact gap: ",)),
     Rule("lead_paused", prefixes=("paused for this person: ",)),
     Rule("other_country", prefixes=("other country: ",)),
+    Rule("lead_no_company", prefixes=("lead has no company: ",)),
+    Rule("lead_shared_inbox", prefixes=("lead has a shared inbox: ",)),
+    Rule("lead_company_address", prefixes=("lead has a company address: ",)),
     Rule("bounced_before", prefixes=("address bounced before: ",)),
     Rule("check_unavailable", contains=("-- deferred (fails closed)",)),
     Rule("spend_cap", prefixes=("AccountBudgetExceededError: ", "BudgetExceededError: ",

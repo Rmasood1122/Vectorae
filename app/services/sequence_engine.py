@@ -329,13 +329,18 @@ def enroll_leads(
     lead_statuses: list[LeadStatus] | None = None,
     now: datetime | None = None,
     lead_ids=None,
+    skipped: dict[str, int] | None = None,
 ) -> int:
     """Enroll matching leads and schedule their step-1 message. Idempotent:
     already-enrolled leads are skipped (unique constraint backs this).
 
     `lead_ids` (Autopilot launch) narrows the candidates to those leads; every
     other rule below still applies to them. None = every matching lead, as
-    before."""
+    before.
+
+    A first step by EMAIL skips the leads app/services/lead_hygiene.py refuses.
+    They are logged, and counted by reason into `skipped` when one is given;
+    a corrected lead is enrolled the next time."""
     now = now or _now()
     lead_statuses = lead_statuses or [LeadStatus.VERIFIED]
     not_enrollable = sorted(LeadStatus(s).value for s in lead_statuses
@@ -410,12 +415,20 @@ def enroll_leads(
     from app.services import guardrails  # noqa: PLC0415
 
     guard_owner = guardrails.active_owner(session, sequence.strategy_id)
+    from app.services import lead_hygiene  # noqa: PLC0415
+
+    hygiene = first_channel is ChannelType.EMAIL and lead_hygiene.enabled(session)
+    unfit: dict[str, int] = {} if skipped is None else skipped
     for lead in leads:
         if lead.id in existing or is_suppressed(session, lead.email, lead.phone,
                                                 linkedin=lead.linkedin_url):
             continue
         if guard_owner is not None and guardrails.exclusion_for_lead(
                 session, lead, user_id=guard_owner) is not None:
+            continue
+        problem = lead_hygiene.problem(lead) if hygiene else None
+        if problem is not None:
+            unfit[problem] = unfit.get(problem, 0) + 1
             continue
         # Part 1 Feature 3: the plan this prospect was enrolled INTO, frozen
         # here. Editing the sequence later must not retroactively turn a
@@ -428,6 +441,9 @@ def enroll_leads(
         enrolled += 1
         enrolled_ids.append(lead.id)
     session.commit()
+    if unfit:
+        logger.info("enroll: leads not fit for a first email strategy=%s sequence=%s %s",
+                    sequence.strategy_id, sequence.id, unfit)
 
     # Part 1 Feature 2: F-P-T-A is scored AT ENROLLMENT, because that is the
     # moment the four questions become actionable -- and it runs AFTER the
