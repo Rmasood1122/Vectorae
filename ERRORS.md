@@ -162,14 +162,14 @@ Never auto-retry. Never bypass in code; sealed guard tests cover these paths.
 
 | Code | Meaning | Remedy shown to user | Raised at |
 |---|---|---|---|
-| `SUPPRESSED` | Recipient unsubscribed, bounced or was suppressed | none; do not contact | `app/integrations/whatsapp.py:174`, `phone_channel.py:71`, `linkedin_channel.py:68`, `app/api/debug.py:281` |
+| `SUPPRESSED` | Recipient unsubscribed, bounced or was suppressed | none; do not contact | `app/integrations/whatsapp.py:174`, `phone_channel.py:71`, `linkedin_channel.py:68`, `app/api/debug.py` (SUPPRESSED) |
 | `UNSUBSCRIBE_CHECK_FAILED` | The email has no unsubscribe link or one-click header for this lead, or the link did not answer just now. The message is held, never failed: `messages.error` starts `unsubscribe_check_failed: ` | clears by itself once the page answers. While our own page is what fails, the owner is told once per outage and `/health` shows `unsubscribe_page` (`docs/features/unsubscribe-send-gate.md`) | `app/services/unsubscribe_gate.py` (UNSUBSCRIBE_CHECK_FAILED) |
 | `WHATSAPP_NO_OPTIN` | No recorded WhatsApp opt-in | collect opt-in via `/optin/whatsapp/{token}` | `app/integrations/whatsapp.py:187,198` |
 | `WHATSAPP_TEMPLATE_NOT_APPROVED` | Template not approved by Meta | wait for approval | `app/integrations/whatsapp.py:216` |
 | `WHATSAPP_WINDOW_CLOSED` | Outside the 24 h service window, free-form text | use an approved template | `app/integrations/whatsapp.py:227` |
 | `WHATSAPP_BLOCKED` | Recipient blocked / policy refusal | none | `app/integrations/whatsapp.py:248,260,284` |
 | `AI_CONCEALMENT` | Call brief asks the AI to hide that it is an AI | remove that instruction | `app/services/phone_calls.py:508` |
-| `MISSING_UNSUBSCRIBE` | Email lacks unsubscribe (debug harness route) | — | `app/api/debug.py:270` |
+| `MISSING_UNSUBSCRIBE` | Email lacks unsubscribe (debug harness route) | — | `app/api/debug.py` (MISSING_UNSUBSCRIBE) |
 | `rfc8058_one_click_unsubscribe` | Bulk sender without RFC 8058 one-click header | fix sending domain config | `app/services/deliverability_autopilot.py:348` |
 | `unspecified` | Raise without `rule` (ERR-D4) | `message` | `app/services/local_business.py:1158`, `app/services/reply_copilot.py` (approved_copy) |
 
