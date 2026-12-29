@@ -187,6 +187,9 @@ def _lead_for_address(db: Session, strategy: Strategy, *, email: str | None = No
             email=email,
             phone=phone,
             full_name="Debug Lead",
+            # A lead with no company gets no first email (lead_hygiene), and
+            # then "nothing was sent" would pass for the wrong reason.
+            company="Debug Company",
             status=LeadStatus.SOURCED,
         )
         db.add(lead)
