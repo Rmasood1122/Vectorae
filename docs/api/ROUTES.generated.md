@@ -584,6 +584,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | POST | `/smtp-accounts` | user | `app.api.smtp_accounts` | `create_smtp_account` |
 | DELETE | `/smtp-accounts/{account_id}` | user | `app.api.smtp_accounts` | `delete_smtp_account` |
 | PATCH | `/smtp-accounts/{account_id}` | user | `app.api.smtp_accounts` | `update_smtp_account` |
+| POST | `/smtp-accounts/{account_id}/round-trip` | user | `app.api.smtp_accounts` | `start_round_trip` |
+| POST | `/smtp-accounts/{account_id}/round-trip/{run_id}` | user | `app.api.smtp_accounts` | `advance_round_trip` |
 | POST | `/smtp-accounts/{account_id}/test` | user | `app.api.smtp_accounts` | `test_smtp_account` |
 | PUT | `/spend-guard/cap` | user | `app.api.spend_guard` | `set_cap` |
 | POST | `/spend-guard/forecast` | user | `app.api.spend_guard` | `preview_forecast` |

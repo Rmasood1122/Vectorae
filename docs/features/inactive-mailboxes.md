@@ -42,7 +42,7 @@ Another account's mailbox id answers 404 on every route, as before.
   "This mailbox is switched off. Vectorae switches a mailbox off when its login is
   rejected or when it is paused — it cannot tell which. A removed mailbox is not listed."
 - Three actions per switched-off mailbox:
-  - **Test login** — calls the test route and shows the result, in the server's words on failure.
+  - **Test** — runs the full mailbox test (`mailbox-round-trip-test.md`, 2026-12-29; it was a login test).
   - **Re-enter password** — sends the new password with `PATCH`. Nothing else changes.
   - **Switch back on** — runs the login test first and sends `is_active: true` only when
     the test passes; otherwise it shows "Not switched on: <the server's message>".
@@ -53,7 +53,7 @@ Another account's mailbox id answers 404 on every route, as before.
 - **Duplicates.** Addresses are compared trimmed and case-insensitively. A switched-off
   row whose address appears on another row is marked "Duplicate". While another row with
   that address is **active**, the duplicate has no "Switch back on": two active rows for
-  one real mailbox would double its daily send limit. Test login and Re-enter password
+  one real mailbox would double its daily send limit. Test and Re-enter password
   stay available. When every row for an address is switched off, each of them may be
   switched on; the first one to go on blocks the rest.
 - The header count ("N/50 sending") now counts active mailboxes, which is what the
