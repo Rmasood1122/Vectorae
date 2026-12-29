@@ -1,5 +1,10 @@
 # Send-volume limits raised (2026-12-15)
 
+> **2026-12-29: everything below about custom SMTP mailboxes is history.** The flat 20, then 50, a day is
+> replaced by a ramp of 10, 15 and 20 a day over the first 20 sending days, with no email on Sundays:
+> `docs/features/sending-ramp.md`. `WARMUP_DAILY_CAP` and `warmup_limit` no longer exist.
+> The Microsoft 365 limit is unchanged.
+
 **Status:** built 2026-12-15 on `claude/exciting-davinci-sdtl68`. Not merged,
 not deployed. Both changes are **founder instructions**, recorded here with
 what they cost.

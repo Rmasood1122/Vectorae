@@ -108,9 +108,12 @@ class TestVolume:
     def test_a_planned_mailbox_is_not_counted_twice_once_connected(self, db_session, owner):
         rows = [_row(kind="existing", email="jane@example.com")]
         svc.save(db_session, owner, rows, None)
-        before = svc.overview(db_session, owner)["quote"]["weekly_emails"]
+        assert svc.overview(db_session, owner)["quote"]["weekly_emails"] == 125
+        # REQUIREMENT CHANGED 2026-12-29 (founder's sending ramp): once connected, a
+        # new mailbox counts at the 10 a day it may really send, not at 25.
+        # Counted twice it would be 125 + 50.
         _smtp(db_session, owner)
-        assert svc.overview(db_session, owner)["quote"]["weekly_emails"] == before == 125
+        assert svc.overview(db_session, owner)["quote"]["weekly_emails"] == 50
 
     def test_domains_are_shared_by_three(self):
         assert svc.quote("free", {"fresh": 3}, [])["domains"] == 1

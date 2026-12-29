@@ -34,7 +34,7 @@ here reimplements a write. PR2b (this change) wired the fourth,
 | `leads_stranded` | re-run the same chain (rides along with the above) | `lead_recovery.recover` |
 | `batch_unverified_emails` | resume verification for the batch | `lead_batch_resume.resume_strategy` |
 | `leads_unscored` | backfill F-P-T-A for the strategy's unscored leads | `fpta_scoring.rescore_strategy` |
-| `smtp_pool_exhausted` | report deactivated/capped mailboxes + the reactivation route (never a write) | `custom_smtp_service.list_accounts/.sends_today/.warmup_limit` |
+| `smtp_pool_exhausted` | report deactivated/capped mailboxes + the reactivation route (never a write) | `custom_smtp_service.list_accounts/.sends_today/.warmup_limits` |
 
 **`smtp_pool_exhausted` was split into PR2b (R-C2) — shipping it alongside
 the other three pushed PR2's diff past the 800-line cap. PR2b closes it.**
@@ -42,7 +42,7 @@ It is a fixable finding, but the fix is a structured POINTER, never a
 mutation: `_fix_smtp_pool` (`app/services/doctor_fixes.py`) names which of
 the caller's own `CustomSmtpAccount` rows are deactivated and which active
 ones are at today's warmup cap right now (`custom_smtp_service.list_accounts`
-/ `.sends_today` / `.warmup_limit` — the same primitives PR1's
+/ `.sends_today` / `.warmup_limits` — the same primitives PR1's
 `_smtp_pool_findings` check already reads), plus the exact route to
 reconnect one. There is no safe automatic repair to apply instead —
 confirmed by reading `app/services/mailbox_health.py` (`resume()` scores

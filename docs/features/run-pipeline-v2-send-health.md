@@ -160,7 +160,7 @@ and `structlog.testing.capture_logs()`.
 * **Capacity is the owner's, not the strategy's.** A mailbox serves every
   strategy of its owner, so the ceiling is an upper bound for one strategy. It
   also ignores the custom-mailbox warm-up ramp
-  (`custom_smtp_service.warmup_limit`), a client's sending-domain pool, the
+  (`custom_smtp_service.warmup_limits`), a client's sending-domain pool, the
   first-touch stagger and whether a Microsoft 365 mailbox holds `Mail.Send`.
   The real ceiling is at or below the figure reported.
 * `mailboxes_at_cap` means the whole window's allowance was used. A mailbox at

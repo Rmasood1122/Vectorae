@@ -69,7 +69,7 @@ The answer is a local date and time in the lead's zone. It is used only when
 | not after the later of the baseline and earliest + the horizon | `send_time.first_touch_horizon` for step 1, `send_time_max_delay_hours` for later steps |
 | inside the permitted sending hours, in the lead's own zone | `app/services/sequence_engine.py:170 (in_send_window)` over `app/services/send_time.py:778 (resolved_window)` |
 | inside the account's own sending window, when one is set | `app/services/send_time.py:326 (override_windows)` |
-| a move to another UTC day must fit the owner's mailboxes | `app/services/lead_send_slot.py:205 (mailbox_room)`, from `app/services/custom_smtp_service.py:243 (warmup_limit)` and `app/services/custom_smtp_service.py:268 (sends_today)` |
+| a move to another UTC day must fit the owner's mailboxes | `app/services/lead_send_slot.py:205 (mailbox_room)`, from `app/services/custom_smtp_service.py` (warmup_limits, sends_today) |
 
 An answer outside a limit is **discarded, not moved to the edge**. "Clamped"
 in the phase plan means the limits win; this module never invents a time the

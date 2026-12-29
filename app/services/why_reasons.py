@@ -211,8 +211,8 @@ _CATALOGUE: tuple[Reason, ...] = (
            "The mailbox reached its limit for the day. The message goes out in a later "
            "sending window."),
     Reason("mailbox_pool_unavailable", "No free mailbox right now",
-           "Every mailbox that may send this is full for today, or none belongs to this "
-           "client. The message waits.",
+           "Every mailbox that may send this is full for today, is new and rests on Sunday, "
+           "or belongs to another client. The message waits.",
            "Add a mailbox, or connect one to this client."),
     Reason("mailbox_wrong_client", "The mailbox belongs to another client",
            "The only mailbox available is not one of this client's sending domains.",

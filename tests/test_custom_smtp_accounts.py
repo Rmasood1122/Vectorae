@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -157,6 +157,11 @@ class TestRemoveAccount:
 
 
 class TestPickAccount:
+    @pytest.fixture(autouse=True)
+    def _a_tuesday(self, monkeypatch):
+        """A new mailbox does not send on a Sunday (2026-12-29)."""
+        monkeypatch.setattr(svc, "_now", lambda: datetime(2026, 8, 11, 10, tzinfo=timezone.utc))
+
     def test_returns_none_with_no_accounts(self, db_session, test_user):
         assert svc.pick_account(db_session, test_user.id) is None
 
@@ -191,69 +196,47 @@ class TestPickAccount:
 
 
 class TestWarmupLimit:
-    """warmup_limit() caps sends based on account age, never below 1."""
+    """REQUIREMENT CHANGED 2026-12-29 (founder instruction): the flat 50 a day for
+    28 days of account AGE (2026-12-21) is replaced by a ramp of 10 / 15 / 20 over
+    the first 20 SENDING days. These tests pinned the flat 50 and are inverted with
+    that requirement named, not loosened (R-G2, M-62). The steps, the Sunday rest
+    and the idle mailbox are in tests/test_sending_ramp.py."""
 
-    def _account_aged(self, db_session, test_user, days_old: int) -> m.CustomSmtpAccount:
-        from datetime import timedelta, timezone
-        acct = _make_smtp_account(db_session, test_user,
+    TUESDAY = datetime(2026, 8, 11, 10, 0, tzinfo=timezone.utc)
+
+    def _box(self, db_session, test_user, days_old: int, daily_limit: int = 50):
+        acct = _make_smtp_account(db_session, test_user, daily_limit=daily_limit,
                                   email_address=f"w{days_old}@t.com",
-                                  smtp_username=f"w{days_old}@t.com",
-                                  daily_limit=50)
-        # backdate created_at
-        acct.created_at = datetime.now(timezone.utc) - timedelta(days=days_old)
+                                  smtp_username=f"w{days_old}@t.com")
+        acct.created_at = self.TUESDAY - timedelta(days=days_old)
         db_session.flush()
         return acct
 
-    # REQUIREMENT CHANGED 2026-12-15 (founder instruction, GAP-OUT-28): the
-    # four-week 5 / 10 / 15 / 20 ramp is replaced by a FLAT
-    # WARMUP_DAILY_CAP for every day of warmup. These expectations are
-    # inverted with that requirement named, not loosened to pass (R-G2, M-62):
-    # the old ones asserted a ramp the product no longer has.
+    def _limit(self, db_session, acct):
+        return svc.warmup_limits(db_session, [acct], self.TUESDAY)[acct.id]
 
-    def test_day_1_is_already_at_the_flat_cap(self, db_session, test_user):
-        """There is no ramp: a mailbox added today sends the full cap today."""
-        acct = self._account_aged(db_session, test_user, 0)
-        assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP
+    def test_day_1_starts_at_ten(self, db_session, test_user):
+        assert self._limit(db_session, self._box(db_session, test_user, 0)) == 10
 
-    def test_every_day_of_warmup_is_the_same_cap(self, db_session, test_user):
-        for days_old in (0, 6, 7, 14, 21, 27):
-            acct = self._account_aged(db_session, test_user, days_old)
-            assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP, days_old
+    def test_age_alone_never_raises_the_limit(self, db_session, test_user):
+        for days_old in (6, 7, 14, 27, 28, 400):
+            assert self._limit(db_session, self._box(db_session, test_user, days_old)) == 10
 
-    # REQUIREMENT CHANGED 2026-12-21 (founder instruction): 50 per mailbox from
-    # day one. The 2026-12-15 flat 20 is replaced; inverted with the change named.
-    def test_the_flat_cap_is_fifty(self, db_session, test_user):
-        """The founder asked for 50 per mailbox from day one; pinned so a later
-        edit to the constant is a deliberate decision and not a drive-by."""
-        assert svc.WARMUP_DAILY_CAP == 50
-
-    def test_day_29_fully_warmed_uses_daily_limit(self, db_session, test_user):
-        acct = self._account_aged(db_session, test_user, 28)
-        assert svc.warmup_limit(acct) == 50
-
-    def test_the_last_warmup_day_is_still_capped(self, db_session, test_user):
-        """Day 28 is warmup, day 29 is not -- the boundary the ramp used."""
-        acct = self._account_aged(db_session, test_user, svc.WARMUP_DAYS - 1)
-        assert svc.warmup_limit(acct) == svc.WARMUP_DAILY_CAP
+    def test_the_ramp_is_the_founders(self):
+        """Pinned so a later edit is a deliberate decision."""
+        assert svc.RAMP == ((3, 10), (7, 15), (20, 20)) and svc.RAMP_DAYS == 20
 
     def test_cap_never_exceeds_daily_limit(self, db_session, test_user):
-        acct = self._account_aged(db_session, test_user, 0)
-        acct.daily_limit = 3  # lower than the flat warmup cap
-        assert svc.warmup_limit(acct) == 3
+        assert self._limit(db_session, self._box(db_session, test_user, 0, daily_limit=3)) == 3
 
     def test_pick_account_respects_warmup(self, db_session, test_user):
-        from datetime import timedelta, timezone
-        acct = _make_smtp_account(db_session, test_user, daily_limit=50)
-        acct.created_at = datetime.now(timezone.utc) - timedelta(days=0)
-        db_session.flush()
-        # One under the flat warmup cap — still pickable
+        self._box(db_session, test_user, 0)
         with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
-            mock_sends.return_value = svc.WARMUP_DAILY_CAP - 1
-            assert svc.pick_account(db_session, test_user.id) is not None
-        # At the cap — skipped, even though daily_limit is 50
-        with patch("app.services.custom_smtp_service.sends_today") as mock_sends:
-            mock_sends.return_value = svc.WARMUP_DAILY_CAP
-            assert svc.pick_account(db_session, test_user.id) is None
+            mock_sends.return_value = 9
+            assert svc.pick_account(db_session, test_user.id, now=self.TUESDAY) is not None
+            # At the cap: skipped, even though daily_limit is 50.
+            mock_sends.return_value = 10
+            assert svc.pick_account(db_session, test_user.id, now=self.TUESDAY) is None
 
 
 # ---------------------------------------------------------------------------

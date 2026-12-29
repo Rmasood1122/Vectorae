@@ -2,23 +2,21 @@
 
 Each user may connect up to MAX_ACCOUNTS_PER_USER (50) SMTP accounts.
 The pick_account() function selects the account with the fewest sends today
-that is still under its effective daily limit (the lower of daily_limit and
-the warmup cap computed from account age).
+that is still under its effective daily limit (warmup_limits).
 
-Warmup schedule (days since created_at):
-  1–28  → WARMUP_DAILY_CAP sends/day
-  29+   → account.daily_limit (fully warmed)
-
-The ramp was 5 / 10 / 15 / 20 across four weeks until 2026-12-15, when the
-founder asked for a flat 20 per mailbox through warmup. It is no longer a
-ramp: a mailbox created today may send WARMUP_DAILY_CAP on its first day.
+The sending ramp (founder instruction 2026-12-29, replacing the flat 50 a day
+of 2026-12-21; docs/features/sending-ramp.md), by SENDING DAY:
+  1-3 -> 10, 4-7 -> 15, 8-20 -> 20, never on a Sunday
+  21+ -> account.daily_limit, any day
+Always the lower of the ramp and the owner's daily_limit. A sending day is a UTC
+day on which the mailbox really sent, so an idle mailbox does not climb.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Callable, List
+from typing import Callable, Iterable, List
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -38,15 +36,11 @@ SEND_FAILED_PREFIX = "smtp send failed: "
 #: Audit target type, the same string the connector tools use.
 AUDIT_TARGET = "smtp_account"
 
-#: Sends a day a mailbox may make while it is still warming up, capped by its
-#: own `daily_limit`. 20 on the founder's instruction of 2026-12-15, replacing
-#: the 5 / 10 / 15 / 20 four-week ramp -- so this is a FLAT cap, not a ramp,
-#: and a mailbox connected today may send 20 on its first day. A new domain
-#: with no sending history is exactly what receivers treat as suspicious, so
-#: this number trades deliverability for volume; it is not a safety limit.
-WARMUP_DAILY_CAP = 50  # 2026-12-21: 50/day from day one (was a flat 20, 2026-12-15)
-#: Days a mailbox counts as warming up. Day 1 is the day it was added.
-WARMUP_DAYS = 28
+#: (last sending day, emails a day). A mailbox past the last one has its own
+#: `daily_limit` and nothing else.
+RAMP: tuple[tuple[int, int], ...] = ((3, 10), (7, 15), (20, 20))
+RAMP_DAYS = RAMP[-1][0]
+_SUNDAY = 6
 
 #: Machine-readable code for any attempt to use a removed mailbox (ERRORS.md).
 REMOVED_CODE = "smtp_account_removed"
@@ -251,22 +245,59 @@ def remove_account(
     return account
 
 
-def warmup_limit(account: CustomSmtpAccount) -> int:
-    """Return the warmup-capped send limit for this account based on its age.
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
-    Days since created_at → cap: 1-28 → WARMUP_DAILY_CAP, 29+ →
-    account.daily_limit (fully warmed, no cap). Always the LOWER of the two,
-    so a mailbox whose owner set a smaller daily_limit keeps it.
-    """
-    created = account.created_at
-    if created is None:
-        return account.daily_limit
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    age_days = (datetime.now(timezone.utc) - created).days + 1
-    if age_days > WARMUP_DAYS:
-        return account.daily_limit
-    return min(WARMUP_DAILY_CAP, account.daily_limit)
+
+def _day_start(now: datetime) -> datetime:
+    """Midnight UTC: the one day boundary of sends_today, the ramp and Sunday."""
+    return now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def is_sunday(now: datetime) -> bool:
+    return _day_start(now).weekday() == _SUNDAY
+
+
+def sending_days_used(session: Session, account_ids: Iterable[uuid.UUID],
+                      now: datetime | None = None) -> dict[uuid.UUID, int]:
+    """How many EARLIER UTC days each mailbox sent on. One query for them all."""
+    refs = {f"smtp:{account_id}": account_id for account_id in account_ids}
+    if not refs:
+        return {}
+    # PostgreSQL reads a timestamp's date in the connection's own time zone.
+    sent_at = (func.timezone("UTC", Message.sent_at)
+               if session.get_bind().dialect.name == "postgresql" else Message.sent_at)
+    rows = session.execute(
+        select(Message.sender_ref, func.count(func.distinct(func.date(sent_at))))
+        .where(Message.sender_ref.in_(list(refs)), Message.sent_at.is_not(None),
+               Message.sent_at < _day_start(now or _now()))
+        .group_by(Message.sender_ref)).all()
+    used = dict.fromkeys(refs.values(), 0)
+    used.update({refs[ref]: int(days) for ref, days in rows})
+    return used
+
+
+def warmup_limits(session: Session, accounts: Iterable[CustomSmtpAccount],
+                  now: datetime | None = None, *,
+                  sunday_rest: bool = True) -> dict[uuid.UUID, int]:
+    """Emails each mailbox may send on the UTC day of `now`: the lower of the
+    ramp and its own daily_limit, and 0 on a Sunday while it is in the ramp.
+
+    `sunday_rest=False` gives the figure of an ordinary day: for the planner,
+    which multiplies it by the days of a week, and for the Doctor, which must
+    not call a mailbox broken because it is Sunday. Never for a send."""
+    now = now or _now()
+    accounts = list(accounts)
+    used = sending_days_used(session, [a.id for a in accounts], now)
+    resting = sunday_rest and is_sunday(now)
+    out: dict[uuid.UUID, int] = {}
+    for account in accounts:
+        cap = next((cap for last, cap in RAMP if used[account.id] < last), None)
+        if cap is None:
+            out[account.id] = account.daily_limit
+        else:
+            out[account.id] = 0 if resting else min(cap, account.daily_limit)
+    return out
 
 
 def sends_today(session: Session, account_id: uuid.UUID, now: datetime | None = None) -> int:
@@ -276,8 +307,7 @@ def sends_today(session: Session, account_id: uuid.UUID, now: datetime | None = 
     a created-today count read 0 and the warm-up cap was never enforced. A send
     that failed back to SCHEDULED keeps its `sender_ref` and must not count.
     """
-    now = now or datetime.now(timezone.utc)
-    day_start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = _day_start(now or _now())
     return session.execute(
         select(func.count()).select_from(Message).where(
             Message.sender_ref == f"smtp:{account_id}",
@@ -315,7 +345,7 @@ def awaiting_review(session: Session, account_id: uuid.UUID) -> int:
 
 def pick_account(
     session: Session, user_id: uuid.UUID, *, now: datetime | None = None,
-    allowed: Callable[[CustomSmtpAccount], bool] | None = None,
+    allowed: Callable[[CustomSmtpAccount], bool] | None = None, sunday_rest: bool = True,
 ) -> CustomSmtpAccount | None:
     """Return the active account with capacity that has sent the fewest emails today.
 
@@ -328,7 +358,7 @@ def pick_account(
     sends, so without this one mailbox stayed at zero and wrote every held
     email of the day, all of which it must later send itself.
 
-    Capacity is the lower of warmup_limit(account) and account.daily_limit.
+    Capacity is warmup_limits: the sending ramp, and the account's daily_limit.
     Returns None if the user has no active SMTP accounts or all accounts are
     at their effective daily limit. `allowed` narrows the candidates.
     """
@@ -339,12 +369,13 @@ def pick_account(
     if not accounts:
         return None
 
+    if allowed is not None:
+        accounts = [a for a in accounts if allowed(a)]
+    limits = warmup_limits(session, accounts, now, sunday_rest=sunday_rest)
     for account in accounts:
-        if allowed is not None and not allowed(account):
-            continue
         count = (sends_today(session, account.id) if now is None
                  else sends_today(session, account.id, now))
-        if count >= warmup_limit(account):
+        if count >= limits[account.id]:
             continue
         rank = (open_failures(session, account.id),
                 count + awaiting_review(session, account.id))

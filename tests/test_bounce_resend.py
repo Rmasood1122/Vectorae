@@ -29,6 +29,7 @@ import pytest
 
 from app.db import models as m
 from app.services import bounce_resend as svc
+from tests.conftest import NOW
 
 
 def _smtp(db, strategy, name="one", domain="mail.example.com", **kwargs):
@@ -165,7 +166,8 @@ class TestTheSendPathAvoidsThatMailbox:
         second = _smtp(db_session, verified_strategy, name="second")
 
         picked = wired._account_for_strategy(
-            db_session, verified_strategy, avoid_sender_ref=f"smtp:{first.id}")
+            db_session, verified_strategy, avoid_sender_ref=f"smtp:{first.id}",
+            now=NOW)      # not a Sunday: a new mailbox rests then (2026-12-29)
 
         assert picked.id == second.id
 
@@ -176,7 +178,7 @@ class TestTheSendPathAvoidsThatMailbox:
         first = _smtp(db_session, verified_strategy, name="first")
         _smtp(db_session, verified_strategy, name="second")
 
-        picked = wired._account_for_strategy(db_session, verified_strategy)
+        picked = wired._account_for_strategy(db_session, verified_strategy, now=NOW)
 
         assert picked.id == first.id
 

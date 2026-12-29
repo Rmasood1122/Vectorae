@@ -264,7 +264,8 @@ def _smtp_pool_findings(session: Session, user_id, now: datetime) -> list[dict]:
     if not all_accounts:
         return []   # never configured custom SMTP -- Gmail is the normal path
     active = [a for a in all_accounts if a.is_active]
-    if custom_smtp_service.pick_account(session, user_id, now=now) is not None:
+    if custom_smtp_service.pick_account(
+            session, user_id, now=now, sunday_rest=False) is not None:
         return []
     detail = (f"All {len(all_accounts)} connected mailbox(es) are deactivated or paused."
               if not active else
