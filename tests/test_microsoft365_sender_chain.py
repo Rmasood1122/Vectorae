@@ -132,7 +132,7 @@ class TestDailyCap:
 
         Pinned so a later change to the number is a deliberate decision. Note
         this path has NO warmup ramp -- unlike custom SMTP
-        (`custom_smtp_service.WARMUP_DAILY_CAP`) -- so this is the figure a
+        (`custom_smtp_service.RAMP`) -- so this is the figure a
         mailbox may send on its FIRST day.
         """
         from app.config import Settings

@@ -136,8 +136,12 @@ def _account_for_strategy(
             session, product.user_id, now=now, allowed=lambda a: a.id in ids)
         if smtp_account is not None:
             return smtp_account
+        # A mailbox in the sending ramp has a cap of 0 on Sundays.
+        full = "every custom SMTP mailbox is at its daily cap"
+        if custom_smtp_service.is_sunday(now or _now()):
+            full += " (a new mailbox does not send on Sundays)"
         raise SenderPoolUnavailable(
-            "every custom SMTP mailbox is at its daily cap" if in_client_pool
+            full if in_client_pool
             else "no custom SMTP mailbox is in the client's sending-domain pool")
 
     ms_account = session.execute(

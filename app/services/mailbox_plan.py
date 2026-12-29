@@ -54,8 +54,9 @@ def connected_mailboxes(db: Session, user_id: uuid.UUID) -> list[dict]:
 
     pool = custom_smtp_service.list_accounts(db, user_id)
     if pool:
+        limits = custom_smtp_service.warmup_limits(db, pool, sunday_rest=False)
         return [{"email": a.email_address, "provider": "smtp",
-                 "daily": custom_smtp_service.warmup_limit(a)} for a in pool]
+                 "daily": limits[a.id]} for a in pool]
     ms = db.execute(select(Microsoft365Account).where(
         Microsoft365Account.user_id == user_id)).scalar_one_or_none()
     if ms is not None and microsoft365.can_send(ms):

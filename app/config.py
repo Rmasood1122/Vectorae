@@ -166,7 +166,7 @@ class Settings(BaseSettings):
     # Raised 100 -> 3000 on the founder's instruction of 2026-12-15. Exchange
     # Online's own published limit is 10,000 recipients a day, so 3000 is
     # inside the SERVICE limit -- but there is NO warmup ladder on this path
-    # (unlike custom SMTP, app/services/custom_smtp_service.py (warmup_limit)),
+    # (unlike custom SMTP, app/services/custom_smtp_service.py (warmup_limits)),
     # so a mailbox reconnected today can send 3000 cold emails tomorrow from a
     # domain with no sending history. That is a reputation risk this number
     # does not manage; it protects the service, not the mailbox.

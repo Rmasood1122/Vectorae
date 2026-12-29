@@ -24,7 +24,7 @@ It connects nothing, charges nothing and changes no send path (R-L1).
 
 | Figure | Where it comes from |
 |---|---|
-| What the mailboxes carry | Connected SMTP mailboxes at the limit in force (`custom_smtp_service.warmup_limit`), planned ones at 25 a day once warm, times the sending days (5 while weekends are skipped) |
+| What the mailboxes carry | Connected SMTP mailboxes at the limit in force (`custom_smtp_service.warmup_limits`), planned ones at 25 a day once warm, times the sending days (5 while weekends are skipped) |
 | What the plan is sized for | The monthly volume each plan was **priced** for in `docs/features/cost-based-pricing.md` section 3: Starter 2,400, Growth 7,200, Scale 24,000; pay per meeting 2,400 |
 
 **No plan has an email limit in the code** (`app/core/plans.py`), so the second
@@ -37,9 +37,10 @@ mailbox exists. The page says this before the user saves.
 
 ## Warm-up: what the page must not claim
 
-Vectorae has no warm-up. A connected mailbox may send its full daily limit on
-day one (`WARMUP_DAILY_CAP` is 50 and the default limit is 25). So the page
-tells the user to set a low limit and raise it weekly. The week-by-week table is
+Vectorae sends no warm-up mail. Since 2026-12-29 it does limit a connected SMTP
+mailbox to 10, 15 and 20 emails a day over its first 20 sending days
+(`docs/features/sending-ramp.md`); the page still tells the user
+to set a low limit and raise it weekly, which stays safe advice. The week-by-week table is
 advice: 5, 10, 15, 20, 25 a day for a new mailbox (the ramp the code had until
 2026-12-15) and 10, 15, 20, 25 for a pre-warmed one.
 

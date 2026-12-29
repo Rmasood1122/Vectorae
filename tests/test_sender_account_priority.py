@@ -174,12 +174,12 @@ class TestSpreadAndCap:
             self, db_session, fake_claude, wired, email_sequence, verified_leads,
             verified_strategy):
         boxes = [_smtp(db_session, verified_strategy, n) for n in ("one", "two", "three")]
-        # The effective cap is min(flat cap, this mailbox's own daily_limit), so
-        # it is the mailbox's limit when that is lower (2026-12-21: flat cap 50).
-        # This test only needs it to be above the 2 messages each mailbox takes.
-        assert all(svc.warmup_limit(box) == min(svc.WARMUP_DAILY_CAP, box.daily_limit)
-                   for box in boxes)
-        assert all(svc.warmup_limit(box) > 2 for box in boxes)
+        # REQUIREMENT CHANGED 2026-12-29 (founder): a mailbox starts at 10 a day (was
+        # a flat 50), or at its own daily_limit when that is lower. This test only
+        # needs the cap to be above the 2 messages each mailbox takes.
+        limits = svc.warmup_limits(db_session, boxes, NOW)
+        assert all(limits[box.id] == min(10, box.daily_limit) for box in boxes)
+        assert all(limit > 2 for limit in limits.values())
         messages = self._six_due(db_session, email_sequence, verified_strategy)
         assert len(messages) == 6
         for msg in messages:
@@ -201,10 +201,11 @@ class TestSpreadAndCap:
         behaviour under test is unchanged -- a mailbox at its EFFECTIVE cap
         (the lower of the warmup cap and its own daily_limit) is skipped -- so
         the cap is now set explicitly instead of leaning on the old week-1 5
-        (R-G2: the requirement moved, the assertion did not weaken)."""
+        (R-G2: the requirement moved, the assertion did not weaken). Since
+        2026-12-29 the warmup cap is the founder's ramp, 10 on day one."""
         full = _smtp(db_session, verified_strategy, "full")
         spare = _smtp(db_session, verified_strategy, "spare")
-        full.daily_limit = 5          # effective cap: min(WARMUP_DAILY_CAP, 5)
+        full.daily_limit = 5          # effective cap: min(10, 5)
         db_session.commit()
         messages = self._six_due(db_session, email_sequence, verified_strategy)
         for msg in messages[:5]:
@@ -212,7 +213,8 @@ class TestSpreadAndCap:
         assert svc.pick_account(db_session, full.user_id, now=NOW) == spare
         self._mark_sent(db_session, messages[5], spare, NOW)
         assert svc.sends_today(db_session, full.id, NOW) == 5
-        assert svc.warmup_limit(full) == 5, "daily_limit must still bind"
+        limits = svc.warmup_limits(db_session, [full], NOW)
+        assert limits[full.id] == 5, "daily_limit must still bind"
         spare.daily_limit = 1
         db_session.commit()
         assert svc.pick_account(db_session, full.user_id, now=NOW) is None

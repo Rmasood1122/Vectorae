@@ -217,11 +217,12 @@ def _fix_smtp_pool(db: Session, user: User) -> dict:
     accounts = custom_smtp_service.list_accounts(db, user.id, include_inactive=True)
     deactivated = [_mailbox_summary(a) for a in accounts if not a.is_active]
     active_but_capped = []
+    limits = custom_smtp_service.warmup_limits(db, accounts, sunday_rest=False)
     for account in accounts:
         if not account.is_active:
             continue
         sent = custom_smtp_service.sends_today(db, account.id)
-        cap = custom_smtp_service.warmup_limit(account)
+        cap = limits[account.id]
         if sent >= cap:
             active_but_capped.append({**_mailbox_summary(account),
                                       "sends_today": sent, "daily_cap": cap})

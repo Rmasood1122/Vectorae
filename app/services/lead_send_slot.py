@@ -208,9 +208,9 @@ def mailbox_room(session: Session, strategy: Strategy | None, instant: datetime,
     UTC day (the day custom_smtp_service.sends_today counts by), or None when
     that cannot be shown: no owner, or no active custom SMTP mailbox.
 
-    Capacity is each active mailbox's custom_smtp_service.warmup_limit as it
-    stands today; a warm-up limit only rises with age, so a later day is never
-    over-stated. Load is the owner's SCHEDULED email queued for that day,
+    Capacity is custom_smtp_service.warmup_limits for THAT day (0 on a Sunday
+    for a mailbox in the ramp); only days already sent on count, so a later day
+    is never over-stated. Load is the owner's SCHEDULED email queued for that day,
     plus what the mailboxes already sent or claimed when the day is today.
     Owner-filtered through Product.user_id (R-C4)."""
     from app.services import custom_smtp_service, notifications  # noqa: PLC0415
@@ -233,7 +233,7 @@ def mailbox_room(session: Session, strategy: Strategy | None, instant: datetime,
                Message.status == MessageStatus.SCHEDULED,
                Message.scheduled_at >= day,
                Message.scheduled_at < day + timedelta(days=1))).scalar_one() or 0
-    capacity = sum(custom_smtp_service.warmup_limit(a) for a in accounts)
+    capacity = sum(custom_smtp_service.warmup_limits(session, accounts, day).values())
     sent = 0
     now = _aware(now)
     if now.astimezone(timezone.utc).date() == day.date():
