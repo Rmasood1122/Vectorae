@@ -43,7 +43,7 @@ function EffectiveSummary({ rule }: { rule: EffectiveRule }) {
     <p className="text-sm">
       {rule.window_empty
         ? "No permitted send window — nothing sends."
-        : `${rule.send_start_hour}:00–${rule.send_end_hour}:00 local${rule.skip_weekends ? ", weekdays only" : ""}`}
+        : `${rule.send_start_hour}:00–${rule.send_end_hour}:00 local${rule.skip_weekends === "sunday" ? ", Monday to Saturday" : rule.skip_weekends ? ", weekdays only" : ""}`}
       {" · cap "}{rule.daily_cap ?? "none"}
       {" · consent "}{rule.consent_required ? "required" : "not required"}
       {" · bounce pause at "}{(Number(rule.bounce_pause_threshold) * 100).toFixed(1)}%

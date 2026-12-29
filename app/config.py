@@ -177,6 +177,8 @@ class Settings(BaseSettings):
     send_window_end_hour: int = 17
     send_window_timezone: str = "UTC"   # fallback when a lead has no timezone
     send_window_skip_weekends: bool = True
+    # True opens Saturday for EMAIL only; Sunday stays closed (saturday-sending.md).
+    send_window_email_saturday: bool = False
     bounce_rate_pause_threshold: float = 0.03
     bounce_min_sends: int = 10          # don't judge bounce rate on tiny samples
     # Celery beat runs every sub-hourly database sweep (dispatch, reply

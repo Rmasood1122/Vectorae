@@ -739,6 +739,7 @@ class TestLogs:
         assert any("lead_website_read" in line for line in lines), "the read is logged"
         assert any(str(ok.id) in line for line in lines), "by lead id"
         for line in lines:
+            line = re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "", line)  # ids: random digits
             for private in ("@", "example.com", "example.org", "https://", "furnace",
                             "springfield", "abc123", "555"):
                 assert private not in line, line

@@ -63,6 +63,7 @@ from app.db.models import (
     Sequence,
     Strategy,
 )
+from app.services import send_days
 
 logger = logging.getLogger(__name__)
 
@@ -247,7 +248,7 @@ def _limits(session: Session, strategy: Strategy | None, lead: Lead, channel: st
 
     horizon = _horizon(session, step_no)
     window = (send_time.resolved_window(session, lead, channel, strategy)
-              or send_time.permitted_window())
+              or send_time.permitted_window(channel))
     return Limits(earliest=earliest, latest=max(earliest + horizon, base), tz_name=tz_name,
                   window=window, override=tuple(send_time.override_windows(strategy)),
                   first_touch=step_no == 1, horizon=horizon)
@@ -343,7 +344,7 @@ def build_prompt(lead: Lead, channel: str, step_no: int, limits: Limits,
              f"- not before {local(limits.earliest)}",
              f"- not after {local(limits.latest)}",
              (f"- only between {start_h:02d}:00-{end_h:02d}:00"
-              f"{', Monday to Friday' if skip_weekends else ''}")]
+              f"{', ' + send_days.label(skip_weekends) if skip_weekends else ''}")]
     if limits.override:
         lines.append("- only inside: " + "; ".join(send_time.describe_window(w)
                                                    for w in limits.override))

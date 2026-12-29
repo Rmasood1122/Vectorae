@@ -227,6 +227,8 @@ services:
         value: "30"
       - key: SUPPORT_CHAT_MIN_CONFIDENCE
         value: "0.5"
+      - key: SEND_WINDOW_EMAIL_SATURDAY   # email on Saturdays; same value on api and worker
+        value: "true"
       - key: SENDER_IDENTITY       # CAN-SPAM postal address
         sync: false
       - key: ADMIN_EMAIL
@@ -372,6 +374,8 @@ services:
         value: "30"
       - key: SUPPORT_CHAT_MIN_CONFIDENCE
         value: "0.5"
+      - key: SEND_WINDOW_EMAIL_SATURDAY   # email on Saturdays; same value on api and worker
+        value: "true"
       - key: SENDER_IDENTITY
         sync: false
       - key: ADMIN_EMAIL
