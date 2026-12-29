@@ -301,11 +301,16 @@ def send_reply_draft_impl(session: Session, message_id) -> str:
     import uuid  # noqa: PLC0415
 
     from app.db.models import Message, Sequence, Strategy  # noqa: PLC0415
-    from app.services import reply_copilot, usage_meter  # noqa: PLC0415
+    from app.services import reply_copilot, send_holds, usage_meter  # noqa: PLC0415
     from app.workers import outreach_tasks  # noqa: PLC0415
 
     mid = uuid.UUID(str(message_id))
     message = session.get(Message, mid)
+    # Given a later time since: the dispatch sends it then. Not one that waits for
+    # today's approval: the send path asks for that again.
+    if outreach_tasks._moved_later(message) and not (message.error or "").startswith(
+            send_holds.DAILY_APPROVAL_PREFIX):
+        return "not_due"
     sequence = session.get(Sequence, message.sequence_id) if message else None
     strategy = session.get(Strategy, sequence.strategy_id) if sequence else None
     with usage_meter.owner_scope(session, strategy, "outreach"):

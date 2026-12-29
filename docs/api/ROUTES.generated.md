@@ -485,6 +485,8 @@ Do not edit. Contract rules: `API_CONTRACTS.md`.
 | GET | `/onboarding/verification` | user | `app.api.onboarding` | `verification_status` |
 | GET | `/optin/whatsapp/{token}` | token | `app.api.whatsapp_optin` | `optin_page` |
 | POST | `/optin/whatsapp/{token}` | token | `app.api.whatsapp_optin` | `optin_submit` |
+| GET | `/overdue-messages` | user | `app.api.overdue_messages` | `list_overdue_messages` |
+| POST | `/overdue-messages/reschedule` | user | `app.api.overdue_messages` | `reschedule_overdue_messages` |
 | GET | `/pending` | user | `app.api.pending` | `get_pending` |
 | GET | `/pilots` | user | `app.api.pilots` | `list_pilots` |
 | POST | `/pilots` | user | `app.api.pilots` | `start` |

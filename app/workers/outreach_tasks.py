@@ -335,6 +335,7 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     message = session.get(Message, message_id)
     if message is None:
         return "missing"
+    latest = max(_due_by(message, now), _aware(message.scheduled_at) or now)  # for the claim
 
     # ---- idempotency guards: a retry can NEVER double-send ----------------
     if message.status is MessageStatus.SENT:
@@ -1107,7 +1108,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
     # reach this line. The WHERE clause makes the database arbitrate — only
     # the worker whose UPDATE actually moved the row out of SCHEDULED may
     # transmit; the other matches 0 rows and walks away. Same at-most-once
-    # pattern as meeting_prep_tasks._claim.
+    # pattern as meeting_prep_tasks._claim. A message somebody moved past
+    # `latest` while the checks ran is not claimed either: it goes out then.
     #
     # `uq_messages_live_first_touch` (migration 0124) arbitrates a SECOND
     # thing here, and only the database can: at most one message per
@@ -1123,7 +1125,8 @@ def send_message_impl(session: Session, message_id: uuid.UUID,
         claimed = session.execute(
             update(Message)
             .where(Message.id == message.id,
-                   Message.status == MessageStatus.SCHEDULED)
+                   Message.status == MessageStatus.SCHEDULED,
+                   or_(Message.scheduled_at.is_(None), Message.scheduled_at <= latest))
             .values(status=MessageStatus.SENDING)
             .execution_options(synchronize_session=False)
         )
@@ -3580,16 +3583,21 @@ def _can_go_out() -> tuple:
             SequenceEnrollment.status == EnrollmentStatus.PAUSED).correlate(Message)))
 
 
-def _moved_later(message: Message | None) -> bool:
-    """Was this task's message given a later time after it was enqueued? Then
-    another task, or a person, already decided about it. An approved answer is
-    dated a few minutes ahead on purpose and is judged by the send path."""
+def _due_by(message: Message, now: datetime) -> datetime:
+    """The latest time a message a task may send now can carry. An approved
+    answer is dated a few minutes ahead on purpose (DISPATCH_GUARD)."""
     from app.services import reply_copilot  # noqa: PLC0415
 
+    answer = message.origin == reply_copilot.ORIGIN
+    return now + _DUE_SLACK + (reply_copilot.DISPATCH_GUARD if answer else timedelta(0))
+
+
+def _moved_later(message: Message | None) -> bool:
+    """Was this task's message given a later time after it was enqueued? Then
+    another task, or a person, already decided about it."""
     return (message is not None and message.status is MessageStatus.SCHEDULED
-            and message.origin != reply_copilot.ORIGIN
             and message.scheduled_at is not None
-            and _aware(message.scheduled_at) > _now() + _DUE_SLACK)
+            and _aware(message.scheduled_at) > _due_by(message, _now()))
 
 
 def _refuse_bounced_address(session: Session, strategy: Strategy, lead: Lead, message: Message,
