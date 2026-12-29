@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   BarChart3,
   Building2,
   CalendarDays,
@@ -71,6 +72,8 @@ export const NAV: NavItem[] = [
   // Emails whose sending broke off: the owner says whether each one went out
   // (docs/features/interrupted-emails.md).
   { href: "/interrupted", label: "Interrupted", icon: MailQuestion, hint: "Did these emails go out?" },
+  // Emails whose time has passed: pick a new time for one or all of them.
+  { href: "/overdue", label: "Late emails", icon: AlarmClock, hint: "Give them a new time" },
   // Private LinkedIn network (Growth+ and Pay per meeting). The page itself explains the upgrade.
   { href: "/network", label: "Network", icon: Network },
   // Feature 2. Sits before Settings, not after: Settings is the conventional

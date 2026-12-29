@@ -54,7 +54,7 @@ export function SendDiagnosticsPanel({ strategyId }: { strategyId: string }) {
                 {ch.label}: {ch.sending ? "nothing is stopping it" : "stopped"}
               </p>
               <p className="text-xs">Next send: <NextSendText queue={ch} format={whenText} /></p>
-              <LateText queue={ch} format={whenText} />
+              <LateText queue={ch} format={whenText} strategyId={strategyId} />
               <WaitingReasons queue={ch} />
               {ch.reasons.length > 0 && (
                 <ul className="space-y-1">{ch.reasons.map((r) => <Reason key={r.code} r={r} />)}</ul>

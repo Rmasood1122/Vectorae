@@ -1,6 +1,9 @@
 /** What waits to be sent and when it goes, in one set of words for the Sending
  *  now table and a campaign's sending diagnosis. The server counts it. */
 
+import Link from "next/link";
+
+import { overdueHref } from "@/lib/api/overdueMessages";
 import { nextSend, withCount, type QueueInput, type QueueReason } from "@/lib/sendQueue";
 
 type Format = (iso: string) => string;
@@ -11,12 +14,24 @@ export function NextSendText({ queue, format }: { queue: QueueInput; format: For
   return <>{text ? `${text} ` : ""}{format(at)}</>;
 }
 
-/** "7 late, waiting since Dec 23", or nothing. */
-export function LateText({ queue, format }: { queue: QueueInput; format: Format }) {
+export function RescheduleLink({ strategyId }: { strategyId?: string }) {
+  return (
+    <Link href={overdueHref(strategyId)} aria-label="Reschedule late emails"
+          className="inline-block rounded py-1 font-medium text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+      Reschedule
+    </Link>
+  );
+}
+
+/** "7 late, waiting since Dec 23" and the way to give them a new time, or nothing. */
+export function LateText({ queue, format, strategyId }: {
+  queue: QueueInput; format: Format; strategyId?: string;
+}) {
   if (!queue.overdue) return null;
   return (
     <span className="block text-xs font-medium text-destructive">
-      {queue.overdue} late{queue.oldest_overdue_at && `, waiting since ${format(queue.oldest_overdue_at)}`}
+      {queue.overdue} late{queue.oldest_overdue_at && `, waiting since ${format(queue.oldest_overdue_at)}`}{" "}
+      <RescheduleLink strategyId={strategyId} />
     </span>
   );
 }
