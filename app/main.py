@@ -122,6 +122,7 @@ from app.api.agents import router as agents_router
 from app.api.mailbox_plan import router as mailbox_plan_router
 from app.api.product_updates import router as product_updates_router
 from app.api.interrupted_sends import router as interrupted_sends_router
+from app.api.overdue_messages import router as overdue_messages_router
 from app.api.why import router as why_router
 from app.api.delivery_notices import router as delivery_notices_router
 from app.api.link_domains import router as link_domains_router
@@ -414,6 +415,7 @@ app.include_router(mailbox_plan_router)          # /mailbox-plan — how many ma
 app.include_router(product_updates_router)       # /admin/product-updates, /product-mail/unsubscribe
 app.include_router(why_router)                   # /why — why emails came back, did not go out, leads are gone
 app.include_router(interrupted_sends_router)     # /interrupted-sends — emails that stopped part-way
+app.include_router(overdue_messages_router)      # /overdue-messages — late emails, and giving them a new time
 app.include_router(delivery_notices_router)      # /delivery-notices — explain a group of undelivered emails
 
 # Remote MCP server for the Claude / ChatGPT connector: the MCP path and its

@@ -184,9 +184,13 @@ def approval_held_channels(db: Session, user_id, now: datetime) -> frozenset[str
     return frozenset(c for c in daily_send_approval.gated_channels(db) if c not in approved)
 
 
-def _query(user_id, now: datetime, held_channels: frozenset[str], strategy_id):
+def _overdue_cutoff(now: datetime) -> datetime:
+    return now - why_report.overdue_after()
+
+
+def _groups(user_id, now: datetime, held_channels: frozenset[str]):
+    """SQL for (the group, the code) of a waiting message. First match wins."""
     text = func.coalesce(Message.error, "")
-    sweep = next_sweep(now)
     campaign_off = Strategy.campaign_state != why.CAMPAIGN_ACTIVE
     person_off = SequenceEnrollment.status == EnrollmentStatus.PAUSED
     pauses = [
@@ -204,21 +208,21 @@ def _query(user_id, now: datetime, held_channels: frozenset[str], strategy_id):
         # The gate's own SQL rule for "automatic" (private there; a copy here
         # would be a second definition).
         unapproved.append(and_(Message.channel.in_(sorted(held_channels)),
-                               Message.scheduled_at <= sweep,
+                               Message.scheduled_at <= next_sweep(now),
                                daily_send_approval._automatic_clause(user_id)))
     approval, due = or_(*unapproved), Message.scheduled_at <= now
     paused = or_(campaign_off, person_off, Sequence.status.in_(tuple(why.SEQUENCE_STATES)))
-    group = case((paused, PAUSED), (approval, HELD), (due, DUE), else_=_LATER).label("grp")
+    group = case((paused, PAUSED), (approval, HELD), (due, DUE), else_=_LATER)
     code = case(*pauses, (approval, APPROVAL), (due, DUE),
                 *why_report._whens(_RULES, text, Message.status),
-                (text == "", PLANNED), else_=why.OTHER).label("code")
-    late = Message.scheduled_at < now - why_report.overdue_after()
+                (text == "", PLANNED), else_=why.OTHER)
+    return group, code
+
+
+def _waiting(query, user_id, strategy_id):
+    """`query` over this account's waiting messages (R-C4)."""
     return (
-        select(Lead.strategy_id, Message.channel, group, code, func.count(Message.id),
-               func.min(Message.scheduled_at),
-               func.sum(case((Message.scheduled_at <= sweep, 1), else_=0)),
-               func.sum(case((late, 1), else_=0)))
-        .select_from(Message)
+        query.select_from(Message)
         .join(Lead, Lead.id == Message.lead_id)
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
@@ -231,8 +235,34 @@ def _query(user_id, now: datetime, held_channels: frozenset[str], strategy_id):
                or_(SequenceEnrollment.status.is_(None),
                    SequenceEnrollment.status != EnrollmentStatus.STOPPED,
                    Message.origin == reply_copilot.ORIGIN),
-               *([Lead.strategy_id == strategy_id] if strategy_id is not None else []))
-        .group_by(Lead.strategy_id, Message.channel, "grp", "code"))
+               *([Lead.strategy_id == strategy_id] if strategy_id is not None else [])))
+
+
+def _query(user_id, now: datetime, held_channels: frozenset[str], strategy_id):
+    group, code = _groups(user_id, now, held_channels)
+    return _waiting(
+        select(Lead.strategy_id, Message.channel, group.label("grp"), code.label("code"),
+               func.count(Message.id), func.min(Message.scheduled_at),
+               func.sum(case((Message.scheduled_at <= next_sweep(now), 1), else_=0)),
+               func.sum(case((Message.scheduled_at < _overdue_cutoff(now), 1), else_=0))),
+        user_id, strategy_id).group_by(Lead.strategy_id, Message.channel, "grp", "code")
+
+
+def overdue_select(db: Session, user_id: uuid.UUID, now: datetime, *columns, strategy_id=None):
+    """SELECT `columns` of exactly the messages `read` counts as overdue.
+    Message, Lead, Strategy, Product and Sequence are joined; ask for columns,
+    not whole rows (GAP-OPS-07)."""
+    now = _aware(now)
+    group, _code = _groups(user_id, now, approval_held_channels(db, user_id, now))
+    return _waiting(select(*columns), user_id, strategy_id).where(
+        Message.scheduled_at < _overdue_cutoff(now), group == DUE)
+
+
+def still_overdue(now: datetime):
+    """The part of the rule an UPDATE can check again on the message alone:
+    nobody sent it or gave it another time since it was read."""
+    return and_(Message.status == MessageStatus.SCHEDULED,
+                Message.scheduled_at < _overdue_cutoff(_aware(now)))
 
 
 def _queue(group: str, code: str, count: int, first: datetime | None, soon: int,

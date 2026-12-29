@@ -3583,13 +3583,16 @@ def _can_go_out() -> tuple:
 def _moved_later(message: Message | None) -> bool:
     """Was this task's message given a later time after it was enqueued? Then
     another task, or a person, already decided about it. An approved answer is
-    dated a few minutes ahead on purpose and is judged by the send path."""
+    dated a few minutes ahead on purpose (DISPATCH_GUARD) and is judged by the
+    send path; one dated later than that was moved."""
     from app.services import reply_copilot  # noqa: PLC0415
 
-    return (message is not None and message.status is MessageStatus.SCHEDULED
-            and message.origin != reply_copilot.ORIGIN
-            and message.scheduled_at is not None
-            and _aware(message.scheduled_at) > _now() + _DUE_SLACK)
+    if message is None or message.status is not MessageStatus.SCHEDULED \
+            or message.scheduled_at is None:
+        return False
+    ahead = reply_copilot.DISPATCH_GUARD if message.origin == reply_copilot.ORIGIN \
+        else timedelta(0)
+    return _aware(message.scheduled_at) > _now() + ahead + _DUE_SLACK
 
 
 def _refuse_bounced_address(session: Session, strategy: Strategy, lead: Lead, message: Message,
