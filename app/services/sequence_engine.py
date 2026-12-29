@@ -45,7 +45,7 @@ from app.db.models import (
     Strategy,
     SuppressionEntry,
 )
-from app.services import crypto
+from app.services import crypto, send_days
 from app.workers.lead_tasks import is_suppressed
 
 logger = logging.getLogger(__name__)
@@ -161,8 +161,7 @@ def next_window_slot(dt: datetime, tz_name: str,
     start_h, end_h, skip_weekends = window
 
     for _ in range(14):  # never loops more than two weeks
-        is_weekend = local.weekday() >= 5 and skip_weekends
-        if not is_weekend:
+        if not send_days.is_closed(local.weekday(), skip_weekends):
             if local.time() < time(start_h):
                 local = local.replace(hour=start_h, minute=0, second=0, microsecond=0)
                 return local.astimezone(timezone.utc)
@@ -571,24 +570,27 @@ def _schedule_step_message(
 ) -> Message:
     """Create the SCHEDULED message row for a step (body rendered at send
     time; the send task persists it before transmitting)."""
-    when = next_window_slot(base_time + timedelta(days=step.delay_days if step.step_no > 1 else 0),
-                            lead_timezone(lead))
-    earliest = when     # before any placement: the floor a model slot may not go under
+    from app.services import send_time, send_windows  # noqa: PLC0415
+
     channel = step.effective_channel(sequence)
+    window = send_time.resolved_window(session, lead, channel, sequence.strategy)
+    # Only a window that opens Saturday is applied here; every other one is
+    # applied by the placement below and again at send time, as before.
+    opens_saturday = window is not None and window[2] == send_days.SUNDAY_ONLY
+    when = next_window_slot(base_time + timedelta(days=step.delay_days if step.step_no > 1 else 0),
+                            lead_timezone(lead), window if opens_saturday else None)
+    earliest = when     # before any placement: the floor a model slot may not go under
     # Autopilot launch / best time to send (docs/features/autopilot-launch.md):
     # with best_time_scheduling_enabled on (default), move the step to the best
     # slot in the prospect's local time at or after `when` -- never earlier,
     # bounded by the send-time horizon. Flag off: `when` unchanged.
-    from app.services import send_time, send_windows  # noqa: PLC0415
-
     # A COLD OPENER is held for a better slot only briefly: its delay is the
     # whole of the wait a prospect experiences, while a later step is already
     # serving its own delay_days (docs/features/time-to-first-meeting.md).
     horizon = send_time.first_touch_horizon(session) if step.step_no == 1 else None
     when = send_time.place(session, sequence.strategy, lead, channel, when,
-                           window=send_time.resolved_window(session, lead, channel,
-                                                            sequence.strategy),
-                           spread_key=lead.id, now=base_time, horizon=horizon)
+                           window=window, spread_key=lead.id, now=base_time,
+                           horizon=horizon)
     # Feature Group 3: with smart send time on, hold the step for the
     # campaign's next top engagement window (bounded; a no-op otherwise). A
     # person's own override window wins over it.

@@ -1,6 +1,6 @@
 # Sending ramp for custom SMTP mailboxes (2026-12-29)
 
-**Status:** built on `claude/sending-ramp`. Not merged, not deployed. No migration.
+**Status:** merged #517, live 2026-12-29. No migration.
 
 Founder instruction, 2026-12-29. It replaces the flat 50 a day.
 
@@ -18,8 +18,8 @@ Founder instruction, 2026-12-29. It replaces the flat 50 a day.
 - **No email on a Sunday** from a mailbox in the ramp. The day is the UTC day, the same one that the daily
   count uses. The email waits for the next sending hours, as when a mailbox is full: it is not failed, not
   dropped and never sent through Gmail (M-70). From sending day 21 there is no Sunday rule here.
-- The ramp does not open Saturdays. `SEND_WINDOW_SKIP_WEEKENDS` is on by default and keeps all outreach to
-  Monday to Friday; Monday to Saturday needs it switched off.
+- The ramp does not open Saturdays. `SEND_WINDOW_EMAIL_SATURDAY` does, for email only
+  (`docs/features/saturday-sending.md`).
 - The mailbox planner uses the ramp figure of an ordinary day, and the Doctor does not call a mailbox
   broken because it is Sunday.
 

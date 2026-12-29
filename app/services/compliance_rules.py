@@ -50,7 +50,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db.models import ChannelType, ComplianceRule, Lead, Product, Strategy, Workspace
-from app.services import compliance_region
+from app.services import compliance_region, send_days
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ HOUR_MAX = 20
 class Effective:
     send_start_hour: int
     send_end_hour: int
-    skip_weekends: bool
+    skip_weekends: send_days.Skip
     daily_cap: int | None           # None = the channel has no cap from this layer
     consent_required: bool
     bounce_pause_threshold: float
@@ -80,7 +80,7 @@ class Effective:
     failed_closed: bool = False      # an invalid row, or the table was unreadable
 
     @property
-    def window(self) -> tuple[int, int, bool]:
+    def window(self) -> tuple[int, int, send_days.Skip]:
         return (self.send_start_hour, self.send_end_hour, self.skip_weekends)
 
     @property
@@ -100,7 +100,7 @@ def baseline(channel: str = ANY) -> Effective:
     return Effective(
         send_start_hour=settings.send_window_start_hour,
         send_end_hour=settings.send_window_end_hour,
-        skip_weekends=settings.send_window_skip_weekends,
+        skip_weekends=send_days.baseline_skip(channel),
         daily_cap=baseline_cap(channel),
         consent_required=False,
         bounce_pause_threshold=settings.bounce_rate_pause_threshold,

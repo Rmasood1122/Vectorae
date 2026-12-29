@@ -60,6 +60,7 @@ from app.db.models import (
     Sequence,
     Strategy,
 )
+from app.services import send_days
 
 logger = logging.getLogger(__name__)
 
@@ -261,11 +262,11 @@ def _channel(value) -> str:
     return str(getattr(value, "value", value) or "email")
 
 
-def permitted_window() -> tuple[int, int, bool]:
+def permitted_window(channel: str | None = None) -> tuple[int, int, send_days.Skip]:
     from app.config import settings  # noqa: PLC0415
 
     return (settings.send_window_start_hour, settings.send_window_end_hour,
-            settings.send_window_skip_weekends)
+            send_days.baseline_skip(channel))
 
 
 # --------------------------------------------------------------------------
@@ -317,7 +318,7 @@ def overlaps_permitted(windows: list[Window], window: tuple[int, int, bool] | No
                        ) -> bool:
     start_h, end_h, skip_weekends = window or permitted_window()
     for w in windows:
-        days = [d for d in w.days if not (skip_weekends and d >= 5)]
+        days = [d for d in w.days if not send_days.is_closed(d, skip_weekends)]
         if days and max(w.start, start_h * 60) < min(w.end, end_h * 60):
             return True
     return False
@@ -1017,7 +1018,7 @@ def explain(session: Session, strategy: Strategy, channel: str,
                   f"windows ({info['reason']})")
     else:
         reason = info["reason"]
-    start_h, end_h, skip = permitted_window()
+    start_h, end_h, skip = permitted_window(channel)
     return {
         "channel": channel,
         "enabled": enabled(session),
@@ -1028,12 +1029,18 @@ def explain(session: Session, strategy: Strategy, channel: str,
         "reason": reason,
         "learned_top_slots": top,
         "priors_note": None if basis in ("override", "learned") else PRIOR_SOURCE,
-        "sending_hours": f"{start_h:02d}:00–{end_h:02d}:00{' on weekdays' if skip else ''}",
+        "sending_hours": f"{start_h:02d}:00–{end_h:02d}:00{_on_days(skip)}",
         "fallback_timezone": settings.send_window_timezone,
         "plan_source": ((strategy.send_time_plan_json or {}).get("source")
                         if isinstance(strategy.send_time_plan_json, dict) else None),
         "override": strategy.send_time_override_json if hard else None,
     }
+
+
+def _on_days(skip: send_days.Skip) -> str:
+    if skip == send_days.SUNDAY_ONLY:
+        return f" {send_days.label(skip)}"
+    return " on weekdays" if skip else ""
 
 
 def _slot_local(slot) -> datetime:

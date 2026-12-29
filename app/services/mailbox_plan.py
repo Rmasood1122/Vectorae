@@ -14,12 +14,11 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.core import mailbox_catalog as cat
 from app.core.logging import get_logger
 from app.core.plans import check_channel, get_plan
 from app.db.models import GmailAccount, MailboxPlanChange, Microsoft365Account, User
-from app.services import account_mail, custom_smtp_service, signup_watch
+from app.services import account_mail, custom_smtp_service, send_days, signup_watch
 from app.services.email_sender import EmailSendError, send_email
 
 logger = get_logger("services.mailbox_plan")
@@ -34,7 +33,8 @@ class MailboxPlanError(ValueError):
 
 
 def sending_days() -> int:
-    return 5 if settings.send_window_skip_weekends else 7
+    skip = send_days.baseline_skip("email")
+    return sum(not send_days.is_closed(day, skip) for day in range(7))
 
 
 def plan_weekly_emails(plan_name: str) -> int | None:

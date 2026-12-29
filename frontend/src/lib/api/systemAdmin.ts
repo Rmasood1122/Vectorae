@@ -75,7 +75,9 @@ export interface ComplianceRule extends RuleFields {
   updated_at: string | null;
 }
 
-export interface EffectiveRule extends RuleFields {
+export interface EffectiveRule extends Omit<RuleFields, "skip_weekends"> {
+  /** "sunday": email also goes out on Saturday (SEND_WINDOW_EMAIL_SATURDAY). */
+  skip_weekends: boolean | "sunday" | null;
   window_empty: boolean;
   failed_closed: boolean;
   rule_ids: string[];
