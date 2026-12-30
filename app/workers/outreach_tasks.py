@@ -61,7 +61,7 @@ from app.services.message_personalization import (
     render_whatsapp_variables,
 )
 from app.services.reply_classification import classify_reply
-from app.services import compliance_rules, link_domains, reengagement, send_holds
+from app.services import compliance_rules, link_domains, reengagement, send_batch, send_holds
 from app.services import unsubscribe_gate, unsubscribe_outage
 from app.services.custom_smtp_service import SEND_FAILED_PREFIX as _SMTP_SEND_FAILED
 from app.services import whatsapp_optin as optin_svc
@@ -255,7 +255,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     # a copy with every due message, and 500 due emails ran the worker out of
     # memory before one was enqueued (2026-12-22, GAP-OUT-32).
     rows = session.execute(
-        select(Message.id, Message.step_no, Strategy.campaign_state, Product.user_id)
+        select(Message.id, Message.step_no, Strategy.campaign_state, Product.user_id, Message.origin)
         .join(Lead, Lead.id == Message.lead_id)
         .join(Strategy, Strategy.id == Lead.strategy_id)
         .join(Product, Product.id == Strategy.product_id)
@@ -281,7 +281,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     # incident was fifteen FIRST-TOUCH emails, so this covers it.
     # A staggered burst must finish before the NEXT sweep (see the helper).
     window = _stagger_window_seconds(now)
-
+    rows = send_batch.fit(rows, stagger=stagger, window=window)   # what one sweep can send
     enqueued: list[str] = []
     # First-touch messages given a countdown so far, PER ACCOUNT OWNER. One
     # shared counter let the account with the oldest backlog take every slot
@@ -290,7 +290,7 @@ def dispatch_due_messages_impl(session: Session, now: datetime | None = None,
     staggered: dict[uuid.UUID, int] = {}
     held = 0               # first-touch messages deferred to the next burst
     held_owners: set[uuid.UUID] = set()
-    for message_id, step_no, campaign_state, owner_id in rows:
+    for message_id, step_no, campaign_state, owner_id, _origin in rows:
         if campaign_state != engine.CAMPAIGN_ACTIVE:
             continue  # paused campaigns send nothing
         if step_no != 1:

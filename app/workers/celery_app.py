@@ -140,7 +140,13 @@ celery_app.conf.task_routes = {
     # pipeline_run.run inline, which is the same work as leadpilot.run_pipeline
     # -- so it belongs on the pipeline queue, not with the short default jobs.
     "leadpilot.pipeline.*": {"queue": "pipeline"},
-    # Outreach: dispatch, sending, reply polling.
+    # Outreach: sending. The jobs that DECIDE what to send and that read
+    # replies are on `default`: on the send queue they waited behind every email
+    # already queued, so on 2026-12-30 no reply ("stop" included) was read for
+    # over two hours. Exact names are matched before the pattern.
+    "leadpilot.outreach.dispatch": {"queue": "default"},
+    "leadpilot.outreach.poll_replies": {"queue": "default"},
+    "leadpilot.outreach.check_followup_due": {"queue": "default"},
     "leadpilot.outreach.*": {"queue": "outreach"},
     # Nightly learning loop.
     "app.workers.learning_tasks.*": {"queue": "learning"},
