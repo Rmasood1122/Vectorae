@@ -98,3 +98,53 @@ describe("SMTP encryption selector", () => {
     });
   });
 });
+
+/** Typing the From address one key at a time used to leave only its first
+ *  letter in the username, so the server refused every login (SMTP 535). */
+describe("SMTP username follows the From address", () => {
+  const from = () => screen.getByLabelText("From address *");
+  const username = () => screen.getByLabelText("SMTP username *");
+
+  it("submits the whole typed address as the username", async () => {
+    renderCard();
+    await openForm();
+    await userEvent.type(from(), "tiffany@example.com");
+    await userEvent.type(screen.getByLabelText("App password *"), "pw-123");
+
+    await userEvent.click(screen.getByRole("button", { name: "Connect account" }));
+
+    await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(1));
+    expect(mockedCreate.mock.calls[0][0]).toMatchObject({
+      email_address: "tiffany@example.com",
+      smtp_username: "tiffany@example.com",
+    });
+  });
+
+  it("follows a correction to the address", async () => {
+    renderCard();
+    await openForm();
+    await userEvent.type(from(), "tifany@example.com");
+    await userEvent.clear(from());
+    await userEvent.type(from(), "tiffany@example.com");
+
+    expect(username()).toHaveValue("tiffany@example.com");
+  });
+
+  it("never overwrites a username the user typed", async () => {
+    renderCard();
+    await openForm();
+    await userEvent.type(username(), "login-7");
+    await userEvent.type(from(), "tiffany@example.com");
+
+    expect(username()).toHaveValue("login-7");
+  });
+
+  it("keeps a preset's own username", async () => {
+    renderCard();
+    await openForm();
+    await userEvent.click(screen.getByRole("button", { name: "Cloudflare Email (API token)" }));
+    await userEvent.type(from(), "ops@example.com");
+
+    expect(username()).toHaveValue("api_token");
+  });
+});

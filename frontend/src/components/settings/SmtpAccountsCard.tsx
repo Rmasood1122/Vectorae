@@ -134,8 +134,14 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
             placeholder="you@yourdomain.com"
             value={form.email_address}
             onChange={(e) => {
-              field("email_address", e.target.value);
-              if (!form.smtp_username) field("smtp_username", e.target.value);
+              const email = e.target.value;
+              // The username follows the address until it is set to something else.
+              setForm((f) => ({
+                ...f,
+                email_address: email,
+                smtp_username: !f.smtp_username || f.smtp_username === f.email_address
+                  ? email : f.smtp_username,
+              }));
             }}
           />
         </div>
