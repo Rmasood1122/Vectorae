@@ -209,3 +209,23 @@ enqueued. It now selects the message id, step number, campaign state and owner o
 `channel_orchestrator.detect_stagnation` had the same fault at the same minute: it checked
 every active lead. It now reads only leads with enough sent touches to be stagnant, and
 stops after `STAGNATION_BUDGET_SECONDS` (60).
+
+## A sweep queues only what fits in it (2026-12-30)
+
+**What happened.** Production runs one worker process, and one email takes it 35 to 40
+seconds. At 14:36 UTC one sweep queued 197 emails on the `outreach` queue. The next dispatch
+and the next reply poll were published to that same queue, behind them. For over two hours no
+new email was queued, one workspace waited for the whole of the other's backlog, and no reply
+was read while follow-ups kept leaving: the poll-before-dispatch order above was lost.
+
+**What changed.**
+
+1. `dispatch`, `poll_replies` and `check_followup_due` are routed to `default`. A worker takes its queues in turn, so they start after the email in hand.
+2. `app/services/send_batch.py` cuts a sweep to about `(beat_sweep_minutes * 60 - 60) /
+   SEND_SECONDS_ESTIMATE` messages: 43 at the defaults. Accounts take turns; within an account
+   follow-ups and first emails take turns, each oldest first. An approved answer to a reply is
+   always queued, and first. The rest stay SCHEDULED for the next sweep.
+
+**What it does not do.** It does not send faster: one worker still sends about 90 to 100
+emails an hour, held ones included. It is not a gate: every message queued still passes every
+check of `send_message_impl` (R-L1), and mailbox caps and the sending ramp are unchanged.

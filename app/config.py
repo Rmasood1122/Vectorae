@@ -201,6 +201,11 @@ class Settings(BaseSettings):
     # ceiling is (beat_sweep_minutes * 60 - 60) / send_stagger_seconds
     # messages per burst and the rest wait for the next one.
     send_stagger_seconds: int = Field(default=60, ge=0, le=600)
+    # About how long one email takes a worker, measured at 35-40 s on
+    # 2026-12-30. One sweep queues no more than fits before the next one
+    # (app/services/send_batch.py). With N send workers use a N-th of it.
+    # 0 = queue everything due at once (the behaviour before 2026-12-30).
+    send_seconds_estimate: int = Field(default=40, ge=0, le=600)
     # GET /health and GET /status/public reuse a successful database check for
     # this long instead of running SELECT 1 again. Render probes /health every
     # few seconds; without this the probe alone kept the database awake around
