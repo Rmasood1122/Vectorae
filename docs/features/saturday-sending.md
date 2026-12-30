@@ -1,6 +1,6 @@
 # Email on Saturdays (2026-12-29)
 
-**Status:** built on `claude/saturday-sending`. No migration.
+**Status:** merged #520, live 2026-12-29. No migration.
 
 Founder instruction, 2026-12-29: "yes turn on Saturday sending". His ramp counts Saturday as a sending day.
 

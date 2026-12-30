@@ -18,11 +18,12 @@ put a mailbox in the wrong place.
   update_smtp_account_status pause/resume an account without deleting it
   set_smtp_display_name      set the name a recipient sees, after the mailbox
                              exists
+  set_smtp_daily_limit       change the daily limit of one mailbox, or of all
   delete_smtp_account        remove an account: the stored password is erased
                              and it cannot be resumed
 
 Plain `def` handlers (app/mcp/context.py: sync DB work runs in a worker
-thread; test_smtp_account also blocks on a socket). The five writes need
+thread; test_smtp_account also blocks on a socket). The six writes need
 leadpilot:write and each call, done or refused, writes one audit row
 `mcp.<tool>` (CONN-AUDIT) in the same commit as the change it records. The
 password is never returned, logged or audited.
@@ -46,7 +47,7 @@ from app.services.smtp_channel import SmtpChannel
 
 WRITE_TOOLS = frozenset({"add_smtp_account", "test_smtp_account",
                          "update_smtp_account_status", "delete_smtp_account",
-                         "set_smtp_display_name"})
+                         "set_smtp_display_name", "set_smtp_daily_limit"})
 
 #: Matches the REST schema's own bound (app/api/smtp_accounts.py,
 #: SmtpAccountPatch.display_name), so the two surfaces cannot disagree about
@@ -54,6 +55,9 @@ WRITE_TOOLS = frozenset({"add_smtp_account", "test_smtp_account",
 #: echoes the rejected value in a 422 is harmless here -- unlike a password,
 #: where it printed the secret (M-101).
 DISPLAY_NAME_MAX_CHARS = 200
+
+#: The bound of SmtpAccountPatch.daily_limit (app/api/smtp_accounts.py).
+DAILY_LIMIT_MAX = 50
 
 
 TARGET = "smtp_account"
@@ -309,6 +313,48 @@ def register(server) -> None:
                   outcome="renamed")
             out = _out(call, account, where)
         return {"summary": f"SMTP mailbox {aid} renamed{_in(where)}.", **where, **out}
+
+    @server.tool(
+        name="set_smtp_daily_limit",
+        title="Set SMTP mailbox daily limit",
+        description=(
+            "Sets the most emails a day for one connected SMTP mailbox, or for "
+            "EVERY mailbox of the workspace (paused ones too) when account_id is "
+            "left out. It is a ceiling: a new mailbox also follows the sending "
+            "ramp (10, then 15, then 20 a day), and the lower number wins, so a "
+            "limit of 10 also stops the ramp at 10. Applies from the next send. "
+            "Sends nothing. A removed mailbox is refused (smtp_account_removed). "
+            "Requires leadpilot:write scope."),
+        annotations=destructive("Set SMTP mailbox daily limit", idempotent=True),
+    )
+    def set_smtp_daily_limit(
+        daily_limit: Annotated[int, Field(
+            ge=1, le=DAILY_LIMIT_MAX, description="Most emails a day from each mailbox")],
+        account_id: Annotated[str | None, Field(
+            description="SMTP account id from list_smtp_accounts. Omitted = every "
+                        "mailbox of the workspace")] = None,
+        workspace_id: WorkspaceId = None,
+    ) -> dict[str, Any]:
+        aid = parse_id(account_id, "account_id") if account_id else None
+        with tool_call(scope=scopes.WRITE, workspace_id=workspace_id) as call:
+            where = _where(call)
+            try:
+                accounts = ([_usable(call, aid)] if aid else svc.list_accounts(
+                    call.db, call.user.id, include_inactive=True))
+            except svc.SmtpServiceError as exc:
+                raise _refusal(call, "set_smtp_daily_limit", exc, aid, 404) from None
+            changed = [a for a in accounts if a.daily_limit != daily_limit]
+            for account in changed:
+                account.daily_limit = daily_limit
+            call.db.flush()
+            audit(call, "set_smtp_daily_limit", target_type=TARGET, target_id=aid,
+                  outcome="limited",
+                  detail=f"daily_limit={daily_limit} changed={len(changed)}")
+            out = [{"id": str(a.id), "email_address": a.email_address,
+                    "daily_limit": a.daily_limit} for a in accounts]
+        return {"summary": f"{len(out)} SMTP mailbox(es) limited to {daily_limit} emails a "
+                           f"day{_in(where)}; {len(changed)} changed.",
+                **where, "changed": len(changed), "accounts": out}
 
     @server.tool(
         name="delete_smtp_account",
