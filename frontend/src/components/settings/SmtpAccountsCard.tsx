@@ -652,6 +652,69 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
   );
 }
 
+/** One daily limit for every sending mailbox. The requests run one after the
+ *  other, so a failure can say how many were already changed. */
+function DailyLimitForm({ accounts }: { accounts: SmtpAccount[] }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [value, setValue] = useState("");
+  const limit = Number(value);
+  const valid = Number.isInteger(limit) && limit >= 1 && limit <= 50;
+
+  const save = useMutation({
+    mutationFn: async () => {
+      let done = 0;
+      for (const a of accounts.filter((x) => x.daily_limit !== limit)) {
+        try {
+          await patchSmtpAccount(a.id, { daily_limit: limit });
+        } catch (e) {
+          throw new Error(
+            `Stopped at ${a.email_address}: ${(e as Error).message} ` +
+            `${done} changed before it. Press Set limit to try again.`);
+        }
+        done += 1;
+      }
+    },
+    onSuccess: () => {
+      toast(`Every sending mailbox is limited to ${limit} emails a day`, "success");
+      setValue("");
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["smtp-accounts"] }),
+  });
+
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2 rounded border border-border p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid && !save.isPending) save.mutate();
+      }}
+    >
+      <div>
+        <Label htmlFor="all-daily-limit">Emails a day, each sending mailbox</Label>
+        <Input
+          id="all-daily-limit"
+          type="number"
+          min={1}
+          max={50}
+          className="w-28"
+          value={value}
+          aria-describedby="all-daily-limit-help"
+          onChange={(e) => setValue(e.target.value)}
+        />
+      </div>
+      <Button type="submit" size="sm" disabled={!valid || save.isPending}>
+        {save.isPending ? "Saving…" : "Set limit"}
+      </Button>
+      <p id="all-daily-limit-help" className="w-full text-xs text-muted-foreground">
+        From 1 to 50. New mailboxes warm up at 10, then 15, then 20 a day, and the lower number
+        always wins.
+      </p>
+    </form>
+  );
+}
+
 export function SmtpAccountsCard() {
   const [adding, setAdding] = useState(false);
   const { data: accounts, isLoading, error } = useQuery({
@@ -703,6 +766,7 @@ export function SmtpAccountsCard() {
               {NONE_ACTIVE}
             </p>
           )}
+          {count > 0 && <DailyLimitForm accounts={active} />}
           <div className="space-y-2">
             {active.map((a) => <AccountRow key={a.id} account={a} />)}
           </div>

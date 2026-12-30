@@ -34,7 +34,7 @@ from tests.mcp.conftest import call_tool, data, error_text, list_tools
 WRITE = "leadpilot:read leadpilot:write"
 SMTP_WRITE_TOOLS = ("add_smtp_account", "test_smtp_account",
                     "update_smtp_account_status", "delete_smtp_account",
-                    "set_smtp_display_name")
+                    "set_smtp_display_name", "set_smtp_daily_limit")
 
 
 def _account(db, user, *, email="mailbox@example.com", host="smtp.example.com"):

@@ -98,6 +98,7 @@ def test_listing_without_a_workspace_names_the_personal_one(world, two):
 
 ID_TOOLS = [("test_smtp_account", {}), ("update_smtp_account_status", {"is_active": False}),
             ("set_smtp_display_name", {"display_name": "Dana Reyes"}),
+            ("set_smtp_daily_limit", {"daily_limit": 10}),
             ("delete_smtp_account", {})]
 
 

@@ -93,6 +93,7 @@ WRITE_TOOLS = {
     "add_smtp_account", "test_smtp_account",
     "update_smtp_account_status", "delete_smtp_account",
     "set_smtp_display_name",
+    "set_smtp_daily_limit",
 
     # reschedule_messages moves a strategy's queued, unsent messages to a new
     # send time with a per-message stagger. It CAUSES SENDS (pulling a queue
