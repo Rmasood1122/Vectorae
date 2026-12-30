@@ -59,3 +59,13 @@ Zoho presets fill their IMAP host. Test: `frontend/src/tests/smtpImapFields.test
 Not verified against a live mailbox (R-S2). Routing replies from
 `market.toplinesmedia.com` to a readable inbox depends on DNS and Cloudflare
 Email Routing settings that have not been checked from here.
+
+## The username follows the From address, 2026-12-30
+
+Typing the From address by hand left only its first letter in **SMTP username**:
+the field was filled while empty, so the second key found it filled. The server
+then refused the login (SMTP 535) and the mailbox test could only say "The login
+for sending failed". Now the username follows the address, corrections included,
+until it is set to something else; a preset's or the user's own username is kept.
+A mailbox saved before this keeps its wrong username, which cannot be edited:
+remove it and add it again. Test: `frontend/src/tests/smtpTlsSelector.test.tsx`.
