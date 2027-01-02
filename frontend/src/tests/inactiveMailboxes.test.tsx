@@ -230,6 +230,8 @@ describe("SmtpAccountsCard — inactive mailboxes", () => {
       .toBeTruthy();
   });
 
+  // The form now also holds the username, so its button says "Save login"
+  // (docs/features/mailbox-login-diagnosis.md). Only what changed is sent.
   it("Re-enter password PATCHes the password alone and never renders it", async () => {
     mockedList.mockResolvedValue([mailbox("b", "off@example.com", false)]);
     renderCard();
@@ -239,11 +241,11 @@ describe("SmtpAccountsCard — inactive mailboxes", () => {
     const input = screen.getByLabelText("New password for off@example.com");
     expect(input.getAttribute("type")).toBe("password");
     await userEvent.type(input, "not-a-real-secret");
-    await userEvent.click(screen.getByRole("button", { name: "Save password" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save login" }));
 
     await waitFor(() =>
       expect(mockedPatch).toHaveBeenCalledWith("b", { smtp_password: "not-a-real-secret" }));
-    expect(await screen.findByText(/password saved/i)).toBeTruthy();
+    expect(await screen.findByText(/login saved/i)).toBeTruthy();
     // Saving a password does not test it and does not switch the mailbox on.
     expect(mockedTest).not.toHaveBeenCalled();
     expect(screen.queryByText("not-a-real-secret")).toBeNull();
@@ -256,7 +258,7 @@ describe("SmtpAccountsCard — inactive mailboxes", () => {
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Re-enter password for off@example.com" }));
-    expect(screen.getByRole("button", { name: "Save password" }))
+    expect(screen.getByRole("button", { name: "Save login" }))
       .toHaveProperty("disabled", true);
     expect(mockedPatch).not.toHaveBeenCalled();
   });

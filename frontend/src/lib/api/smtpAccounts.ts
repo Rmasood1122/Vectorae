@@ -62,6 +62,7 @@ export interface SmtpAccountPatch {
   display_name?: string;
   /** "" goes back to the default signature. */
   signature?: string;
+  smtp_username?: string;
   smtp_password?: string;
 }
 

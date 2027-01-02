@@ -114,9 +114,10 @@ def add_account(
         user_id=user_id,
         email_address=email_address,
         display_name=display_name,
-        smtp_host=smtp_host,
+        # A space copied with a name makes every login fail and cannot be seen.
+        smtp_host=smtp_host.strip(),
         smtp_port=smtp_port,
-        smtp_username=smtp_username,
+        smtp_username=smtp_username.strip(),
         smtp_password_ciphertext=ciphertext,
         use_tls=use_tls,
         daily_limit=daily_limit,

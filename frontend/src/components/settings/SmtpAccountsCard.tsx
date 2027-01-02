@@ -10,6 +10,7 @@ import {
   listSmtpAccounts,
   patchSmtpAccount,
   runMailboxTest,
+  type SmtpAccountPatch,
   suggestedDisplayName,
   testSmtpAccount,
   type CreateSmtpAccountPayload,
@@ -41,6 +42,8 @@ const SMTP_PRESETS: Record<
   },
   "Custom": { host: "", port: 587 },
 };
+
+const FIXED_USERNAMES = Object.values(SMTP_PRESETS).flatMap((p) => p.username ?? []);
 
 const BLANK: CreateSmtpAccountPayload = {
   email_address: "",
@@ -79,7 +82,9 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
         smtp_host: p.host,
         smtp_port: p.port,
         use_tls: p.use_tls ?? true,
-        ...(p.username ? { smtp_username: p.username } : {}),
+        // A fixed username (Cloudflare) must not stay behind for the next provider.
+        smtp_username: p.username
+          ?? (FIXED_USERNAMES.includes(f.smtp_username) ? f.email_address : f.smtp_username),
         imap_host: p.imap_host ?? "",
       }));
     }
@@ -206,6 +211,8 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
           <Label htmlFor="smtp_username">SMTP username *</Label>
           <Input
             id="smtp_username"
+            // A browser fills this pair with the Vectorae sign-in otherwise.
+            autoComplete="off"
             placeholder="same as from address"
             value={form.smtp_username}
             onChange={(e) => field("smtp_username", e.target.value)}
@@ -218,6 +225,7 @@ function AddAccountForm({ onDone }: { onDone: () => void }) {
           <Input
             id="smtp_password"
             type="password"
+            autoComplete="new-password"
             placeholder={preset === "Gmail (App Password)" ? "16-char app password" : ""}
             value={form.smtp_password}
             onChange={(e) => field("smtp_password", e.target.value)}
@@ -318,6 +326,65 @@ function NoteLine({ note }: { note: RowNote | null }) {
   );
 }
 
+/** Correct the stored login. The username is shown because a wrong one looks
+ *  exactly like a wrong password. Only what was changed is sent. */
+function LoginForm({ account, disabled, onSave }: {
+  account: SmtpAccount;
+  disabled: boolean;
+  onSave: (patch: SmtpAccountPatch) => void;
+}) {
+  const [username, setUsername] = useState(account.smtp_username);
+  const [password, setPassword] = useState("");
+  const name = username.trim();
+  const renamed = name !== "" && name !== account.smtp_username;
+  return (
+    <form
+      className="flex w-full flex-wrap items-end gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSave({
+          ...(renamed ? { smtp_username: name } : {}),
+          ...(password ? { smtp_password: password } : {}),
+        });
+      }}
+    >
+      <div className="space-y-1">
+        <Label htmlFor={`smtp-username-${account.id}`}>Username for {account.email_address}</Label>
+        <Input
+          id={`smtp-username-${account.id}`}
+          autoComplete="off"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`smtp-password-${account.id}`}>New password for {account.email_address}</Label>
+        <Input
+          id={`smtp-password-${account.id}`}
+          type="password"
+          autoComplete="new-password"
+          placeholder="Blank keeps the saved one"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </div>
+      <Button type="submit" size="sm" disabled={disabled || (!password && !renamed)}>
+        Save login
+      </Button>
+    </form>
+  );
+}
+
+/** Said on the row when the username is not the address: right for a few
+ *  providers, and otherwise the reason every login fails. */
+function SignsInAs({ account }: { account: SmtpAccount }) {
+  const { smtp_username: username, email_address: address } = account;
+  if (!username || username.toLowerCase() === address.toLowerCase()) return null;
+  return (
+    <span className="ml-2">signs in as &quot;{username}&quot;</span>
+  );
+}
+
 function AccountRow({ account }: { account: SmtpAccount }) {
   const toast = useToast();
   const qc = useQueryClient();
@@ -338,6 +405,17 @@ function AccountRow({ account }: { account: SmtpAccount }) {
     mutationFn: () => patchSmtpAccount(account.id, { is_active: !account.is_active }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["smtp-accounts"] }),
     onError: (e) => toast((e as Error).message, "error"),
+  });
+
+  const [editingLogin, setEditingLogin] = useState(false);
+  const saveLogin = useMutation({
+    mutationFn: (patch: SmtpAccountPatch) => patchSmtpAccount(account.id, patch),
+    onSuccess: () => {
+      setEditingLogin(false);
+      setNote({ tone: "ok", text: "Login saved. Press Test to check it." });
+      qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
+    },
+    onError: (e) => setNote({ tone: "error", text: `Login not saved: ${(e as Error).message}` }),
   });
 
   // Naming a mailbox. The field opens prefilled with the account's own name
@@ -380,6 +458,7 @@ function AccountRow({ account }: { account: SmtpAccount }) {
             {!account.is_active && (
               <span className="ml-2 text-[rgb(var(--warning))]">paused</span>
             )}
+            <SignsInAs account={account} />
           </p>
         </div>
       </div>
@@ -392,6 +471,16 @@ function AccountRow({ account }: { account: SmtpAccount }) {
         >
           <span className="hidden sm:inline">{account.display_name ? "Name & signature" : "Name"}</span>
           <span className="sm:hidden">{account.display_name ? "Rename" : "Name"}</span>
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={testing}
+          onClick={() => setEditingLogin((v) => !v)}
+          aria-expanded={editingLogin}
+          aria-label={`Login of ${account.email_address}`}
+        >
+          Login
         </Button>
         <Button
           size="sm"
@@ -428,6 +517,13 @@ function AccountRow({ account }: { account: SmtpAccount }) {
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
+      {editingLogin && (
+        <LoginForm
+          account={account}
+          disabled={saveLogin.isPending || testing}
+          onSave={(patch) => saveLogin.mutate(patch)}
+        />
+      )}
       {naming && (
         <div className="flex w-full flex-wrap items-end gap-2 border-t border-border pt-3">
           <div className="min-w-0 flex-1">
@@ -519,7 +615,6 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
   const { testing, test } = useMailboxTest(account.id, setNote);
   const locked = busy !== null || testing;
   const [editing, setEditing] = useState(false);
-  const [password, setPassword] = useState("");
 
   async function switchOn() {
     setBusy("switch");
@@ -553,21 +648,19 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
     setBusy(null);
   }
 
-  async function savePassword(e: React.FormEvent) {
-    e.preventDefault();
-    if (!password) return;
+  async function saveLogin(patch: SmtpAccountPatch) {
     setBusy("password");
     setNote(null);
     try {
-      await patchSmtpAccount(account.id, { smtp_password: password });
-      setPassword("");
+      await patchSmtpAccount(account.id, patch);
       setEditing(false);
       setNote({
         tone: "ok",
-        text: "Password saved. It has not been tested yet, and the mailbox is still switched off.",
+        text: "Login saved. It has not been tested yet, and the mailbox is still switched off.",
       });
+      await qc.invalidateQueries({ queryKey: ["smtp-accounts"] });
     } catch (err) {
-      setNote({ tone: "error", text: `Password not saved: ${(err as Error).message}` });
+      setNote({ tone: "error", text: `Login not saved: ${(err as Error).message}` });
     }
     setBusy(null);
   }
@@ -583,6 +676,7 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
               Duplicate
             </span>
           )}
+          <span className="text-xs"><SignsInAs account={account} /></span>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
@@ -601,7 +695,7 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
             size="sm"
             variant="outline"
             disabled={locked}
-            onClick={() => { setEditing((v) => !v); setPassword(""); }}
+            onClick={() => setEditing((v) => !v)}
             aria-expanded={editing}
             aria-label={`Re-enter password for ${address}`}
           >
@@ -637,21 +731,7 @@ function InactiveRow({ row }: { row: InactiveMailbox }) {
         </p>
       )}
       {editing && (
-        <form onSubmit={savePassword} className="flex flex-wrap items-end gap-2">
-          <div className="space-y-1">
-            <Label htmlFor={`smtp-password-${account.id}`}>New password for {address}</Label>
-            <Input
-              id={`smtp-password-${account.id}`}
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </div>
-          <Button type="submit" size="sm" disabled={!password || locked}>
-            Save password
-          </Button>
-        </form>
+        <LoginForm account={account} disabled={locked} onSave={saveLogin} />
       )}
       <NoteLine note={note} />
     </li>
