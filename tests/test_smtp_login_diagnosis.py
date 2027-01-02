@@ -129,7 +129,7 @@ class TestExplain:
     @pytest.mark.parametrize("exc, words", [
         (socket.gaierror(), "host name does not exist"),
         (ssl.SSLError("WRONG_VERSION_NUMBER"), "encryption setting does not match"),
-        (ssl.SSLCertVerificationError("x"), "certificate"),
+        (ssl.SSLCertVerificationError("x"), "could not prove"),
         (TimeoutError(), "did not answer"),
         (smtplib.SMTPServerDisconnected("x"), "closed the connection"),
         (UnicodeEncodeError("ascii", "\xa0", 0, 1, "x"), "invisible"),

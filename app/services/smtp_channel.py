@@ -116,8 +116,8 @@ def explain_login_failure(exc: Exception, *, username: str, email_address: str) 
     if isinstance(exc, socket.gaierror):
         return "The SMTP host name does not exist. Check the host for a typing mistake."
     if isinstance(exc, ssl.SSLCertVerificationError):
-        return ("The server's security certificate is not valid for this host name. Use the "
-                "exact SMTP host your provider gives.")
+        return ("The server could not prove that it owns this host name. Use the exact SMTP "
+                "host your provider gives.")
     if isinstance(exc, (ssl.SSLError, smtplib.SMTPNotSupportedError)):
         return ("The encryption setting does not match the port. Use Implicit TLS / SSL with "
                 "port 465, or STARTTLS with port 587.")
