@@ -148,7 +148,9 @@ class TestTestLogin:
             resp = client.post(f"/smtp-accounts/{box.id}/test")
 
         assert resp.status_code == 422
-        assert "check host, port, credentials" in resp.json()["detail"]
+        # Requirement changed: the text says WHY the login failed, in our words
+        # (docs/features/mailbox-login-diagnosis.md). What must not leak is below.
+        assert "username or password is wrong" in resp.json()["detail"]
         assert "mx7.internal" not in resp.text
         assert "5.7.8" not in resp.text
         assert OLD_PASSWORD not in resp.text

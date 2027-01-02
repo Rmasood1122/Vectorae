@@ -224,12 +224,14 @@ def register(server) -> None:
                 account = _usable(call, aid)
             except svc.SmtpServiceError as exc:
                 raise _refusal(call, "test_smtp_account", exc, aid, 404) from None
-            ok = SmtpChannel(account).health_check()
+            channel = SmtpChannel(account)
+            ok = channel.health_check()
             audit(call, "test_smtp_account", target_type=TARGET, target_id=aid,
                   outcome="ok" if ok else "failed")
         if not ok:
             raise ToolError(
-                "SMTP connection failed — check host, port, credentials and TLS setting")
+                "SMTP connection failed — " + (
+                    channel.login_problem or "check host, port, credentials and TLS setting"))
         return {"summary": f"SMTP mailbox {aid} accepted the login{_in(where)}.",
                 **where, "id": str(aid), "ok": True}
 

@@ -43,7 +43,7 @@ Another account's mailbox id answers 404 on every route, as before.
   rejected or when it is paused — it cannot tell which. A removed mailbox is not listed."
 - Three actions per switched-off mailbox:
   - **Test** — runs the full mailbox test (`mailbox-round-trip-test.md`, 2026-12-29; it was a login test).
-  - **Re-enter password** — sends the new password with `PATCH`. Nothing else changes.
+  - **Re-enter password** — sends the new password or username with `PATCH`. Nothing else changes.
   - **Switch back on** — runs the login test first and sends `is_active: true` only when
     the test passes; otherwise it shows "Not switched on: <the server's message>".
 - When no mailbox is active and at least one is switched off, the card says: "No custom

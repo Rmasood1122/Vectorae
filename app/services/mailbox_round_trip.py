@@ -52,7 +52,9 @@ RUNNING, PASSED, FAILED = "running", "passed", "failed"
 TO_GMAIL, REPLYING, TO_MAILBOX, ANSWERING = "to_gmail", "replying", "to_mailbox", "answering"
 
 _UNREADABLE = {
-    smtp_inbox.ERROR_LOGIN: "the mail server refused the login for reading (IMAP)",
+    smtp_inbox.ERROR_LOGIN: "the mail server refused the login for reading (IMAP). "
+                             "Many providers keep IMAP switched off until you turn it on in "
+                             "the mailbox's settings",
     smtp_inbox.ERROR_CONNECT: ("the reply inbox server (IMAP) did not answer. Check the "
                                "reply inbox host and port"),
     smtp_inbox.ERROR_NO_HOST: "no reply inbox host (IMAP) is set",
@@ -121,9 +123,11 @@ def start(session: Session, account: CustomSmtpAccount) -> dict:
     """Check both logins and the Gmail connection, then send the first email.
     What can be ruled out without sending an email is ruled out first."""
     none: dict = {}
-    if not SmtpChannel(account).health_check():
-        return _view(none, "The login for sending failed. Check the host, port, password "
-                           "and encryption setting.", FAILED)
+    channel = SmtpChannel(account)
+    if not channel.health_check():
+        return _view(none, "The login for sending failed. " + (
+            channel.login_problem or "Check the host, port, password and encryption setting."),
+            FAILED)
     try:
         smtp_inbox._close(smtp_inbox.connect(account))
     except smtp_inbox.ImapUnavailable as exc:

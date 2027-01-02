@@ -8,7 +8,7 @@ DELETE /smtp-accounts/{id}      remove an account: its stored password is ERASED
                                 and it cannot be switched back on; the row is
                                 kept for history (admin view: GET
                                 /admin/users/{user_id}/smtp-accounts)
-PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active,
+PATCH  /smtp-accounts/{id}      update display_name, daily_limit, is_active, smtp_username,
                                 signature, imap_host, imap_port, smtp_password
                                 (re-encrypted, never returned)
 POST   /smtp-accounts/{id}/test verify SMTP credentials by opening a connection
@@ -74,6 +74,7 @@ class SmtpAccountPatch(BaseModel):
     signature: str | None = None
     daily_limit: int | None = Field(default=None, ge=1, le=50)
     is_active: bool | None = None
+    smtp_username: str | None = Field(default=None, max_length=320)
     smtp_password: str | None = None
     imap_host: str | None = Field(default=None, max_length=255)
     imap_port: int | None = Field(default=None, ge=1, le=65535)
@@ -210,6 +211,12 @@ def update_smtp_account(
         if problem:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
         account.signature = signature
+    if sent.get("smtp_username") is not None:
+        username = sent["smtp_username"].strip()
+        if not username:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="smtp_username cannot be blank")
+        account.smtp_username = username
     if sent.get("daily_limit") is not None:
         account.daily_limit = sent["daily_limit"]
     if sent.get("is_active") is not None:
@@ -234,8 +241,8 @@ def test_smtp_account(
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """Log in to the mailbox with its stored credentials. Sends no mail and
-    changes nothing on the row. The failure text is fixed: `health_check`
-    reports a bool, so no provider text can reach the response."""
+    changes nothing on the row. The failure says why in our own words
+    (`smtp_channel.explain_login_failure`): no provider text can reach the response."""
     enforce_rate_limit(str(current_user.id), "smtp_account_test", TEST_LIMIT_SETTING)
     account = _usable_account_or_error(account_id, current_user.id, db)
     channel = SmtpChannel(account)
@@ -243,7 +250,8 @@ def test_smtp_account(
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="SMTP connection failed — check host, port, credentials and TLS setting",
+            detail="SMTP connection failed — " + (
+                channel.login_problem or "check host, port, credentials and TLS setting"),
         )
     return {"ok": True}
 
